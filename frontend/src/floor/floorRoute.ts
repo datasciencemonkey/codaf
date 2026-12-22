@@ -11,12 +11,16 @@
  *                              only on the Floor
  *   #floor/archive             the Archive page, in place of the runs (#266)
  *   ?repo=<owner/repo>&group=status|repo&fake=<scenario>
+ *   &chart=a|b|c               (#320 mock-ups only) which status chart to draw; none without it
  *
  * The bare URL opens Home (#301; the Floor from S9, #249, until then), and so does every bare
  * hash that went to the default. Home is also the brand's link and ⌘K's "Home".
  */
 export type FloorOverlay = "connections" | "agent" | "guardrails";
 export type FloorGroup = "status" | "repo";
+/** #320 mock-ups: the status chart variants the owner picks from. Goes when one is built. */
+export type ChartVariant = "a" | "b" | "c";
+const CHART_VARIANTS: ReadonlySet<string> = new Set<ChartVariant>(["a", "b", "c"]);
 
 export interface FloorRoute {
   focusedRunId: string | null;
@@ -31,6 +35,8 @@ export interface FloorRoute {
   home?: true;
   /** The Archive page (#266) is shown instead of the runs; absent otherwise. */
   archive?: true;
+  /** #320 mock-ups: the status chart variant to draw; absent, the Floor draws none. */
+  chart?: ChartVariant;
 }
 
 export interface ParsedFloorHash {
@@ -87,6 +93,7 @@ export function floorHash(route: FloorRoute): string {
   if (route.repoFilter) query.set("repo", route.repoFilter);
   if (route.group === "repo") query.set("group", "repo");
   if (route.fake) query.set("fake", route.fake);
+  if (route.chart) query.set("chart", route.chart);
   const qs = query.toString();
   return `${home ? "#home" : "#floor"}${path}${qs ? `?${qs}` : ""}`;
 }
@@ -149,6 +156,7 @@ export function parseFloorHash(hash: string): ParsedFloorHash {
     // and #home/archive open them there
     ...(home && !focusedRunId && !archive ? { home: true as const } : {}),
     ...(archive ? { archive: true as const } : {}),
+    ...(CHART_VARIANTS.has(query.get("chart") ?? "") ? { chart: query.get("chart") as ChartVariant } : {}),
   };
   return { route, canonical: floorHash(route), agentDock, groupSet: query.has("group") };
 }

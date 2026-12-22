@@ -1,5 +1,6 @@
 import { useId, useState } from "react";
 import { OutArrow, safeUrl } from "./RunLinks";
+import { useLaneChart } from "./StatusChart";
 import { ShippedList, StoppedList, WorkingBays, type ListContext } from "./RunLists";
 import { repoLabel, type Lane } from "./runsModel";
 import type { ShippedHistory } from "./useFloorRuns";
@@ -23,6 +24,7 @@ export function RepoLane({ lane, ctx, history }: { lane: Lane; ctx: Omit<ListCon
   const open = !collapsed || holdsFocus;
   const href = safeUrl(repo.repo_url, ctx.allowedHosts);
   const inLane = { ...ctx, showRepo: false };
+  const chart = useLaneChart({ repo: repo.repo, needsYou: repo.needs_you, working: lane.working });
   return (
     <section className="fp-lane" data-lane={repo.repo} data-flip={`lane:${repo.repo}`} data-flip-kind="section" aria-labelledby={headId}>
       <h2 className="fp-lane-head" id={headId}>
@@ -38,7 +40,8 @@ export function RepoLane({ lane, ctx, history }: { lane: Lane; ctx: Omit<ListCon
           </a>
         )}
         <span className="fp-section-rule" aria-hidden="true" />
-        <span className="fp-lane-counts">{`needs you ${repo.needs_you} · working ${repo.working} · shipped ${repo.shipped}`}</span>
+        {/* #320 mock-ups: with `&chart=` the lane's own small chart stands in for its counts */}
+        {chart ?? <span className="fp-lane-counts">{`needs you ${repo.needs_you} · working ${repo.working} · shipped ${repo.shipped}`}</span>}
       </h2>
       {open && (
         <div id={bodyId} className="fp-lane-body">

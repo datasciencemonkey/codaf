@@ -1,0 +1,480 @@
+/* The status chart (#320), MOCK-UPS: three drawings of the same numbers (`StatusChart.tsx`).
+   Ink only: today is Ink, the days before it Ink Muted, an unread day a dashed hairline. No
+   Lava (the Next line's action is the one fill), no boxes, no tinted tiles. */
+
+.fp-sc {
+  display: grid;
+  align-items: end;
+  column-gap: var(--space-5);
+  padding: var(--space-4) 0 var(--space-3);
+  border-bottom: 1px solid var(--rule);
+}
+
+.fp-sc :is(dl, dd, dt, p, ol) {
+  margin: 0;
+  padding: 0;
+}
+
+/* ---------------------------------------------------------------- shared: marks and days */
+
+.fp-sc-unit {
+  flex: none;
+  color: var(--ink);
+}
+
+.fp-sc-unit .fp-mark-ping {
+  display: none;
+}
+
+.fp-sc-unit[data-mark="queued"] {
+  color: var(--ink-muted);
+}
+
+/* As on the rows: a run in flight is drawn in its agent's colour */
+.fp-sc-unit[data-agent="claude"]:is([data-mark="starting"], [data-mark="working"], [data-mark="publishing"]) {
+  color: var(--agent-claude);
+}
+
+.fp-sc-unit[data-agent="codex"]:is([data-mark="starting"], [data-mark="working"], [data-mark="publishing"]) {
+  color: var(--agent-codex);
+}
+
+.fp-sc-units {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.fp-sc-more,
+.fp-sc-note {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.fp-sc-trend {
+  justify-self: end;
+}
+
+.fp-sc-trend-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin-bottom: var(--space-1);
+  white-space: nowrap;
+}
+
+.fp-sc-days {
+  display: block;
+  overflow: visible;
+}
+
+.fp-sc-base {
+  stroke: var(--rule-strong);
+  stroke-width: 1;
+}
+
+.fp-sc-hit {
+  fill: transparent;
+}
+
+.fp-sc-fill {
+  fill: var(--ink-muted);
+}
+
+.fp-sc-day[data-today] .fp-sc-fill {
+  fill: var(--ink);
+}
+
+.fp-sc-day:hover .fp-sc-fill {
+  fill: var(--ink-secondary);
+}
+
+.fp-sc-day[data-today]:hover .fp-sc-fill {
+  fill: var(--ink);
+}
+
+/* A day the Floor has not read yet: dashed, as every unknown is */
+.fp-sc-unknown {
+  stroke: var(--ink-muted);
+  stroke-width: 1;
+  stroke-dasharray: 2 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.fp-sc-val,
+.fp-sc-dayname {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  fill: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.fp-sc-day[data-today] :is(.fp-sc-val, .fp-sc-dayname) {
+  fill: var(--ink);
+  font-weight: 500;
+}
+
+/* ---------------------------------------------------------------- A: title block */
+
+.fp-sc[data-variant="a"] {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: stretch;
+}
+
+.fp-sc-figs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.fp-sc-fig {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--space-3);
+  /* The figure stands on the columns' baseline; its label lines up with theirs */
+  padding: 0 var(--space-4) 11px;
+  border-left: 1px solid var(--rule);
+}
+
+.fp-sc-fig:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+
+.fp-sc-fig dt {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  white-space: nowrap;
+}
+
+.fp-sc-fig dd {
+  font-family: var(--font-mono);
+  font-size: 28px;
+  line-height: 32px;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.fp-sc[data-variant="a"] .fp-sc-trend {
+  padding-left: var(--space-5);
+  border-left: 1px solid var(--rule);
+}
+
+/* ---------------------------------------------------------------- B: tally */
+
+.fp-sc[data-variant="b"] {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.fp-sc-tally {
+  display: grid;
+  row-gap: var(--space-1);
+  align-self: end;
+  padding-bottom: 18px;
+}
+
+.fp-sc-tally-row {
+  display: grid;
+  grid-template-columns: 124px minmax(0, 1fr);
+  align-items: center;
+  min-height: 24px;
+}
+
+.fp-sc-tally-row dd {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.fp-sc-n {
+  flex: none;
+  width: 2ch;
+  font-family: var(--font-mono);
+  font-size: 15px;
+  line-height: 24px;
+  font-weight: 500;
+  text-align: right;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------------------------------------------------------------- C: day line */
+
+.fp-sc[data-variant="c"] {
+  grid-template-columns: minmax(0, 1fr);
+  padding-bottom: var(--space-2);
+}
+
+.fp-sc-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--space-5);
+  font-size: 15px;
+  line-height: 24px;
+  color: var(--ink-secondary);
+}
+
+.fp-sc-line b {
+  margin-right: 2px;
+  font-family: var(--font-mono);
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 400;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
+.fp-sc-line .fp-sc-note {
+  margin-left: auto;
+}
+
+.fp-sc-profile {
+  min-width: 0;
+}
+
+.fp-sc-profile-plot {
+  position: relative;
+  height: 44px;
+  margin-top: var(--space-5);
+  border-bottom: 1px solid var(--rule-strong);
+}
+
+.fp-sc-profile-plot svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.fp-sc-area {
+  fill: var(--ink);
+  opacity: 0.06;
+}
+
+.fp-sc-step,
+.fp-sc-step-today {
+  fill: none;
+  stroke: var(--ink-muted);
+  stroke-width: 1.5;
+  stroke-linejoin: miter;
+  vector-effect: non-scaling-stroke;
+}
+
+.fp-sc-step-today {
+  stroke: var(--ink);
+  stroke-width: 2.5;
+}
+
+.fp-sc-profile-val {
+  position: absolute;
+  transform: translate(-50%, calc(-100% - 4px));
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--ink-muted);
+}
+
+.fp-sc-profile-val[data-today] {
+  font-weight: 500;
+  color: var(--ink);
+}
+
+/* Where today ends: a dot with a ring of the ground round it */
+.fp-sc-profile-dot {
+  position: absolute;
+  right: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ink);
+  box-shadow: 0 0 0 2px var(--canvas);
+  transform: translate(50%, -50%);
+}
+
+.fp-sc-profile-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  list-style: none;
+}
+
+.fp-sc-profile-days li {
+  padding-top: var(--space-1);
+  border-left: 1px solid var(--rule);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+  color: var(--ink-muted);
+}
+
+.fp-sc-profile-days li:first-child {
+  border-left-color: transparent;
+}
+
+.fp-sc-profile-days li[data-today] {
+  font-weight: 500;
+  color: var(--ink);
+}
+
+/* ---------------------------------------------------------------- the lane header's chart */
+
+.fp-sc-lane {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 20px;
+  font-weight: 400;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.fp-sc-lane-figs,
+.fp-sc-lane-units {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.fp-sc-lane-figs > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--ink);
+}
+
+.fp-sc-lane-figs > span[data-zero] {
+  color: var(--ink-muted);
+}
+
+.fp-sc-lane-figs > span[data-zero] .fp-sc-unit {
+  color: var(--ink-muted);
+}
+
+.fp-sc-lane-line {
+  white-space: nowrap;
+}
+
+.fp-sc-lane-units .fp-sc-units {
+  flex-wrap: nowrap;
+  gap: 2px;
+}
+
+.fp-sc-lane-units .fp-sc-units:empty {
+  display: none;
+}
+
+.fp-sc-profile-mini {
+  display: block;
+  overflow: visible;
+}
+
+.fp-sc-profile-mini .fp-sc-step-today {
+  stroke-width: 2;
+}
+
+.fp-sc-dot {
+  fill: var(--ink);
+  stroke: var(--canvas);
+  stroke-width: 1.5;
+}
+
+/* ---------------------------------------------------------------- phone */
+
+@media (max-width: 640px) {
+  .fp-sc[data-variant="a"],
+  .fp-sc[data-variant="b"] {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--space-4);
+  }
+
+  .fp-sc[data-variant="a"] .fp-sc-trend,
+  .fp-sc[data-variant="b"] .fp-sc-trend {
+    justify-self: stretch;
+    padding-left: 0;
+    border-left: 0;
+  }
+
+  .fp-sc[data-variant="a"] .fp-sc-trend {
+    padding-top: var(--space-3);
+    border-top: 1px solid var(--rule);
+  }
+
+  /* Each cell as wide as its own label: "Shipped today" is the long one */
+  .fp-sc-figs {
+    grid-template-columns: repeat(3, auto);
+    justify-content: space-between;
+  }
+
+  .fp-sc-fig {
+    padding-inline: var(--space-3);
+  }
+
+  .fp-sc-fig:last-child {
+    padding-right: 0;
+  }
+
+  .fp-sc-fig dt {
+    gap: 6px;
+  }
+
+  .fp-sc-fig dd {
+    font-size: 24px;
+    line-height: 28px;
+  }
+
+  .fp-sc-tally {
+    padding-bottom: 0;
+  }
+
+  .fp-sc-tally-row {
+    grid-template-columns: 112px minmax(0, 1fr);
+  }
+
+  .fp-sc-line {
+    column-gap: var(--space-4);
+    font-size: 13px;
+    line-height: 20px;
+  }
+
+  .fp-sc-line b {
+    font-size: 18px;
+    line-height: 24px;
+  }
+
+  .fp-sc-line .fp-sc-note {
+    flex-basis: 100%;
+    margin-left: 0;
+  }
+
+  .fp-sc-lane,
+  .fp-sc-lane-figs,
+  .fp-sc-lane-units {
+    gap: var(--space-2);
+  }
+
+  /* A lane's sentence does not fit beside its name: the chart takes the line under it */
+  .fp-lane-head:has(.fp-sc-lane[data-variant="c"]) {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .fp-sc-lane[data-variant="c"] {
+    flex-basis: 100%;
+    justify-content: space-between;
+    /* From the column's edge, where the bay numbers under it start: indented, it does not fit */
+    padding-right: var(--space-1);
+    font-size: 11px;
+  }
+}

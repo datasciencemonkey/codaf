@@ -32,6 +32,7 @@ export const SCENARIOS = [
   "archive",
   "reuseSandbox",
   "everySection",
+  "statusWeek",
 ] as const;
 
 export type ScenarioName = (typeof SCENARIOS)[number];
@@ -679,6 +680,67 @@ function everySection(now: number): World {
 }
 
 /**
+ * How many pull requests acme/connector, acme/mcp-server and acme/share shipped on each of the
+ * last seven days, oldest day first; the last entry is today (#320).
+ */
+const WEEK_PLAN: readonly (readonly [number, number, number])[] = [
+  [1, 1, 0],
+  [2, 1, 1],
+  [0, 1, 0],
+  [2, 0, 1],
+  [3, 1, 1],
+  [1, 0, 1],
+  [2, 1, 0],
+];
+
+/**
+ * A week on the Floor (#320, the status chart's mock): `everySection`'s Needs you, Working and
+ * Stopped, and in place of its two shipped runs the pull requests three repos shipped over the
+ * last seven days (the owner's own days: today's shipped before `now`). Bay numbers follow the
+ * order they shipped in; the unfinished runs come after them.
+ */
+function statusWeek(now: number): World {
+  const w = everySection(now);
+  const midnight = new Date(now);
+  midnight.setHours(0, 0, 0, 0);
+  const repos = [CONNECTOR, MCP, SHARE];
+  const shippedAt: { at: number; factory: FactorySummary }[] = [];
+  WEEK_PLAN.forEach((counts, d) => {
+    const day = new Date(midnight);
+    day.setDate(day.getDate() - (WEEK_PLAN.length - 1 - d));
+    const today = d === WEEK_PLAN.length - 1;
+    const total = counts.reduce((a, b) => a + b, 0);
+    let k = 0;
+    counts.forEach((count, f) => {
+      for (let i = 0; i < count; i++, k++) {
+        // Earlier days: through the working day. Today: spread over what has passed of it
+        const at = today ? day.getTime() + ((k + 1) / (total + 1)) * (now - day.getTime()) : day.getTime() + 9 * HOUR + k * 2 * HOUR;
+        shippedAt.push({ at, factory: repos[f] });
+      }
+    });
+  });
+  shippedAt.sort((a, b) => a.at - b.at);
+  const week = shippedAt.map(({ at, factory }, i): FakeRun => {
+    const old = now - at > 24 * HOUR;
+    return {
+      ...seedRun(now, {
+        n: 100 + i,
+        factory,
+        state: old && i % 3 !== 2 ? "done" : "in_review",
+        title: SHIPPED_TITLES[i % SHIPPED_TITLES.length],
+        ago: now - at,
+        pr: 40 + i,
+        pr_state: old ? (i % 7 === 3 ? "closed" : i % 3 === 2 ? "open" : "merged") : undefined,
+        results: shippedResults(`Opened PR #${40 + i} with the evidence pack`, i % 9 === 4 ? "WARN" : "PASS"),
+      }),
+      seq: i + 1,
+    };
+  });
+  const unfinished = w.runs.filter((r) => !r.pr_url).map((r) => ({ ...r, seq: (r.seq ?? r.issue_number) + week.length }));
+  return { ...w, runs: [...unfinished, ...week.reverse()] };
+}
+
+/**
  * The Archive (#266): eleven archived runs (a page of ten, then one older), among them a
  * two-attempt chain, and one whose delete the backend refuses because its Sandbox is not
  * deleted yet. On the Floor: a cancelled run that can be archived, and a failed attempt whose
@@ -824,5 +886,7 @@ export function seedWorld(name: ScenarioName, now: number): World {
       return reuseSandbox(now);
     case "everySection":
       return everySection(now);
+    case "statusWeek":
+      return statusWeek(now);
   }
 }

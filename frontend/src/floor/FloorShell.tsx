@@ -32,6 +32,7 @@ import { NextLine } from "./NextLine";
 import { nextLine, type NextAction } from "./nextLine";
 import { Overlay } from "./Overlay";
 import { Section } from "./Section";
+import { StatusChartMock } from "./StatusChart";
 import { TopBar } from "./TopBar";
 import { useFirstRun } from "./useFirstRun";
 import { useFloorRoute } from "./useFloorRoute";
@@ -290,7 +291,14 @@ export function FloorShell() {
           )}
 
           {ready && !route.archive && (
-            <>
+            // #320 mock-ups: `&chart=a|b|c` on a fake scenario draws a status chart above Needs you
+            <StatusChartMock
+              variant={import.meta.env.DEV && route.fake && !firstRun.stage ? route.chart : undefined}
+              view={runs.view}
+              working={model.working}
+              needsYou={model.waiting.length}
+              now={now}
+            >
               <NeedsYou
                 approvals={approvals}
                 stoppedRuns={model.stoppedAsks}
@@ -318,7 +326,7 @@ export function FloorShell() {
                   runsFailed={runs.error !== null}
                 />
               )}
-            </>
+            </StatusChartMock>
           )}
         </main>
         )}
