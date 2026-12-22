@@ -90,6 +90,12 @@ def test_ending_a_run_kills_only_the_processes_marked_as_that_runs(tmp_path: Pat
             time.sleep(0.05)
         assert all(p.poll() is not None for p in mine)
         assert all(p.poll() is None for p in theirs)
+        # A work dir an agent replaced with a link to another run's is not followed
+        (root / f"{run_id}c").symlink_to(root / other)
+        subprocess.run(reusable.run_end_argv(f"{run_id}c", None, work_root=str(root)),  # noqa: S603
+                       capture_output=True, timeout=30, check=True)
+        time.sleep(0.3)
+        assert all(p.poll() is None for p in theirs)
     finally:
         for p in mine + theirs:
             if p.poll() is None:

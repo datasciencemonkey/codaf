@@ -100,7 +100,8 @@ RUN_END_PY = r"""
 import os, signal, sys, time
 run_id, host_id, root = sys.argv[1:4]
 me, uid = os.getpid(), os.getuid()
-work = os.path.realpath(os.path.join(root, run_id))
+work = os.path.normpath(os.path.join(root, run_id))
+by_cwd = not os.path.islink(work)  # an agent's link to another run's dir is never followed
 marks = {b"PF_RUN_ID=" + run_id.encode()}
 if host_id:
     marks.add(b"OMNIGENT_HOST_ID=" + host_id.encode())
@@ -111,7 +112,7 @@ def theirs(pid):
         cwd = os.readlink(f"/proc/{pid}/cwd")
     except OSError:
         cwd = ""
-    if cwd == work or cwd.startswith(work + "/"):
+    if by_cwd and (cwd == work or cwd.startswith(work + "/")):
         return True
     try:
         with open(f"/proc/{pid}/environ", "rb") as fh:
