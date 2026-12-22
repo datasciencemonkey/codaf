@@ -23,8 +23,9 @@ Run (about 95 minutes with the soak):
     uv run --no-sync python scripts/spikes/open_chat_spike.py --profile 9cefok \\
         --out .factory/open-chat-spike-311
 
-No token is printed, logged or written: tokens only go into request headers, and inside the
-Sandbox only a JWT's ``iat``/``exp``/``client_id``/``scope`` claims are ever printed.
+No token is printed, logged or written: tokens only go into request headers (and the owner's into
+the token-exchange form body), and inside the Sandbox only a JWT's ``iat``/``exp``/``client_id``/
+``scope`` claims are ever printed. Agent-written text (the transcript) is only summarized.
 """
 
 from __future__ import annotations
@@ -34,10 +35,10 @@ import asyncio
 import base64
 import contextlib
 import json
+import re
 import secrets
 import signal
 import sys
-import tempfile
 import time
 from collections import Counter
 from collections.abc import Sequence
@@ -92,10 +93,11 @@ def busy_periods(timeline: Sequence[tuple[float, str]]) -> list[tuple[float, flo
     return out
 
 
-def received_prompts(transcript: str) -> list[str]:
-    """The prompts Claude recorded from a person, in order: user records with text (no tool
-    results, no meta records) and prompts it queued mid-turn (``queued_command`` attachments)."""
-    out: list[str] = []
+def received_prompts(transcript: str) -> list[tuple[str, str, str]]:
+    """The prompts Claude recorded from a person, in order, as (record kind, timestamp, text):
+    ``user`` records with text (no tool results, no meta records) and ``queued_command`` for a
+    prompt it queued mid-turn (an attachment)."""
+    out: list[tuple[str, str, str]] = []
     for line in transcript.splitlines():
         try:
             rec = json.loads(line)
@@ -103,24 +105,37 @@ def received_prompts(transcript: str) -> list[str]:
             continue
         if not isinstance(rec, dict):
             continue
+        at = str(rec.get("timestamp") or "")
         if rec.get("type") == "attachment":
             att = rec.get("attachment") if isinstance(rec.get("attachment"), dict) else {}
             if att.get("type") == "queued_command" and att.get("commandMode") == "prompt":
                 if isinstance(att.get("prompt"), str):
-                    out.append(att["prompt"])
+                    out.append(("queued_command", at, att["prompt"]))
             continue
         if rec.get("type") != "user" or rec.get("isMeta") is True:
             continue
         msg = rec.get("message") if isinstance(rec.get("message"), dict) else {}
         content = msg.get("content")
         if isinstance(content, str):
-            out.append(content)
+            out.append(("user", at, content))
         elif isinstance(content, list):
             texts = [b.get("text") for b in content
                      if isinstance(b, dict) and b.get("type") == "text"]
             if texts and all(isinstance(t, str) for t in texts):
-                out.append("\n".join(texts))
+                out.append(("user", at, "\n".join(texts)))
     return out
+
+
+def pending_summary(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """What Omnigent says about the messages sent: its pending, dropped and failed inputs."""
+    pending = snapshot.get("pending_inputs") or []
+    labels = []
+    for entry in pending if isinstance(pending, list) else []:
+        content = entry.get("content") if isinstance(entry, dict) else None
+        text = " ".join(c.get("text", "") for c in content or [] if isinstance(c, dict))
+        labels.append(prompt_label(text))
+    return {"pending_inputs": labels, "dropped_pending_inputs":
+            snapshot.get("dropped_pending_inputs"), "failed_inputs": snapshot.get("failed_inputs")}
 
 
 def prompt_label(text: str) -> str:
@@ -209,12 +224,12 @@ def alive(p):
     except OSError:
         return False
     return st[st.rindex(")") + 2] != "Z"
-for sig in (signal.SIGTERM, signal.SIGKILL):
+for sig, wait in ((signal.SIGTERM, 8), (signal.SIGKILL, 3)):
     try:
         os.killpg(pid, sig)
     except OSError:
         pass
-    end = time.monotonic() + 10
+    end = time.monotonic() + wait
     while time.monotonic() < end and alive(pid):
         time.sleep(0.2)
     if not alive(pid):
@@ -248,7 +263,8 @@ work = Path(sys.argv[1]); sys.path.insert(0, str(work))
 import codaf_wrapper as w
 proj = Path(w._real_home()) / ".claude" / "projects" / w.claude_project_dir(work / "repo")
 files = sorted(proj.glob("*.jsonl"), key=lambda p: p.stat().st_mtime) if proj.is_dir() else []
-print(json.dumps([str(p) for p in files]))
+latest = w.extract_summary(files[-1]) if files else None
+print(json.dumps({"files": [str(p) for p in files], "latest_reply": latest}))
 """
 HOST_LOG_SH = (
     'grep -ciE "tunnel (dis)?connected" "$1" 2>/dev/null; '
@@ -259,8 +275,14 @@ HOST_LOG_SH = (
 # --- live run ----------------------------------------------------------------------------------
 
 
+_TOKEN_SHAPES = re.compile(  # as omni_sandbox_spike's report redaction
+    r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+|dapi[0-9a-f]{16,}|Bearer\s+\S+"
+    r"|runner_token_[0-9a-f]{16,}"
+)
+
+
 def _log(msg: str) -> None:
-    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+    print(f"[{time.strftime('%H:%M:%S')}] {_TOKEN_SHAPES.sub('[REDACTED]', msg)}", flush=True)
 
 
 @dataclass
@@ -330,7 +352,8 @@ class OwnerOmni:
         import httpx
 
         headers = {
-            "Authorization": f"Bearer {token or await self.credentials.access_token()}",
+            "Authorization": "Bearer " + (
+                token if token is not None else await self.credentials.access_token()),
             "X-Databricks-Org-Id": self.wsid,
         }
         if slice_key:
@@ -445,6 +468,13 @@ class Spike:
             return {"http": code, "status": body.get("status"), "name": body.get("name")}
         return {"http": code}
 
+    async def stop_run(self, run: Run) -> Any:
+        """STOP_RUN_PY for ``run``; never with a pid the host start did not print (0 would
+        signal the exec's own process group)."""
+        if run.host_pid <= 0:
+            return {"skipped": "no host pid"}
+        return await self.py(STOP_RUN_PY, run.work, str(run.host_pid), timeout=44)
+
     async def proc_map(self) -> list[dict[str, Any]]:
         out = await self.py(PROC_MAP_PY)
         return out if isinstance(out, list) else [out]
@@ -455,7 +485,8 @@ class Spike:
         for label, run in self.runs.items():
             mine = [p for p in procs if p.get("state") != "Z" and (
                 (run.host_id and p.get("host_id") == run.host_id)
-                or str(p.get("cwd", "")).startswith(run.run_id))]
+                or p.get("cwd") == run.run_id
+                or str(p.get("cwd", "")).startswith(run.run_id + "/"))]
             out[label] = {
                 "count": len(mine),
                 "names": dict(Counter(p["name"] for p in mine)),
@@ -507,26 +538,23 @@ class Spike:
         }
 
     async def transcript(self, run: Run) -> dict[str, Any]:
-        """The session's Claude transcript in the Sandbox: what Claude received and its latest
-        reply (the production ``extract_summary``). Agent-written, so only summarized."""
-        from codaf.execution.codaf_wrapper import extract_summary
-
-        paths = await self.py(TRANSCRIPTS_PY, run.work)
+        """The session's Claude transcript in the Sandbox: what Claude received (kind, time) and
+        its latest reply (the production ``extract_summary``, run in the Sandbox). Agent-written,
+        so it is only summarized, and nothing of it is written locally."""
+        found = await self.py(TRANSCRIPTS_PY, run.work)
+        paths = found.get("files") if isinstance(found, dict) else None
         if not isinstance(paths, list) or not paths:
-            return {"files": paths}
+            return {"files": found}
         texts = []
         for path in paths:
             data = await self.client.download(self.sid, path, max_bytes=8 << 20)
             texts.append(data.decode("utf-8", errors="replace"))
-        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=True) as fh:
-            fh.write(texts[-1])
-            fh.flush()
-            latest = extract_summary(Path(fh.name))
         prompts = received_prompts("\n".join(texts))
         return {
             "files": [p.rsplit("/", 1)[-1] for p in paths],
-            "prompts_received": [prompt_label(p) for p in prompts],
-            "latest_reply": latest,
+            "prompts_received": [prompt_label(text) for _, _, text in prompts],
+            "prompt_records": [(prompt_label(text), kind, at) for kind, at, text in prompts],
+            "latest_reply": found.get("latest_reply"),
         }
 
     async def items(self, run: Run) -> dict[str, Any]:
@@ -682,12 +710,13 @@ class Spike:
             raise RuntimeError("host A never came online")
         res["B_as_today"] = await self.start_host(b, self.sid, timeout=30)
         if not res["B_as_today"]["online"]:
-            res["B_as_today_stop"] = await self.py(STOP_RUN_PY, b.work, str(b.host_pid))
+            res["B_as_today_stop"] = await self.stop_run(b)
         res["A_after_B_as_today"] = await self.host_status(a.host_id)
         self.save()
         self.gate(
             "1-pre: a second host starts next to the first as production starts it today "
-            "(one home, one ~/.omnigent)", res["B_as_today"]["online"],
+            "(one home, one ~/.omnigent)",
+            res["B_as_today"]["online"] and res["A_after_B_as_today"].get("status") == "online",
             {k: res["B_as_today"].get(k) for k in ("online", "process", "log")}, finding=True,
         )
         data = f"{b.work}/omni-data"
@@ -780,6 +809,7 @@ class Spike:
             "posts": [first, queued], "turn": turn, "files": files, "transcript": tr,
             "items": items, "snapshot": {k: snap.get(k) for k in (
                 "status", "runner_online", "blocked_on", "host_id", "workspace")},
+            "inputs": pending_summary(snap),
             "snapshot_keys": sorted(snap),
         }
         self.gate(
@@ -827,7 +857,7 @@ class Spike:
             "POST", f"/v1/sessions/{a.session_id}/events", a.host_id,
             {"type": "stop_session", "data": {}},
         )
-        stop = await self.py(STOP_RUN_PY, a.work, str(a.host_pid))
+        stop = await self.stop_run(a)
         await asyncio.sleep(5)
         after = self.by_run(await self.proc_map())
         hosts = {"A": await self.host_status(a.host_id), "B": await self.host_status(b.host_id)}
@@ -901,13 +931,15 @@ class Spike:
         self.gate(
             "3a: with only the app's OBO scopes (signed out of secure code), the app can still "
             "read or message the worker's Omnigent session",
-            res.get("obo_get_session") == 200 and res.get("obo_post_event") in (200, 202),
+            None if resp.status_code != 200
+            else res.get("obo_get_session") == 200 and res.get("obo_post_event") in (200, 202),
             {k: res.get(k) for k in ("obo_claims", "obo_get_session", "obo_post_event")},
             finding=True,
         )
         self.gate(
             "3b: with only the app's OBO scopes, the app can still exec in the Sandbox",
-            isinstance(res.get("obo_sandbox_exec"), dict)
+            None if resp.status_code != 200
+            else isinstance(res.get("obo_sandbox_exec"), dict)
             and res["obo_sandbox_exec"].get("exit") == 0,
             {k: res.get(k) for k in ("obo_sandbox_exec", "obo_run_folder_status")},
             finding=True,
@@ -956,6 +988,7 @@ class Spike:
         turn = await self.wait_turn(b)
         content = await self.cat(b, "b.txt")
         samples.append(await self.sample())
+        self.report["soak"]["inputs_B"] = pending_summary(await self.snapshot(b))
         iats = sorted({s["sandbox_token"].get("iat") for s in samples
                        if isinstance(s.get("sandbox_token"), dict)} - {None})
         creator_exp = self.report["sandbox"]["creator_token"].get("exp") or 0
@@ -983,14 +1016,44 @@ class Spike:
              "token_iats": iats},
         )
 
-    async def cleanup(self) -> None:
-        result: dict[str, Any] = {}
+    async def hook_logs(self) -> None:
+        """Each run's pf-guard / pf-judge log, counted, before cleanup deletes the run folders.
+        The run folder is agent-writable (convenience, not audit), so only counts and the
+        hooks' own denial reasons are kept."""
+        from databricks.sdk.service.workspace import ExportFormat
+
+        out: dict[str, Any] = {}
         for run in self.runs.values():
-            if run.session_id:
-                with contextlib.suppress(Exception):
-                    result[f"stop_session_{run.label}"] = (await self.omni.call(
-                        "POST", f"/v1/sessions/{run.session_id}/events", run.host_id,
-                        {"type": "stop_session", "data": {}}))[0]
+            entry: dict[str, Any] = {}
+            for name in ("hook_events.jsonl", "approval_requests.jsonl"):
+                path = f"{run.run_folder.removeprefix('/Workspace')}/{name}"
+                try:
+                    blob = await asyncio.to_thread(
+                        self.w.workspace.export, path, format=ExportFormat.AUTO)
+                    text = base64.b64decode(blob.content or "").decode("utf-8", "replace")
+                except Exception as exc:  # noqa: BLE001 - absent is an answer too
+                    entry[name] = type(exc).__name__
+                    continue
+                rows = [json.loads(x) for x in text.splitlines() if x.strip().startswith("{")]
+                if name == "hook_events.jsonl":
+                    entry[name] = dict(Counter(
+                        f"{r.get('hook')}:{r.get('tool')}:"
+                        f"{r.get('decision') or ('blocked' if r.get('blocked') else 'pass')}"
+                        for r in rows))
+                else:
+                    entry[name] = [str(r.get("reason"))[:160] for r in rows]
+            out[run.label] = entry
+        self.report["hook_logs"] = out
+        self.save()
+
+    async def cleanup(self) -> None:
+        """Delete the Sandbox first (a second signal no longer cancels this), then end the
+        sessions (they live on the server) and delete this run's folders."""
+        with contextlib.suppress(RuntimeError, ValueError):
+            loop = asyncio.get_running_loop()
+            for sig in (signal.SIGTERM, signal.SIGHUP):
+                loop.add_signal_handler(sig, lambda: None)
+        result: dict[str, Any] = {}
         if not self.sid and self.pending_name:
             try:
                 left = await self.client.list_sandboxes(name_prefix=self.pending_name)
@@ -1014,6 +1077,12 @@ class Spike:
                 result["remaining_pf_spike_311"] = [s.sandbox_id for s in left]
             except Exception as exc:  # noqa: BLE001
                 result["list_error"] = type(exc).__name__
+        for run in self.runs.values():
+            if run.session_id:
+                with contextlib.suppress(Exception):
+                    result[f"stop_session_{run.label}"] = (await self.omni.call(
+                        "POST", f"/v1/sessions/{run.session_id}/events", run.host_id,
+                        {"type": "stop_session", "data": {}}))[0]
         from codaf.interfaces.worker import run_folder_path
 
         for run_id in (self.box_run_id, *(r.run_id for r in self.runs.values())):
@@ -1035,8 +1104,8 @@ class Spike:
     async def run(self) -> int:
         try:
             await self.create()
-            await self.versions()
             await self.prepare()
+            await self.versions()
             await self.hosts()
             await self.sessions_open()
             await self.check1_side_by_side()
@@ -1048,6 +1117,7 @@ class Spike:
                 self.gate("2b: soak >= 65 min", None, "skipped (--skip-soak)")
             else:
                 await self.soak()
+            await self.soft("hook_logs", self.hook_logs())
         except Exception as exc:
             self.report["error"] = f"{type(exc).__name__}: {str(exc)[:500]}"
             _log(f"ERROR {self.report['error']}")
@@ -1083,7 +1153,8 @@ def main() -> int:
     async def guarded() -> int:
         task = asyncio.current_task()
         if task is not None:  # a killed background job still deletes the Sandbox
-            asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
+            for sig in (signal.SIGTERM, signal.SIGHUP):
+                asyncio.get_running_loop().add_signal_handler(sig, task.cancel)
         try:
             return await spike.run()
         except asyncio.CancelledError:

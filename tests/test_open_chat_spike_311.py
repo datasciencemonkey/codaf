@@ -36,17 +36,21 @@ def test_busy_periods_split_a_timeline_into_turns(spike):
 
 def test_received_prompts_are_what_claude_recorded_from_a_person(spike):
     records = [
-        {"type": "user", "message": {"role": "user", "content": "first task"}},
-        {"type": "user", "message": {"role": "user", "content": [
+        {"type": "user", "timestamp": "t1", "message": {"role": "user", "content": "first task"}},
+        {"type": "user", "timestamp": "t2", "message": {"role": "user", "content": [
             {"type": "text", "text": "second task"}]}},
         {"type": "user", "message": {"role": "user", "content": [
             {"type": "tool_result", "content": "tool output"}]}},
         {"type": "user", "isMeta": True, "message": {"role": "user", "content": "caveat"}},
-        {"type": "attachment", "attachment": {
+        {"type": "attachment", "timestamp": "t3", "attachment": {
             "type": "queued_command", "commandMode": "prompt", "prompt": "sent while busy"}},
         {"type": "attachment", "attachment": {
             "type": "queued_command", "commandMode": "bash", "prompt": "ls"}},
         {"type": "assistant", "message": {"content": [{"type": "text", "text": "done"}]}},
     ]
     text = "\n".join(json.dumps(r) for r in records) + "\nnot json\n"
-    assert spike.received_prompts(text) == ["first task", "second task", "sent while busy"]
+    assert spike.received_prompts(text) == [
+        ("user", "t1", "first task"),
+        ("user", "t2", "second task"),
+        ("queued_command", "t3", "sent while busy"),
+    ]
