@@ -131,24 +131,34 @@ def test_the_chat_stays_open_and_each_later_reply_is_one_update(
             {"done": "Added more.txt.", "you": "Set GENIE_RETRIES before merging.", "x": 1}))
         return {"status": "idle"}
 
+    def quick_reply() -> dict[str, str]:  # over between two reads: never seen busy
+        seen["update"] = json.loads((run / "chat" / "update.json").read_text())
+        (work / "quick.txt").write_text("left uncommitted")
+        return {"status": "idle"}
+
     rc, run, api, record = _run_chat(
         tmp_path, monkeypatch, repo,
         lambda bundle, rec: [lambda: first_published(bundle, rec), second_reply,
-                             {"status": "idle"}, lambda: _close(bundle)],
+                             {"status": "idle"}, quick_reply, lambda: _close(bundle)],
     )
     assert rc == 0
     assert seen["host_alive"] is True
     assert seen["result"]["status"] == "ok" and seen["result"]["chat"] == "open"
     assert (run / "result.bundle").exists()
 
-    update = json.loads((run / "chat" / "update.json").read_text())
+    update = seen["update"]
     assert update["seq"] == 1 and update["status"] == "ok"
     raw = (run / "chat" / update["bundle"]).read_bytes()
     assert update["bundle_sha256"] == hashlib.sha256(raw).hexdigest()
     # Uncommitted work is kept as the WIP commit, and the bundle holds it
-    log = _git(work, "log", "--format=%s", "-3")
-    assert log.splitlines()[0] == codaf_wrapper.WIP_COMMIT_MESSAGE
-    assert _git(work, "rev-parse", "HEAD") in _bundle_heads(run / "chat" / update["bundle"], work)
+    first_bundle_head = _bundle_heads(run / "chat" / update["bundle"], work).split()[0]
+    assert _git(work, "log", "--format=%s", "-1", first_bundle_head) == (
+        codaf_wrapper.WIP_COMMIT_MESSAGE)
+    # So does the quick reply's: the newest update holds it
+    newest = json.loads((run / "chat" / "update.json").read_text())
+    assert newest["seq"] == 2 and newest["summary"] is None
+    assert _git(work, "rev-parse", "HEAD") in _bundle_heads(run / "chat" / newest["bundle"], work)
+    assert "quick.txt" in _git(work, "show", "--name-only", "--format=", "HEAD")
     # The worker's summary goes with the update (only done and you), once
     assert update["summary"] == {"done": "Added more.txt.",
                                  "you": "Set GENIE_RETRIES before merging."}
@@ -156,7 +166,7 @@ def test_the_chat_stays_open_and_each_later_reply_is_one_update(
     # The app's close: the session is stopped, the host too, and the chat says why it ended
     assert len(api.calls_of("stop_session")) == 1 and _host_gone(record)
     closed = json.loads((run / "chat" / "closed.json").read_text())
-    assert closed == {"reason": "closed", "seq": 1}
+    assert closed == {"reason": "closed", "seq": 2}
 
 
 @pytest.mark.parametrize(
@@ -185,7 +195,9 @@ def test_the_chat_ends_on_close_or_when_its_worker_goes_away_without_a_new_updat
                 os.kill(json.loads(record.read_text())["pid"], 9)
                 return {"status": "running"}
             return {"status": "idle", "runner_online": False}
-        return [{"status": "running"}, mid_reply, {"status": "running"}]
+        after = ({"status": "idle", "runner_online": False} if ending == "runner_lost"
+                 else {"status": "running"})
+        return [{"status": "running"}, mid_reply, after]
 
     rc, run, api, record = _run_chat(tmp_path, monkeypatch, repo, busy_then_end)
     assert rc == 0

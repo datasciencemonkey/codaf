@@ -507,6 +507,7 @@ CHAT_CLOSED_FILE = "closed.json"  # {"reason", "seq"}: why the chat ended, writt
 CHAT_CLOSE_REQUEST_FILE = "close.json"  # the app's, in the bundle dir: end the chat now
 CHAT_MAX_SECONDS = 24 * 3600  # the Sandbox's own per-start cap ends it first
 CHAT_MAX_POLL_ERRORS = 100  # consecutive failed reads (about 5 min) end an open chat
+CHAT_END_STRIKES = 2  # consecutive reads that say the session ended before the chat does
 CHAT_KEEP_BUNDLES = 2  # the newest updates' bundles; the app reads only the newest
 WORKER_SUMMARY_FILE = "summary.json"  # the worker's, in the run folder, per update
 WORKER_SUMMARY_MAX_BYTES = 8192
@@ -996,6 +997,14 @@ class _ChatUpdates:
         _write_json(self.dir / CHAT_CLOSED_FILE, {"reason": reason, "seq": self.seq})
 
 
+def _idle_now(live: LiveSession) -> bool:
+    try:
+        snap = live.api.get(live.path)
+    except OmniError:
+        return False
+    return snap.get("status") == "idle" and snap.get("runner_online") is not False
+
+
 def chat_loop(
     live: LiveSession, updates: _ChatUpdates, work_dir: Path, *, max_seconds: float
 ) -> str:
@@ -1004,12 +1013,17 @@ def chat_loop(
     close_request = work_dir / CHAT_CLOSE_REQUEST_FILE
     busy = False
     errors = 0
+    strikes = 0  # consecutive reads that say the session or its runner went away
     reason = "closed"
     try:
         updates.status(busy=False)
         while True:
             if close_request.exists():
-                break  # the app's close; mid-reply, that reply is stopped and bundles nothing
+                # The app's close. Idle: the last finished reply's work is the final update.
+                # Mid-reply: that reply is stopped and bundles nothing.
+                if not busy and _idle_now(live):
+                    _quietly(updates.update, wip=True)
+                break
             if live.host.poll() is not None:
                 reason = "omni_host_exited"
                 break
@@ -1028,30 +1042,37 @@ def chat_loop(
             errors = 0
             status = str(snap.get("status") or "")
             if status in _BUSY:
+                strikes = 0
                 if not busy:
                     busy = True
-                    updates.status(busy=True)
+                    _quietly(updates.status, busy=True)
             elif not status:
                 pass  # a read without a status says nothing; the next one will
-            elif status != "idle":
-                reason = "omni_session_ended"  # stopped from Omni, or failed
-                break
-            elif snap.get("runner_online") is False:
-                reason = "omni_runner_lost"
-                break
-            elif close_request.exists():
-                break
+            elif status != "idle" or snap.get("runner_online") is False:
+                strikes += 1  # stopped from Omni, failed, or the runner went away: twice
+                if strikes >= CHAT_END_STRIKES:
+                    reason = "omni_session_ended" if status != "idle" else "omni_runner_lost"
+                    break
             else:
-                # A finished reply; a reply too quick to be seen busy still moves the branch
-                updates.update(wip=busy)
+                strikes = 0
+                # A finished reply (even one too quick to be seen busy): keep its work
+                _quietly(updates.update, wip=True)
                 if busy:
                     busy = False
-                    updates.status(busy=False)
+                    _quietly(updates.status, busy=False)
             _Waiter.sleep()
     finally:
         live.stop(updates.repo_dir)
-        updates.closed(reason)
+        _quietly(updates.closed, reason)
     return reason
+
+
+def _quietly(write: Any, *args: Any, **kwargs: Any) -> None:
+    """A run-folder write that fails (a workspace hiccup) never ends the chat."""
+    try:
+        write(*args, **kwargs)
+    except OSError:
+        pass
 
 
 def transcript_ends_in_api_error(events_path: Path) -> bool:
@@ -1251,6 +1272,7 @@ def run_manifest(manifest_path: Path, *, work_dir: Path | None = None, omni: boo
         return HARDENING_MISSING_EXIT_CODE
 
     failure_reason: str | None = None
+    chat_head: str | None = None
     chat_cfg = manifest.get("chat")
     keep: list[LiveSession] | None = [] if omni and isinstance(chat_cfg, dict) else None
     if omni:
@@ -1321,6 +1343,9 @@ def run_manifest(manifest_path: Path, *, work_dir: Path | None = None, omni: boo
             payload["agent_exit_code"] = exit_code
             payload["exit_code"] = exit_code = ASK_HUMAN_EXIT_CODE
     elif exit_code == 0:
+        # #313: the head the first publish carries, read before its bundle (the session is
+        # live, so a commit right after it is the chat's first update)
+        chat_head = _branch_head(repo_dir, branch) if live is not None else None
         if _create_bundle(repo_dir, base_sha, branch, bundle_path) and bundle_path.exists():
             raw = bundle_path.read_bytes()
             sha = hashlib.sha256(raw).hexdigest()
@@ -1353,8 +1378,7 @@ def run_manifest(manifest_path: Path, *, work_dir: Path | None = None, omni: boo
             if isinstance(raw_max, int | float) and not isinstance(raw_max, bool) and raw_max > 0
             else CHAT_MAX_SECONDS
         )
-        updates = _ChatUpdates(run_folder, repo_dir, base_sha, branch,
-                               _branch_head(repo_dir, branch))
+        updates = _ChatUpdates(run_folder, repo_dir, base_sha, branch, chat_head)
         chat_loop(live, updates, bundle_dir, max_seconds=max_seconds)
     return exit_code
 
