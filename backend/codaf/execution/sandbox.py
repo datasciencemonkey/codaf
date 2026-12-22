@@ -236,6 +236,12 @@ CODAF_RUN_FOLDER=$run_folder exec python3 -I "$wrapper" --manifest "$manifest" -
 
 _WRAPPER_PATH = Path(__file__).resolve().with_name("codaf_wrapper.py")
 
+
+def _own_skills_plugin(prepared: PreparedWorker | None) -> str | None:
+    """A joined run's own skills plugin (#315), or None for the Sandbox's."""
+    plugin = prepared.skills_plugin_dir if prepared is not None else None
+    return plugin if plugin and plugin != CLAUDE_SKILLS_PLUGIN_DIR else None
+
 # #217: `ug upgrade` before the hardening, detached (exec stops at ~45 s) and polled. A run of
 # it that is still going could write root files under our hardening (the wrapper's installed-file
 # check would then fail closed), so a timeout fails the attempt; a finished failure does not.
@@ -1080,6 +1086,9 @@ class SandboxTarget:
                 "host_id": host_id,
                 # #315: unique per host: a host that takes another's name takes its row (#311)
                 "host_name": omni.host_name(sid, host_id),
+                # #332: the args the session opens with, which the wrapper stores again with
+                # `--resume <claude session id>` after the first reply
+                "launch_args": omni.launch_args(_own_skills_plugin(prepared)),
             }
             manifest["chat"] = {"max_seconds": CHAT_MAX_SECONDS}  # #313
             self.attempt.omni_host_id = host_id
@@ -1296,10 +1305,8 @@ class SandboxTarget:
                             "poll_failed", f"Sandbox polling failed: {exc}"
                         ) from exc
                 await self._sleep(OMNI_POLL_SECONDS)
-            plugin = self._prepared.skills_plugin_dir if self._prepared is not None else None
-            extra = (
-                {"plugin_dir": plugin} if plugin and plugin != CLAUDE_SKILLS_PLUGIN_DIR else {}
-            )
+            plugin = _own_skills_plugin(self._prepared)
+            extra = {"plugin_dir": plugin} if plugin else {}
             session_id = await sessions.open_session(
                 host_id=host_id, workspace=f"{work}/repo", title=f"PartyFact run {handle.run_id}",
                 **extra,  # #315: a joined run's own skills

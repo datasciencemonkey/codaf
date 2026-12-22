@@ -31,7 +31,7 @@ from tests.test_worker_bootstrap_preparer_140 import _preparer, _setup
 from tests.test_worker_open_chat_313 import WSID, _chat, _Publisher, _tick
 
 from codaf.db.leader import WORKER_ADVISORY_LOCK_KEY, PostgresLeaderLease
-from codaf.execution import reusable
+from codaf.execution import omni, reusable
 from codaf.execution.reusable import Hardening
 from codaf.execution.sandbox import WORK_ROOT as WORK
 from codaf.execution.sandbox import SandboxDispatcher, SandboxTarget
@@ -247,6 +247,9 @@ async def test_runs_share_the_owners_sandbox_each_as_its_own_worker(
              ["omni"] for r in ("run_a", "run_b")]
     assert hosts[0]["host_id"] != hosts[1]["host_id"]
     assert hosts[0]["host_name"] != hosts[1]["host_name"]
+    # #332: each run's session args (its own skills), which its --resume is stored with
+    assert [h["launch_args"] for h in hosts] == [
+        omni.launch_args(), omni.launch_args(run_skills_plugin_dir("run_b"))]
     assert worker.holds() == {} and rig.ends() == []  # never held; the chats stay open
 
 
