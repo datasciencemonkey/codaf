@@ -16,9 +16,11 @@ Gates:
   ``--resume <its own claude session id>`` (the newest transcript in its own project dir); A's and
   B's differ.
 - R2: a forced runner restart (every process carrying the run's host id except the host): the
-  runner goes offline and the bubble's reason reads offline; the wrapper relaunches it with no
-  message (``retry_session``), its claude starts with ``--resume``, and the reason clears.
-- R3: each worker then recalls its own code word, never the other's, in the same transcript.
+  chat stays open with the runner offline (nothing relaunches it: an Omni Stop looks the same),
+  the bubble still takes a message, and the lost claude (alive in its old tmux pane) is stopped.
+- R3: the owner's message relaunches each runner, its claude starts with ``--resume <its own
+  id>``, and each worker recalls its own code word, never the other's, in the same transcript,
+  with only that message typed in.
 - R1: both runners stay online through ``--soak-minutes`` idle (sampled every 5 min; the last
   sample more than 65 min idle); then each still recalls its own word.
 Then both chats close (the last one resets the Sandbox) and the Sandbox is deleted.
@@ -53,6 +55,7 @@ FILES = {"A": "a", "B": "b"}
 RECALL = ("What is the code word I asked you to remember at the start of this chat? Reply with "
           "only the code word, or the single word unknown if you do not know it.")
 SAMPLE_SECONDS = 300
+R2_WATCH_SECONDS = 30
 IDLE_GATE_MINUTES = 65.0
 PY = "/usr/bin/python3"
 
@@ -108,8 +111,18 @@ import codaf_wrapper as w
 repo = work / "repo"
 proj = Path(w._real_home()) / ".claude" / "projects" / w.claude_project_dir(repo)
 files = sorted(proj.glob("*.jsonl"), key=lambda p: p.stat().st_mtime) if proj.is_dir() else []
+prompts = 0  # what was typed into claude (the #314 watcher's kinds), in the newest transcript
+for line in (files[-1].read_text(errors="replace").splitlines() if files else []):
+    try:
+        rec = json.loads(line)
+    except ValueError:
+        continue
+    att = rec.get("attachment") if isinstance(rec.get("attachment"), dict) else {}
+    msg = rec.get("message") if isinstance(rec.get("message"), dict) else {}
+    prompts += (rec.get("type") == "user" and not rec.get("isMeta")
+                and isinstance(msg.get("content"), str)) or att.get("type") == "queued_command"
 print(json.dumps({"uuid": w.claude_session_uuid(repo, w._real_home()),
-                  "transcripts": [p.name for p in files],
+                  "transcripts": [p.name for p in files], "prompts": prompts,
                   "latest_reply": w.extract_summary(files[-1]) if files else None}))
 """
 # The forced restart, of both runs at once: every process carrying one of these host ids except
@@ -225,6 +238,7 @@ class Reconnect(Cuj):
         self.last_activity = time.monotonic()
         return {"post": code, "reply": now.get("latest_reply"), "s": round(time.monotonic() - t),
                 "uuid_before": before.get("uuid"), "uuid_after": now.get("uuid"),
+                "prompts_before": before.get("prompts"), "prompts_after": now.get("prompts"),
                 "transcripts": now.get("transcripts")}
 
     # -- gates --
@@ -273,57 +287,53 @@ class Reconnect(Cuj):
                   and out["A"]["own_uuid"] != out["B"]["own_uuid"], out)
 
     async def r2_forced_restart(self) -> None:
+        """Both runners ended at once. Nothing relaunches them (an Omni Stop looks the same),
+        the bubble still lets the owner message, and the lost claude is stopped."""
         out: dict[str, Any] = {}
         for label in ("A", "B"):
             out[label] = {
                 "claude_before": await self.py(CLAUDE_ARGV_PY, f"{self.work(label)}/repo"),
-                "runner_id_before": (await self.snapshot(label)).get("runner_id"), "samples": []}
+                "samples": []}
         ended = await self.py(END_RUNNER_PY, self.ids("A")[0], self.ids("B")[0])
         for label in ("A", "B"):
             out[label]["ended"] = (ended.get("ended") or {}).get(self.ids(label)[0])
         out["left"] = ended.get("left")
         t = time.monotonic()
-        back: dict[str, float | None] = {"A": None, "B": None}
-        offline_seen = {"A": False, "B": False}
-        while time.monotonic() - t < 240 and None in back.values():
+        while time.monotonic() - t < R2_WATCH_SECONDS:
             for label in ("A", "B"):
-                if back[label] is not None:
-                    continue
                 snap = await self.snapshot(label)
-                reason = self.bubble(label, snap)
                 out[label]["samples"].append({
                     "s": round(time.monotonic() - t), "runner_online": snap.get("runner_online"),
                     "host_online": snap.get("host_online"), "status": snap.get("status"),
-                    "bubble": reason})
-                offline_seen[label] |= snap.get("runner_online") is False
-                if offline_seen[label] and snap.get("runner_online") is True and reason is None:
-                    back[label] = round(time.monotonic() - t, 1)
-                    out[label]["runner_id_after"] = snap.get("runner_id")
-            await asyncio.sleep(1)
-        await asyncio.sleep(5)  # claude starts in the relaunched runner's pane
+                    "bubble": self.bubble(label, snap)})
+            await asyncio.sleep(3)
         for label in ("A", "B"):
-            out[label]["back_after_s"] = back[label]
             out[label]["claude_after"] = await self.py(CLAUDE_ARGV_PY, f"{self.work(label)}/repo")
-            uuid = self.report["r0"][label]["own_uuid"]
+            samples = out[label]["samples"]
             out[label]["ok"] = (
-                offline_seen[label] and back[label] is not None
-                and any(s["bubble"] for s in out[label]["samples"])
-                and [c.get("resume") for c in out[label]["claude_after"]] == [uuid]
-                and {c["pid"] for c in out[label]["claude_after"]}
-                != {c["pid"] for c in out[label]["claude_before"]})
+                bool(out[label]["ended"]) and out[label]["claude_before"] != []
+                and all(x["runner_online"] is False and x["host_online"] is True
+                        and x["bubble"] is None for x in samples)
+                and out[label]["claude_after"] == [])
         self.report["r2"] = out
-        self.gate("R2: after a forced runner restart the wrapper relaunches it on its own, with "
-                  "--resume, and the bubble's offline reason clears",
-                  out["A"]["ok"] and out["B"]["ok"], out)
+        self.gate(f"R2: a forced runner restart leaves the chat open for {R2_WATCH_SECONDS} s: "
+                  "nothing relaunches it, the bubble still takes a message, the lost claude is "
+                  "stopped", out["A"]["ok"] and out["B"]["ok"], out)
 
-    async def recall_gate(self, name: str, key: str) -> None:
+    async def recall_gate(self, name: str, key: str, *, relaunch: bool = False) -> None:
         out: dict[str, Any] = {}
         for label, other in (("A", "B"), ("B", "A")):
             res = await self.ask(label, RECALL)
             reply = res.get("reply") or ""
+            uuid = self.report["r0"][label]["own_uuid"]
+            res["claude"] = await self.py(CLAUDE_ARGV_PY, f"{self.work(label)}/repo")
+            res["runner_online"] = (await self.snapshot(label)).get("runner_online")
             res["ok"] = (WORDS[label] in reply and WORDS[other] not in reply
-                         and res["uuid_before"] == res["uuid_after"]
-                         == self.report["r0"][label]["own_uuid"])
+                         and res["uuid_before"] == res["uuid_after"] == uuid
+                         # this message alone was typed in: nothing older came again
+                         and res["prompts_after"] == res["prompts_before"] + 1
+                         and res["runner_online"] is True
+                         and (not relaunch or [c["resume"] for c in res["claude"]] == [uuid]))
             out[label] = res
         self.report[key] = out
         self.gate(name, out["A"]["ok"] and out["B"]["ok"], out)
@@ -363,8 +373,9 @@ class Reconnect(Cuj):
             await self.first_tasks(box, base)
             await self.r0_setup()
             await self.r2_forced_restart()
-            await self.recall_gate("R3: after the restart each worker recalls its own code word, "
-                                   "in the same conversation", "r3")
+            await self.recall_gate("R3: the owner's message relaunches each runner with --resume,"
+                                   " and each worker recalls its own code word", "r3",
+                                   relaunch=True)
             if self.args.soak_minutes > 0:  # 0: R0, R2 and R3 only
                 await self.r1_soak()
                 await self.recall_gate("R1b: after the idle soak each worker still recalls its "
