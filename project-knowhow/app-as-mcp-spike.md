@@ -18,7 +18,7 @@ Live on `9cefok` (workspace `7474645105283837`), 2026-12-22, with
 |---|---|
 | `pf-spike-mcp-508c18` | Deploy failed: `command "uvicorn" not found` (see pitfalls). |
 | `pf-spike-mcp-9d1317`, `-6ad690`, `-8d76a6` | App up, direct MCP works, all three registrations refused. |
-| `pf-spike-mcp-01cc42` | The same, with the reviewed script (created-only cleanup, token guard); `whoami` returns the JWKS-verified `sub`. |
+| `pf-spike-mcp-01cc42`, `-f10edd` | The same, with the reviewed script (created-only cleanup, token guard); `whoami` returns the JWKS-verified `sub`. |
 
 Each run tried three services in the owner's own work schema in `serverless_9cefok_catalog`
 (not PartyFact's): `pf-spike-mcp-<short>-appkit`, `-cli` and `-rest`. None was created. The
