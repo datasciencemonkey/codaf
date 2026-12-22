@@ -17,6 +17,9 @@ export type ArchivedRunsView = Schemas["ArchivedRunsView"];
 export type RunArchiveReply = Schemas["RunArchiveReply"];
 /** The delete write's reply: the chain deleted for good. */
 export type RunDeleteReply = Schemas["RunDeleteReply"];
+/** `GET /api/floor/stats` (#312, #320): the status chart's numbers, for the Floor and each repo. */
+export type FloorStatsView = Schemas["FloorStatsView"];
+export type RepoFloorStats = Schemas["RepoFloorStats"];
 export type RunView = Schemas["RunView"];
 export type RepoSummary = Schemas["RepoSummary"];
 export type RunState = RunView["state"];
