@@ -84,6 +84,8 @@ the Archive (`floorplan-archive-266.md`) and `parent_run_id` (`backend-followups
   pf-box-…: another run is using it, or it is still being set up."). #307's own caption from
   `waiting_for_sandbox` went: `held_reason` carries it, and a Gate hold comes first, as the
   backend orders them. The kept Sandbox link (`RunLinks`, `reusable`) is untouched.
+  Since #318 the fake sends no such hold (runs no longer wait, #315); a hold the backend sends is
+  still shown in its words.
 - **A hold's caption is a sentence**, so `.fp-track-caption` wraps, and `.fp-track` wraps it
   under the track when it cannot stand beside it. An ellipsis cut the instruction off.
 - The fake: `heldReasonOf` in `views.fake.ts` gives the install's holds from the world (GitHub,

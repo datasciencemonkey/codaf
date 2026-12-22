@@ -30,7 +30,7 @@ export type AgentAction =
   | { type: "use_preference"; preference: PreferenceView }
   | { type: "remove_preference"; preference: PreferenceView }
   | { type: "set_paused"; paused: boolean }
-  /** The Sandbox setting (#290): a new Sandbox for each run, or reuse one of PartyFact's. */
+  /** The Sandbox setting (#290, #318): a new Sandbox for each run, or prefer one of PartyFact's. */
   | { type: "set_sandbox_mode"; mode: "new_each_run" }
   | { type: "use_sandbox"; name: string }
   | { type: "create_sandbox" }
@@ -209,7 +209,7 @@ export async function agentAct(api: PartyFactApi, csrf: string, action: AgentAct
       case "use_sandbox":
         return fromSandboxReply(
           await api.sandboxes.setSetting("reuse", action.name, csrf),
-          `New runs go to Sandbox ${action.name}, one at a time.`,
+          `New runs join Sandbox ${action.name} when there's room.`,
           "Couldn't change where runs go. Try again."
         );
       case "create_sandbox":

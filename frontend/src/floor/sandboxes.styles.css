@@ -1,17 +1,12 @@
-/* The Agent sheet's Sandboxes section (#290): where runs go, and the reusable Sandboxes. */
+/* The Agent sheet's Sandboxes section (#290, #318): the Prefer same Sandbox switch, and PartyFact's
+   Sandboxes. */
 
+/* The switch, its one line and the picker, at the sheet's own switch spacing (Work, Notify me) */
 .fp-boxes-area {
   display: grid;
-  gap: var(--space-3);
+  gap: var(--space-2);
 }
 
-/* Two modes, one per row: the labels are too long for a segmented control on a phone */
-.fp-box-modes {
-  display: grid;
-  gap: var(--space-1);
-}
-
-.fp-box-mode,
 .fp-box-pick {
   display: inline-flex;
   align-items: center;
@@ -23,9 +18,8 @@
   cursor: pointer;
 }
 
-/* The workstation skins every <input> (a 190 px min width, padding, a border): radios here are
-   reset at (0,2,0), as the sheet's other inputs are */
-.fp-sheet-sections .fp-box-mode input,
+/* The workstation skins every <input> (a 190 px min width, padding, a border): the picker's radios
+   are reset at (0,2,0), as the sheet's other inputs are */
 .fp-sheet-sections .fp-box-pick input {
   flex: none;
   width: 16px;
@@ -37,7 +31,6 @@
   accent-color: var(--ink);
 }
 
-.fp-box-mode:has(input:disabled),
 .fp-box-pick:has(input:disabled) {
   cursor: default;
 }
@@ -80,11 +73,25 @@
   overflow-wrap: anywhere;
 }
 
+/* Its state in words, then how many runs are in it out of its room, under it on every row */
 .fp-box-state {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
   font-size: 12px;
   line-height: 18px;
   color: var(--ink-secondary);
   overflow-wrap: anywhere;
+}
+
+/* "2 of 4 in use", after one slot per place (an SVG, so no rule of its own) */
+.fp-box-load {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .fp-box-actions {
@@ -113,6 +120,14 @@
   font-size: 13px;
   line-height: 20px;
   color: var(--ink);
+}
+
+/* What else the Delete ends, on its own line: the runs still in it lose their chats (#318) */
+.fp-box-warn {
+  flex-basis: 100%;
+  margin-top: calc(var(--space-1) - var(--space-3));
+  font-weight: 600;
+  color: var(--warn);
 }
 
 .fp-box-confirm-actions {
@@ -152,13 +167,17 @@
     grid-template-columns: minmax(0, 1fr) auto;
   }
 
+  /* On a phone the row's second line has room for both, side by side */
   .fp-box-state {
     grid-column: 1 / -1;
     grid-row: 2;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 var(--space-3);
     padding-left: var(--space-5);
   }
 
-  .fp-box-mode,
   .fp-box-pick,
   .fp-sheet-sections .fp-box-create-btn,
   .fp-box-actions .fp-text-btn {

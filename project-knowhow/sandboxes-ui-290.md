@@ -1,6 +1,8 @@
 # The Sandboxes section, the queue caption and the kept link (#290, frontend)
 
-The frontend half of #290. The backend is in `reusable-sandboxes-290.md`.
+The frontend half of #290. The backend is in `reusable-sandboxes-290.md`. **Since #318 the two
+radios are one switch, Prefer same Sandbox when available, and no run waits for a busy one:**
+see `prefer-same-sandbox-ui-318.md`. The picker, Stop, Delete, refusals and kept link below hold.
 
 **Code:**
 - `floor/SandboxSettings.tsx`, with its styles in `sandboxes.styles.css`;
@@ -60,6 +62,6 @@ The frontend half of #290. The backend is in `reusable-sandboxes-290.md`.
   box in `FakeRun.box`, which `views.fake` turns into the kept link and `waiting_for_sandbox`.
 - **The first-session CUJ (step 9).** The rig's prepare is now an object with `harden`, so the
   real worker creates a reusable Sandbox on the fake client. The step then:
-  - reuses it and screenshots the matrix (`290-sandboxes-*`);
+  - reuses it and screenshots the matrix (`318-sandboxes-*` since #318);
   - stops it, and deletes it behind the hold;
   - leaves the CUJ's closing check (every fake client empty) passing.
