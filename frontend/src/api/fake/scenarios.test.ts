@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { mutatingHeaders } from "../http";
 import { createFakeApi, SCENARIOS } from "./index";
 
 const NOW = Date.parse("2026-12-21T14:00:00Z");
@@ -117,7 +118,12 @@ describe("the fake backend (Floorplan spec §7.3)", () => {
 
   it("checks the CSRF token on writes, like the real middleware", async () => {
     const api = createFakeApi("needsApproval", { now: NOW });
-    expect((await api.runs.setWorkerPaused(true, "wrong")).status).toBe(403);
+    // On the transport: the client itself re-reads /api/me after a CSRF refusal (#336)
+    const refused = await api.http.transport.fetch("/api/worker/pause", {
+      method: "POST",
+      headers: mutatingHeaders("wrong"),
+    });
+    expect(refused.status).toBe(403);
     const reply = await api.runs.setWorkerPaused(true, "fake-csrf");
     expect(reply.ok && reply.data).toEqual({ paused: true });
   });

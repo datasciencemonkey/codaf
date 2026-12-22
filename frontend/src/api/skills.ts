@@ -1,4 +1,4 @@
-import { enc, mutatingHeaders, record, type Http } from "./http";
+import { enc, record, type Http, type WriteMethod } from "./http";
 
 /**
  * The main agent's skills (#187, PartyFact spec §10): the owner's UC schema, the built-in pack's
@@ -9,7 +9,7 @@ import { enc, mutatingHeaders, record, type Http } from "./http";
  */
 export interface SkillsApi {
   get(path: string): Promise<Response>;
-  send(method: string, path: string, body?: unknown): Promise<Response>;
+  send(method: WriteMethod, path: string, body?: unknown): Promise<Response>;
 }
 
 export interface SkillAddition {
@@ -92,14 +92,8 @@ export interface SkillsClient {
 export function createSkillsApi(http: Http, csrf: () => string): SkillsApi {
   return {
     get: (path) => http.get(path, 30_000),
-    send: (method, path, body) => {
-      const raw = body === undefined ? "" : JSON.stringify(body);
-      return http.transport.fetch(path, {
-        method,
-        headers: mutatingHeaders(csrf()),
-        body: raw || undefined,
-      });
-    },
+    // Through `http.send`: the CSRF header and its recovery after a restart (#336)
+    send: (method, path, body) => http.send(method, path, csrf(), body),
   };
 }
 

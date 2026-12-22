@@ -26,6 +26,11 @@ describe("the api boundary", () => {
     expect(offenders(/(?<![\w.$])fetch\(|new EventSource\(/, (p) => !inApi(p))).toEqual([]);
   });
 
+  it("sends every request through Http, so every write gets the CSRF recovery (#336)", () => {
+    // `http.fetch` / `http.send` / `http.write`; only http.ts itself touches the transport
+    expect(offenders(/transport\.fetch\(/, (p) => inApi(p) && p !== "./http.ts")).toEqual([]);
+  });
+
   it("keeps URLs out of the Floor: it reads the API through hooks only", () => {
     // A URL literal ("/api/…"), not an import path ("../api/…")
     const url = /["'`]\/api\//;

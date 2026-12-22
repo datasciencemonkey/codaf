@@ -48,6 +48,7 @@ export function createConnectionsApi(http: Http): ConnectionsApi {
     logoutGitHub: (csrf) => http.write("POST", "/api/github/auth/logout", csrf),
     setupStatus: () => http.read("/api/setup/status", (b) => b as SetupStatusData),
     omnigentStatus: () => http.read("/api/omnigent/status", (b) => b as OmnigentStatusData),
-    secureCode: createSecureCodeClient((input, init) => http.transport.fetch(String(input), init)),
+    // Through `http.fetch`, so its cached token recovers after a restart like every write (#336)
+    secureCode: createSecureCodeClient((input, init) => http.fetch(String(input), init)),
   };
 }
