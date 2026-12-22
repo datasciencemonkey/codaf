@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fakeRepoSummary, fakeRunView } from "../api/fake/runView.fake";
+import { fakeChatView, fakeRepoSummary, fakeRunView } from "../api/fake/runView.fake";
 import type { ApprovalView, RunsView } from "../api/types";
 import { floorModel } from "./floorModel";
 
@@ -73,5 +73,19 @@ describe("floorModel repo counts", () => {
     expect(model.waiting).toEqual([]);
     // The repo's bays are counted as the sections draw them: one for the chain
     expect(model.repos[0]).toMatchObject({ working: 1, unfinished: 1 });
+  });
+
+  it("keeps a run whose chat is open under Working when it left no PR: its worker is still up (#316)", () => {
+    const open = fakeRunView({ run_id: "run_45", seq: 45, state: "done", stage: "working", can_cancel: false, chat: fakeChatView() });
+    const closed = { ...open, run_id: "run_46", seq: 46, chat: fakeChatView({ state: "closed" }) };
+    const model = floorModel({ runs: [open, closed], repos: [fakeRepoSummary()], shipped_total: 0, shipped_cursor: null, archived_total: 0 }, []);
+    expect([model.working.map((r) => r.seq), model.stopped.map((r) => r.seq)]).toEqual([[45], [46]]);
+    // Up, but waiting for the owner: not counted as working until its worker replies
+    expect(model.chatting).toBe(1);
+    // Live, a chat that left no changes reads needs_human, so the backend says "stopped": it is
+    // still no stopped run to try again (Try again is refused until it closes)
+    const live = floorModel({ runs: [{ ...open, state: "needs_human", needs_you: { reason: "stopped", approval_ids: [] } }], repos: [fakeRepoSummary()], shipped_total: 0, shipped_cursor: null, archived_total: 0 }, []);
+    expect([live.stoppedAsks, live.held, live.waiting, live.working.map((r) => r.seq), live.repos[0].needs_you]).toEqual([[], [], [], [45], 0]);
+    expect(floorModel({ runs: [{ ...open, chat: fakeChatView({ worker_busy: true }) }], repos: [], shipped_total: 0, shipped_cursor: null, archived_total: 0 }, []).chatting).toBe(0);
   });
 });

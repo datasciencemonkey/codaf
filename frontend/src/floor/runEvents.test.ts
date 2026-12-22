@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { eventWords, feedVoice, readRunEnd, readRunEvent } from "./runEvents";
+import { eventWords, feedVoice, readChatFrame, readRunEnd, readRunEvent } from "./runEvents";
 
 // Floorplan S1 (#209, #236): the contract run stream's frames (`/api/floor/runs/{id}/stream`,
 // shared/events.schema.json). Text stays text: nothing is parsed as markup.
@@ -58,5 +58,22 @@ describe("feedVoice", () => {
     // A tool call with no text is still JSON: it stays as it came, in mono
     expect(feedVoice(line("assistant", '{"message": {"content": [{"type": "tool_use"}]}}'))).toBeNull();
     expect(feedVoice(line("tool_call", "$ pytest -q"))).toBeNull();
+  });
+});
+
+describe("readChatFrame", () => {
+  it("reads an open chat's four frames (#312) as untrusted input, and refuses anything else", () => {
+    const update = { at: "2026-12-21T14:02:00Z", done: "Added retries.", you: null, matters: [{ kind: "migration", text: "Adds migration 191" }] };
+    const pr = { url: "https://github.com/acme/connector/pull/44", number: 44, state: "open" };
+    expect(readChatFrame("pr_updated", JSON.stringify({ run_id: "r1", at: update.at, pr, update }))).toEqual({ kind: "pr_updated", at: update.at, pr: 44, update });
+    expect(readChatFrame("chat_closed", JSON.stringify({ run_id: "r1", at: update.at, reason: "You closed the chat." }))).toEqual({ kind: "chat_closed", at: update.at, reason: "You closed the chat." });
+    const message = { message_id: "m1", run_id: "r1", text: "<b>hi</b>", sent_at: update.at, state: "delivered", reason: null };
+    expect(readChatFrame("worker_message", JSON.stringify(message))).toEqual({ kind: "worker_message", message });
+    expect(readChatFrame("worker_reply", JSON.stringify({ run_id: "r1", text: "Done.", at: update.at }))).toEqual({ kind: "worker_reply", reply: { run_id: "r1", text: "Done.", at: update.at } });
+    // A matter this build cannot name, a state it does not know, or not JSON: not a frame
+    const odd = { ...update, matters: [{ kind: "teleport", text: "x" }] };
+    expect(readChatFrame("pr_updated", JSON.stringify({ run_id: "r1", at: update.at, pr, update: odd }))).toBeNull();
+    expect(readChatFrame("worker_message", JSON.stringify({ ...message, state: "read" }))).toBeNull();
+    expect(readChatFrame("chat_closed", "not json")).toBeNull();
   });
 });

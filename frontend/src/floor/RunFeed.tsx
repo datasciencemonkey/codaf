@@ -33,7 +33,7 @@ export const RunBayLookup = createContext<(runId: string) => number | null>(() =
 /** Within this many px of the bottom counts as following the tail. */
 const FOLLOW_SLACK_PX = 24;
 
-export function RunFeed({ events, status }: RunEvents) {
+export function RunFeed({ events, status }: Pick<RunEvents, "events" | "status">) {
   const listRef = useRef<HTMLDivElement | null>(null);
   const following = useRef(true);
   const bayOf = useContext(RunBayLookup);
@@ -73,7 +73,7 @@ export function RunFeed({ events, status }: RunEvents) {
         <div className="fp-feed-list" ref={listRef} onScroll={onScroll} role="log" aria-label="Activity" tabIndex={0}>
           <ol className="fp-feed-rows">
             {events.map((e) => (
-              <li key={e.key} className="fp-feed-row" data-guardrail={e.guardrail ?? undefined} data-voice={feedVoice(e) ?? undefined}>
+              <li key={e.key} className="fp-feed-row" data-guardrail={e.guardrail ?? undefined} data-chat={e.chat} data-voice={feedVoice(e) ?? undefined}>
                 <time className="fp-feed-time" dateTime={e.at || undefined}>
                   {clockTime(e.at, true) ?? ""}
                 </time>

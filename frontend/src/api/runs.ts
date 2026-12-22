@@ -1,5 +1,6 @@
 import { enc, errorDetail, listOf, record, type Http, type Read, type Reply } from "./http";
 import type {
+  CloseRunReply,
   FactorySummary,
   NewFactoryInput,
   RetryResult,
@@ -7,6 +8,7 @@ import type {
   RunDeleteReply,
   RunSummary,
   SyncResult,
+  WorkerMessageView,
   WorkerStatus,
 } from "./types";
 
@@ -21,6 +23,13 @@ export interface RunsApi {
   restore(runId: string, csrf: string): Promise<Reply<RunArchiveReply>>;
   /** Delete an archived chain's PartyFact rows for good (#266); the PR and Omni transcript stay. */
   remove(runId: string, csrf: string): Promise<Reply<RunDeleteReply>>;
+  /**
+   * Close the run's open chat (#312): the final push, then its worker stops. `stopTurn` is the
+   * owner's yes while the worker is mid-reply; without it that close answers 409.
+   */
+  closeChat(runId: string, csrf: string, stopTurn?: boolean): Promise<Reply<CloseRunReply>>;
+  /** Post the owner's message to the run's own Omni session (#312). */
+  messageWorker(runId: string, text: string, csrf: string): Promise<Reply<WorkerMessageView>>;
   /** Answer an `awaiting_input` question. */
   answer(runId: string, answer: string, csrf: string): Promise<Reply<unknown>>;
   /** Allow a blocked call for the next attempt (#191); the hash is the browser's own. */
@@ -69,6 +78,9 @@ export function createRunsApi(http: Http): RunsApi {
     archive: (runId, csrf) => http.write<RunArchiveReply>("POST", `${runPath(runId)}/archive`, csrf),
     restore: (runId, csrf) => http.write<RunArchiveReply>("POST", `${runPath(runId)}/restore`, csrf),
     remove: (runId, csrf) => http.write<RunDeleteReply>("DELETE", runPath(runId), csrf),
+    closeChat: (runId, csrf, stopTurn = false) =>
+      http.write<CloseRunReply>("POST", `${runPath(runId)}/close`, csrf, stopTurn ? { stop_turn: true } : undefined),
+    messageWorker: (runId, text, csrf) => http.write<WorkerMessageView>("POST", `${runPath(runId)}/messages`, csrf, { text }),
     answer: (runId, answer, csrf) => http.write("POST", `${runPath(runId)}/input`, csrf, { answer }),
     approveBlockedCall: (runId, requestId, commandSha256, csrf) =>
       http.write("POST", `${runPath(runId)}/approvals/${requestId}/approve`, csrf, {

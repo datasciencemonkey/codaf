@@ -1,4 +1,4 @@
-import type { RepoSummary, RunView } from "../types";
+import type { ChatView, RepoSummary, RunView } from "../types";
 
 /**
  * One `RunView` for unit tests (Floorplan S1, #209): a Claude run working in acme/connector,
@@ -66,4 +66,25 @@ export function fakeRepoSummary(over: Partial<RepoSummary> = {}): RepoSummary {
     last_event_at: ago(4_000),
     ...over,
   } satisfies RepoSummary;
+}
+
+/** An open worker chat (#312) on a run that shipped, its worker idle and reachable. */
+export function fakeChatView(over: Partial<ChatView> = {}): ChatView {
+  return {
+    state: "open",
+    opened_at: ago(30 * 60_000),
+    closes_at: new Date(FAKE_NOW + 23 * 3_600_000).toISOString(),
+    closed_reason: null,
+    can_close: true,
+    close_blocked_reason: null,
+    worker_busy: false,
+    can_message: true,
+    message_blocked_reason: null,
+    latest_message: null,
+    latest_reply: null,
+    last_push_at: null,
+    push_held_reason: null,
+    follow_up_prs: [],
+    ...over,
+  } satisfies ChatView;
 }

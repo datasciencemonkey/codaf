@@ -38,6 +38,20 @@ export type ConversationView = Schemas["ConversationView"];
 export type EarlierConversationsView = Schemas["EarlierConversationsView"];
 export type EarlierConversationView = Schemas["EarlierConversationView"];
 export type TurnView = Schemas["TurnView"];
+/**
+ * A run's worker chat (#312): open from the end of its first task until the owner closes it.
+ * `updates` are the PR's update summaries; the four frames ride the run stream.
+ */
+export type ChatView = Schemas["ChatView"];
+export type UpdateSummary = Schemas["UpdateSummary"];
+export type UpdateMatter = Schemas["UpdateMatter"];
+export type WorkerMessageView = Schemas["WorkerMessageView"];
+export type WorkerReplyView = Schemas["WorkerReplyView"];
+export type PullRequestLink = Schemas["PullRequestLink"];
+/** `POST /api/runs/{id}/close`'s reply: the chat after the close. */
+export type CloseRunReply = Schemas["CloseRunReply"];
+export type PrUpdatedView = Schemas["PrUpdatedView"];
+export type ChatClosedView = Schemas["ChatClosedView"];
 /** A run stream's frames (`GET /api/floor/runs/{id}/stream`, #220): `run_event` and `run_end`. */
 export type RunEventView = Schemas["RunEventView"];
 export type RunEndView = Schemas["RunEndView"];

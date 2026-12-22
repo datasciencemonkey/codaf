@@ -58,7 +58,12 @@ workstation, Home/Launch, secure-code and v1-loop CUJs into it (Floorplan spec �
   frame (never from the field) it stays in the window as that resizes and is remembered; the
   grip's arrow keys move it; a double-click on the frame or Reset position glides it back
   (instantly under reduced motion). On a phone it stays along the bottom, and the end of the
-  shipped run's focused sheet stays clear of it. Then the open panel (#291): Dock and Wide at
+  shipped run's focused sheet stays clear of it. The shipped run's worker chat (#316, #317,
+  #319): live it has none (no dead link, Close or bubble); handed the chat block the be- PR
+  will send, its row says "Shipped · chat open" with Chat in Omni and the last push, Close and
+  Message the worker reach today's routes, whose 409s the row and the bubble say in the
+  backend's words (Close stays, the text is kept), and the open bay leads with the update
+  summaries beside the bubble. Then the open panel (#291): Dock and Wide at
   the window's right edge at any width, the sizes one named control (the current one pressed)
   plus Collapse to the composer; dragged by its header at Dock and Wide it moves sideways only,
   is remembered, and a double-click on the header or Reset position puts it back; Full stays
@@ -87,6 +92,7 @@ import socket
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -2096,6 +2102,150 @@ def _check_sandboxes_290(browser: Any, origin: str, seen: _Seen, shots: Path) ->
     ctx.close()
 
 
+# The run view's chat block as the be- PR will send it (#312): the backend sends `chat: null`
+# today, so the page is handed one through the browser. The writes reach the real routes.
+_FLOOR_READS = re.compile(r"/api/floor(/runs/[^/?]+)?(\?.*)?$")
+_CHAT_ROW = "section[data-section=shipped] li.fp-run[data-chat=open]"
+_REFUSED = "Failed to load resource: the server responded with a status of 409 (Conflict)"
+# A phone's focused bay is a fixed sheet over the Floor: what is in it stays in it, and neither
+# it nor the page scrolls sideways
+_BAY_VIOLATIONS_JS = """() => {
+    const bay = document.querySelector('.fp-run[data-focused]');
+    const b = bay.getBoundingClientRect();
+    const out = [];
+    for (const el of bay.querySelectorAll('*')) {
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 && r.height === 0) continue;
+        if (r.left < b.left - 1 || r.right > b.right + 1) {
+            out.push(`${el.className?.baseVal ?? el.className ?? el.tagName}: `
+                + `${(el.textContent || '').trim().slice(0, 40)}`);
+        }
+    }
+    if (bay.scrollWidth > bay.clientWidth) out.push('the bay scrolls sideways');
+    const doc = document.documentElement;
+    if (doc.scrollWidth > doc.clientWidth) out.push('the page scrolls sideways');
+    return out;
+}"""
+
+
+def _open_chat(run: dict[str, Any], omni: str) -> None:
+    """The shipped run with its chat open, its Omni session live, and one push from the chat on
+    top of the updates the backend reports (its first publish, #313)."""
+    at = run["ended_at"]
+    pushed = datetime.now(UTC).isoformat()
+    run["omni_session"] = {"state": "live", "url": omni, "ended_at": None}
+    run["chat"] = {
+        "state": "open", "opened_at": at, "closes_at": None, "closed_reason": None,
+        "can_close": True, "close_blocked_reason": None, "worker_busy": False,
+        "can_message": True, "message_blocked_reason": None, "latest_message": None,
+        "latest_reply": {
+            "run_id": run["run_id"], "at": pushed,
+            "text": "Added the User-Agent to the retry path too. All tests pass.",
+        },
+        "last_push_at": pushed, "push_held_reason": None, "follow_up_prs": [],
+    }
+    run["updates"] = [
+        {
+            "at": pushed, "done": "Sends the partner User-Agent on retries. 2 files changed.",
+            "you": "Check the header name before merging.",
+            "matters": [
+                {"kind": "dependency", "text": "Updates a dependency (httpx 0.27 -> 0.28)"}
+            ],
+        },
+        *(run.get("updates") or []),
+    ]
+
+
+def _check_open_chat_316(browser: Any, origin: str, seen: _Seen, shots: Path) -> None:
+    """An open worker chat on the shipped run (#316, #317, #319). Live, the backend reports no
+    chat, so the row has none of it: no dead link, no Close, no bubble. With the chat block the
+    be- PR will send, the row says "Shipped · chat open" with Chat in Omni and when it last
+    pushed; Close and Send reach today's real routes, which answer 409, and the row and the
+    bubble say so in the backend's words, Close still there and the text kept; the open bay
+    leads with the update summaries."""
+    from playwright.sync_api import expect
+
+    omni = f"https://{WS}/omnigent/c/{OMNI_SESSION}?o={OMNI_WORKSPACE_ID}"
+
+    def with_chat(route: Any) -> None:
+        resp = route.fetch()
+        body = resp.json()
+        for run in body.get("runs", [body]):
+            if run.get("pr"):
+                _open_chat(run, omni)
+        route.fulfill(response=resp, json=body)
+
+    desk = VIEWS["1440x900"]
+    ctx, page = _open_page(browser, origin, seen, desk, "light", "/#floor", _PAST_FIRST_RUN)
+    page.wait_for_function(_NEXT_SETTLED_JS)
+    shipped = page.locator("section[data-section=shipped] li.fp-run")
+    expect(shipped.first).to_be_visible()
+    assert shipped.first.get_attribute("data-chat") is None
+    for absent in (".fp-chat-links", ".fp-chat-close", ".fp-bubble-toggle", "[data-link=chat]"):
+        assert page.locator(absent).count() == 0, absent
+    ctx.close()
+
+    ctx, page = _open_page(browser, origin, seen, desk, "light", "/#floor", _PAST_FIRST_RUN)
+    page.route(_FLOOR_READS, with_chat)
+    page.reload(wait_until="networkidle")
+    page.wait_for_function(_NEXT_SETTLED_JS)
+    row = page.locator(_CHAT_ROW)
+    expect(row).to_contain_text("Shipped · chat open")
+    chat = row.get_by_role("link", name="Chat in Omni (opens in a new tab)")
+    assert chat.get_attribute("href") == omni
+    expect(row.locator(".fp-chat-pushed")).to_contain_text(re.compile(r"^PR updated \d\d:\d\d$"))
+    logged = len(seen.console)
+    close = row.get_by_role("button", name=re.compile(r"^Close run \d+'s chat$"))
+    with page.expect_response(lambda r: r.url.endswith("/close")) as closed:
+        close.click()
+    assert closed.value.status == 409
+    expect(row.locator(".fp-chat-close [role=status]")).to_have_text("This run has no open chat.")
+    expect(close).to_be_enabled()
+    expect(chat).to_be_visible()
+    row.get_by_role("button", name=re.compile(r"^Message the worker: run \d+$")).click()
+    bubble = page.get_by_role("group", name=re.compile(r"^Message the worker, run \d+$"))
+    field = bubble.get_by_role("textbox", name="Message the worker")
+    expect(field).to_be_focused()
+    field.fill("Add the header to the token refresh too.")
+    with page.expect_response(lambda r: r.url.endswith("/messages")) as sent:
+        field.press("Enter")
+    assert sent.value.status == 409
+    expect(bubble.get_by_role("status")).to_have_text(
+        "Not sent: Messages to the worker aren't available yet."
+    )
+    expect(field).to_have_value("Add the header to the token refresh too.")
+    page.screenshot(path=str(shots / "316-refused-1440x900-light.png"))
+    # Chrome logs each refused write: the only console errors this check allows
+    assert seen.console[logged:] == [_REFUSED, _REFUSED], seen.console[logged:]
+    del seen.console[logged:]
+    seen.csp.extend(page.evaluate("window.__csp"))
+    ctx.close()
+
+    # The open bay on any screen: the summaries on top, the bubble beside the worker
+    for theme in THEMES:
+        for name, size in views(VIEWS).items():
+            ctx, pg = _open_page(browser, origin, seen, size, theme, "/#floor", _PAST_FIRST_RUN)
+            pg.route(_FLOOR_READS, with_chat)
+            pg.reload(wait_until="networkidle")
+            pg.locator(_CHAT_ROW).locator(".fp-run-open").click()
+            summary = pg.get_by_role("region", name="What each update did")
+            expect(summary.locator("[data-newest] dt")).to_have_text(["Done", "You", "Matters"])
+            expect(summary.locator("[data-newest]")).to_contain_text("Check the header name")
+            # The first publish's own summary, from the backend (#313), folded under it
+            expect(summary.locator("details").first).to_be_visible()
+            expect(pg.locator(".fp-detail .fp-bubble")).to_contain_text(
+                "Added the User-Agent to the retry path too."
+            )
+            violations = pg.evaluate(_FLOOR_VIOLATIONS_JS if size[0] > 640 else _BAY_VIOLATIONS_JS)
+            assert violations == [], f"Open chat overflow {name}: {violations[:5]}"
+            pg.wait_for_timeout(400)  # the bay's entry motion has landed
+            pg.screenshot(path=str(shots / f"316-open-chat-{name}-{theme}.png"))
+            pg.locator(".fp-detail .fp-bubble").scroll_into_view_if_needed()
+            pg.screenshot(path=str(shots / f"317-bubble-{name}-{theme}.png"))
+            seen.csp.extend(pg.evaluate("window.__csp"))
+            ctx.close()
+
+
 def _check_archive_266(
     browser: Any, origin: str, seen: _Seen, shots: Path, pg_dsn: str, github_calls: list[Any]
 ) -> None:
@@ -2782,6 +2932,9 @@ def test_floor_first_session_in_real_chrome(
         # 9. A fresh start: New conversation, the first one read-only in Agent settings (#303)
         _check_new_conversation_303(browser, origin, seen, shots)
         rows = _first_session_rows(pg_dsn)
+        # The worker's chat stays open after the PR (#316, #317, #319): Close and Message the
+        # worker on today's backend, and the update summaries in the open bay
+        _check_open_chat_316(browser, origin, seen, shots)
         # 8. Put the loop away: archive, restore, archive and delete it (#266)
         _check_archive_266(browser, origin, seen, shots, pg_dsn, rig["github"].calls)
         # 9. Where runs go (#290): reuse a Sandbox PartyFact made, then delete it

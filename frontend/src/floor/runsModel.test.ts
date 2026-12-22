@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FAKE_NOW, fakeRepoSummary, fakeRunView } from "../api/fake/runView.fake";
+import { FAKE_NOW, fakeChatView, fakeRepoSummary, fakeRunView } from "../api/fake/runView.fake";
 import type { RunView } from "../api/types";
 import { announcement, earlierCaption, lanesOf, ordinal, repoChips, repoLabel, trackOf } from "./runsModel";
 
@@ -30,6 +30,8 @@ describe("trackOf", () => {
       // answered or fully decided pause resumes on the worker's next tick
       [{ state: "needs_human", stage: "working", needs_you: null }, 2, "stopped", "Stopped at Working"],
       [{ state: "awaiting_input", stage: "working", needs_you: null }, 2, "starting", "Resuming"],
+      // An open chat (#316) that left no changes reads needs_human live: it is no stop
+      [{ state: "needs_human", stage: "working", needs_you: { reason: "stopped", approval_ids: [] }, chat: fakeChatView() }, 2, "queued", "No changes · chat open"],
     ];
     for (const [over, reached, mark, caption] of cases) {
       const track = trackOf(fakeRunView(over), FAKE_NOW);
