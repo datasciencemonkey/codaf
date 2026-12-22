@@ -96,10 +96,11 @@ stays contract-only).
 - **Allowlist, fail closed.** Only known additive shapes pass: a new entry in `paths`, a path
   item (method), `responses`, `content`, `components.schemas`, `$defs` or a discriminator
   `mapping`; a new optional parameter; a new enum member; a member appended to a `oneOf` or
-  `anyOf` whose members are all bare `$ref`s (#312: a new event frame); a new field that is not
-  required, or is nullable (`anyOf [..., {"type": "null"}]` or a `type` list with `"null"`) on a
-  schema only the server sends. Prose keywords are skipped. Anything else is breaking, so a new kind of
-  difference needs a rule here before it can pass. Fail-closed details: equality is JSON
+  `anyOf` of bare `$ref`s at the events schema's root or under `text/event-stream` (#312: a new
+  event frame); a new field that is not required, or is nullable (`anyOf [..., {"type":
+  "null"}]` or a `type` list with `"null"`) on a schema only the server sends. Prose keywords are
+  skipped. Anything else is breaking, so a new kind of difference needs a rule here before it
+  can pass. Fail-closed details: equality is JSON
   equality (`json.dumps(sort_keys=True)`, because Python has `1 == True == 1.0`); in a path
   item only HTTP methods are names (shared `parameters` go through the parameter rule); a
   `required` entry with no matching property is reported; a `$ref` parameter keys by its
@@ -120,8 +121,9 @@ stays contract-only).
   constraint (`maxLength`, `minimum`, `pattern`); a new `requestBody` on an existing operation;
   a `response_model` on a route that returned `{}`; renaming a view class (its component name
   and every `$ref` move). A new event frame was on this list until #312 taught the check that a
-  union of named schemas gaining a member at its end is additive (`open-chat-contract-312.md`);
-  a member inserted, removed or reordered, or a union holding a type or `null`, still is.
+  union of named schemas gaining a member at its end is additive where live frames are
+  (`open-chat-contract-312.md`). A member inserted, removed or reordered, a union holding a type
+  or `null`, and any such union in an ordinary response field are still breaking.
 - **Lists.** `enum` compares as a set, `parameters` by `(name, in)`, `required` with the
   properties. Other lists of the same length compare item by item, so a nullable enum
   (`anyOf [{enum: [...]}, null]`) gaining a member is additive.

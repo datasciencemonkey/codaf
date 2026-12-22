@@ -14,9 +14,10 @@ and `fe-` PRs can build on it in parallel.
 - **`RunView.updates: UpdateSummary[] | null`**, newest first. `done` and `you` are untrusted
   (the worker's `summary.json`). `matters[]` holds `{kind, text}` items, computed by the app
   from the bundle it pushed; an empty list means "Nothing risky."
-- **Routes.** `POST /api/runs/{run_id}/close` takes `CloseRunRequest {stop_turn?: bool}` and
-  returns `CloseRunReply {run_id, chat}`. `POST /api/runs/{run_id}/messages` takes
-  `WorkerMessageRequest {text: 1..8000}` and returns `WorkerMessageView {message_id, run_id,
+- **Routes.** `POST /api/runs/{run_id}/close` takes no body or `CloseRunRequest {stop_turn?:
+  bool}` and returns `CloseRunReply {run_id, chat}`. `POST /api/runs/{run_id}/messages` takes
+  `WorkerMessageRequest {text}`, 1 to 8000 characters with at least one that is not whitespace
+  (`pattern` `\S`: a JSON Schema pattern is a search, not a full match), and returns `WorkerMessageView {message_id, run_id,
   text, sent_at, state: sent|delivered|failed, reason}`. The id is `message_id`, like
   `run_id` and `turn_id`. An Idempotency-Key header needs no contract change: no route
   declares it (`extract_idempotency_key` reads it).
@@ -38,11 +39,30 @@ and `fe-` PRs can build on it in parallel.
     in no section now. Deleted runs are gone.
   - `?utc_offset_minutes=` (from -840 to 840, default 0) sets the clock the days are on. It
     is an offset, not a zone name, because `tzdata` reaches the lock only through
-    `python-dateutil` and the Apps image may have no `/usr/share/zoneinfo`.
+    `python-dateutil` and the Apps image may have no `/usr/share/zoneinfo`. The offset is in
+    minutes east of UTC, the opposite sign of JavaScript's `getTimezoneOffset()`, so a browser
+    sends `-new Date().getTimezoneOffset()`. A fixed offset is an hour off for the days before
+    a DST change in the window (accepted).
+  - The `be-` PR must leave `runs.ended_at` alone when a chat closes, or a run moves from the
+    day it shipped to the day it closed.
 - **Frames** `pr_updated` (`{run_id, at, pr, update}`), `chat_closed` (`{run_id, at,
   reason}`), `worker_message` (`WorkerMessageView`) and `worker_reply` (`{run_id, text, at}`)
   are appended to `EventFrame`. `GET /api/floor/runs/{run_id}/stream` declares them in its
-  yield type, so the `be-` PR only has to send them.
+  yield type.
+- **The run stream's lifecycle changes (found by the review).** `tail_run_events` sends
+  `run_end` and stops at every `TERMINAL_STREAM_STATES` state, `in_review` included, and the
+  Floor closes its `EventSource` on `run_end` (`useRunEvents.ts`). A chat opens only after the
+  run ships, so on today's stream no chat frame could ever arrive. The contract therefore says:
+  - while `chat.state` is `open` or `closing`, the stream stays open past the run's terminal
+    state, carrying the worker's activity and the chat frames;
+  - `run_end` comes only after `chat_closed`;
+  - each chat frame is a `codaf.events` row, so its SSE id is `<event_id>`, resumable with
+    `Last-Event-ID`.
+
+  The `be-` PR sends the frames and changes when `run_end` fires. One stream rather than a
+  separate chat stream: the open chat's activity (the worker editing again) belongs in the
+  same feed. An old page keeps listening until the chat closes and ignores the frames it does
+  not know.
 
 ## Choices to know before building on it
 - **How routes declared ahead of their behaviour answer.** No earlier contract PR added a
@@ -65,11 +85,17 @@ and `fe-` PRs can build on it in parallel.
 
 ## The compat rule this needed
 Before #312 a new frame was breaking: the events root `oneOf` (and the run stream's
-`contentSchema.anyOf`) grew, and lists of different lengths counted as "changed". Now
-`_appended_refs` accepts one case: the old list is an exact prefix of the new one, and every
-member, old and new, is a bare `{"$ref": ...}`. That is additive like a new enum member. A
-live frame reaches only the `EventSource` listeners of its `event` name, and the Floor listens
-for `run_event` and `run_end` only (`useRunEvents.ts`), so an old page never sees a new frame.
-Every other union change still falls to the generic diff and is breaking: a member inserted,
-removed or reordered, or a union holding a type or `null` (`anyOf [string, null]` gaining a
-`$ref`). The fixtures in `tests/fixtures/contract-compat/` cover both sides.
+`contentSchema.anyOf`) grew, and lists of different lengths counted as "changed". Now one case
+is additive. It must be a frame position (`_frames`): the events schema's root, or anywhere
+under a `text/event-stream` media type. The old list must be an exact prefix of the new one.
+Every member, old and new, must be a bare `{"$ref": ...}` (`_appended_refs`).
+- **Why it is safe there.** A live frame reaches only the `EventSource` listeners of its
+  `event` name, and the Floor listens for `run_event` and `run_end` only (`useRunEvents.ts`),
+  so an old page never sees a new frame.
+- **Not elsewhere (narrowed after review).** In an ordinary response field, the same append
+  would hand an old frontend a member it has no type for, so it stays breaking there.
+- **Everything else is breaking too:** a member inserted, removed or reordered, and a union
+  holding a type or `null`.
+- **Tests.** The fixtures in `tests/fixtures/contract-compat/` cover one stream that gains a
+  frame at its end and three cases that stay breaking: a frame put first, a `null` member
+  appended, and a field outside any stream. The events root has its own test.
