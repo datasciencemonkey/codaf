@@ -742,9 +742,9 @@ class BuiltinSkills(View):
         description=(
             "The built-in skill pack, all of them at once: on by default (#264), off when the"
             " owner turned it off (PUT /api/agent/builtin-skills, #280). On, the chat agent reads"
-            " them all from the app bundle, every run gets the Databricks skills and a run gets"
-            " the Partner skills its track needs; off, neither chat nor a run prepared after it"
-            " gets any. Never turning_on since #264"
+            " them all from the app bundle, and every run gets the Databricks skills and the"
+            " Partner AI Dev-Kit (its track's bundle, or all 18 with no track, #334); off, neither"
+            " chat nor a run prepared after it gets any. Never turning_on since #264"
         )
     )
     count: int = Field(description="How many built-in skills the pack holds, on or off")

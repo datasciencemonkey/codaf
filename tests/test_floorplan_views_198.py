@@ -30,6 +30,7 @@ from codaf.memory.conversation import owner_conversation_id
 from codaf.protocols import FakeCredentialBroker
 from codaf.skills import store
 from codaf.skills.bundle import MAX_ARCHIVE_BYTES, bundle_from_files
+from codaf.skills.partner import ALL_PARTNER_SKILLS
 from codaf.skills.publish import vendored_bundles
 from codaf.skills.service import SkillsAccess
 from secure_code_idp import SecureCodeIdP
@@ -897,6 +898,9 @@ async def test_agent_signed_out_lists_builtin_skills_in_use_and_the_worker(
     builtin = [s for s in view["skills"] if s["source"].startswith("builtin_")]
     assert len(builtin) == view["builtin"]["count"] == len(vendored_bundles())
     assert {s["status"] for s in builtin} == {"in_use"}
+    # #334: every run gets the Dev-Kit (its track's bundle, or all 18 with no track)
+    assert [s["skill_id"] for s in builtin if s["source"] == "builtin_partner"] == list(
+        ALL_PARTNER_SKILLS)
     assert view["builtin"] == {"state": "on", "count": len(builtin), "can_turn_on": False,
                                "blocked_reason": None, "destination": None,
                                "failed_reason": None, "can_turn_off": True}
