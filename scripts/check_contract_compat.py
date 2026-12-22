@@ -7,11 +7,12 @@ when the change is additive only; anything breaking lands first in a ``contract-
 
 Additive: a new path, method, response, media type or schema; a new optional field; a new
 required but nullable field on a schema only the server sends (a view, an event frame); a new
-optional parameter; a new enum member. A schema a client sends (a request body or parameter,
-or a component one refers to) gains only optional fields. Prose (``title``, ``description``,
-``examples``, ``tags``, ``info``) is not contract. Anything else is breaking, including every
-difference this script does not recognise (fail closed): a removal, a type change, a field
-made required or no longer required, a new constraint.
+optional parameter; a new enum member; a new member at the end of a union whose members are all
+named schemas (``$ref``), such as a new event frame. A schema a client sends (a request body or
+parameter, or a component one refers to) gains only optional fields. Prose (``title``,
+``description``, ``examples``, ``tags``, ``info``) is not contract. Anything else is breaking,
+including every difference this script does not recognise (fail closed): a removal, a type
+change, a field made required or no longer required, a new constraint.
 
 Exit 1 when anything is breaking. Standard library only: CI runs it with the runner's
 ``python3`` (``scripts/check_lane.py`` calls it for ``be-`` branches).
@@ -32,6 +33,7 @@ PROSE = frozenset({"title", "description", "examples", "tags", "info"})
 # Maps keyed by name: a new entry is additive, a removed one breaking
 NAMED = frozenset({"paths", "$defs", "schemas", "responses", "content", "mapping"})
 METHODS = frozenset({"get", "put", "post", "delete", "patch", "options", "head", "trace"})
+UNIONS = frozenset({"oneOf", "anyOf"})
 _REF = "#/components/schemas/"
 _KEYWORDS, _NAMES, _PATHS, _PATH_ITEM = "keywords", "names", "paths", "path item"
 _MISSING = object()
@@ -69,6 +71,21 @@ def _nullable(schema: dict) -> bool:
     if kind == "null" or (isinstance(kind, list) and "null" in kind):
         return True
     return any(_nullable(s) for s in (*schema.get("anyOf", ()), *schema.get("oneOf", ())))
+
+
+def _appended_refs(old: Any, new: Any) -> bool:
+    """``new`` is ``old`` plus members at its end, and every member is a bare ``$ref``: a union
+    of named schemas that gained one, like the events root gaining a frame (#312). It is additive
+    like a new enum member: what was valid stays valid, and the new value is one more a reader may
+    see (a live frame reaches only the listeners of its ``event`` name). Anything else (a member
+    removed, reordered or changed; a type or ``null`` member) is left to the generic diff, which
+    fails closed."""
+    if not (isinstance(old, list) and isinstance(new, list) and len(new) > len(old)):
+        return False
+    bare = all(
+        isinstance(m, dict) and m.keys() == {"$ref"} and isinstance(m["$ref"], str) for m in new
+    )
+    return bare and _json(new[: len(old)]) == _json(old)
 
 
 def _sent(doc: Any) -> set[str]:
@@ -155,6 +172,9 @@ class _Diff:
                 yield from self.required(old, new, at)
             elif key == "enum" and isinstance(o, list) and isinstance(n, list):
                 yield from self.enum(o, n, (*at, key))
+            elif key in UNIONS and _appended_refs(o, n):
+                for member in n[len(o) :]:
+                    yield _change(False, (*at, key), f"added member {member['$ref']}")
             elif key == "parameters" and _lists(old, new, key):
                 yield from self.parameters(old.get(key, []), new.get(key, []), (*at, key))
             elif key in NAMED:

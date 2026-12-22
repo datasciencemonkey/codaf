@@ -36,6 +36,8 @@ def test_additive_changes_are_not_breaking() -> None:
             f"{RUN}.sandbox_url: added (nullable)",
             f"{RUN}.queue_position: added (optional)",
             "components.schemas.TurnRequest.properties.mode: added (optional)",
+            # A union of named schemas gains one at its end: a new event frame (#312)
+            f"{RUN}.frame.oneOf: added member #/components/schemas/RunEnd",
         )
     )
 
@@ -60,5 +62,8 @@ def test_every_breaking_change_is_reported() -> None:
             "components.schemas.TurnRequest.properties.surface: added as required",
             # Anything not known to be additive is breaking: here, a new constraint
             f"{RUN}.repo.maxLength: added",
+            # A union gains a member that is not a named schema, or is not all named schemas
+            f"{RUN}.frame.oneOf: changed",
+            f"{RUN}.track.anyOf: changed",
         )
     )

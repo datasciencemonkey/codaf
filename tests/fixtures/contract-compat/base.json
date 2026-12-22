@@ -59,7 +59,8 @@
           "state": {"type": "string", "enum": ["queued", "running", "done"]},
           "track": {"anyOf": [{"type": "string", "enum": ["a", "b"]}, {"type": "null"}]},
           "title": {"anyOf": [{"type": "string"}, {"type": "null"}]},
-          "note": {"type": "string"}
+          "note": {"type": "string"},
+          "frame": {"oneOf": [{"$ref": "#/components/schemas/RunEvent"}]}
         }
       }
     }

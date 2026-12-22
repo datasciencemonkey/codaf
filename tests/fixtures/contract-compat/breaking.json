@@ -56,8 +56,9 @@
           "seq": {"type": "integer"},
           "repo": {"type": "string", "maxLength": 100},
           "state": {"type": "string", "enum": ["queued", "running"]},
-          "track": {"anyOf": [{"type": "string", "enum": ["a", "b"]}, {"type": "null"}]},
+          "track": {"anyOf": [{"type": "string", "enum": ["a", "b"]}, {"type": "null"}, {"$ref": "#/components/schemas/Track"}]},
           "note": {"type": "string"},
+          "frame": {"oneOf": [{"$ref": "#/components/schemas/RunEvent"}, {"type": "string"}]},
           "owner": {"type": "string"}
         }
       }

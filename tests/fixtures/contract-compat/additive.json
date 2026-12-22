@@ -72,6 +72,7 @@
           "track": {"anyOf": [{"type": "string", "enum": ["a", "b", "c"]}, {"type": "null"}]},
           "title": {"anyOf": [{"type": "string"}, {"type": "null"}]},
           "note": {"type": "string"},
+          "frame": {"oneOf": [{"$ref": "#/components/schemas/RunEvent"}, {"$ref": "#/components/schemas/RunEnd"}]},
           "sandbox_url": {"anyOf": [{"type": "string"}, {"type": "null"}]},
           "queue_position": {"type": "integer"}
         }
