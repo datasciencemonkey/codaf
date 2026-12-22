@@ -80,5 +80,8 @@ describe("floorModel repo counts", () => {
     const closed = { ...open, run_id: "run_46", seq: 46, chat: fakeChatView({ state: "closed" }) };
     const model = floorModel({ runs: [open, closed], repos: [fakeRepoSummary()], shipped_total: 0, shipped_cursor: null, archived_total: 0 }, []);
     expect([model.working.map((r) => r.seq), model.stopped.map((r) => r.seq)]).toEqual([[45], [46]]);
+    // Up, but waiting for the owner: not counted as working until its worker replies
+    expect(model.chatting).toBe(1);
+    expect(floorModel({ runs: [{ ...open, chat: fakeChatView({ worker_busy: true }) }], repos: [], shipped_total: 0, shipped_cursor: null, archived_total: 0 }, []).chatting).toBe(0);
   });
 });

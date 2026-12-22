@@ -106,6 +106,13 @@ export function WorkerBubble({
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    // Escape never throws a draft away: with text in the field it closes neither the bubble
+    // nor the bay; empty, it goes on to whatever it closes
+    if (e.key === "Escape" && draft !== "") {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
     e.preventDefault();
     void send();

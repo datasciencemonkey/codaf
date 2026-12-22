@@ -61,7 +61,7 @@ describe("Message the worker (#317)", () => {
     expect(summary.querySelector(".fp-summary-card[data-newest]")?.textContent).toContain("Did what you asked. 1 file changed, tests pass.");
   });
 
-  it("opens under a row and closes with Escape; says why it is off, and why a send was refused, keeping the text", async () => {
+  it("opens under a row and folds with Escape; says why it is off, and why a send was refused, keeping the text", async () => {
     const api = createFakeApi("chatOpen", { now: NOW });
     renderFloor(api);
     await settled();
@@ -83,6 +83,10 @@ describe("Message the worker (#317)", () => {
     await waitFor(() => expect(within(bubble).getByRole("status").textContent).toBe("Not sent: Messages to the worker aren't available yet."));
     expect((field as HTMLTextAreaElement).value).toBe("Check the docs build too.");
 
+    // Escape never throws a draft away; with the field empty it folds the bubble
+    fireEvent.keyDown(field, { key: "Escape" });
+    expect(screen.getByRole("group", { name: "Message the worker, run 46" })).toBeTruthy();
+    fireEvent.change(field, { target: { value: "" } });
     fireEvent.keyDown(field, { key: "Escape" });
     expect(screen.queryByRole("group", { name: "Message the worker, run 46" })).toBeNull();
     expect(document.activeElement).toBe(toggle);

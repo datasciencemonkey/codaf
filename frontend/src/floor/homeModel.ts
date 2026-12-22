@@ -21,12 +21,12 @@ export function homeCounts({
   checking: boolean;
   /** The Floor's own "can't reach" test: a view failed, the session failed, or the poll is backing off. */
   unreadable: boolean;
-  model: { waiting: readonly unknown[]; working: readonly unknown[]; shippedTotal: number };
+  model: { waiting: readonly unknown[]; working: readonly unknown[]; chatting?: number; shippedTotal: number };
 }): HomeCounts {
   const none = { needsYou: null, working: null, shipped: null };
   if (unreadable) return { state: "unknown", ...none };
   if (checking) return { state: "checking", ...none };
-  return { state: "ready", needsYou: model.waiting.length, working: model.working.length, shipped: model.shippedTotal };
+  return { state: "ready", needsYou: model.waiting.length, working: model.working.length - (model.chatting ?? 0), shipped: model.shippedTotal };
 }
 
 /** Each sign-in in a word or two, as the Connections control's dots draw them. */

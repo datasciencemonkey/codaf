@@ -77,7 +77,8 @@ export function latestReply(...seen: (WorkerReplyView | null | undefined)[]): Wo
 
 /** The PR's updates, newest first: the view's, with any the run stream brought since (#319). */
 export function updatesOf(view: readonly UpdateSummary[] | null, live: readonly UpdateSummary[] = []): UpdateSummary[] {
-  const known = new Set((view ?? []).map((u) => u.at));
-  const fresh = live.filter((u) => !known.has(u.at));
+  // By instant, not by text: the view and a frame may write the same time differently
+  const known = new Set((view ?? []).map((u) => Date.parse(u.at)));
+  const fresh = live.filter((u) => !known.has(Date.parse(u.at)));
   return [...fresh, ...(view ?? [])].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
 }

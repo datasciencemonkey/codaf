@@ -28,6 +28,11 @@ export interface FloorModel {
    */
   earlier: Map<string, RunView[]>;
   queued: number;
+  /**
+   * Runs under Working whose chat is open and whose worker is not replying (#316): drawn there,
+   * but not counted as working anywhere (the Next line, Home, the Working header).
+   */
+  chatting: number;
   shippedTotal: number;
   /** Every repo the runs span, in the server's order, with the counts above. */
   repos: RepoCounts[];
@@ -74,6 +79,9 @@ function attemptChains(all: readonly RunView[]): { superseded: Set<string>; earl
   return { superseded, earlier };
 }
 
+/** An open chat whose worker waits for the owner's next message: up, but not working. */
+export const idleChat = (r: RunView) => chatLive(r) && r.chat?.worker_busy !== true;
+
 export function floorModel(runs: RunsView | null, approvals: readonly ApprovalView[]): FloorModel {
   const all = runs?.runs ?? [];
   const { superseded, earlier } = attemptChains(all);
@@ -98,6 +106,7 @@ export function floorModel(runs: RunsView | null, approvals: readonly ApprovalVi
     stopped: all.filter((r) => own(r) && !up(r)),
     earlier,
     queued: all.filter((r) => r.state === "queued").length,
+    chatting: working.filter(idleChat).length,
     shippedTotal: runs?.shipped_total ?? 0,
     repos: (runs?.repos ?? []).map((r) => {
       const bays = working.filter(inRepo(r.repo));

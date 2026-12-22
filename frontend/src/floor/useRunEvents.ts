@@ -76,14 +76,16 @@ export function useRunEvents(runId: string | null): RunEvents {
 
     /** A chat frame (#312): a feed line for a push or the close, the rest for the bubble. */
     const chatFrame = (event: string, data: string, id: string) => {
-      const seenKey = id ? `id:${id}` : `raw:${event}:${data}`;
+      // A replay repeats a frame exactly; the payload is in the key too, since a frame sent
+      // without an id inherits the one before it (the EventSource keeps the last id)
+      const seenKey = `chat:${event}:${id}:${data}`;
       if (seen.has(seenKey)) return;
       seen.add(seenKey);
       const frame = readChatFrame(event, data);
       if (!frame) return;
       count += 1;
       const seq = count;
-      const key = id ? `id:${id}` : `n:${seq}`;
+      const key = `c:${seq}`;
       update((f) => {
         const line = (e: Omit<FeedEvent, "key" | "seq" | "guardrail">): RunEvents => ({
           ...f,

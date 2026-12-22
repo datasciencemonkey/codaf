@@ -115,7 +115,8 @@ export function FloorShell() {
     queued: model.queued,
     workerOnline: worker?.online ?? null,
     lastSeenSeconds: secondsSince(worker?.last_seen_at, now),
-    working: model.working.length,
+    // An open chat waiting for the owner's next message is up, not working (#316)
+    working: model.working.length - model.chatting,
     shipped: model.shippedTotal,
     firstRun: firstRun.step?.line ?? null,
     firstRunInline: firstRun.stage,

@@ -76,17 +76,19 @@ export function UpdateSummaries({ updates, now }: { updates: readonly UpdateSumm
         <Update update={newest} />
         <span className="fp-detail-tag">Done and You are agent-written text</span>
       </div>
-      {older.map((u) => (
-        <details key={u.at} className="fp-summary-card fp-summary-older">
+      {older.map((u, i) => (
+        <details key={`${u.at}:${i}`} className="fp-summary-card fp-summary-older">
           <summary className="fp-summary-head">
             <svg className="fp-chevron" viewBox="0 0 10 10" width="10" height="10" aria-hidden="true">
               <path d="M3.5 2.5 6 5 3.5 7.5" fill="none" stroke="currentColor" strokeWidth="1.25" />
             </svg>
             <span className="fp-label">Update</span>
             <time dateTime={u.at}>{when(u.at, now)}</time>
-            <span className="fp-summary-gist">{u.done ? <AgentText text={u.done} /> : "Not said."}</span>
+            {/* What it did, folded to a line: still the worker's words, behind the rule */}
+            <span className="fp-summary-gist">{u.done ? <AgentText text={u.done} /> : <span className="fp-summary-calm">Not said.</span>}</span>
           </summary>
           <Update update={u} />
+          <span className="fp-detail-tag">Done and You are agent-written text</span>
         </details>
       ))}
     </section>

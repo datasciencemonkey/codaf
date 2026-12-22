@@ -405,6 +405,8 @@ summary.fp-summary-head .fp-chevron {
 
 .fp-summary-gist {
   min-width: 0;
+  padding-left: var(--space-2);
+  border-left: 2px solid var(--rule-strong);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useApi } from "../api/context";
 import type { RunsView, RunView } from "../api/types";
 import type { CloseChatHandler } from "./OpenChat";
+import { readChatFrame } from "./runEvents";
 import type { MessageHandler } from "./WorkerBubble";
 import type { Session } from "../state/useSession";
 import { announcement, bayLabel } from "./runsModel";
@@ -104,8 +105,10 @@ export function useBayActions(session: Session): BayActions {
       const fallback = `Couldn't send it to run ${bayLabel(run.seq)}'s worker. Try again.`;
       try {
         const reply = await api.runs.messageWorker(run.run_id, text, csrfToken);
-        if (reply.ok && reply.data) return { ok: true, message: reply.data };
-        return { ok: false, reason: reply.ok ? fallback : said(reply.error, fallback) };
+        if (!reply.ok) return { ok: false, reason: said(reply.error, fallback) };
+        // Read as the stream's frame is: a body that is not a WorkerMessageView is not drawn
+        const frame = readChatFrame("worker_message", JSON.stringify(reply.data ?? null));
+        return frame?.kind === "worker_message" ? { ok: true, message: frame.message } : { ok: false, reason: fallback };
       } catch {
         return { ok: false, reason: fallback };
       }
@@ -119,12 +122,19 @@ export function useBayActions(session: Session): BayActions {
       try {
         // Archiving an open chat closes it first (#316); the owner already said yes to stopping
         // a reply in progress (`ArchiveAction`)
-        if (run.chat?.state === "open") {
-          const reason = await close(run, run.chat.worker_busy === true);
+        const closing = run.chat?.state === "open";
+        if (closing) {
+          const reason = await close(run, run.chat?.worker_busy === true);
           if (reason !== null) return notify(reason, "err");
         }
         const reply = await api.runs.archive(run.run_id, csrfToken);
-        if (!reply.ok) return notify(BARE_STATUS.test(reply.error) ? failed("archive", run) : reply.error, "err");
+        if (!reply.ok) {
+          const why = said(reply.error, failed("archive", run));
+          if (!closing) return notify(why, "err");
+          // The chat did close: say so, and read the run again, so its row stops offering Close
+          notify(`Closing run ${bayLabel(run.seq)}'s chat, but it wasn't archived: ${why}`, "err");
+          return void (await refreshAll());
+        }
         const ids = reply.data?.run_ids ?? run.chain_run_ids ?? [run.run_id];
         notify(archivedWords(run, ids.length));
         await refreshAll();

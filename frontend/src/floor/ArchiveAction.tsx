@@ -55,7 +55,8 @@ export function ArchiveAction({
       type="button"
       className="fp-run-action"
       aria-label={`${open ? `Close run ${n}'s chat and archive it` : `Archive run ${n}`}${others ? ` and its ${others === 1 ? "other attempt" : `${others} other attempts`}` : ""}`}
-      disabled={busy}
+      // An open chat is closed first: while it can't be (Close says why), it can't be archived
+      disabled={busy || (open && run.chat?.can_close === false)}
       onClick={() => (open && run.chat?.worker_busy ? setAsking(true) : onArchive(run))}
     >
       {open ? `Close chat and ${what.toLowerCase()}` : what}

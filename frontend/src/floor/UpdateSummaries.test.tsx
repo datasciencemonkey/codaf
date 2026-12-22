@@ -47,6 +47,8 @@ describe("UpdateSummaries", () => {
     expect(folded.open).toBe(true);
     expect(within(folded).getByText("Nothing.")).toBeTruthy();
     expect(within(folded).getByText("Nothing risky.")).toBeTruthy();
+    // Folded or open, the worker's words are marked as theirs (AGENTS.md invariant 9)
+    expect(within(folded).getByText("Done and You are agent-written text")).toBeTruthy();
     // Before the first update (or while the backend reports none) there is no card
     const { container } = render(<UpdateSummaries updates={updatesOf(null)} now={FAKE_NOW} />);
     expect(container.innerHTML).toBe("");

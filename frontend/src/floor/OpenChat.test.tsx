@@ -100,5 +100,12 @@ describe("an open worker chat on the Floor (#316)", () => {
     await waitFor(() => expect(screen.getByText("Run 44 is in the Archive.")).toBeTruthy());
     const writes = api.fake.requests.filter((r) => r.startsWith("POST /api/runs/run_44conn/"));
     expect(writes.slice(-2)).toEqual(["POST /api/runs/run_44conn/close", "POST /api/runs/run_44conn/archive"]);
+
+    // Closed, but the archive refused: it says both, and the run is read again (no Close left)
+    window.location.hash = "#floor/run/run_43conn";
+    api.fake.world.failures["POST /api/runs/run_43conn/archive"] = { status: 409, body: { detail: "Try again in a minute." } };
+    await act(async () => fireEvent.click(await screen.findByRole("button", { name: "Close run 43's chat and archive it" })));
+    await waitFor(() => expect(screen.getByText("Closing run 43's chat, but it wasn't archived: Try again in a minute.")).toBeTruthy());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Close run 43's chat" })).toBeNull());
   });
 });
