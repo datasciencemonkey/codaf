@@ -287,3 +287,76 @@ async def test_no_key_boots_locked_with_the_admin_prerequisite_even_with_an_owne
     finally:
         box[0].request_shutdown()
         await asyncio.wait_for(task, 15)
+
+
+# --- #336: the CSRF secret outlives a restart ------------------------------------------------
+
+
+async def test_a_page_csrf_token_still_works_after_an_app_restart(
+    pg_dsn: str, tmp_path: Path, monkeypatch, caplog
+) -> None:
+    """A page keeps the token /api/me gave it; a redeploy must not turn its next write into a 403.
+
+    The secret comes from the persisted credential key, so a second boot on the same secret
+    store (a restart or redeploy) issues and accepts the same token. It is never logged.
+    """
+    import logging
+
+    from tests.cred_key_support import FakeSecrets
+
+    from codaf.server import serve_app
+
+    caplog.set_level(logging.DEBUG)
+    async with await psycopg.AsyncConnection.connect(pg_dsn, autocommit=True) as prep:
+        await prep.execute(
+            f"DO $$ BEGIN CREATE ROLE \"{APP_SP}\"; EXCEPTION WHEN duplicate_object THEN NULL; "
+            "END $$"
+        )
+    _app_yaml_env(monkeypatch, tmp_path, _free_port())
+    monkeypatch.setenv("CODAF_OWNER_USER", "77")
+    monkeypatch.setenv("CODAF_JWKS_SUBJECT", "owner@example.com")
+    owner = {"X-Forwarded-User": f"77@{WS}", "X-Forwarded-Access-Token": "tok:owner@example.com"}
+    secret_store: dict[str, dict[str, bytes]] = {}  # the app's secret scope, kept across boots
+
+    async def boot(call):
+        port = _free_port()
+        monkeypatch.setenv("DATABRICKS_APP_PORT", str(port))
+        box: list = []
+        task = await _serve_until(
+            serve_app(
+                load_settings(),
+                pg_dsn,
+                secrets_backend=FakeSecrets(secret_store),
+                jwks_verifier=_fake_jwks,
+                on_server=box.append,
+            ),
+            box,
+            port,
+        )
+        try:
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as http:
+                return box[0].settings.csrf_secret, await call(http)
+        finally:
+            box[0].request_shutdown()
+            await asyncio.wait_for(task, 15)
+
+    async def read_token(http: httpx.AsyncClient) -> str:
+        return (await http.get("/api/me", headers=owner)).json()["csrf_token"]
+
+    async def write(http: httpx.AsyncClient) -> httpx.Response:
+        return await http.put(
+            "/api/agent/builtin-skills",
+            json={"enabled": True},
+            headers={
+                **owner,
+                "Origin": f"https://codaf-{WS}.aws.databricksapps.com",
+                "X-CoDAF-CSRF": token,
+            },
+        )
+
+    first_secret, token = await boot(read_token)
+    second_secret, response = await boot(write)  # the restart: a new process, same secret scope
+
+    assert response.status_code == 200, response.text
+    assert second_secret == first_secret
+    assert first_secret not in caplog.text

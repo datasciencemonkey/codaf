@@ -21,6 +21,7 @@ _HKDF_SALT = b"codaf-lakebase-keyring-salt-v1"
 _AEAD_INFO = b"codaf-cred-aead-v1"
 _HMAC_INFO = b"codaf-row-hmac-v1"
 _KEY_CHECK_INFO = b"codaf-key-check-v1"
+_CSRF_INFO = b"codaf-csrf-secret-v1"
 
 
 class CredentialStoreError(ValueError):
@@ -77,6 +78,18 @@ def derive_key_checks(raw_key_spec: str) -> dict[str, str]:
     """Per key id, a hex HKDF check value that identifies the key without revealing it (#195)."""
     entries = _parse_key_spec(raw_key_spec)
     return {kid: _hkdf_32(sec, info=_KEY_CHECK_INFO).hex() for kid, sec in entries}
+
+
+def derive_csrf_secret(raw_key_spec: str) -> str:
+    """The CSRF HMAC secret, derived from the active credential key (#336).
+
+    The credential key is persisted (bound resource, app secret scope or env) and checked
+    against ``codaf.cred_key_checks`` at boot, so the CSRF secret is the same in every process
+    of an install: a page's token outlives a restart. HKDF under its own label keeps it
+    independent of the AEAD, row-HMAC and check keys.
+    """
+    _active_kid, active_secret = _parse_key_spec(raw_key_spec)[0]
+    return _hkdf_32(active_secret, info=_CSRF_INFO).hex()
 
 
 def derive_legacy_sha256_keys(raw_key_spec: str) -> dict[str, bytes]:

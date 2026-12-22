@@ -26,6 +26,7 @@ from codaf.auth.cred_key import (
 )
 from codaf.auth.cred_store import (
     EncryptedCredentialStore,
+    derive_csrf_secret,
     derive_keyring,
     derive_legacy_sha256_keys,
 )
@@ -166,6 +167,8 @@ class BootstrappedRuntime:
 
     dsn: str = field(repr=False)
     redacted_dsn: str
+    # The settings to serve with: the CSRF secret derived from the credential key (#336)
+    settings: Settings
     pool: AsyncConnectionPool
     install_owner: InstallOwnerBinding
     cred_store: EncryptedCredentialStore
@@ -395,6 +398,10 @@ async def bootstrap_runtime(
         legacy_aead_keys = derive_legacy_sha256_keys(raw_key)
         row_hmac_key = hmac_keys[active_key_id]
         logger.info("Credential-encryption key source: %s", resolved_key.source)
+        if not settings.csrf_secret_from_env:
+            # #336: from the persisted key, so a restart keeps every open page's CSRF token
+            # valid (a dev key, new on every start, still gives a new secret each time)
+            settings = replace(settings, csrf_secret=derive_csrf_secret(raw_key))
         async with pool.connection() as mig_conn:
             await run_migrations(
                 mig_conn,
@@ -545,6 +552,7 @@ async def bootstrap_runtime(
             yield BootstrappedRuntime(
                 dsn=effective_dsn,
                 redacted_dsn=redact_dsn(effective_dsn),
+                settings=settings,
                 pool=pool,
                 install_owner=install_owner,
                 cred_store=cred_store,

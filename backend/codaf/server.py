@@ -294,7 +294,7 @@ async def serve_app(
             )
             return
         server = DualListenerServer(
-            settings=settings,
+            settings=rt.settings,
             broker=rt.broker,
             jwks_verifier=jwks_verifier,
             worker_coro=rt.run_worker_loop,
