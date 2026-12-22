@@ -104,6 +104,7 @@ JUDGE_HTTP_TIMEOUT_SECONDS = 25.0
 # command ("judge returned no JSON verdict", a fail-closed deny). Thinking is off and a verdict
 # is about 120 tokens, so 512 leaves room for a long reason.
 JUDGE_MAX_TOKENS = 512
+JUDGE_REASON_CHARS = 200  # the verdict's reason the agent sees (#335), one line
 HOOK_DEADLINE_SECONDS = 70  # below the 90 s hook timeout; a deadline denies
 
 _SEGMENT_SPLIT = re.compile(r"[;&|\n(){}]+|\$\(|`")
@@ -1259,6 +1260,10 @@ def evaluate(
             f"{SUBJECT_LIMIT // 1024} KiB). Split it into smaller writes.",
             approvable=False,
         )
+    # #335: a deny says what happened. A tool no rule here knows is named, so the agent (and the
+    # owner) can tell it was checked because it was unknown, not because it looked dangerous.
+    known = tool in SHELL_TOOLS or tool in FILE_WRITE_TOOLS or tool in PATCH_TOOLS
+    unknown = "" if known else f" ({tool} is a tool pf-guard doesn't know, so it is reviewed)"
     ok, reason = True, ""
     try:
         for part in parts:
@@ -1269,16 +1274,22 @@ def evaluate(
         # A HookError's message never holds a token (pf_common), so the owner's record gets it;
         # the agent gets the type name only, as before.
         why = str(exc) if isinstance(exc, pf_common.HookError) else ""
-        return _deny("judge_unavailable", f"pf-guard judge unavailable ({type(exc).__name__}); "
-                     "this call was blocked. Retry later or continue with other work.",
-                     approvable=approvable, detail=why[:500])
+        return _deny(
+            "judge_unavailable",
+            f"pf-guard judge unavailable ({type(exc).__name__}): the security review couldn't "
+            f"run, so this call was blocked without being judged{unknown}. Retry later or "
+            "continue with other work.",
+            approvable=approvable,
+            detail=why[:500],
+        )
     if not ok:
-        # The judge's own words go to the approval record only: echoing them would let the
-        # agent tune its next attempt against the judge.
+        # #335 (owner): the agent gets the review's own reason, on one line and capped; the
+        # owner's record keeps it whole.
+        said = " ".join(reason.split())[:JUDGE_REASON_CHARS] or "no reason given"
         return _deny(
             "judge",
-            "pf-guard blocked this call: a security review judged it destructive, obfuscated, "
-            "or touching protected resources. Continue with other work.",
+            f"pf-guard blocked this call{unknown}: its security review said \"{said}\". "
+            "Continue with other work.",
             approvable=approvable,
             detail=reason[:500],
         )

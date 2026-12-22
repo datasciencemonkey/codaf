@@ -238,14 +238,15 @@ def test_hook_deadline_denies_before_the_hook_timeout(
     assert json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
-def test_judge_reason_goes_to_the_approval_record_not_the_agent(
+def test_judge_reason_reaches_the_agent_and_the_approval_record(
     tmp_path: Path, gateway: FakeGateway
 ) -> None:
-    gateway.judge_text = '{"decision": "deny", "reason": "SECRET-RATIONALE"}'
+    # #335 (owner): a verdict tells the agent its one-line reason (it used to be hidden).
+    gateway.judge_text = '{"decision": "deny", "reason": "THE-RATIONALE"}'
     config, approved, run = _setup(tmp_path, gateway)
     _, out, _ = run_hook("pf_guard", _bash("python3 t.py"), config, approved)
-    assert "SECRET-RATIONALE" not in out
-    assert "SECRET-RATIONALE" in (run / "approval_requests.jsonl").read_text()
+    assert "THE-RATIONALE" in json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "THE-RATIONALE" in (run / "approval_requests.jsonl").read_text()
     body = gateway.requests[0][2]
     assert json.loads(body["messages"][0]["content"].split("\n", 1)[1]) == {
         "tool": "Bash",
