@@ -11,6 +11,9 @@ export const PREFER_LABEL = "Prefer same Sandbox when available";
 export const PREFER_COPY =
   "New runs join this Sandbox when there's room, each in its own folder. Otherwise they get their own.";
 
+/** The confirm a row's Stop or Delete opens before the write. */
+type Confirm = { name: string; kind: "stop" | "delete" };
+
 /** Whether the backend reports how many runs are in a Sandbox (#312; null until it does). */
 const reportsRuns = (box: ReusableSandboxView) => box.active_runs !== null && box.capacity !== null;
 
@@ -55,6 +58,15 @@ export function closesChats(runs: number): string {
   return runs === 1
     ? "1 run is in it now. Deleting it closes that run's chat."
     : `${runs} runs are in it now. Deleting it closes their chats.`;
+}
+
+/**
+ * Stop's warning (#318): a Stop closes the open chats in the Sandbox (#315). Stop is offered only
+ * while no run works in it, so then `active_runs` counts open chats alone; null: not counted.
+ */
+export function stopsChats(chats: number | null): string {
+  if (chats === null) return "Stopping closes any open chats in this Sandbox.";
+  return chats === 1 ? "Stopping closes 1 open chat." : `Stopping closes ${chats} open chats.`;
 }
 
 /** The slots drawn beside the count, up to this many; a larger room is the count alone. */
@@ -104,18 +116,27 @@ export function SandboxSettings({
   useEffect(() => {
     if (saved === "reuse") setReuseOpen(false);
   }, [saved]);
-  const [deleting, setDeleting] = useState<string | null>(null);
+  // The one confirm open: Delete's always, Stop's when it would close open chats
+  const [confirming, setConfirming] = useState<Confirm | null>(null);
   const openers = useRef(new Map<string, HTMLButtonElement>());
+  const openerKey = (c: Confirm) => `${c.kind}:${c.name}`;
 
   // A run took the box meanwhile: the confirm goes, and does not come back on its own
-  const deletable = settings?.sandboxes.find((b) => b.name === deleting)?.can_delete ?? false;
+  const target = settings?.sandboxes.find((b) => b.name === confirming?.name);
+  const allowed = confirming?.kind === "stop" ? (target?.can_stop ?? false) : (target?.can_delete ?? false);
   useEffect(() => {
-    if (deleting && !deletable) setDeleting(null);
-  }, [deleting, deletable]);
+    if (confirming && !allowed) setConfirming(null);
+  }, [confirming, allowed]);
 
-  const stepBack = (name: string) => {
-    setDeleting(null);
-    window.setTimeout(() => openers.current.get(name)?.focus(), 0);
+  const stepBack = (c: Confirm) => {
+    setConfirming(null);
+    window.setTimeout(() => openers.current.get(openerKey(c))?.focus(), 0);
+  };
+  const toggle = (c: Confirm) =>
+    setConfirming(confirming?.name === c.name && confirming.kind === c.kind ? null : c);
+  const opener = (c: Confirm) => (el: HTMLButtonElement | null) => {
+    if (el) openers.current.set(openerKey(c), el);
+    else openers.current.delete(openerKey(c));
   };
 
   if (!settings) {
@@ -184,6 +205,11 @@ export function SandboxSettings({
                 const problem = errors[stopKey] ?? errors[deleteKey];
                 const load = boxLoad(box);
                 const inIt = box.active_runs ?? 0;
+                // Stop asks first only when it may close open chats (#315); otherwise it just stops
+                const stopAsks = box.active_runs === null || box.active_runs > 0;
+                const open = confirming?.name === box.name ? confirming.kind : null;
+                const stop: Confirm = { name: box.name, kind: "stop" };
+                const del: Confirm = { name: box.name, kind: "delete" };
                 return (
                   <li className="fp-box-row" key={box.name} data-status={box.status} data-selected={box.selected || undefined}>
                     <label className="fp-box-pick">
@@ -211,71 +237,111 @@ export function SandboxSettings({
                       )}
                     </span>
                     <span className="fp-box-actions">
-                      {box.can_stop && (
-                        <button
-                          type="button"
-                          className="fp-text-btn"
-                          aria-label={`Stop ${box.name}`}
-                          disabled={rowBusy}
-                          onClick={() => onAct(stopKey, { type: "stop_sandbox", name: box.name })}
-                        >
-                          {busy.has(stopKey) ? "Stopping…" : "Stop"}
-                        </button>
-                      )}
+                      {box.can_stop &&
+                        (stopAsks ? (
+                          <button
+                            type="button"
+                            className="fp-text-btn"
+                            aria-label={`Stop ${box.name}`}
+                            aria-expanded={open === "stop"}
+                            aria-controls={open === "stop" ? confirmId : undefined}
+                            disabled={rowBusy}
+                            ref={opener(stop)}
+                            onClick={() => toggle(stop)}
+                          >
+                            {busy.has(stopKey) ? "Stopping…" : "Stop"}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="fp-text-btn"
+                            aria-label={`Stop ${box.name}`}
+                            disabled={rowBusy}
+                            onClick={() => onAct(stopKey, { type: "stop_sandbox", name: box.name })}
+                          >
+                            {busy.has(stopKey) ? "Stopping…" : "Stop"}
+                          </button>
+                        ))}
                       {box.can_delete && (
                         <button
                           type="button"
                           className="fp-text-btn"
                           aria-label={`Delete Sandbox ${box.name}`}
-                          aria-expanded={deleting === box.name}
-                          aria-controls={deleting === box.name ? confirmId : undefined}
+                          aria-expanded={open === "delete"}
+                          aria-controls={open === "delete" ? confirmId : undefined}
                           disabled={rowBusy}
-                          ref={(el) => {
-                            if (el) openers.current.set(box.name, el);
-                            else openers.current.delete(box.name);
-                          }}
-                          onClick={() => setDeleting(deleting === box.name ? null : box.name)}
+                          ref={opener(del)}
+                          onClick={() => toggle(del)}
                         >
                           Delete Sandbox
                         </button>
                       )}
                     </span>
-                    {box.can_delete && deleting === box.name && (
+                    {open && (open === "stop" ? box.can_stop : box.can_delete) && (
                       <div
                         className="fp-box-confirm"
                         id={confirmId}
                         role="group"
-                        aria-label={`Delete ${box.name}`}
+                        aria-label={`${open === "stop" ? "Stop" : "Delete"} ${box.name}`}
                         onKeyDown={(e) => {
                           if (e.key !== "Escape") return;
                           // The sheet closes on Escape at the document; here it only steps back
                           e.stopPropagation();
-                          stepBack(box.name);
+                          stepBack({ name: box.name, kind: open });
                         }}
                       >
-                        <p className="fp-box-copy" id={copyId}>
-                          Delete {box.name}? Its files go with it, earlier runs' folders too. Your runs, pull requests and run folders stay.
-                        </p>
-                        {inIt > 0 && (
-                          <p className="fp-box-copy fp-box-warn" id={warnId}>
-                            {closesChats(inIt)}
-                          </p>
+                        {open === "stop" ? (
+                          <>
+                            <p className="fp-box-copy" id={copyId}>
+                              Stop {box.name}? Its files stay, and the next run starts it again.
+                            </p>
+                            <p className="fp-box-copy fp-box-warn" id={warnId}>
+                              {stopsChats(box.active_runs)}
+                            </p>
+                          </>
+                        ) : (
+                          <>
+                            <p className="fp-box-copy" id={copyId}>
+                              Delete {box.name}? Its files go with it, earlier runs' folders too. Your runs, pull requests and run folders stay.
+                            </p>
+                            {inIt > 0 && (
+                              <p className="fp-box-copy fp-box-warn" id={warnId}>
+                                {closesChats(inIt)}
+                              </p>
+                            )}
+                          </>
                         )}
                         <span className="fp-box-confirm-actions">
-                          <HoldButton
-                            key={box.name}
-                            label="Hold to delete"
-                            stepLabel="Delete"
-                            confirmLabel="Confirm delete"
-                            busyLabel="Deleting…"
-                            busy={busy.has(deleteKey)}
-                            describedBy={inIt > 0 ? `${copyId} ${warnId}` : copyId}
-                            onConfirm={() => {
-                              setDeleting(null);
-                              onAct(deleteKey, { type: "delete_sandbox", name: box.name });
-                            }}
-                          />
-                          <button type="button" className="fp-text-btn" onClick={() => stepBack(box.name)}>
+                          {open === "stop" ? (
+                            <HoldButton
+                              key={`stop:${box.name}`}
+                              label="Hold to stop"
+                              stepLabel="Stop"
+                              confirmLabel="Confirm stop"
+                              busyLabel="Stopping…"
+                              busy={busy.has(stopKey)}
+                              describedBy={`${copyId} ${warnId}`}
+                              onConfirm={() => {
+                                setConfirming(null);
+                                onAct(stopKey, { type: "stop_sandbox", name: box.name });
+                              }}
+                            />
+                          ) : (
+                            <HoldButton
+                              key={`delete:${box.name}`}
+                              label="Hold to delete"
+                              stepLabel="Delete"
+                              confirmLabel="Confirm delete"
+                              busyLabel="Deleting…"
+                              busy={busy.has(deleteKey)}
+                              describedBy={inIt > 0 ? `${copyId} ${warnId}` : copyId}
+                              onConfirm={() => {
+                                setConfirming(null);
+                                onAct(deleteKey, { type: "delete_sandbox", name: box.name });
+                              }}
+                            />
+                          )}
+                          <button type="button" className="fp-text-btn" onClick={() => stepBack({ name: box.name, kind: open })}>
                             Keep it
                           </button>
                         </span>

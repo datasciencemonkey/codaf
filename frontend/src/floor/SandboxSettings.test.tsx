@@ -6,7 +6,7 @@ import { sandboxSettings } from "../api/fake/sandboxes.fake";
 import { CHAT_BOX, REUSED_BOX, STOPPED_BOX, seedWorld } from "../api/fake/scenarios.fake";
 import { FAKE_NOW } from "../api/fake/runView.fake";
 import { FloorShell } from "./FloorShell";
-import { boxLoad, boxWords, closesChats, PREFER_COPY, PREFER_LABEL } from "./SandboxSettings";
+import { boxLoad, boxWords, closesChats, PREFER_COPY, PREFER_LABEL, stopsChats } from "./SandboxSettings";
 
 // #290: the Agent sheet's Sandboxes section on the fake backend, through the real client and
 // useAgentView. Runs get a new Sandbox each by default, or share one reusable Sandbox PartyFact
@@ -141,6 +141,24 @@ describe("SandboxSettings", () => {
     const warning = "1 run is in it now. Deleting it closes that run's chat.";
     expect(within(row).getByText(warning)).toBeTruthy();
     expect(described(within(row).getByRole("button", { name: "Hold to delete" }))).toContain(warning);
+  });
+
+  it("asks before a Stop that closes open chats, with how many, and stops only after the hold (#318)", async () => {
+    const api = createFakeApi("reuseSandbox");
+    const section = await openSandboxes(api);
+    const row = rowOf(section, CHAT_BOX);
+    fireEvent.click(within(row).getByRole("button", { name: `Stop ${CHAT_BOX}` }));
+    expect(api.fake.requests.some((r) => r.includes("/stop"))).toBe(false);
+    const warning = "Stopping closes 1 open chat.";
+    expect(described(within(row).getByRole("button", { name: "Hold to stop" }))).toContain(warning);
+
+    fireEvent.click(within(row).getByRole("button", { name: "Hold to stop" }), { detail: 1 });
+    await act(async () => fireEvent.click(within(row).getByRole("button", { name: "Confirm stop" }), { detail: 1 }));
+    await waitFor(() => expect(said(section)).toBe(`Stopped ${CHAT_BOX}. Its files stay; the next run starts it again.`));
+    const chatting = api.fake.world.runs.find((r) => r.box === CHAT_BOX)!;
+    expect(api.fake.world.chats![chatting.run_id]).toMatchObject({ state: "closed", closed_reason: "The shared Sandbox was stopped." });
+    // A Sandbox that may hold chats the backend doesn't count still asks
+    expect(stopsChats(null)).toBe("Stopping closes any open chats in this Sandbox.");
   });
 
   it("says a Sandbox's state in words; its room replaces the one run using it once the backend reports it (#318)", () => {

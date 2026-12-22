@@ -37,6 +37,12 @@ plus the `reuseSandbox` scenario.
   per-Sandbox chat count): "1 run is in it now. Deleting it closes that run's chat." or "N runs
   are in it now. Deleting it closes their chats." It sits in the confirm, in `--warn`, bold, and
   the hold button is described by it too.
+- **Stop warns too** (#315 lets a Stop close open chats). It reuses Delete's confirm: the opener
+  with `aria-expanded`, a `role="group"` (Escape steps back to the opener), the copy and the warning
+  describing the `HoldButton` ("Hold to stop"), and Keep it. It asks only when chats may be open:
+  `active_runs` above 0 ("Stopping closes 2 open chats."; Stop is offered only while no run works
+  in it, so then the count is open chats alone) or null ("Stopping closes any open chats in this
+  Sandbox."). With 0 it stops at once, as before. One confirm is open at a time (`confirming`).
 - **No busy-Sandbox hold of its own.** The Floor's queued caption is `held_reason.caption`, the
   backend's words (#302). The frontend never had a caption for a busy reusable Sandbox, so there is
   nothing to remove in production: since #315 the backend never sends `reusable_sandbox`. A hold the backend does send is still shown, because hiding it would hide
@@ -72,10 +78,7 @@ it on (nothing written), Create, pick ("New runs join Sandbox … when there's r
 (`318-sandboxes-*`), Stop, Delete behind the hold, and the switch back off. The live backend
 fills `active_runs` and `capacity` since #315, so the step checks "0 of 4 in use" on the new Sandbox.
 
-## Follow-ups
-- **Stop with open chats.** #315 lets Stop close the open chats in a Sandbox (`can_stop` is true
-  while only chats are in it), and its docstring says the UI warns first. Only Delete warns here
-  (the issue's scope); Stop has no confirm step yet.
+## Follow-up
 - `active_runs` mixes working runs and open chats. Delete is refused while a run works
   (`can_delete`), so the warning's "closes … chats" is exact today; a separate open-chat count
   would keep it exact if that changes.
