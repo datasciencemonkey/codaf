@@ -41,10 +41,14 @@ def test_each_runs_host_has_its_own_omnigent_config_with_the_idle_watchdog_off(
     work, _ = repo
     home = tmp_path / "home"
     (home / ".omnigent").mkdir(parents=True)
-    (home / ".omnigent" / "config.yaml").write_text(
+    # The image links it to the platform's copy (live, 9cefok)
+    platform = tmp_path / "run-lakebox" / "omnigent-config.yaml"
+    platform.parent.mkdir()
+    platform.write_text(
         "host:\n  name: box\nrunner:\n  idle_timeout_s: 3600\n  threadpool_max_workers: 4\n"
         "# kept\nother: 1\n"
     )
+    (home / ".omnigent" / "config.yaml").symlink_to(platform)
     rc, _run_folder, _api, record = _run(
         tmp_path, monkeypatch, repo, lambda rec: FakeOmnigent(rec, _claude(work, home))
     )

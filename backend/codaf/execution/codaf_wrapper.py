@@ -658,16 +658,20 @@ def _without_runner_block(text: str) -> str:
 
 def write_omni_config(config_home: Path) -> None:
     """This run's host's own ``config.yaml`` (0600 in a 0700 dir): the Sandbox's
-    ``~/.omnigent/config.yaml`` (the host's settings), its runner block replaced by the idle
-    watchdog off. A link in place of the dir or the file is refused (``OSError``)."""
+    ``~/.omnigent/config.yaml`` (the host's settings; the image links it to
+    ``/run/lakebox/omnigent-config.yaml``, live), its runner block replaced by the idle watchdog
+    off. A source that is not a regular file is skipped; a link in place of the config dir or
+    its file is refused (``OSError``)."""
     source = Path(_real_home()) / ".omnigent" / "config.yaml"
     try:
-        fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(source, os.O_RDONLY | os.O_NONBLOCK)  # a FIFO never blocks the start
     except FileNotFoundError:
         text = ""
     else:
         with os.fdopen(fd, "rb") as fh:
-            text = fh.read(OMNI_CONFIG_MAX_BYTES).decode("utf-8", errors="replace")
+            regular = stat.S_ISREG(os.fstat(fh.fileno()).st_mode)
+            raw = fh.read(OMNI_CONFIG_MAX_BYTES) if regular else b""
+        text = raw.decode("utf-8", errors="replace")
     config_home.mkdir(mode=0o700, exist_ok=True)
     if config_home.is_symlink() or not config_home.is_dir():
         raise OSError(f"{config_home} is not a directory of its own")
