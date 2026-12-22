@@ -92,7 +92,7 @@ import socket
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -2129,29 +2129,30 @@ _BAY_VIOLATIONS_JS = """() => {
 
 
 def _open_chat(run: dict[str, Any], omni: str) -> None:
-    """The shipped run with its chat open, two updates, and its Omni session live."""
+    """The shipped run with its chat open, its Omni session live, and one push from the chat on
+    top of the updates the backend reports (its first publish, #313)."""
     at = run["ended_at"]
+    pushed = datetime.now(UTC).isoformat()
     run["omni_session"] = {"state": "live", "url": omni, "ended_at": None}
     run["chat"] = {
         "state": "open", "opened_at": at, "closes_at": None, "closed_reason": None,
         "can_close": True, "close_blocked_reason": None, "worker_busy": False,
         "can_message": True, "message_blocked_reason": None, "latest_message": None,
         "latest_reply": {
-            "run_id": run["run_id"], "at": at,
+            "run_id": run["run_id"], "at": pushed,
             "text": "Added the User-Agent to the retry path too. All tests pass.",
         },
-        "last_push_at": at, "push_held_reason": None, "follow_up_prs": [],
+        "last_push_at": pushed, "push_held_reason": None, "follow_up_prs": [],
     }
     run["updates"] = [
         {
-            "at": at, "done": "Sends the partner User-Agent on retries. 2 files changed.",
+            "at": pushed, "done": "Sends the partner User-Agent on retries. 2 files changed.",
             "you": "Check the header name before merging.",
             "matters": [
                 {"kind": "dependency", "text": "Updates a dependency (httpx 0.27 -> 0.28)"}
             ],
         },
-        {"at": (datetime.fromisoformat(at) - timedelta(hours=1)).isoformat(),
-         "done": "Opened the PR.", "you": None, "matters": []},
+        *(run.get("updates") or []),
     ]
 
 
@@ -2229,7 +2230,9 @@ def _check_open_chat_316(browser: Any, origin: str, seen: _Seen, shots: Path) ->
             pg.locator(_CHAT_ROW).locator(".fp-run-open").click()
             summary = pg.get_by_role("region", name="What each update did")
             expect(summary.locator("[data-newest] dt")).to_have_text(["Done", "You", "Matters"])
-            expect(summary.locator("details")).to_have_count(1)
+            expect(summary.locator("[data-newest]")).to_contain_text("Check the header name")
+            # The first publish's own summary, from the backend (#313), folded under it
+            expect(summary.locator("details").first).to_be_visible()
             expect(pg.locator(".fp-detail .fp-bubble")).to_contain_text(
                 "Added the User-Agent to the retry path too."
             )
