@@ -71,7 +71,12 @@ NO_OMNI = "This app doesn't run its workers in Omni, so they can't take messages
 UNKNOWN_SESSION = "PartyFact can't tell which Omni session is this worker's, so it sends nothing."
 SIGN_IN = "Sign in again to message the worker"
 OMNI_UNREACHABLE = "Omni can't be reached right now, so the worker can't take messages."
-WORKER_OFFLINE = "The worker is offline in Omni, so it can't take messages."
+# #332: an open chat's runner that goes away is relaunched by its wrapper, and the next status
+# read clears this
+WORKER_OFFLINE = (
+    "The worker is offline in Omni, so it can't take messages. PartyFact is reconnecting it:"
+    " try again in a minute."
+)
 SESSION_GONE = "Omni no longer has this worker's session, so it can't take messages."
 WORKER_PROMPTED = (
     "The worker is waiting on a prompt in Omni. Answer it there, then message it here."
