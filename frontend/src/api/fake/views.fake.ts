@@ -3,6 +3,7 @@ import type {
   ConnectionsView,
   DeviceFlowView,
   EvidencePackView,
+  FloorStatsView,
   RepoSummary,
   RunsView,
   RunView,
@@ -263,6 +264,47 @@ export function runsView(world: World, q: URLSearchParams): RunsView {
     shipped_cursor: start + SHIPPED_PAGE < shipped.length ? String(start + SHIPPED_PAGE) : null,
     archived_total: world.runs.length - live.length,
   } satisfies RunsView;
+}
+
+/**
+ * `GET /api/floor/stats` (#312): the sections now and the runs shipped on each of the last seven
+ * days, for the Floor and each repo, counted from the same runs as `GET /api/floor`. A day is a
+ * day on the asker's clock (`?utc_offset_minutes=`); an archived run still counts on the day it
+ * shipped.
+ */
+export function floorStatsView(world: World, q: URLSearchParams): FloorStatsView {
+  const DAY = 86_400_000;
+  const offset = Number(q.get("utc_offset_minutes") ?? 0) || 0;
+  const dayOf = (ms: number) => Math.floor((ms + offset * 60_000) / DAY);
+  const today = dayOf(world.now);
+  const days = Array.from({ length: 7 }, (_, i) => today - 6 + i);
+  const rows = world.runs.map((r) => ({ view: runView(world, r), archived: Boolean(r.archived_at) }));
+  const counts = (mine: typeof rows) => {
+    const live = mine.filter((r) => !r.archived).map((r) => r.view);
+    const shipped = mine.flatMap((r) => (r.view.pr !== null && r.view.ended_at ? [dayOf(Date.parse(r.view.ended_at))] : []));
+    const perDay = days.map((d) => ({ day: new Date(d * DAY).toISOString().slice(0, 10), done: shipped.filter((s) => s === d).length }));
+    return {
+      // As the Floor's own repo counts: a run that needs the owner counts there, not here
+      in_work: live.filter((v) => v.pr === null && ACTIVE.has(v.state) && v.needs_you === null).length,
+      needs_you: live.filter((v) => v.needs_you !== null).length,
+      done_today: perDay[perDay.length - 1].done,
+      done_per_day: perDay,
+    };
+  };
+  const repos = [...new Set(rows.map((r) => r.view.repo))]
+    .sort()
+    .map((repo) => {
+      const mine = rows.filter((r) => r.view.repo === repo);
+      return { repo, onFloor: mine.some((r) => !r.archived), ...counts(mine) };
+    })
+    .filter((r) => r.onFloor || r.done_per_day.some((d) => d.done > 0))
+    .map(({ onFloor: _onFloor, ...r }) => r);
+  return {
+    ...counts(rows),
+    as_of: iso(world.now),
+    utc_offset_minutes: offset,
+    repos,
+  } satisfies FloorStatsView;
 }
 
 /** How long the list keeps the owner's decisions, and how many (`floorplan.DECIDED_*`). */

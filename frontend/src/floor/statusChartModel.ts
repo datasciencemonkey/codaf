@@ -44,9 +44,6 @@ function dateOf(day: string): Date {
   return new Date(y, m - 1, d, 12);
 }
 
-/** What the browser sends as `?utc_offset_minutes=`: minutes east of UTC. */
-export const utcOffsetMinutes = (now: number = Date.now()) => -new Date(now).getTimezoneOffset();
-
 type Counts = Pick<RepoFloorStats, "done_per_day">;
 
 /** The seven days: the stats' own, or (unread) the owner's last seven with nothing known. */

@@ -62,6 +62,11 @@ export class ApiError extends Error {
 export interface ViewsApi {
   /** `GET /api/floor`: every unfinished run plus the newest page of Shipped. */
   listRuns(q?: { repo?: string; shippedCursor?: string }): Promise<RunsView>;
+  /**
+   * `GET /api/floor/stats` (#312): the status chart's numbers. `utcOffsetMinutes` is the clock
+   * the days are on, minutes east of UTC (a browser's `-new Date().getTimezoneOffset()`).
+   */
+  getFloorStats(q?: { utcOffsetMinutes?: number }): Promise<FloorStatsView>;
   /** `GET /api/floor/runs/{id}`. */
   getRun(runId: string): Promise<RunView>;
   /** `GET /api/floor/archive` (#266): the Archive page; `cursor` pages back. */
@@ -118,6 +123,9 @@ export function createViewsApi(http: Http): ViewsApi {
   return {
     listRuns: (q = {}) =>
       view(`/api/floor${query({ repo: q.repo, shipped_cursor: q.shippedCursor })}`),
+    getFloorStats: (q = {}) =>
+      // 0 is the route's default, so it is left out with an unset one
+      view(`/api/floor/stats${query({ utc_offset_minutes: q.utcOffsetMinutes ? String(q.utcOffsetMinutes) : undefined })}`),
     getRun: (runId) => view(`/api/floor/runs/${enc(runId)}`),
     listArchivedRuns: (q = {}) => view(`/api/floor/archive${query({ cursor: q.cursor })}`),
     listApprovals: () => view("/api/approvals"),
