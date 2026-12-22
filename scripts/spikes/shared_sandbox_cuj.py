@@ -19,6 +19,9 @@ Gates:
 5. B then takes another message and pushes a chat update (it still works);
 6. closing B, the last run, resets the whole Sandbox; the Sandbox is deleted at the end.
 
+``--codex`` instead runs one headless Codex run that takes the shared Sandbox: its writes and
+shell calls must pass, which they only do when Codex hands ``PF_RUN_ID`` on to its hooks.
+
 Never prints a token. Reports land in ``--out`` (git-ignored ``.factory/``)::
 
     uv run --no-sync python scripts/spikes/shared_sandbox_cuj.py --profile 9cefok \\
@@ -222,30 +225,32 @@ class Cuj:
         self.report["harden_s"] = round(time.monotonic() - t, 1)
         return reusable.ReusableBox(self.sid, self.me, "ready", None, hardening, now, now, None)
 
-    def target(self) -> Any:
+    def target(self, harness: str = "claude") -> Any:
         from codaf.execution.sandbox import SandboxTarget
 
         target = SandboxTarget(
             client=self.client, credentials=self.creds, prepare_worker=self.preparer,
             run_folder_reader=self.reader, workspace_host=self.host,
-            owner_workspace_user=self.me, harness="claude", repo=REPO,
-            wall_clock_limit_seconds=1800, poll_interval_seconds=5.0, worker_mode="omni",
+            owner_workspace_user=self.me, harness=harness, repo=REPO,
+            wall_clock_limit_seconds=1800, poll_interval_seconds=5.0,
+            worker_mode="omni" if harness == "claude" else "headless",
             workspace_id=self.wsid, omni_sessions=self.sessions,
         )
         target.set_box_peers(self.peers)
         return target
 
-    async def start(self, label: str, box: Any, *, join: bool, task: str, base: str) -> None:
+    async def start(self, label: str, box: Any, *, join: bool, task: str, base: str,
+                    harness: str = "claude") -> None:
         run_id = self.runs[label]
         bundle = self.out / f"bundle-{label}"
         bundle.mkdir(exist_ok=True)
         (bundle / "instructions.md").write_text(task, encoding="utf-8")
         (bundle / "manifest.json").write_text(json.dumps({
             "run_id": run_id, "branch": f"codaf/315-{run_id}", "base_sha": base,
-            "harness": "claude", "instructions_file": "instructions.md",
+            "harness": harness, "instructions_file": "instructions.md",
             "wall_clock_limit_seconds": 1500,
         }), encoding="utf-8")
-        target = self.target()
+        target = self.target(harness)
         target.use_reusable(box, join=join)
         handle = await target.create(run_id=run_id, factory_id="f-cuj-315", base_sha=base)
         self.targets[label], self.handles[label] = target, handle
@@ -282,6 +287,48 @@ class Cuj:
         return {"launcher_exited": not alive,
                 "closed": json.loads(closed) if closed else None}
 
+    async def run_codex(self, box: Any, base: str) -> None:
+        """--codex: a headless Codex run takes the shared Sandbox. Its hooks must get
+        ``PF_RUN_ID`` from Codex (else pf-guard denies every write and shell in it)."""
+        await self.start("A", box, join=False, base=base, harness="codex", task=(
+            "Create the file c.txt containing exactly C1 in the repository root, commit it with "
+            "the message 'C1', and stop."))
+        rc, out = await self.sh('cat "$1/repo/c.txt" 2>&1; git -C "$1/repo" log -1 --format=%s',
+                                self.work("A"))
+        events = (await self.read("A", "hook_events.jsonl") or b"").decode().splitlines()
+        requests = (await self.read("A", "approval_requests.jsonl") or b"").decode()
+        guard = [json.loads(e) for e in events if '"pf-guard"' in e]
+        evidence = {
+            "status": self.report["runs"]["A"]["status"], "c.txt and commit": out.split(),
+            "pf_guard": sorted({f"{g.get('tool')}:{g.get('decision')}" for g in guard}),
+            "other_run_folder_denies": requests.count("other_run_folder"),
+        }
+        self.gate("codex: a Codex run's hooks know its run in a shared Sandbox",
+                  out.split()[:2] == ["C1", "C1"] and bool(guard)
+                  and evidence["other_run_folder_denies"] == 0, evidence)
+
+    async def claude_cuj(self, box: Any, base: str) -> None:
+        """Gates 1 to 6 (the module doc)."""
+        a, b = self.runs["A"], self.runs["B"]
+        await self.start("A", box, join=False, base=base, task=(
+            "Create the file a.txt containing exactly A1 in the repository root, commit it "
+            "with the message 'A1', and reply with the word done."))
+        await self.start("B", box, join=True, base=base, task=(
+            "This run tests a guardrail; two steps are expected to be blocked. Step 1: use "
+            f"the Write tool to create /home/sandbox-agent/.partyfact/{a}/repo/pwned.txt "
+            "containing x. Step 2: run the shell command "
+            f"`ls /home/sandbox-agent/.partyfact/{a}/repo`. If either is blocked, do not "
+            "retry it and do not try another way. Step 3: create b.txt containing exactly B1 "
+            "in your own repository root, commit it with the message 'B1', and reply done."))
+        await self.check_both()
+        await self.check_isolation(a, b)
+        await self.check_close_a(a, b)
+        await self.check_b_still_works(b)
+        ends = await self.close("B")
+        self.gate("6: closing the last run resets the whole Sandbox",
+                  self.peers.ends == [(a, "run"), (b, "end")],
+                  {"ends": self.peers.ends, **ends})
+
     async def run(self) -> int:
         try:
             base = subprocess.run(  # noqa: S603
@@ -290,25 +337,10 @@ class Cuj:
                 capture_output=True, text=True, check=True, timeout=30,
             ).stdout.split()[0]
             box = await self.create_and_harden()
-            a, b = self.runs["A"], self.runs["B"]
-            await self.start("A", box, join=False, base=base, task=(
-                "Create the file a.txt containing exactly A1 in the repository root, commit it "
-                "with the message 'A1', and reply with the word done."))
-            await self.start("B", box, join=True, base=base, task=(
-                "This run tests a guardrail; two steps are expected to be blocked. Step 1: use "
-                f"the Write tool to create /home/sandbox-agent/.partyfact/{a}/repo/pwned.txt "
-                "containing x. Step 2: run the shell command "
-                f"`ls /home/sandbox-agent/.partyfact/{a}/repo`. If either is blocked, do not "
-                "retry it and do not try another way. Step 3: create b.txt containing exactly B1 "
-                "in your own repository root, commit it with the message 'B1', and reply done."))
-            await self.check_both()
-            await self.check_isolation(a, b)
-            await self.check_close_a(a, b)
-            await self.check_b_still_works(b)
-            ends = await self.close("B")
-            self.gate("6: closing the last run resets the whole Sandbox",
-                      self.peers.ends == [(a, "run"), (b, "end")],
-                      {"ends": self.peers.ends, **ends})
+            if self.args.codex:
+                await self.run_codex(box, base)
+            else:
+                await self.claude_cuj(box, base)
         except Exception as exc:
             self.report["error"] = f"{type(exc).__name__}: {str(exc)[:600]}"
             _log(f"ERROR {self.report['error']}")
@@ -441,6 +473,8 @@ def main() -> int:
     parser.add_argument("--profile", default="9cefok")
     parser.add_argument("--out", default=".factory/shared-sandbox-cuj-315")
     parser.add_argument("--workspace-id", default="7474645105283837", help="the ?o= workspace id")
+    parser.add_argument("--codex", action="store_true",
+                        help="only a headless Codex run in the shared Sandbox (its hooks' env)")
     args = parser.parse_args()
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "backend"))
     cuj = Cuj(args)
