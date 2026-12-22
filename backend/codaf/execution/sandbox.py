@@ -564,6 +564,9 @@ class SandboxTarget:
         # view that decides how a run there ends
         self._join = False
         self.box_exclusive = False
+        # A joining run found the box's guardrails unconfirmed while the platform said nothing
+        # changed: the runs in it are in an unhardened Sandbox (the worker closes their chats)
+        self.box_unconfirmed = False
         self._peers: Any = None
         self._prepared: PreparedWorker | None = None
         # #313: the result opened the worker's chat: the wrapper (``worker_pid``) lives on
@@ -957,6 +960,9 @@ class SandboxTarget:
         try:
             state = await check(self._client, attempt, hardening) if unchanged else "restarted"
             if state != "intact":
+                if unchanged:
+                    self.box_unconfirmed = True
+                    self._changed()
                 raise SandboxRunError(
                     "shared_sandbox_changed",
                     f"Sandbox {sid} stopped, restarted or changed as this run joined it. Retry "
@@ -965,6 +971,7 @@ class SandboxTarget:
                 )
             return await prepare(self._client, attempt, hardening, join=True)
         except HardeningFailedError as exc:
+            self.box_unconfirmed = unchanged
             self._guardrails_failed(attempt, exc)
             raise
 

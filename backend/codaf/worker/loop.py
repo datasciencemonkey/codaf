@@ -69,6 +69,7 @@ from codaf.memory.preferences import PreferenceStore
 from codaf.protocols import CredentialBroker, LeaderLease
 from codaf.publisher.github_publisher import GitHubPublisher
 from codaf.skills.partner import Track
+from codaf.worker import chats
 from codaf.worker.boxes import LOCK_WAIT_SECONDS, SharedBoxes
 from codaf.worker.chats import ChatKeeper, blocked_total, update_view, worker_summary
 from codaf.worker.messaging import MessageWatcher
@@ -1525,6 +1526,15 @@ class FactoryWorker:
             await self._update_box(db, box.sandbox_id, status=reusable.STATUS_READY,
                                    hardening=hardening, reason=None)
             t.box_hardening = None
+            self._boxes.suspect.discard(box.sandbox_id)  # #315: hardened again
+        if getattr(target, "box_unconfirmed", False) is True:
+            # #315: a joining run could not confirm its guardrails: the runs in it work in an
+            # unhardened Sandbox. Their chats close, and no run joins it until it is empty
+            self._boxes.suspect.add(box.sandbox_id)
+            await chats.request_close(
+                db, await chats.open_chat_runs_in(db, box.sandbox_id), chats.SANDBOX_UNCONFIRMED
+            )
+            t.box_unconfirmed = False
         retire = getattr(target, "box_retire", None)
         if isinstance(retire, tuple):
             status, reason = retire

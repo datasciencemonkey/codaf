@@ -93,6 +93,9 @@ SANDBOX_STOPPED = "The Sandbox stopped, so the chat closed."
 SANDBOX_DELETED = "You deleted the Sandbox, so its chats closed."
 SANDBOX_STOPPED_BY_OWNER = "You stopped the Sandbox, so its chats closed."
 WORKER_STOPPED = "The worker stopped, so the chat closed."
+SANDBOX_UNCONFIRMED = (  # #315: a run joining its shared Sandbox could not confirm its guardrails
+    "PartyFact could no longer confirm the guardrails of its shared Sandbox, so the chat closed."
+)
 STOPPED_IN_OMNI = "The chat was stopped in Omni, so it closed."
 SIGN_IN_EXPIRED = (
     "The sign-in ran out while the chat was open, so it closed. Sign in again to start a new run."

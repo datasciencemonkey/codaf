@@ -54,6 +54,9 @@ class SharedBoxes:
         # Runs the worker is still finishing (publishing, opening the chat, ending) per Sandbox:
         # their state already reads ended, but their worker may still be alive
         self.finishing: dict[str, str] = {}
+        # Sandboxes whose guardrails a joining run could not confirm: no run joins one until it
+        # is empty and the next run in it has hardened it again
+        self.suspect: set[str] = set()
 
     def lock(self, sandbox_id: str) -> asyncio.Lock:
         return self._locks.setdefault(sandbox_id, asyncio.Lock())
@@ -103,6 +106,8 @@ class SharedBoxes:
             return None
         if not others:
             return "take"  # empty: stopped, restarted or drifted, the run hardens it again
+        if box.sandbox_id in self.suspect:
+            return None
         if not running or info.updated_at != box.hardening.platform_updated_at:
             return None  # stopped or restarted since: its runs' workers are gone
         drifted = getattr(target, "box_drifted", None)

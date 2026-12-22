@@ -48,6 +48,7 @@ from codaf.interfaces.worker import (
 )
 from codaf.protocols import FakeCredentialBroker
 from codaf.worker import chats
+from codaf.worker import loop as loop_mod
 from codaf.worker.loop import FactoryWorker
 from test_worker_sandbox_dispatch_139 import (
     AGENT_BINARIES,
@@ -152,6 +153,8 @@ class _Workers:
         self.work: dict[str, str] = {}  # pid -> work dir
 
     def __call__(self, call: ExecCall) -> ExecResult | None:
+        if "pf-ug-poll" in call.argv:  # a hardening again runs `ug upgrade` first
+            return ExecResult(0, "0\n", "")
         if "pf-launch" in call.argv:
             run_folder, repo = call.argv[10], call.argv[11]
             self.folder.files[f"{run_folder}/result.json"] = json.dumps({
@@ -268,7 +271,8 @@ async def test_closing_a_run_ends_only_its_worker_until_it_is_the_last_one(
 
 
 @pytest.mark.parametrize(
-    "why", ["full", "near_its_cap", "restarted", "drifted", "being_created", "being_prepared"]
+    "why", ["full", "near_its_cap", "restarted", "drifted", "being_created", "being_prepared",
+            "being_reset"],
 )
 async def test_a_run_gets_a_sandbox_of_its_own_when_the_shared_one_is_not_available(
     why: str, pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Any,
@@ -303,6 +307,9 @@ async def test_a_run_gets_a_sandbox_of_its_own_when_the_shared_one_is_not_availa
             monkeypatch.setattr(SandboxTarget, "box_drifted", lambda self, b: True)
         elif why == "being_created":
             await db_conn.execute("UPDATE codaf.reusable_sandboxes SET status = 'creating'")
+        elif why == "being_reset":  # a run's end holds its lock (one exec) past the wait
+            monkeypatch.setattr(loop_mod, "LOCK_WAIT_SECONDS", 0.01)
+            await worker._boxes.lock(BOX).acquire()
         await _seed(db_conn, run_id="run_b", issue=8)
         await _files(db_conn, 8, "b/**")  # the Gate holds overlapping runs; this is not that
         t = await _tick(worker)
@@ -313,6 +320,26 @@ async def test_a_run_gets_a_sandbox_of_its_own_when_the_shared_one_is_not_availa
     assert "run_b" in t["dispatched_runs"]  # never held "waiting for Sandbox"
     assert (await _run(db_conn, "run_b"))[3] == "pf-run-run_b"
     assert "join:run_b" not in rig.prepare.calls and "prepare:run_b" not in rig.prepare.calls
+
+
+@pytest.mark.parametrize("how", ["finishing", "cancelling"])
+async def test_a_run_still_ending_in_it_keeps_the_next_from_resetting_it(
+    how: str, pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Any
+) -> None:
+    """Its state may read ended while its worker is still alive: the next run joins instead of
+    taking the Sandbox (whose reset would end that worker)."""
+    rig = _Rig()
+    await _reuse(db_conn, rig)  # type: ignore[arg-type]
+    worker = await rig.worker(pg_dsn, db_conn, tmp_path)
+    ending = worker._boxes.finishing if how == "finishing" else worker._cancelling_boxes
+    ending["run_x"] = BOX
+    try:
+        await _seed(db_conn, run_id="run_b", issue=8)
+        await _tick(worker)
+        await _settle(worker)
+    finally:
+        await worker.stop()
+    assert "join:run_b" in rig.prepare.calls and "prepare:run_b" not in rig.prepare.calls
 
 
 async def _files(db: psycopg.AsyncConnection, issue: int, path: str) -> None:
@@ -347,3 +374,43 @@ async def test_a_restart_ends_only_the_cut_off_runs_where_a_chat_is_still_open(
     finally:
         rig.prepare.block.set()
         await new.stop()
+
+
+async def test_a_join_that_cannot_confirm_the_guardrails_closes_the_chats_and_stops_joins(
+    pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Any
+) -> None:
+    """The platform says nothing changed, but the check does not find the box intact (another
+    boot, or sudo back): the runs in it are in an unhardened Sandbox. Their chats close, no run
+    joins it again, and the next run into it once it is empty hardens it again."""
+    rig = _Rig()
+    await _reuse(db_conn, rig)  # type: ignore[arg-type]
+    worker = await rig.worker(pg_dsn, db_conn, tmp_path)
+    try:
+        await _chatting(rig, worker, db_conn, "run_a", 7)
+        rig.prepare.state = "restarted"
+        await _seed(db_conn, run_id="run_b", issue=8)
+        await _files(db_conn, 8, "b/**")
+        await _tick(worker)
+        await _settle(worker)
+        await _tick(worker)
+        assert (await _run(db_conn, "run_b"))[0] == "needs_human"  # it found it so and stopped
+        chat = await _chat(db_conn, "run_a")
+        assert (chat["state"], chat["close_reason"]) == ("closed", chats.SANDBOX_UNCONFIRMED)
+        assert BOX in worker._boxes.suspect  # no run joins it while one is still in it
+        box = await reusable.get_box_by_id(db_conn, BOX)
+        assert box is not None
+        target = rig.dispatcher("sandbox", {"config": {"repo": "acme/connector"}})
+        worker._boxes.finishing["run_x"] = BOX
+        assert await worker._boxes.place(db_conn, box, target, 0) is None
+        worker._boxes.finishing.clear()
+        await _seed(db_conn, run_id="run_c", issue=9)
+        await _files(db_conn, 9, "c/**")
+        await _tick(worker)
+        await _settle(worker)
+        await _tick(worker)
+    finally:
+        await worker.stop()
+    # Empty now: the next run takes it and hardens it again
+    assert (await _run(db_conn, "run_c"))[2] == BOX
+    assert rig.prepare.calls[-3:] == ["check", "harden:abcdef0123456789", "prepare:run_c"]
+    assert BOX not in worker._boxes.suspect
