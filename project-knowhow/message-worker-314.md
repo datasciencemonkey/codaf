@@ -16,8 +16,13 @@ Sandbox.
   5. A fresh `GET /v1/sessions/<id>`, then the post, both outside the DB connection.
   6. The answer is recorded, with a `worker_message` event (source `human`).
 
-  A post that fails (403 sign-in, 5xx, runner offline, a working run between turns) is a recorded
-  `failed` message with the reason (HTTP 200), not a 409.
+  A post that fails is a recorded `failed` message with the reason (HTTP 200), not a 409. That
+  covers a 403 on the sign-in, the runner offline, `blocked_on` set, and a working run between turns.
+  - **Outcome unknown.** When Omni does not answer the post itself (a timeout or a 5xx),
+    `accepted` stays NULL and the reason says to wait. The transcript can still mark it delivered.
+  - **Nothing sent.** Every other failure sets `accepted` FALSE.
+  - **Length.** The posted text, prefix included, must fit Omnigent's 8,000-character paste cap,
+    or the route answers 422.
 - **The session** is only ever the one this install recorded for the run's newest attempt
   (`sandbox_attempts.omni_session_id`). Both ids are checked with `fullmatch`
   (`OmniSessions._session_call`: nothing is sent otherwise). For a chat, the attempt must be the
@@ -36,13 +41,13 @@ Sandbox.
 
   The transcript read sets these:
   - `delivered`;
-  - `failed`, "not picked up after 10 minutes" (still promoted to delivered if it shows up within
-    the hour);
+  - `failed`, "not picked up after 10 minutes". This happens whether or not the transcript could be
+    read, and the message is still promoted to delivered if it shows up within the hour;
   - a `worker_reply` event when the reply changed.
 
-  A run whose worker is gone (stopped, chat closed, headless, unknown session) fails its waiting
-  messages with "The worker stopped before PartyFact saw the message arrive." It never reads the
-  Sandbox then. Writes are single fenced statements, because the worker's pool connection is shared
+  A run whose worker is gone (stopped, chat closed, headless, unknown session) fails every waiting
+  message, however old, with "The worker stopped before PartyFact saw the message arrive." It never
+  reads the Sandbox then. Writes are single fenced statements, because the worker's pool connection is shared
   by concurrent tasks.
 
 ## The transcript read (`TRANSCRIPT_PY`)
@@ -71,7 +76,10 @@ Sandbox.
   guardrails or clear the conversation. Such a message is posted as `Message from the owner: <text>`
   (`posted_text`). The row keeps the owner's text, and matching uses the posted text.
 - **A working run takes messages only while its turn runs.** Omnigent's status must be `running`
-  or `waiting`. Before the task is posted, a message would become the worker's first prompt.
+  or `waiting`. `launching` does not count, although the wrapper counts it as busy: before the task
+  is posted, a message would become the worker's first prompt.
+- **A session with `blocked_on` takes no message.** It is parked on a terminal prompt, and a pasted
+  message would answer that prompt without the owner seeing it.
   During `publishing` the bubble is disabled until the chat opens.
 - **Runner offline disables the bubble.** The spike found the next message relaunches the runner,
   but with a fresh conversation, and `chat_loop` ends the chat on two offline reads anyway.
@@ -80,9 +88,18 @@ Sandbox.
   transcript is agent-writable) only misleads about the worker's own input.
 
 ## Limits (accepted)
+- **The contract's wording of `failed`.** `WorkerMessageView.state` says `failed` means "it never
+  reached the session". Here `failed` also covers "Omni took it but the worker didn't pick it up",
+  "the worker stopped first" and "Omni didn't answer", and such a message can still turn delivered.
+  The reason always says which. Fixing the description is a `contract-` change.
+- **The latest reply can be mid-turn narration.** It is the last assistant text, so during a turn
+  it can read "Let me look at…". Its `at` is when that text was written, not when the turn ended.
 - A message sent in the last ~15 s before a chat closes can read as failed ("stopped before
   PartyFact saw it arrive") although it arrived.
 - A short message (under 16 characters) that only arrives wrapped by Omnigent would not match, and
   would read as not picked up. No wrapping was seen in #311.
-- Not live end to end: the route, Omni post and transcript read were not run against a real Omni
-  session. The mechanics are #311's live findings, and the exec path above is live-verified.
+- **Not live end to end.** The route, the Omni post and the transcript read were not run against a
+  real Omni session. The mechanics are #311's live findings, and the exec path above is
+  live-verified. Still to check live: that a long or multi-line message lands in the transcript as
+  one prompt with its full text (Claude collapses large pastes in its input). If not, such messages
+  read as not picked up.
