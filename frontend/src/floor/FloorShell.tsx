@@ -93,6 +93,9 @@ export function FloorShell() {
   const model = useMemo(() => floorModel(runs.view, approvals.pending), [runs.view, approvals.pending]);
   useAttentionTitle(model.waiting.length);
   const now = Date.now();
+  // The status chart (#320). The clock only names the days while the stats are unread, so it
+  // is not a dependency: the chart is redrawn when a list or the stats change, not every tick
+  const chart = useMemo(() => statusChart({ working: model.working, needsYou: model.waiting.length, stats: stats.view, now }), [model, stats.view]);
   const ready = session.loadState !== "loading";
   // A view that could not be read means the Floor cannot know: never "Nothing needed from you"
   const unreachable =
@@ -297,10 +300,7 @@ export function FloorShell() {
             <>
               {/* The status chart (#320): once the Floor has runs, so never on the first-run stage */}
               {!firstRun.stage && runs.view !== null && runs.view.runs.length > 0 && (
-                <StatusChart
-                  model={statusChart({ working: model.working, needsYou: model.waiting.length, stats: stats.view, now })}
-                  unread={stats.view === null && stats.error !== null}
-                />
+                <StatusChart model={chart} unread={stats.view === null && stats.error !== null} />
               )}
               <NeedsYou
                 approvals={approvals}

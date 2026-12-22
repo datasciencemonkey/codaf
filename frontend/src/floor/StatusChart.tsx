@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { memo, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { RunView } from "../api/types";
 import { MarkShape, stateMarkOf, type MarkKind } from "./StateMark";
 import { chartSummary, type ChartDay, type StatusChartModel } from "./statusChartModel";
@@ -165,7 +165,8 @@ function Trend({ m, unread }: { m: StatusChartModel; unread: boolean }) {
 
 /* ---------------------------------------------------------------- the Floor's chart */
 
-export function StatusChart({ model: m, unread = false }: { model: StatusChartModel; /** The stats could not be read (not: are still being read). */ unread?: boolean }) {
+/** Memoised on its model: the Floor's clock ticks must not cut a dropping block short. */
+export const StatusChart = memo(function StatusChart({ model: m, unread = false }: { model: StatusChartModel; /** The stats could not be read (not: are still being read). */ unread?: boolean }) {
   const rows = [
     { label: "Working", n: m.working.length, marks: workingMarks(m.working) },
     { label: "Needs you", n: m.needsYou, marks: repeat(m.needsYou, "waiting") },
@@ -187,7 +188,7 @@ export function StatusChart({ model: m, unread = false }: { model: StatusChartMo
       <Trend m={m} unread={unread} />
     </section>
   );
-}
+});
 
 /* ---------------------------------------------------------------- a repo lane's chart */
 
