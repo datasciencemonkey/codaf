@@ -15,11 +15,13 @@ import signal
 import subprocess
 import sys
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from codaf.execution import codaf_wrapper, reusable
+from codaf.execution.sandbox import WORK_ROOT as WORK
 from test_codaf_wrapper_omni_217 import FakeOmnigent, _claude, _run
 
 
@@ -130,3 +132,34 @@ def test_the_launcher_and_everything_it_starts_work_in_the_runs_work_dir(tmp_pat
         env={"PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin", "HOME": str(tmp_path)},
     )
     assert (run_folder / "cwd").read_text() == str(work)
+
+
+def test_each_run_in_a_shared_sandbox_reads_its_own_transcript(tmp_path: Path) -> None:
+    """#314's message watcher in a shared Sandbox: Claude keeps each run's transcripts under its
+    repo's project dir (one ``~/.claude``; each host only has its own Omnigent data dir), so
+    "delivered" and the latest reply are the run's own, never a neighbour's."""
+    from codaf.worker import messaging
+    from test_worker_messages_314 import _assistant, _transcript, _user
+
+    t = 1_790_000_000.0
+    stamp = datetime.fromtimestamp(t + 5, UTC).isoformat()
+    for run, said, answer in (("run_a", "Add retries to the client", "A: retries added"),
+                              ("run_b", "Fix the docs links please", "B: links fixed")):
+        repo = f"{WORK}/{run}/repo"
+        project = tmp_path / codaf_wrapper.claude_project_dir(Path(repo))
+        project.mkdir()
+        _transcript(project, "s.jsonl", [_user(stamp, said), _assistant(stamp, answer)],
+                    int(t + 10))
+    a, b = "a" * 32, "b" * 32  # message ids
+    sent = [(a, t, "Add retries to the client"), (b, t, "Fix the docs links please")]
+    reads = {}
+    for run in ("run_a", "run_b"):
+        argv = messaging.transcript_argv(f"{WORK}/{run}/repo", sent,
+                                         projects_root=str(tmp_path))
+        done = subprocess.run([sys.executable, *argv[1:]], capture_output=True, text=True,  # noqa: S603
+                              check=True, timeout=30)
+        reads[run] = messaging.read_transcript_output(done.stdout)
+    assert reads["run_a"] is not None and reads["run_b"] is not None
+    assert (reads["run_a"].delivered, reads["run_b"].delivered) == ({a}, {b})
+    assert reads["run_a"].reply is not None and reads["run_a"].reply.text == "A: retries added"
+    assert reads["run_b"].reply is not None and reads["run_b"].reply.text == "B: links fixed"

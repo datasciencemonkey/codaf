@@ -134,6 +134,16 @@ write and every shell command under the runs' folders is denied.
 - `pf_common.log_folder` takes `PF_RUN_ID` first too, so a hook's log never follows a cwd the
   agent moved into another run's folder.
 
+## Message the worker (#314) in a shared Sandbox
+- The watcher reads "delivered" and the latest reply from
+  `~/.claude/projects/<slug of the run's repo>/*.jsonl` (`messaging.TRANSCRIPT_PY`). Runs
+  share one `~/.claude` (`CLAUDE_CONFIG_DIR` is unset, and each host has only its own Omnigent
+  data dir), but each run's repo, and so its project dir, is its own: a run never reads a
+  neighbour's transcript (`test_each_run_in_a_shared_sandbox_reads_its_own_transcript`).
+- pf-guard counts another run's project dir (`-home-sandbox-agent--partyfact-<run>-repo`) as
+  that run's folder, so a shell command cannot plant prompts or replies in it. Run ids that
+  differ only in `_` against `-` would share a slug; PartyFact's are `run_<12 hex>`.
+
 ## The contract
 `ReusableSandboxView.active_runs` (the set above, from Lakebase) and `capacity` (4) are filled.
 Prose only otherwise (`check_contract_compat`: no breaking change).

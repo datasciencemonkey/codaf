@@ -846,12 +846,22 @@ class RunScope:
         """Where its Write and Edit calls may land; Claude's own notes for its repo too."""
         if not self.run_id:
             return []
-        notes = f"{self.home}/.claude/projects/{re.sub(r'[^A-Za-z0-9]', '-', self.repo)}/memory"
+        notes = f"{self.home}/.claude/projects/{self._project(self.repo)}/memory"
         return [p for p in (self.repo, self.run_folder, self.tmp, notes) if p]
 
+    def _project(self, repo: str) -> str:
+        """Claude Code's project dir name for ``repo`` (its transcripts and notes)."""
+        return re.sub(r"[^A-Za-z0-9]", "-", repo)
+
     def other_run(self, path: str) -> bool:
-        """``path`` (absolute, normalized) is a runs folder itself or in another run's."""
+        """``path`` (absolute, normalized) is a runs folder itself or in another run's (its
+        Claude project dir included: #314's watcher reads its transcripts)."""
         low = path.lower()
+        projects = f"{self.home}/.claude/projects/".lower() if self.home else ""
+        if projects and low.startswith(projects) and self.work_root:
+            first = low[len(projects):].split("/", 1)[0]
+            if first.startswith(self._project(self.work_root + "/").lower()):
+                return not self.run_id or first != self._project(self.repo).lower()
         for root in self.roots:
             base = root.lower()
             if low == base:

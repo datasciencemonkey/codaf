@@ -117,6 +117,8 @@ def test_without_the_wrappers_env_a_run_writes_nothing(tmp_path: Path) -> None:
     "cd nonexistent; cd lib; cd ../../.. && ls run_b",  # a cd that fails on purpose
     "PF_RUN_ID=run_b /usr/local/libexec/claude -p 'fix it'",  # a child agent as another run
     "unset PF_RUN_ID; claude -p hi",
+    # its transcripts: the message watcher reads delivered and the reply from them (#314)
+    "echo {} >> ~/.claude/projects/-home-sandbox-agent--partyfact-run-b-repo/s.jsonl",
     f"echo x >> {HOME}/.pf-skills-runs/run_b/skills/a/SKILL.md",  # a joined run's own skills
 ])
 def test_a_shell_command_naming_another_runs_folder_is_denied(
@@ -145,6 +147,7 @@ def test_a_shell_in_another_runs_folder_is_denied(tmp_path: Path) -> None:
     "cd backend && pytest -q && cd ..",
     "cd backend; pytest -q; cd ..",
     "cd backend && pytest -q && cd .. && cd frontend && npm test && cd ..",
+    "ls ~/.claude/projects/-home-sandbox-agent--partyfact-run-a-repo/memory",
 ])
 def test_a_shell_command_in_the_runs_own_folders_goes_on_to_the_judge(
     tmp_path: Path, command: str
