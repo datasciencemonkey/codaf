@@ -54,12 +54,28 @@ SHELL_KEYS = ("command", "cmd", "chars")
 FILE_WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
 PATCH_TOOLS = frozenset({"apply_patch", "ApplyPatch"})
 # Only these skip the judge. Every other tool, including unknown and future ones, is judged.
+# #335: each name is a real built-in that only reads or stays inside this session (checked
+# against Claude Code 2.1.325's built-in tool list, present in the worker's 2.1.348, and the
+# Codex 0.178 tool handlers). Never a pattern: a new tool is judged until it is listed here.
 READ_ONLY_TOOLS = frozenset(
     {
         "Read", "Grep", "Glob", "LS", "NotebookRead", "TodoWrite", "TodoRead", "WebSearch",
         "Task", "Agent", "ExitPlanMode", "BashOutput", "KillBash", "KillShell",
         "ListMcpResourcesTool", "ReadMcpResourceTool", "view_image", "update_plan", "web_search",
+        # Claude Code: tool schemas, skills, this session's task list and background tasks,
+        # plan mode, questions to its own user, its own schedule, a subagent's report back
+        "ToolSearch", "Skill", "TaskCreate", "TaskGet", "TaskList", "TaskUpdate", "TaskStop",
+        "EnterPlanMode", "AskUserQuestion", "CronList", "SubagentHandback",
+        "ReadMcpResourceDirTool",
+        # Codex: tool schemas, questions to its own user
+        "tool_search", "request_user_input",
     }
+)
+# #335: tools that reach other sessions (in a shared Sandbox, other runs' workers): Claude Code's
+# ListAgents (ListPeers is its old name), SendMessage, ReadNotifications (it reads messages from
+# other sessions) and RemoteTrigger (cloud sessions). Denied by name; the judge never sees them.
+CROSS_SESSION_TOOLS = frozenset(
+    {"ListAgents", "ListPeers", "SendMessage", "ReadNotifications", "RemoteTrigger"}
 )
 # #217: every tool of the Omnigent MCP server (the bridge into the owner's Omnigent: sessions,
 # terminals, hosts, workflows) is never allowed, except these read-only ones, each with the input
@@ -72,7 +88,9 @@ OMNIGENT_READ_ONLY_TOOLS: dict[str, frozenset[str] | None] = {
     "mcp__omnigent__sys_session_get_info": frozenset(),
     "mcp__omnigent__sys_list_models": None,
 }
-_MCP_RESOURCE_TOOLS = frozenset({"ListMcpResourcesTool", "ReadMcpResourceTool"})
+_MCP_RESOURCE_TOOLS = frozenset(
+    {"ListMcpResourcesTool", "ReadMcpResourceTool", "ReadMcpResourceDirTool"}
+)
 # Over this size a shell command is denied outright: the regexes and the judge must always see
 # all of it, and a hook that runs past its timeout is non-blocking (lets the call through).
 MAX_SHELL_COMMAND_BYTES = 32 * 1024
@@ -1147,6 +1165,13 @@ def evaluate(
         return _deny("invalid", "pf-guard could not parse this tool call", approvable=False)
     if omnigent_tool(tool, tool_input):
         return _deny("mandatory", _mandatory_reason("omnigent_tool"), approvable=False)
+    if tool in CROSS_SESSION_TOOLS:
+        return _deny(
+            "cross_session",
+            f"Workers can't talk to other sessions, so pf-guard blocked {tool}. "
+            "Continue with other work.",
+            approvable=False,
+        )
     if tool in READ_ONLY_TOOLS or tool in OMNIGENT_READ_ONLY_TOOLS:
         return _allow("read_only")
 
