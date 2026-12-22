@@ -9,6 +9,11 @@ the run's Claude transcript in the Sandbox (``messaging.TRANSCRIPT_PY``).
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
 
 import httpx
 import pytest
@@ -17,6 +22,7 @@ from codaf.execution import omni
 from codaf.execution.codaf_wrapper import message_event
 from codaf.interfaces.credentials import BrokerCredentialProvider
 from codaf.protocols import FakeCredentialBroker
+from codaf.worker import messaging
 
 WSID = "7474645105283837"
 HOST_ID = "b9d76fce1826407faecdf7bf1d797dfd"
@@ -70,3 +76,75 @@ async def test_nothing_is_sent_for_an_id_that_is_not_plain_or_while_signed_out()
         await _sessions(202, seen, state="EXPIRED").post_message(HOST_ID, SESSION, "hi")
     assert signed_out.value.kind == "signed_out"
     assert seen == []
+
+
+def _record(kind: str, at: str, **fields: object) -> dict[str, object]:
+    return {"type": kind, "timestamp": at, **fields}
+
+
+def _user(at: str, content: object) -> dict[str, object]:
+    return _record("user", at, message={"role": "user", "content": content})
+
+
+def _assistant(at: str, text: str) -> dict[str, object]:
+    return _record("assistant", at, message={"content": [{"type": "text", "text": text}]})
+
+
+def _transcript(project: Path, name: str, records: list[dict[str, object]], mtime: int) -> None:
+    path = project / name
+    path.write_text("\n".join(json.dumps(r) for r in records) + "\nnot json\n")
+    os.utime(path, (mtime, mtime))
+
+
+def _read(projects: Path, messages: list[tuple[str, float, str]]) -> messaging.TranscriptRead:
+    argv = messaging.transcript_argv(REPO, messages, projects_root=str(projects))
+    assert argv[0] == "/usr/bin/python3" and argv[1:3] == ["-I", "-S"]
+    done = subprocess.run([sys.executable, *argv[1:]], capture_output=True, text=True,  # noqa: S603
+                          check=True, timeout=30)
+    read = messaging.read_transcript_output(done.stdout)
+    assert read is not None
+    return read
+
+
+REPO = "/home/sandbox-agent/.partyfact/run-a/repo"
+
+
+def test_the_transcript_says_which_messages_arrived_once_each_and_the_latest_reply(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "-home-sandbox-agent--partyfact-run-a-repo"
+    project.mkdir()
+    t = 1_790_000_000.0
+    iso = lambda s: datetime.fromtimestamp(t + s, UTC).isoformat().replace("+00:00", "Z")  # noqa: E731
+    # The first runner's transcript (a relaunch starts another): the task, then a reply
+    _transcript(project, "a.jsonl", [
+        _user(iso(0), "Here is your task: add a retry"),
+        _assistant(iso(5), "Working on it"),
+    ], mtime=int(t) + 10)
+    _transcript(project, "b.jsonl", [
+        # taken mid-turn, as typed: a queued command
+        _record("attachment", iso(61), attachment={
+            "type": "queued_command", "commandMode": "prompt", "prompt": "Add a  retry\ntoo"}),
+        _record("attachment", iso(62), attachment={
+            "type": "queued_command", "commandMode": "bash", "prompt": "yes"}),
+        _user(iso(63), [{"type": "tool_result", "content": "yes"}]),
+        _record("user", iso(64), isMeta=True, message={"role": "user", "content": "yes"}),
+        _user(iso(121), [{"type": "text", "text": "yes"}]),  # taken while idle
+        _assistant(iso(130), "Done: \x07retries\x00 added.\n\n" + "x" * 400),
+    ], mtime=int(t) + 200)
+    (project / "c.jsonl").symlink_to(project / "a.jsonl")  # never followed
+
+    read = _read(tmp_path, [
+        ("a" * 32, t + 60, "Add a retry too"),
+        ("b" * 32, t + 120, "yes"),
+        ("c" * 32, t + 125, "yes"),  # the same text again: one prompt answers one message
+        ("d" * 32, t + 100, "Here is your task: add a retry"),  # only an earlier prompt
+    ])
+
+    assert read.delivered == frozenset({"a" * 32, "b" * 32})
+    assert read.reply is not None
+    assert read.reply.text.startswith("Done: retries added. xxx")
+    assert len(read.reply.text) == messaging.REPLY_MAX_CHARS and read.reply.text.endswith("…")
+    assert read.reply.at == datetime.fromtimestamp(t + 130, UTC)
+    assert _read(tmp_path / "none", [("a" * 32, t, "hi")]) == messaging.TranscriptRead(
+        frozenset(), None)
