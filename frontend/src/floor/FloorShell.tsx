@@ -32,6 +32,7 @@ import { NeedsYou } from "./NeedsYou";
 import { NextLine } from "./NextLine";
 import { nextLine, type NextAction } from "./nextLine";
 import { Overlay } from "./Overlay";
+import { RestartNotice } from "./RestartNotice";
 import { Section } from "./Section";
 import { StatusChart } from "./StatusChart";
 import { statusChart } from "./statusChartModel";
@@ -236,6 +237,8 @@ export function FloorShell() {
         onOpenPalette={() => setPaletteOpen(true)}
         onOpenAgent={() => navigate({ overlay: "agent" })}
       />
+      {/* #336: over every page and sheet once a write can't recover from a restart */}
+      <RestartNotice />
 
       {/* One stage for both pages: the agent panel's dim and inert stay on it across a switch */}
       <div className={route.home ? "fp-stage fp-home" : "fp-stage"}>
