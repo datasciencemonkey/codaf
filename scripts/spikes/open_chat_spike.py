@@ -72,6 +72,10 @@ PROMPTS = {
     "B4": "Append a new line with the text B4-soak to b.txt. Then reply with the single word "
           "done-b4.",
     "OBO": "Reply with the single word obo.",
+    "MEMO": "Remember the code word ORCHID-7 for later in this conversation. Do not write it to "
+            "any file or run any command. Reply with the single word noted.",
+    "RECALL": "What code word did I ask you to remember earlier in this conversation? Do not "
+              "read any file or run any command. If you do not know, reply with exactly: unknown.",
 }
 
 # --- pure helpers (unit-tested offline) ---------------------------------------------------------
@@ -265,6 +269,52 @@ proj = Path(w._real_home()) / ".claude" / "projects" / w.claude_project_dir(work
 files = sorted(proj.glob("*.jsonl"), key=lambda p: p.stat().st_mtime) if proj.is_dir() else []
 latest = w.extract_summary(files[-1]) if files else None
 print(json.dumps({"files": [str(p) for p in files], "latest_reply": latest}))
+"""
+# The runner's exit, forced: every process carrying this run's OMNIGENT_HOST_ID except the host
+# itself (its runner, tmux and claude), TERM then KILL. Seen live without forcing it: about an hour
+# in, the idle session's runner went offline while its host stayed online.
+END_RUNNER_PY = """
+import json, os, signal, sys, time
+hid, host = sys.argv[1].encode(), int(sys.argv[2])
+def mine():
+    out = {}
+    for e in os.listdir("/proc"):
+        if not e.isdigit() or int(e) in (host, os.getpid()):
+            continue
+        try:
+            env = open(f"/proc/{e}/environ", "rb").read().split(b"\\0")
+            if b"OMNIGENT_HOST_ID=" + hid in env:
+                stat = open(f"/proc/{e}/stat").read()
+                if stat[stat.rindex(")") + 2] != "Z":
+                    out[int(e)] = stat[stat.index("(") + 1:stat.rindex(")")]
+        except OSError:
+            continue
+    return out
+before = mine()
+for sig in (signal.SIGTERM, signal.SIGKILL):
+    for pid in mine():
+        try:
+            os.kill(pid, sig)
+        except OSError:
+            pass
+    time.sleep(3)
+print(json.dumps({"ended": sorted(before.values()), "left": sorted(mine().values())}))
+"""
+# Whether the session's live claude was started with --resume (a yes/no; argv is not printed).
+CLAUDE_RESUME_PY = """
+import json, os, sys
+repo, out = os.path.realpath(sys.argv[1]), []
+for e in os.listdir("/proc"):
+    try:
+        if not e.isdigit() or os.readlink(f"/proc/{e}/exe") != "/usr/local/libexec/claude":
+            continue
+        if os.readlink(f"/proc/{e}/cwd") != repo:
+            continue
+        argv = open(f"/proc/{e}/cmdline", "rb").read().split(b"\\0")
+        out.append({"pid": int(e), "resume": b"--resume" in argv or b"-r" in argv})
+    except OSError:
+        continue
+print(json.dumps(out))
 """
 HOST_LOG_SH = (
     'grep -ciE "tunnel (dis)?connected" "$1" 2>/dev/null; '
@@ -581,16 +631,17 @@ class Spike:
 
     # -- phases --
 
-    async def create(self) -> None:
+    async def create(self, idle_timeout: int = 3600) -> None:
         from codaf.interfaces.sandbox import SandboxSpec
 
         name = f"{SANDBOX_PREFIX}{secrets.token_hex(5)}"
         self.pending_name = name
         creator = jwt_claims(await self.creds.access_token())
-        info = await self.client.create(SandboxSpec(name=name, idle_timeout_seconds=3600))
+        info = await self.client.create(SandboxSpec(name=name, idle_timeout_seconds=idle_timeout))
         self.sid = info.sandbox_id
         self.report["sandbox"] = {
             "sandbox_id": self.sid, "display_name": name, "state": info.state.value,
+            "idle_timeout_s": info.idle_timeout_seconds,
             "created_at": time.time(), "persistence_enabled": False,
             # the owner token the create call carried (the creator token): claims only
             "creator_token": creator,
@@ -850,6 +901,60 @@ class Spike:
                   {"idle_for_s": round(idle_for, 1), "timeline": turn["timeline"],
                    "b_txt": content})
 
+    async def probe_relaunch(self) -> None:
+        """2c: does the chat keep its conversation when the session's runner is relaunched?
+        Omnigent resumes claude only from the claude session id its bridge hooks capture
+        (``external_session_id``), and ``allowManagedHooksOnly`` keeps those hooks off."""
+        b = self.runs["B"]
+        memo = await self.post(b, "MEMO")
+        memo_turn = await self.wait_turn(b)
+        before = await self.transcript(b)
+        patched: Any = None
+        if self.args.probe_resume_fix:
+            # Tell Omnigent the claude session id itself (the transcript's uuid file name),
+            # which its bridge hooks would have captured: `PATCH /v1/sessions/{id}` takes it.
+            names = before.get("files") if isinstance(before.get("files"), list) else []
+            claude_sid = names[-1].removesuffix(".jsonl") if names else ""
+            if re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+                            claude_sid):
+                patched = (await self.omni.call(
+                    "PATCH", f"/v1/sessions/{b.session_id}", b.host_id,
+                    {"external_session_id": claude_sid}))[0]
+        ended = await self.py(END_RUNNER_PY, b.host_id, str(b.host_pid))
+        offline: list[Any] = []
+        for _ in range(30):
+            snap = await self.snapshot(b)
+            offline.append((self.at(), snap.get("status"), snap.get("runner_online")))
+            if snap.get("runner_online") is False:
+                break
+            await asyncio.sleep(2)
+        recall = await self.post(b, "RECALL")
+        turn = await self.wait_turn(b, timeout=300)
+        after = await self.transcript(b)
+        snap = await self.snapshot(b)
+        claude = await self.py(CLAUDE_RESUME_PY, b.repo)
+        res = {
+            "memo": memo, "memo_turn": memo_turn["timeline"], "ended": ended,
+            "runner_after_end": offline[-3:], "recall": recall, "turn": turn,
+            "files_before": before.get("files"), "files_after": after.get("files"),
+            "reply_before": before.get("latest_reply"), "reply_after": after.get("latest_reply"),
+            "external_session_id_set": bool(snap.get("external_session_id")),
+            "external_session_id_patch": patched,
+            "claude_after": claude, "host_B": await self.host_status(b.host_id),
+        }
+        self.report["probe_relaunch"] = res
+        fix = self.args.probe_resume_fix
+        self.gate(
+            ("2d: with PartyFact setting external_session_id, a relaunched runner resumes the "
+             "conversation" if fix else
+             "2c: after its runner is relaunched, the chat keeps its conversation") +
+            " (recalls the code word)", "ORCHID-7" in str(after.get("latest_reply") or ""),
+            {k: res[k] for k in ("ended", "files_before", "files_after", "reply_after",
+                                 "external_session_id_set", "external_session_id_patch",
+                                 "claude_after")},
+            finding=not fix,
+        )
+
     async def check1_stop_one(self) -> None:
         a, b = self.runs["A"], self.runs["B"]
         before = self.by_run(await self.proc_map())
@@ -1101,7 +1206,105 @@ class Spike:
                       and self.sid not in result.get("remaining_pf_spike_311", []), result)
         self.save()
 
+    async def idle_probe(self) -> None:
+        """Do exec polls count as activity for the inactivity timeout? One Sandbox with a short
+        timeout and an idle Omnigent host (no turn): exec every 15 s for twice the timeout,
+        then no exec at all (state read with a control-plane ``get`` once a minute), then the
+        same without the host. Then: does the platform take 0 (no idle stop) with persistence
+        off? (``SandboxSpec`` allows 0 only with persistence on; #290 verified it there.)"""
+        from codaf.interfaces.sandbox import SandboxState
+
+        timeout = int(self.args.idle_probe)
+        a = self.runs["A"]
+        await self.create(idle_timeout=timeout)
+        await self.prepare()  # as a real run: hardened, cloned, the wrapper uploaded
+        res: dict[str, Any] = {"timeout_s": timeout, "host": await self.start_host(a, self.sid)}
+        self.report["idle_probe"] = res
+
+        async def state() -> str:
+            info = await self.client.get(self.sid)
+            return "gone" if info is None else info.state.value
+
+        exec_phase: list[tuple[float, str]] = []
+        start = time.monotonic()
+        while time.monotonic() - start < 2 * timeout:
+            await self.client.exec(self.sid, ["/bin/true"], timeout_seconds=20)
+            exec_phase.append((round(time.monotonic() - start), await state()))
+            await asyncio.sleep(15)
+        res["exec_every_15s"] = {"samples": len(exec_phase), "states": sorted(
+            {s for _, s in exec_phase}), "last": exec_phase[-1]}
+        self.save()
+
+        async def quiet(label: str) -> bool:
+            seen: list[tuple[float, str, Any]] = []
+            t = time.monotonic()
+            while time.monotonic() - t < timeout + 300:
+                await asyncio.sleep(60)
+                st = await state()
+                seen.append((round(time.monotonic() - t), st,
+                             (await self.host_status(a.host_id)).get("status")))
+                if st != SandboxState.RUNNING.value:
+                    break
+            res[label] = seen
+            self.save()
+            return seen[-1][1] != SandboxState.RUNNING.value
+
+        stopped = await quiet("no_exec_host_connected")
+        if not stopped:
+            res["host_stop"] = await self.stop_run(a)  # the last exec of the probe
+            await quiet("no_exec_no_host")
+        self.gate(
+            f"idle: exec every 15 s keeps a Sandbox with a {timeout} s inactivity timeout running",
+            res["exec_every_15s"]["states"] == [SandboxState.RUNNING.value],
+            res["exec_every_15s"],
+        )
+        self.gate(
+            "idle: with no exec, an idle Omnigent host alone does not keep it running",
+            stopped, res["no_exec_host_connected"][-3:], finding=True,
+        )
+        await self.cleanup()
+        self.sid = ""
+        res["zero_timeout_ephemeral"] = await self.zero_timeout_probe()
+        self.save()
+
+    async def zero_timeout_probe(self) -> dict[str, Any]:
+        """Create (raw SDK) with persistence off and inactivity 0, read it back, delete it."""
+        from databricks.sdk.service import sandbox as sdk
+
+        from codaf.execution.sandbox_sdk import _duration, new_sandbox_id
+
+        name = f"{SANDBOX_PREFIX}{secrets.token_hex(5)}"
+        sid = new_sandbox_id(name)
+        body = sdk.Sandbox(display_name=name, spec=sdk.SandboxSpec(
+            compute=sdk.ComputeSpec(inactivity_timeout=_duration(0)),
+            storage=sdk.StorageSpec(persistence_enabled=False)))
+        out: dict[str, Any] = {"sandbox_id": sid}
+        try:
+            await self.client._call("create", lambda api: api.create_sandbox(body, sid))
+            info = await self.client.get(sid)
+            out["accepted"] = info is not None
+            out["read_back_idle_timeout_s"] = info.idle_timeout_seconds if info else None
+            out["state"] = info.state.value if info else None
+        except Exception as exc:  # noqa: BLE001 - the refusal is the answer
+            out["accepted"] = False
+            out["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+        finally:
+            with contextlib.suppress(Exception):
+                await self.client.delete(sid)
+            out["gone"] = (await self.client.get(sid)) is None
+        return out
+
     async def run(self) -> int:
+        if self.args.idle_probe:
+            try:
+                await self.idle_probe()
+            except Exception as exc:
+                self.report["error"] = f"{type(exc).__name__}: {str(exc)[:500]}"
+                _log(f"ERROR {self.report['error']}")
+            finally:
+                if self.sid:
+                    await self.cleanup()
+            return 1 if "error" in self.report else 0
         try:
             await self.create()
             await self.prepare()
@@ -1111,6 +1314,8 @@ class Spike:
             await self.check1_side_by_side()
             await self.soft("check5", self.check5_busy_message())
             await self.soft("check2", self.check2_idle_second_message())
+            if self.args.probe_relaunch:
+                await self.soft("probe_relaunch", self.probe_relaunch())
             await self.soft("check1_stop", self.check1_stop_one())
             await self.soft("check3", self.check3_sign_in())
             if self.args.skip_soak:
@@ -1144,6 +1349,12 @@ def main() -> int:
     parser.add_argument("--skip-soak", action="store_true")
     parser.add_argument("--soak-minutes", type=float, default=SOAK_MINUTES)
     parser.add_argument("--host-timeout", type=float, default=90.0)
+    parser.add_argument("--probe-relaunch", action="store_true",
+                        help="end B's runner and ask whether the chat kept its conversation")
+    parser.add_argument("--probe-resume-fix", action="store_true",
+                        help="with --probe-relaunch: PATCH external_session_id first")
+    parser.add_argument("--idle-probe", type=int, default=0, metavar="SECONDS",
+                        help="only the inactivity-timeout probe, with this timeout")
     parser.add_argument("--probe-same-name", action="store_true",
                         help="host B with its own data dir but host A's name, then stop")
     args = parser.parse_args()
