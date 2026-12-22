@@ -47,7 +47,7 @@ branch is a draft and is never merged; the picked variant is built properly in i
   (Ink today, Ink Muted before) fails its lightness-band and chroma checks by design; the
   checks that apply pass (separation ΔE 27 light / 22 dark, 3:1 against the ground).
 - **A stylesheet the Floor imports is in every Floor test.** `vite.config.ts` `css.include`
-  takes every `*.styles.css`, and jsdom pays for each rule. With this sheet (about 90 rules)
+  takes every `*.styles.css`, and jsdom pays for each rule. With this sheet (77 rules)
   imported by `FloorShell` and `RepoLane`, `Archive.test.tsx` + `Floor.test.tsx` took 27.5 s of
   test time against 7.9 s without it, and 9 to 13 Floor tests hit the 5 s timeout, a different
   set each run. The first read of that was "the machine is busy" (load average near 20), which
