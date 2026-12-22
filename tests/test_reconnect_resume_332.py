@@ -132,56 +132,69 @@ def test_after_the_first_reply_any_relaunch_resumes_the_same_conversation(
     ]
 
 
-def test_a_runner_that_goes_away_leaves_the_chat_open_for_the_next_message(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo: tuple[Path, str]
-) -> None:
-    work, _ = repo
-    # A crash, a forced restart or the owner's Stop in Omni (the snapshot cannot tell them
-    # apart): nothing relaunches it but the owner's next message, which resumes the chat
-    offline = {"status": "idle", "runner_online": False, "host_online": True}
-    runner_left = [True, False]  # first its runner is still exiting, then it is gone
+OLD_CLAUDE = [(4242, 777)]  # (pid, start time) of the lost runner's claude
 
-    def back_and_replied() -> dict[str, Any]:  # the owner's message relaunched it
+
+@pytest.mark.parametrize(
+    ("back", "grace", "stopped"),
+    [
+        # the owner's message relaunched it (a new runner): the old claude, alive in its old
+        # tmux pane (live), is stopped, so two claudes never write one conversation and repo
+        ("r2", 60.0, [OLD_CLAUDE]),
+        ("r1", 60.0, []),  # the same runner back (a tunnel blip): its claude is the live one
+        ("r2", 0.0, [OLD_CLAUDE]),  # gone longer than the grace: stopped once, before that
+    ],
+)
+def test_a_runner_that_goes_away_leaves_the_chat_open_for_the_next_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo: tuple[Path, str],
+    back: str, grace: float, stopped: list[Any],
+) -> None:
+    monkeypatch.setattr(codaf_wrapper, "OMNI_LOST_CLAUDE_GRACE_SECONDS", grace)
+    work, _ = repo
+    # A crash or the owner's Stop in Omni (the snapshot cannot tell them apart): nothing
+    # relaunches it but the owner's next message, which resumes the chat
+    offline = {"status": "idle", "runner_online": False, "host_online": True, "runner_id": "r1"}
+
+    def back_and_replied() -> dict[str, Any]:
         (work / "more.txt").write_text("more")
         _git(work, "add", "more.txt")
         _git(work, "commit", "-q", "-m", "more")
-        return {"status": "idle"}
+        return {"status": "idle", "runner_id": back}
 
-    swept: list[bool] = []
-
-    def on_start(api: Any) -> None:
-        monkeypatch.setattr(codaf_wrapper, "omni_runner_alive",
-                            lambda _host_id, _host_pid: runner_left.pop(0) if runner_left else True)
-        monkeypatch.setattr(codaf_wrapper, "stop_session_claude",
-                            lambda _repo: swept.append(bool(api.calls_of("stop_session"))))
-
+    seen: list[Any] = []
+    monkeypatch.setattr(codaf_wrapper, "claude_processes", lambda _repo: list(OLD_CLAUDE))
+    monkeypatch.setattr(codaf_wrapper, "stop_claude_processes", seen.append)
     rc, run, api, _record = _run_chat(
         tmp_path, monkeypatch, repo,
-        lambda bundle, _rec: [offline, offline, offline, back_and_replied, lambda: _close(bundle)],
-        on_start=on_start,
+        lambda bundle, _rec: [{"status": "idle", "runner_id": "r1"}, offline, offline, offline,
+                              back_and_replied, lambda: _close(bundle)],
     )
     assert rc == 0
     events = [(m, b["type"] if m == "POST" else None) for m, p, _, b in api.calls
               if m == "PATCH" or p.endswith("/events")]
     assert events == [("POST", "message"), ("PATCH", None), ("POST", "stop_session")]
-    # The lost runner's claude (alive in its old tmux pane, live) is stopped once its runner is
-    # gone, so two claudes never write one conversation; then the close stops the new one
-    assert swept == [False, True]
+    assert seen == stopped
     assert json.loads((run / "chat" / "update.json").read_text())["seq"] == 1
     assert json.loads((run / "chat" / "closed.json").read_text()) == {"reason": "closed", "seq": 1}
 
 
-def test_a_runner_is_alive_while_a_process_other_than_its_host_carries_the_host_id(
-    tmp_path: Path,
-) -> None:
-    host_id = "a" * 32
-    proc = tmp_path / "proc"
-    for pid, env in (("10", f"OMNIGENT_HOST_ID={host_id}"),  # the host itself
-                     ("11", f"OMNIGENT_HOST_ID={'b' * 32}"),  # another run's runner
-                     ("12", f"X=OMNIGENT_HOST_ID={host_id}")):  # not the variable
-        (proc / pid).mkdir(parents=True)
-        (proc / pid / "environ").write_bytes(f"PATH=/bin\0{env}\0".encode())
-    assert codaf_wrapper.omni_runner_alive(host_id, 10, proc_root=str(proc)) is False
-    (proc / "13").mkdir()
-    (proc / "13" / "environ").write_bytes(f"OMNIGENT_HOST_ID={host_id}\0".encode())  # its runner
-    assert codaf_wrapper.omni_runner_alive(host_id, 10, proc_root=str(proc)) is True
+def test_only_the_recorded_claude_processes_are_stopped() -> None:
+    import signal
+    import subprocess
+    import sys
+
+    def sleeper() -> subprocess.Popen[bytes]:
+        return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])  # noqa: S603
+
+    lost, other = sleeper(), sleeper()
+    try:
+        start = codaf_wrapper._start_time(lost.pid)
+        assert start is not None
+        # A recorded pid that is now another process (its start time differs) is never hit
+        codaf_wrapper.stop_claude_processes([(lost.pid, start), (other.pid, 1)])
+        assert lost.wait(timeout=15) is not None and other.poll() is None
+    finally:
+        for proc in (lost, other):
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGKILL)
+            proc.wait()

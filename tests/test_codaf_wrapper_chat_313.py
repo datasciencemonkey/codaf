@@ -180,13 +180,19 @@ def test_the_chat_stays_open_and_each_later_reply_is_one_update(
     [
         ("close_mid_reply", "closed"),
         ("host_exits", "omni_host_exited"),
+        # #332: a runner gone with its session failed, or a relaunch that never comes back
+        ("session_failed", "omni_session_ended"),
+        ("relaunch_hangs", "omni_runner_lost"),
     ],
 )
 def test_the_chat_ends_on_close_or_when_its_worker_goes_away_without_a_new_update(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo: tuple[Path, str],
     ending: str, reason: str,
 ) -> None:
+    monkeypatch.setattr(codaf_wrapper, "OMNI_RUNNER_READY_TIMEOUT_SECONDS", 0.2)
     work, _ = repo
+    gone = {"session_failed": {"status": "failed", "runner_online": False},
+            "relaunch_hangs": {"status": "running", "runner_online": False}}.get(ending)
 
     def busy_then_end(bundle: Path, record: Path) -> list[Any]:
         def mid_reply() -> dict[str, Any]:
@@ -196,9 +202,11 @@ def test_the_chat_ends_on_close_or_when_its_worker_goes_away_without_a_new_updat
             if ending == "close_mid_reply":  # Close confirmed while the worker is mid-reply
                 _close(bundle)
                 return {"status": "running"}
+            if gone is not None:
+                return gone
             os.kill(json.loads(record.read_text())["pid"], 9)  # host_exits
             return {"status": "running"}
-        return [{"status": "running"}, mid_reply, {"status": "running"}]
+        return [{"status": "running"}, mid_reply, gone or {"status": "running"}]
 
     rc, run, api, record = _run_chat(tmp_path, monkeypatch, repo, busy_then_end)
     assert rc == 0

@@ -1132,22 +1132,79 @@ class SessionResume:
         self.applied = sid
 
 
-def omni_runner_alive(host_id: str, host_pid: int, proc_root: str = "/proc") -> bool:
-    """Whether a process of this host's other than the host itself is alive: its runner (the
-    host's start-up probes too). This user's processes only; only ``OMNIGENT_HOST_ID`` is read."""
-    me, mark = os.getuid(), f"OMNIGENT_HOST_ID={host_id}".encode()
-    for entry in os.listdir(proc_root):
-        if not entry.isdigit() or int(entry) == host_pid:
-            continue
-        try:
-            if os.stat(f"{proc_root}/{entry}").st_uid != me:
-                continue
-            with open(f"{proc_root}/{entry}/environ", "rb") as fh:
-                if mark in fh.read().split(b"\0"):
-                    return True
-        except OSError:
-            continue
-    return False
+# #332: a killed runner's claude lives on in its old tmux pane (live), and a relaunch puts a
+# second claude, with --resume, in the same repo. It is recorded at the first offline read and
+# stopped once a new runner is back (another ``runner_id``) or the runner has been offline this
+# long; a runner back under the same id (a tunnel blip) keeps its claude. Not "is any runner
+# process left": Omnigent's runner zygote, prestarted at host boot, carries the host id for the
+# host's whole life (review round 2).
+OMNI_LOST_CLAUDE_GRACE_SECONDS = 60.0
+
+
+def _start_time(pid: int, proc_root: str = "/proc") -> int | None:
+    """A live process's start time (``/proc/<pid>/stat`` field 22), None once it has exited (a
+    zombie included), so a pid the kernel hands to a new process never matches."""
+    try:
+        with open(f"{proc_root}/{pid}/stat", encoding="ascii", errors="replace") as fh:
+            raw = fh.read()
+    except OSError:
+        return None
+    fields = raw[raw.rfind(")") + 2 :].split()
+    if len(fields) < 20 or fields[0] == "Z":
+        return None
+    try:
+        return int(fields[19])
+    except ValueError:
+        return None
+
+
+def claude_processes(repo_dir: Path) -> list[tuple[int, int]]:
+    """This run's claude processes now, as (pid, start time)."""
+    return [(pid, start) for pid in session_claude_pids(repo_dir)
+            if (start := _start_time(pid)) is not None]
+
+
+def stop_claude_processes(procs: list[tuple[int, int]]) -> None:
+    """Stop exactly these (pid, start time) processes: never one started since."""
+    def alive() -> list[int]:
+        return [pid for pid, start in procs if _start_time(pid) == start]
+
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        pids = alive()
+        if not pids:
+            return
+        for pid in pids:
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                pass
+        end = time.monotonic() + OMNI_STOP_WAIT_SECONDS
+        while time.monotonic() < end and alive():
+            time.sleep(0.2)
+
+
+class _LostClaude:
+    """The claude of a runner that went away (see ``OMNI_LOST_CLAUDE_GRACE_SECONDS``)."""
+
+    def __init__(self, repo_dir: Path) -> None:
+        self.repo_dir = repo_dir
+        self.procs: list[tuple[int, int]] | None = None  # recorded in this offline spell
+        self.since = 0.0
+        self.runner_id: str | None = None  # the last runner seen online
+
+    def read(self, snap: dict[str, Any]) -> None:
+        runner_id = snap.get("runner_id") if isinstance(snap.get("runner_id"), str) else None
+        if snap.get("runner_online") is False:
+            if self.procs is None:
+                self.procs, self.since = claude_processes(self.repo_dir), time.monotonic()
+            elif self.procs and time.monotonic() - self.since >= OMNI_LOST_CLAUDE_GRACE_SECONDS:
+                stop_claude_processes(self.procs)
+                self.procs = []
+            return
+        if self.procs and runner_id and self.runner_id and runner_id != self.runner_id:
+            stop_claude_processes(self.procs)  # a new runner: the old claude is an orphan
+        self.procs = None
+        self.runner_id = runner_id or self.runner_id
 
 
 def _write_json(path: Path, data: dict[str, Any]) -> None:
@@ -1231,7 +1288,8 @@ def chat_loop(
     strikes = 0  # consecutive reads that say the session or its runner went away
     reason = "closed"
     keep_resuming = resume.apply if resume is not None else (lambda: None)
-    swept = False  # this offline spell's lost claude is stopped
+    lost = _LostClaude(updates.repo_dir)
+    relaunching_since: float | None = None  # busy with the runner offline: a message woke it
     try:
         updates.status(busy=False)
         keep_resuming()  # after the first reply (#332)
@@ -1259,21 +1317,24 @@ def chat_loop(
                 continue
             errors = 0
             status = str(snap.get("status") or "")
-            if snap.get("runner_online") is False:
+            lost.read(snap)
+            runner_off = snap.get("runner_online") is False
+            if runner_off and status in ("", "idle"):
                 # #332: the runner went away (a crash, a forced restart or the owner's Stop in
                 # Omni, which the snapshot cannot tell apart; never idleness, with the watchdog
                 # off). The chat stays open: the owner's next message relaunches it, and the
-                # stored --resume keeps the conversation. A lost runner's claude lives on in
-                # its old tmux pane (live): once no process of the runner is left, it is
-                # stopped, so two claudes never write one conversation and repo.
+                # stored --resume keeps the conversation.
                 strikes = 0
                 keep_resuming()
-                if not swept and not omni_runner_alive(live.api.cfg["host_id"], live.host.pid):
-                    stop_session_claude(updates.repo_dir)
-                    swept = True
                 _Waiter.sleep()
                 continue
-            swept = False
+            if runner_off and status in _BUSY:  # a message is relaunching it: bounded
+                relaunching_since = relaunching_since or time.monotonic()
+                if time.monotonic() - relaunching_since >= OMNI_RUNNER_READY_TIMEOUT_SECONDS:
+                    reason = "omni_runner_lost"
+                    break
+            else:
+                relaunching_since = None
             if status in _BUSY:
                 strikes = 0
                 if not busy:
