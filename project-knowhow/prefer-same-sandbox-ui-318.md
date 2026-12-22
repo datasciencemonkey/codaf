@@ -29,8 +29,8 @@ plus the `reuseSandbox` scenario.
   open chats included. One slot per place is drawn beside the count, an SVG `rect` per place
   filled when a run holds it (up to 8 slots, past that the count alone). The row's radio is
   described by the state words, the count and the line.
-  - **Null draws nothing.** The #290 backend leaves both null, so its rows still say "In use by run
-    …". Once both are set, the count replaces "In use by run …" (`boxWords`).
+  - **Null draws nothing.** A backend before #315 leaves both null, so its rows still say "In use
+    by run …". Once both are set (#315 always sets them), the count replaces it (`boxWords`).
   - No count for a Sandbox no run can be in: being created, failed, retired, or stopped or gone
     with none in it.
 - **Delete warns about open chats** from `active_runs`, the only field there is (no
@@ -39,72 +39,43 @@ plus the `reuseSandbox` scenario.
   the hold button is described by it too.
 - **No busy-Sandbox hold of its own.** The Floor's queued caption is `held_reason.caption`, the
   backend's words (#302). The frontend never had a caption for a busy reusable Sandbox, so there is
-  nothing to remove in production: once #315 drops the one-at-a-time hold, the backend never sends
-  `reusable_sandbox`. A hold the backend does send is still shown, because hiding it would hide
+  nothing to remove in production: since #315 the backend never sends `reusable_sandbox`. A hold the backend does send is still shown, because hiding it would hide
   why a run waits. Only the fake's hold and its `runsModel` test went.
 
-## Why the jsdom tests slow down past a stylesheet's size (root cause, found here)
+## Why the jsdom tests slowed down past a stylesheet's size (fixed on main by #316)
 Adding this PR's first CSS made `Floor.test.tsx` + `Archive.test.tsx` take 26 s of test time
-instead of 7 s, and pushed about 11 tests over the 5 s timeout. #320 hit the same wall
-(`status-chart-320.md`) and moved its mock's sheet behind a lazy import without finding why.
-- **It is a count, not a rule.** On main, six dummy rules (`.x { color: red }`) appended to
-  `sandboxes.styles.css` gave the same slowdown; three did not.
+instead of 7 s, and pushed about 11 tests over the 5 s timeout.
 - **The cause: nwsapi's selector cache is an LRU of 1000** (`CACHE_LIMIT` in `nwsapi` 2.2.28,
-  used by jsdom 26.1). jsdom's `getComputedStyle` matches the element against **every top-level
-  rule's `selectorText`** in every sheet (`style-rules.js`: `forEachMatchingSheetRuleOfElement`).
-  Testing Library calls `getComputedStyle` for each element a role query checks. Each distinct
-  `selectorText` is one cache key; the walk goes through them in the same order every time.
-  - Under 1000 keys, every selector stays compiled.
-  - Over 1000, the in-order walk evicts the key it will need next (an LRU's sequential-scan
-    worst case). Every match then recompiles its selector, and the tests run about 4x slower.
-- **Where main stands (2026-12-22, after #320):**
-  - 851 distinct top-level selectors in a rendered Floor test document (20 sheets);
-  - plus 119 in jsdom's default sheet;
-  - plus the role queries' own selectors.
-  That is a few keys under 1000.
-- **What doesn't count:**
-  - rules inside an `@media` whose list lacks `screen` (`(max-width: 640px)`,
-    `prefers-reduced-motion`): jsdom skips them;
-  - a selector list `.a, .b` (one `selectorText`, so one key);
-  - SVG presentation attributes.
-- **What this PR does.** It adds one key net:
-  - it draws the slots as SVG;
-  - it folds the count's wrapper into `.fp-box-state`;
-  - it gives the warning `.fp-box-copy fp-box-warn` instead of a `.fp-box-copy p` rule;
-  - it drops the switch line's own rule (the area's gap became the sheet's switch spacing);
-  - it removes the dead `.fp-box-modes`.
-  The two files are back to main's time (7.0 to 7.5 s against 6.8 to 7.0 s).
-- **The durable fix is still open.** It would raise or remove the cap: jsdom 27 matches with
-  `@asamuzakjp/dom-selector`, not nwsapi; that would need checking. Or it would narrow
-  `css.include` in `vite.config.ts`. Until then, count a new Floor sheet's top-level selectors
-  and time `Floor.test.tsx` with and without it.
+  used by jsdom 26.1). jsdom's `getComputedStyle` matches the element against every top-level
+  rule's `selectorText` (`style-rules.js`: `forEachMatchingSheetRuleOfElement`), and Testing
+  Library calls it for each element a role query checks. Past 1000 distinct selectors the
+  in-order walk evicts the key it needs next, so every match recompiles. Six dummy rules on a
+  main at 970 selectors (851 in the Floor's sheets, 119 in jsdom's default sheet) did it.
+- **#316 fixed it for good:** `vite.config.ts` `css.include` now takes only the `?raw` reads, so a
+  sheet a component imports is blank in jsdom. A Floor stylesheet no longer costs the jsdom tests
+  anything. (Before that landed, this PR had also cut its own rules to one net selector: SVG
+  slots, the count inside `.fp-box-state`, the warning as `.fp-box-copy fp-box-warn`.)
 
-## The fake (it runs ahead of the backend)
-- `FakeSandboxes.capacity` (4 in `reuseSandbox`) turns on `active_runs` and `capacity`. Unset, both
-  are null, as on today's backend.
-- A box's active runs are the runs working in it (`dispatched`, `running`, `publishing`) plus
-  `FakeRun.chat_open`, a shipped run whose chat is open. `RunView.chat` stays null here: the
-  chat fields are #316's.
-- **An open chat does not block Delete**, which closes it (`chat_open` goes false). It does
-  block Stop, because Stop ends the chat and has no warning of its own (see Backend asks below).
+## The fake (as #315 answers)
+- `active_runs` is always filled: the runs working in a box (`dispatched`, `running`,
+  `publishing`) plus the open chats (`chatLive`, #316's `world.chats`); `capacity` is 4.
+- **An open chat refuses neither Stop nor Delete**, as #315: both close it first, with the reason
+  on the run ("The shared Sandbox was stopped." / "… deleted."). Only a working run refuses them.
 - No `reusable_sandbox` hold, and `waiting_for_sandbox` is always null.
 - `reuseSandbox`: two runs work in `pf-box-1a2b3c4d5e` (2 of 4), one shipped run's chat is open in
-  `pf-box-5e4d3c2b1a` (1 of 4, its Delete warns), and `pf-box-9f8e7d6c5b` is stopped. That is the
-  backend's 3-Sandbox cap, so Create says why it can't.
+  `pf-box-5e4d3c2b1a` (1 of 4, its Delete warns; its row is a chat-open row), and
+  `pf-box-9f8e7d6c5b` is stopped. That is the backend's 3-Sandbox cap, so Create says why it can't.
 
 ## The CUJ
 The first-session CUJ's step 9 (`_check_sandboxes_290`) checks the switch off, its line, turning
 it on (nothing written), Create, pick ("New runs join Sandbox … when there's room."), the matrix
 (`318-sandboxes-*`), Stop, Delete behind the hold, and the switch back off. The live backend
-reports no counts yet, so the CUJ does not check them: the count is covered by vitest on the fake.
+fills `active_runs` and `capacity` since #315, so the step checks "0 of 4 in use" on the new Sandbox.
 
-## Merge order
-The switch's line and the pick's "New runs join Sandbox … when there's room." describe #315's
-behaviour. On a backend without #315 runs in the picked Sandbox still go one at a time (its
-`reusable_sandbox` hold shows on the Floor in its own words), so this lands with or after #315.
-
-## Backend asks
-- Does a Stop of a shared Sandbox with open chats close them? If the backend lets it (`can_stop`
-  true), the UI should warn on Stop as it does on Delete. The fake keeps Stop away meanwhile.
-- `active_runs` mixes working runs and open chats. If Delete is ever allowed while a run is still
-  on its first task, a separate open-chat count would let the warning say exactly what closes.
+## Follow-ups
+- **Stop with open chats.** #315 lets Stop close the open chats in a Sandbox (`can_stop` is true
+  while only chats are in it), and its docstring says the UI warns first. Only Delete warns here
+  (the issue's scope); Stop has no confirm step yet.
+- `active_runs` mixes working runs and open chats. Delete is refused while a run works
+  (`can_delete`), so the warning's "closes … chats" is exact today; a separate open-chat count
+  would keep it exact if that changes.

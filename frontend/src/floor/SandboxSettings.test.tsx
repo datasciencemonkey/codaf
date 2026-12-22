@@ -76,9 +76,8 @@ describe("SandboxSettings", () => {
     fireEvent.click(within(rowOf(section, box.name)).getByRole("radio"));
     await waitFor(() => expect(said(section)).toBe(`New runs join Sandbox ${box.name} when there's room.`));
     expect(described(prefer)).toBe(PREFER_COPY);
-    // Ready, on a backend that reports no runs per Sandbox (null): no count is drawn
-    expect(rowOf(section, box.name).textContent).toContain("Running");
-    expect(rowOf(section, box.name).textContent).not.toContain("in use");
+    // Ready and empty: room for four (#315)
+    expect(rowOf(section, box.name).textContent).toContain("Running0 of 4 in use");
 
     fireEvent.click(within(rowOf(section, box.name)).getByRole("button", { name: `Delete Sandbox ${box.name}` }));
     fireEvent.click(within(rowOf(section, box.name)).getByRole("button", { name: "Hold to delete" }), { detail: 1 });

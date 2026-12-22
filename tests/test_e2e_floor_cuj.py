@@ -2066,6 +2066,7 @@ def _check_sandboxes_290(browser: Any, origin: str, seen: _Seen, shots: Path) ->
     row = section.get_by_role("list", name="Reusable Sandboxes").get_by_role("listitem")
     expect(row).to_have_count(1)
     expect(row).to_contain_text("Running", timeout=30_000)  # the worker hardened it
+    expect(row).to_contain_text("0 of 4 in use")  # active_runs out of capacity (#315)
     name = row.locator(".fp-box-name").inner_text()
     # The radio follows the server: checked once the setting is saved and read again
     row.get_by_role("radio").click()

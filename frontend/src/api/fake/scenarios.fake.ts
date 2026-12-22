@@ -73,8 +73,6 @@ export interface FakeRun extends RunSummary {
   parent_run_id?: string | null;
   /** The owner's reusable Sandbox it ran in (#290, `sandboxes.fake.ts`); unset: a new one. */
   box?: string;
-  /** Its worker's chat is still open after it shipped (#312): it counts in its box's runs. */
-  chat_open?: boolean;
 }
 
 export interface World {
@@ -853,16 +851,15 @@ function reuseSandbox(now: number): World {
       results: shippedResults("Opened PR #30 with the evidence pack"),
     }),
     box: CHAT_BOX,
-    chat_open: true,
   };
   return {
     ...w,
     factories: [CONNECTOR],
     runs: [working, joined, earlier, chatting],
+    chats: { [chatting.run_id]: withHistory(chatting, seedChat(now, { openedAgo: 3 * HOUR })) },
     sandboxes: {
       mode: "reuse",
       selected: REUSED_BOX,
-      capacity: 4,
       boxes: [
         { name: REUSED_BOX, status: "ready", status_reason: null, state: "running", created_at: now - 2 * HOUR },
         { name: CHAT_BOX, status: "ready", status_reason: null, state: "running", created_at: now - 5 * HOUR },

@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:589038b941d5a490f7f853237c8f095b75fdb3eecb152ef0b6adfa36a2251f20
+// shared/openapi.json sha256:123fddfdf60f8a8810d07d74e680d223e44ce18e20cb409cbf0e1519acd2fbc7
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -5084,15 +5084,15 @@ export interface components {
          * @description One reusable Sandbox PartyFact created and hardened for the owner (#290).
          *
          *     Only Sandboxes PartyFact recorded as created are ever listed: no other Sandbox in the
-         *     workspace is shown or touched. Runs in it share it one at a time and can see earlier runs'
-         *     files. A deleted one is not listed.
+         *     workspace is shown or touched. Runs share it (#315), each in its own folder as its own worker,
+         *     and can see each other's and earlier runs' files. A deleted one is not listed.
          */
         ReusableSandboxView: {
             /** Name */
             name: string;
             /**
              * Status
-             * @description creating: being created and hardened (about half a minute); runs wait for it. failed: it could not be made, or its guardrails could not be confirmed. retired: deleted outside PartyFact. A stopped one stays ready: the next run starts it and hardens it again
+             * @description creating: being created and hardened (about half a minute); runs get their own Sandbox meanwhile. failed: it could not be made, or its guardrails could not be confirmed. retired: deleted outside PartyFact. A stopped one stays ready: the next run starts it and hardens it again
              * @enum {string}
              */
             status: "creating" | "ready" | "failed" | "retired";
@@ -5110,7 +5110,7 @@ export interface components {
             created_at: string;
             /**
              * In Use By Run Id
-             * @description The run using it now
+             * @description The longest-running run at work in it now (not counting open chats)
              */
             in_use_by_run_id: string | null;
             /**
@@ -5222,7 +5222,7 @@ export interface components {
         RunHold: {
             /**
              * Check
-             * @description connect_github: GitHub is not connected or not set up (#258); paused: the owner paused the worker; human_approval through auth_runway: the Gate check that failed (auth_runway is the sign-in, also when signed out); base_commit: the repo's default branch could not be read yet, retried every tick; reusable_sandbox: the owner's reusable Sandbox (waiting_for_sandbox) is busy or still being set up (#290)
+             * @description connect_github: GitHub is not connected or not set up (#258); paused: the owner paused the worker; human_approval through auth_runway: the Gate check that failed (auth_runway is the sign-in, also when signed out); base_commit: the repo's default branch could not be read yet, retried every tick; reusable_sandbox: no longer sent (#315: a run joins the shared Sandbox or gets its own, never waiting)
              * @enum {string}
              */
             check: "connect_github" | "paused" | "human_approval" | "dependencies" | "file_overlap" | "concurrency" | "spend_cap" | "auth_runway" | "base_commit" | "reusable_sandbox";
@@ -5359,7 +5359,7 @@ export interface components {
             parent_run_id: string | null;
             /**
              * Waiting For Sandbox
-             * @description A queued run waits for this reusable Sandbox (#290): another run is using it (runs share it one at a time), or it is still being created. Show "Waiting for Sandbox <name>"; null otherwise
+             * @description Always null since #315: a run joins the shared Sandbox when it is available and otherwise gets a Sandbox of its own; it never waits for one (#290 sent the name of a busy one here)
              */
             waiting_for_sandbox: string | null;
             /** @description The worker chat (#312); null until the backend reports it */
@@ -5425,10 +5425,10 @@ export interface components {
          * @description The global Sandbox setting (#290): a new Sandbox for each run (the default), or reuse one.
          *
          *     **"Prefer same Sandbox when available" (#312) is ``mode``:** on is ``reuse`` (with
-         *     ``sandbox_name``, the selected PartyFact Sandbox), off is ``new_each_run``. Once the #312
-         *     backend lands, a new run joins that Sandbox in its own folder, with its own Omni session,
-         *     while it is available, and otherwise gets its own new Sandbox, never waiting for another
-         *     run. Until then runs in it take turns (``RunView.waiting_for_sandbox``).
+         *     ``sandbox_name``, the selected PartyFact Sandbox), off is ``new_each_run``. A new run joins
+         *     that Sandbox in its own folder, with its own Omni session, while it is available
+         *     (``ReusableSandboxView.active_runs`` below ``capacity``, and enough of its 24 h left), and
+         *     otherwise gets its own new Sandbox, never waiting for another run (#315).
          *
          *     Every mutating reply (``PUT /api/sandboxes/setting``, ``POST /api/sandboxes``, ``POST
          *     /api/sandboxes/{name}/stop``, ``DELETE /api/sandboxes/{name}``) is this view.

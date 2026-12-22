@@ -1,13 +1,15 @@
 import type { ReusableSandboxView, SandboxSettingsView } from "../sandboxes";
 import type { RunView } from "../views";
+import { chatLive, chatOf } from "./chat.fake";
 import type { FakeRun, World } from "./scenarios.fake";
 
 /**
  * The Sandbox setting and the owner's reusable Sandboxes (#290), as `backend/codaf/api/
  * sandboxes.py` answers them:
  * - only Sandboxes PartyFact recorded as created are listed (anything else is a 404);
- * - Stop and Delete answer 409 while a run is using one, or while it is being created; an open
- *   chat (#312) keeps Stop away but not Delete, which closes it;
+ * - Stop and Delete answer 409 while a run is working in one, or while it is being created; an
+ *   open chat (#313) refuses neither: both close it, as #315 does (the UI warns on Delete);
+ * - `active_runs` counts the runs working in it and the open chats, out of `capacity` (4, #315);
  * - a new one is `creating` for a few seconds of the fake's clock, then `ready`;
  * - Delete is the only thing that removes one, and the setting falls back if it was in use.
  */
@@ -25,12 +27,10 @@ export interface FakeSandboxes {
   mode: SandboxSettingsView["mode"];
   selected: string | null;
   boxes: FakeBox[];
-  /**
-   * How many active runs a box takes at once once the backend shares one (#312: 4), running
-   * ahead of it; unset: runs per box are not reported (`active_runs`, `capacity` null), as today.
-   */
-  capacity?: number;
 }
+
+/** How many active runs a box takes at once (`reusable.SHARED_SANDBOX_CAPACITY`, #315). */
+const CAPACITY = 4;
 
 /** The backend's cap (`reusable.MAX_REUSABLE_SANDBOXES`). */
 const MAX_BOXES = 3;
@@ -59,9 +59,17 @@ function statusOf(world: World, box: FakeBox): FakeBox["status"] {
 
 const inUseBy = (world: World, name: string) =>
   world.runs.find((r) => r.box === name && BUSY.has(r.state))?.run_id ?? null;
-/** A box's active runs (#312): the ones working in it, and the open chats of ones that shipped. */
+/** A box's active runs (#315): the ones working in it, and the open chats of ones that shipped. */
 const activeIn = (world: World, name: string) =>
-  world.runs.filter((r) => r.box === name && (BUSY.has(r.state) || r.chat_open)).length;
+  world.runs.filter((r) => r.box === name && (BUSY.has(r.state) || chatLive(world, r))).length;
+
+/** Stop and Delete close the open chats in a box first, with the reason on each run (#315). */
+function closeChatsIn(world: World, name: string, reason: string) {
+  for (const r of world.runs) {
+    const chat = chatOf(world, r);
+    if (r.box === name && chat && chatLive(world, r)) Object.assign(chat, { state: "closed", busy: null, closed_reason: reason });
+  }
+}
 
 /** `AgentView.sandboxes` and every Sandbox write's reply. */
 export function sandboxSettings(world: World): SandboxSettingsView {
@@ -86,13 +94,11 @@ export function sandboxSettings(world: World): SandboxSettingsView {
         in_use_by_run_id: user,
         selected: s.mode === "reuse" && s.selected === b.name,
         can_select: b.status === "ready" || b.status === "creating",
-        // A stop would end an open chat: not offered while one is (no warning of its own)
-        can_stop: free && active === 0 && signedIn(world) && (b.state === "running" || b.state === "starting"),
-        // An open chat doesn't keep a Delete away: the Delete says it closes it (#318)
+        // An open chat refuses neither: both close it (the Delete says so first, #318)
+        can_stop: free && signedIn(world) && (b.state === "running" || b.state === "starting"),
         can_delete: free,
-        // #312: null until the backend shares a Sandbox between runs, unless the world runs ahead
-        active_runs: s.capacity === undefined ? null : active,
-        capacity: s.capacity ?? null,
+        active_runs: active,
+        capacity: CAPACITY,
       } satisfies ReusableSandboxView;
     }),
     can_create: blocked === null,
@@ -178,6 +184,7 @@ export function sandboxRoutes(world: World): Route[] {
         const refused = free(box);
         if (refused) return refused;
         if (!signedIn(world)) return refuse(409, SIGN_IN);
+        closeChatsIn(world, box!.name, "The shared Sandbox was stopped.");
         box!.state = "stopped";
         return reply();
       },
@@ -193,8 +200,7 @@ export function sandboxRoutes(world: World): Route[] {
           if (!signedIn(world)) return refuse(409, SIGN_IN);
           box!.status = "deleted";
           fallBack(box!.name);
-          // Its open chats close with it (#312)
-          for (const r of world.runs) if (r.box === box!.name) r.chat_open = false;
+          closeChatsIn(world, box!.name, "The shared Sandbox was deleted.")
         }
         return reply();
       },
