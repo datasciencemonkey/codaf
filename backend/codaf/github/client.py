@@ -6,6 +6,7 @@ import base64
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -28,11 +29,16 @@ class SignedCommitRequiredError(GitHubAPIError):
 
 @dataclass(frozen=True, slots=True)
 class FileChange:
-    """Single file addition/modification (content=bytes) or deletion (content=None)."""
+    """Single file addition/modification (content=bytes) or deletion (content=None).
+
+    ``old_sha``: the path's blob before the change, None when it did not exist (#313: a
+    follow-up PR checks the default branch still holds it).
+    """
 
     path: str
     content: bytes | None
     mode: str = "100644"
+    old_sha: str | None = None
 
 
 class GitHubClient:
@@ -143,6 +149,31 @@ class GitHubClient:
             return "merged"
         return "closed" if pr.get("state") == "closed" else "open"
 
+    async def branch_head(self, repo: str, branch: str) -> str | None:
+        """The commit ``branch`` points at on GitHub now, None when there is no such branch."""
+        try:
+            ref = await self._request("GET", f"/repos/{repo}/git/ref/heads/{quote(branch)}")
+        except GitHubAPIError as exc:
+            if exc.status_code == 404:
+                return None
+            raise
+        return str(ref["object"]["sha"])
+
+    async def blob_sha_at(self, repo: str, ref: str, path: str) -> str | None:
+        """The blob ``path`` holds at ``ref`` on GitHub, None when it is absent ("" when it is
+        not a plain file: a directory, a symlink or a submodule matches no blob)."""
+        try:
+            entry = await self._request(
+                "GET", f"/repos/{repo}/contents/{quote(path)}", params={"ref": ref}
+            )
+        except GitHubAPIError as exc:
+            if exc.status_code == 404:
+                return None
+            raise
+        if isinstance(entry, dict) and entry.get("type") == "file":
+            return str(entry.get("sha") or "")
+        return ""
+
     async def push_changes_via_git_data_api(
         self,
         *,
@@ -151,8 +182,14 @@ class GitHubClient:
         branch: str,
         commit_message: str,
         changes: list[FileChange],
+        parent_sha: str | None = None,
     ) -> str:
-        """Push verified file changes via Git Data API with normalized owner author/committer."""
+        """Push verified file changes via Git Data API with normalized owner author/committer.
+
+        ``changes`` apply to ``base_sha``'s tree. The commit's parent is ``parent_sha``
+        (``base_sha`` by default): an open chat's later push parents on the PR branch's head
+        (#313). An existing branch moves only as a fast-forward (``force: false``).
+        """
         base_commit = await self._request("GET", f"/repos/{repo}/git/commits/{base_sha}")
         base_tree_sha = str(base_commit["tree"]["sha"])
 
@@ -204,7 +241,7 @@ class GitHubClient:
             json_body={
                 "message": commit_message,
                 "tree": str(new_tree["sha"]),
-                "parents": [base_sha],
+                "parents": [parent_sha or base_sha],
                 "author": person,
                 "committer": person,
             },
