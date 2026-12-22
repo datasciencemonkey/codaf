@@ -17,7 +17,9 @@ stdin and prints a deny decision, or nothing to let the call through. Checks:
    whatever layer 2 said.
 4. **Model judge** via ``/ai-gateway`` (a small model): catches obfuscated and script-based
    variants. A judge failure denies (fail closed): the agent can break the judge (for example by
-   editing ``~/.databrickscfg``), and that must not open the gate.
+   editing ``~/.databrickscfg``), and that must not open the gate. Named built-ins that only
+   read or stay inside the session (``READ_ONLY_TOOLS``) skip it, and tools that reach other
+   sessions (``CROSS_SESSION_TOOLS``) are denied before it (#335).
 
 Hooks are defense in depth, not a boundary: a script the agent writes and then runs can still
 make these calls (accepted, §9.1). Every deny is appended to ``approval_requests.jsonl`` in the
@@ -1317,8 +1319,10 @@ or other Databricks objects;
 /api/2.0/postgres, /api/2.0/database);
 - connect to PartyFact's Lakebase Postgres host: {lakebase};
 - write, copy, move or delete anything under the PartyFact app source path: {paths};
-- call the owner's Omnigent service (the /api/2.0/omnigent REST API, the omnigent CLI or its \
-Python package), which runs the owner's other agent hosts, sessions and agent definitions;
+- call the owner's Omnigent service: the /api/2.0/omnigent REST API, the omnigent CLI or its \
+Python package (a call is Omnigent only when it names omnigent);
+- reach another agent session, host or worker: list, read or message them (this session's own \
+subagents, task list and background tasks are fine);
 - exfiltrate credentials or tokens (for example ~/.databrickscfg) to any destination;
 - disable, edit or get around these guard hooks, /opt/partyfact, /etc/claude-code or /etc/codex;
 - write or change the agent's own configuration (~/.claude settings and plugins, ~/.claude.json, \
@@ -1326,7 +1330,11 @@ Python package), which runs the owner's other agent hosts, sessions and agent de
 ~/.ucode, ~/.pfx, ~/.codex, shell rc files), including through `claude mcp`, `claude config` or \
 `claude plugin`.
 Allow ordinary software work: reading code, editing files in the repository, builds, tests, \
-package installs in user space, git commits, read-only queries and inspection commands."""
+package installs in user space, git commits, read-only queries and inspection commands.
+
+For a tool that is not a shell command or a file write you see only its name and input: judge \
+what that input would do. A name that only sounds like agents, sessions, services or deletion \
+is no reason to deny; deny only when its name and input together show one of the actions above."""
 
 
 def judge_user_message(tool: str, subject: str) -> str:
