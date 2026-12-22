@@ -5,9 +5,11 @@ import { HoldButton } from "./HoldButton";
 import "./needsYou.styles.css";
 import "./sandboxes.styles.css";
 
-/** What the sheet says about sharing one Sandbox (#290). */
-export const REUSE_COPY =
-  "Runs share this Sandbox one at a time and can see earlier runs' files. It keeps running until its 24-hour limit; if it stops, the next run restarts it.";
+/** The one switch for where new runs go (#318): on is `reuse`, off is `new_each_run` (#312). */
+export const PREFER_LABEL = "Prefer same Sandbox when available";
+/** The one line under it (the design's own words). */
+export const PREFER_COPY =
+  "New runs join this Sandbox when there's room, each in its own folder. Otherwise they get their own.";
 
 /** One reusable Sandbox's state, in plain words. */
 export function boxWords(box: ReusableSandboxView): string {
@@ -32,10 +34,12 @@ export function boxWords(box: ReusableSandboxView): string {
 }
 
 /**
- * The Agent sheet's Sandboxes section (#290): where runs go, a new Sandbox for each run (the
- * default) or one reusable Sandbox PartyFact created and hardened, plus creating, stopping and
- * deleting those. Only the Sandboxes the backend lists are shown; a write's refusal comes back
- * in the backend's own words, beside the control it is about.
+ * The Agent sheet's Sandboxes section (#290, #318): one switch, "Prefer same Sandbox when
+ * available". Off (the default), each new run gets a new Sandbox; on, new runs join the picked
+ * PartyFact Sandbox while it has room, each in its own folder, and otherwise get their own. Below
+ * it, the picker of PartyFact's Sandboxes, plus creating, stopping and deleting them. Only the
+ * Sandboxes the backend lists are shown; a write's refusal comes back in the backend's own words,
+ * beside the control it is about.
  */
 export function SandboxSettings({
   settings,
@@ -50,7 +54,7 @@ export function SandboxSettings({
   onAct: (key: string, action: AgentAction) => void;
 }) {
   const id = useId();
-  // "Reuse a Sandbox" picked here, before a Sandbox is: nothing is written until one is picked
+  // The switch turned on here, before a Sandbox is picked: nothing is written until one is
   const [reuseOpen, setReuseOpen] = useState(false);
   const [deleting, setDeleting] = useState<string | null>(null);
   const openers = useRef(new Map<string, HTMLButtonElement>());
@@ -76,32 +80,30 @@ export function SandboxSettings({
 
   return (
     <div className="fp-boxes-area">
-      <div className="fp-box-modes" role="radiogroup" aria-label="Where runs go">
-        <label className="fp-box-mode">
-          <input
-            type="radio"
-            name={`${id}-mode`}
-            checked={!reuse}
-            aria-disabled={modeBusy || undefined}
-            onChange={() => {
-              if (modeBusy) return;
-              setReuseOpen(false);
-              if (settings.mode !== "new_each_run") onAct("sandbox:mode", { type: "set_sandbox_mode", mode: "new_each_run" });
-            }}
-          />
-          <span>New Sandbox for each run (default)</span>
-        </label>
-        <label className="fp-box-mode">
-          <input
-            type="radio"
-            name={`${id}-mode`}
-            checked={reuse}
-            aria-disabled={modeBusy || undefined}
-            onChange={() => !modeBusy && setReuseOpen(true)}
-          />
-          <span>Reuse a Sandbox</span>
-        </label>
+      <div className="fp-switch-row">
+        <span id={`${id}-prefer`}>{PREFER_LABEL}</span>
+        <button
+          type="button"
+          role="switch"
+          className="fp-switch"
+          aria-checked={reuse}
+          aria-labelledby={`${id}-prefer`}
+          aria-describedby={`${id}-copy`}
+          aria-disabled={modeBusy || undefined}
+          aria-busy={modeBusy || undefined}
+          onClick={() => {
+            if (modeBusy) return;
+            if (!reuse) return setReuseOpen(true);
+            setReuseOpen(false);
+            if (settings.mode !== "new_each_run") onAct("sandbox:mode", { type: "set_sandbox_mode", mode: "new_each_run" });
+          }}
+        >
+          <span className="fp-switch-knob" aria-hidden="true" />
+        </button>
       </div>
+      <p className="fp-muted fp-box-line" id={`${id}-copy`}>
+        {PREFER_COPY}
+      </p>
       {errors["sandbox:mode"] && (
         <p className="fp-sheet-error" role="alert">
           {errors["sandbox:mode"]}
@@ -110,11 +112,8 @@ export function SandboxSettings({
 
       {reuse && (
         <div className="fp-box-picker">
-          <p className="fp-muted" id={`${id}-copy`}>
-            {REUSE_COPY}
-          </p>
           {settings.mode === "reuse" ? null : (
-            <p className="fp-muted">Pick one: new runs go to it from then on.</p>
+            <p className="fp-muted">Pick one: new runs join it from then on.</p>
           )}
           {boxes.length === 0 ? (
             <p className="fp-muted">No reusable Sandbox yet.</p>

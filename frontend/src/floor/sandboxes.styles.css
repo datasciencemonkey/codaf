@@ -1,17 +1,16 @@
-/* The Agent sheet's Sandboxes section (#290): where runs go, and the reusable Sandboxes. */
+/* The Agent sheet's Sandboxes section (#290, #318): the Prefer same Sandbox switch, and PartyFact's
+   Sandboxes. */
 
 .fp-boxes-area {
   display: grid;
   gap: var(--space-3);
 }
 
-/* Two modes, one per row: the labels are too long for a segmented control on a phone */
-.fp-box-modes {
-  display: grid;
-  gap: var(--space-1);
+/* The switch's one line sits under it at the sheet's own switch spacing (Work, Notify me) */
+.fp-boxes-area > .fp-box-line {
+  margin-top: calc(var(--space-2) - var(--space-3));
 }
 
-.fp-box-mode,
 .fp-box-pick {
   display: inline-flex;
   align-items: center;
@@ -23,9 +22,8 @@
   cursor: pointer;
 }
 
-/* The workstation skins every <input> (a 190 px min width, padding, a border): radios here are
-   reset at (0,2,0), as the sheet's other inputs are */
-.fp-sheet-sections .fp-box-mode input,
+/* The workstation skins every <input> (a 190 px min width, padding, a border): the picker's radios
+   are reset at (0,2,0), as the sheet's other inputs are */
 .fp-sheet-sections .fp-box-pick input {
   flex: none;
   width: 16px;
@@ -37,7 +35,6 @@
   accent-color: var(--ink);
 }
 
-.fp-box-mode:has(input:disabled),
 .fp-box-pick:has(input:disabled) {
   cursor: default;
 }
@@ -158,7 +155,6 @@
     padding-left: var(--space-5);
   }
 
-  .fp-box-mode,
   .fp-box-pick,
   .fp-sheet-sections .fp-box-create-btn,
   .fp-box-actions .fp-text-btn {

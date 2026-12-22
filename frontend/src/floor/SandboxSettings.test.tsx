@@ -4,7 +4,7 @@ import { ApiProvider } from "../api/context";
 import { createFakeApi, type FakeApi } from "../api/fake";
 import { REUSED_BOX, STOPPED_BOX } from "../api/fake/scenarios.fake";
 import { FloorShell } from "./FloorShell";
-import { REUSE_COPY } from "./SandboxSettings";
+import { PREFER_COPY, PREFER_LABEL } from "./SandboxSettings";
 
 // #290: the Agent sheet's Sandboxes section on the fake backend, through the real client and
 // useAgentView. Runs get a new Sandbox each by default, or share one reusable Sandbox PartyFact
@@ -28,15 +28,17 @@ const rowOf = (section: HTMLElement, name: string) =>
 describe("SandboxSettings", () => {
   afterEach(() => window.history.replaceState(null, "", window.location.pathname));
 
-  it("starts on a new Sandbox for each run; Reuse opens the picker, and only picking one writes", async () => {
+  it("is one switch, off by default: on opens the picker, and only picking a Sandbox writes (#318)", async () => {
     const api = createFakeApi("runsInFlight");
     const section = await openSandboxes(api);
-    const fresh = within(section).getByRole("radio", { name: "New Sandbox for each run (default)" }) as HTMLInputElement;
-    expect(fresh.checked).toBe(true);
-    expect(within(section).queryByText(REUSE_COPY)).toBeNull();
+    const prefer = within(section).getByRole("switch", { name: PREFER_LABEL });
+    expect(prefer.getAttribute("aria-checked")).toBe("false");
+    expect(document.getElementById(prefer.getAttribute("aria-describedby")!)?.textContent).toBe(PREFER_COPY);
+    expect(within(section).queryByRole("radiogroup", { name: "Where runs go" })).toBeNull();
+    expect(within(section).queryByRole("list", { name: "Reusable Sandboxes" })).toBeNull();
 
-    fireEvent.click(within(section).getByRole("radio", { name: "Reuse a Sandbox" }));
-    expect(within(section).getByText(REUSE_COPY)).toBeTruthy();
+    fireEvent.click(prefer);
+    expect(prefer.getAttribute("aria-checked")).toBe("true");
     expect(within(section).getByText("No reusable Sandbox yet.")).toBeTruthy();
     expect(api.fake.requests.some((r) => r.startsWith("PUT /api/sandboxes"))).toBe(false);
 
@@ -46,12 +48,13 @@ describe("SandboxSettings", () => {
     expect(rowOf(section, box.name).textContent).toContain("Being created…");
 
     fireEvent.click(within(rowOf(section, box.name)).getByRole("radio"));
-    await waitFor(() => expect(said(section)).toBe(`New runs go to Sandbox ${box.name}, one at a time.`));
+    await waitFor(() => expect(said(section)).toBe(`New runs join Sandbox ${box.name} when there's room.`));
     expect(api.fake.world.sandboxes).toMatchObject({ mode: "reuse", selected: box.name });
 
-    fireEvent.click(fresh);
+    fireEvent.click(prefer);
     await waitFor(() => expect(said(section)).toBe("Each new run gets a new Sandbox."));
     expect(api.fake.world.sandboxes).toMatchObject({ mode: "new_each_run", selected: null });
+    expect(prefer.getAttribute("aria-checked")).toBe("false");
   });
 
   it("stops or deletes a Sandbox only while no run uses it; Delete waits for a hold, and a refusal says why", async () => {
