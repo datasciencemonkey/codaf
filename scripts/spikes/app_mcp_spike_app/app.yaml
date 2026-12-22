@@ -1,0 +1,2 @@
+# Throwaway spike app (#337): deployed only as pf-spike-mcp-* and deleted by the spike script
+command: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]

@@ -14,7 +14,7 @@ Verified findings from live checks on Databricks CLI `v1.31.0`, `ug` `0.1.0+f312
 
 ## Genie One MCP & Marketplace
 - `system.ai.genie_one_mcp` does NOT auto-proxy other Unity Gateway MCP services; each MCP service is its own UC securable (`EXECUTE` + `USE CATALOG` + `USE SCHEMA`). Store `mcp_services` as a `list[str]`.
-- Apps-hosted MCP servers cannot yet be called as the user from Genie One; keep Path A `codaf` CLI local over a pre-bound `0600` Unix domain socket inside a `0700` directory.
+- Apps-hosted MCP servers cannot yet be called as the user from Genie One; keep Path A `codaf` CLI local over a pre-bound `0600` Unix domain socket inside a `0700` directory. (#337, 2026-12-22: registering an App as a UC MCP service with `config.source_app` is behind `databricks.unitycatalog.aigov.enableMcpAppSource`, off on 9cefok; see `app-as-mcp-spike.md`.)
 - Marketplace Apps prohibit PATs by default (blessed path: App SP + OBO). The audit bans PAT minting (`/api/2.0/token/create`, `pat_rotator`) under `backend/codaf/`. Night Owl, the old `extras/` plugin, was removed in #160; the Marketplace DAB still has `sync.exclude: ["extras/**"]` so nothing under a future `extras/` ships.
 
 ## Runtime & Local Build Environment
