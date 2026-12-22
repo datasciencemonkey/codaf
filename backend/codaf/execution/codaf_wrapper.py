@@ -1031,6 +1031,8 @@ def chat_loop(
                 if not busy:
                     busy = True
                     updates.status(busy=True)
+            elif not status:
+                pass  # a read without a status says nothing; the next one will
             elif status != "idle":
                 reason = "omni_session_ended"  # stopped from Omni, or failed
                 break
