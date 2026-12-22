@@ -41,9 +41,11 @@ async def _chat(db: psycopg.AsyncConnection, run_id: str, *, sandbox_id: str = "
         """
         INSERT INTO codaf.run_chats
           (run_id, team_id, launched_by, factory_id, state, sandbox_id, attempt_id, worker_pid,
-           worker_branch, closes_at, head_branch, pr_number, pr_url, tree_base_sha,
-           tree_base_worker_head, worker_busy, push_held_reason, follow_up_prs, last_push_at)
-        VALUES (%s, 't1', %s, 'f1', %s, %s, 'a1', '4242', 'codaf/7-x', NOW() + INTERVAL '20 hours',
+           worker_branch, repo, base_branch, title, ticket_paths, allowed_paths, closes_at,
+           head_branch, pr_number, pr_url, tree_base_sha, tree_base_worker_head, worker_busy,
+           push_held_reason, follow_up_prs, last_push_at)
+        VALUES (%s, 't1', %s, 'f1', %s, %s, 'a1', '4242', 'codaf/7-x', 'acme/conn', 'main',
+                'Do it', ARRAY['**'], ARRAY['**'], NOW() + INTERVAL '20 hours',
                 'codaf/7-x', %s, %s, %s, %s, %s, %s, %s::jsonb, NOW())
         """,
         (run_id, OWNER, cols["state"], sandbox_id, cols["pr_number"], cols["pr_url"], "b" * 40,
