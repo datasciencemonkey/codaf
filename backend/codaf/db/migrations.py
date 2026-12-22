@@ -906,12 +906,23 @@ MIGRATION_V193_SQL: tuple[str, ...] = (
         reusable BOOLEAN NOT NULL DEFAULT FALSE,
         worker_pid TEXT NOT NULL CHECK (worker_pid ~ '^[1-9][0-9]{0,9}$'),
         worker_branch TEXT NOT NULL,
+        -- What the run published with, kept for its pushes (never re-read from the factory)
+        repo TEXT NOT NULL,
+        base_branch TEXT NOT NULL,
+        title TEXT NOT NULL,
+        ticket_paths TEXT[] NOT NULL,
+        allowed_paths TEXT[] NOT NULL,
         opened_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         closes_at TIMESTAMPTZ NOT NULL,
         close_reason TEXT,
         closed_at TIMESTAMPTZ,
         worker_busy BOOLEAN,
         seq INT NOT NULL DEFAULT 0,
+        -- The newest update handled, by its bundle's sha256 (the seq is agent-written)
+        last_bundle_sha256 TEXT CHECK (last_bundle_sha256 ~ '^[0-9a-f]{64}$'),
+        -- Closed with an update not pushed yet (GitHub disconnected, signed out): the worker
+        -- pushes it from the run folder once it can
+        final_push_pending BOOLEAN NOT NULL DEFAULT FALSE,
         head_branch TEXT NOT NULL,
         pr_number INT,
         pr_url TEXT,
@@ -928,7 +939,7 @@ MIGRATION_V193_SQL: tuple[str, ...] = (
     )
     """,
     "CREATE INDEX IF NOT EXISTS run_chats_live ON codaf.run_chats (sandbox_id) "
-    "WHERE state IN ('open', 'closing')",
+    "WHERE state IN ('open', 'closing') OR final_push_pending",
 )
 
 # --- Migration numbering (PartyFact spec §18, #137) -------------------------------------------

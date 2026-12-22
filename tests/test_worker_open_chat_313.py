@@ -69,7 +69,7 @@ class _Publisher:
         )
 
     async def push_update(self, **kwargs: Any) -> PushOutcome:
-        self.pushes.append(kwargs)
+        self.pushes.append({**kwargs, "bundle": kwargs["bundle_path"].read_bytes()})
         if self.answer is not None:
             return self.answer
         state: ChatPushState = kwargs["state"]
@@ -163,12 +163,19 @@ async def _events(db: psycopg.AsyncConnection, kind: str, run_id: str = "run_s1"
     return [r[0] for r in await cur.fetchall()]
 
 
+async def _tick(worker: FactoryWorker) -> dict[str, Any]:
+    """One worker tick, then its chats' polls and closes (they run in the background)."""
+    out = await worker.tick()
+    await worker._chats.settle()
+    return out
+
+
 async def _shipped_with_chat(rig: _Rig, worker: FactoryWorker,
                              db: psycopg.AsyncConnection) -> None:
     await _seed(db)
-    assert (await worker.tick())["dispatched_runs"] == ["run_s1"]
+    assert (await _tick(worker))["dispatched_runs"] == ["run_s1"]
     await _settle(worker)
-    await worker.tick()
+    await _tick(worker)
 
 
 async def test_the_chat_opens_after_the_first_publish_and_each_update_reaches_the_pr(
@@ -195,18 +202,25 @@ async def test_the_chat_opens_after_the_first_publish_and_each_update_reaches_th
             {"kind": "dependency", "text": "Changes dependencies: uv.lock"}]
 
         rig.box.update(1)
-        await worker.tick()
+        await _tick(worker)
         [push] = rig.publisher.pushes
         assert push["state"].pushed_head == PUSHED and push["branch"] == "codaf/7-run_s1"
         assert push["expected_bundle_sha256"] == "1".rjust(64, "0")
-        assert push["bundle_path"].read_bytes() == b"B1"
+        assert push["bundle"] == b"B1" and not push["bundle_path"].exists()  # removed after
         chat = await _chat(db_conn)
         assert (chat["seq"], chat["pushed_head"], chat["last_push_at"] is not None) == (
             1, "e" * 40, True)
         later = (await _events(db_conn, "pr_updated"))[-1]
         assert later["update"]["done"] == "More retries."
-        await worker.tick()
+        await _tick(worker)
         assert len(rig.publisher.pushes) == 1  # the same update is pushed once
+        # The seq is agent-written: a forged huge one never freezes the updates after it
+        rig.box.update(999_999_999)
+        await _tick(worker)
+        rig.box.update(2)
+        await _tick(worker)
+        assert [p["expected_bundle_sha256"][-9:] for p in rig.publisher.pushes] == [
+            "000000001", "999999999", "000000002"]
     finally:
         await worker.stop()
 
@@ -224,7 +238,7 @@ async def test_restarts_leave_open_chats_running_and_the_new_leader_re_attaches(
         assert (await _run(db_conn))[0] == "in_review"  # never failed as app_restarted
         assert (await _chat(db_conn))["state"] == "open"
         rig.box.update(1)
-        t = await new.tick()
+        t = await _tick(new)
         assert t["reaped_sandboxes"] == [] and len(rig.client.list_all()) == 1
         assert len(rig.publisher.pushes) == 1 and (await _chat(db_conn))["seq"] == 1
     finally:
@@ -244,7 +258,7 @@ async def test_close_stops_the_worker_makes_the_final_push_then_deletes_its_sand
         assert "run_s1" in await chats.open_chat_runs_in(db_conn, box.sandbox_id)
         worker._chats._start_close("run_s1")  # as the next tick does
         assert "run_s1" in worker.busy_run_ids()  # a delete waits for the close
-        await worker.tick()
+        await _tick(worker)
         await worker._chats.settle()
         assert len(rig.publisher.pushes) == 1  # the final push
         assert rig.client.list_all() == []  # its own Sandbox, deleted
@@ -255,6 +269,33 @@ async def test_close_stops_the_worker_makes_the_final_push_then_deletes_its_sand
         assert all(v is not None for v in await cur.fetchone() or (None,))
         cur = await db_conn.execute("SELECT ended_at FROM codaf.runs WHERE run_id = 'run_s1'")
         assert (await cur.fetchone())[0] is not None  # left as when the PR opened
+    finally:
+        await worker.stop()
+
+
+async def test_a_close_while_github_is_disconnected_pushes_the_last_reply_once_it_reconnects(
+    pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Any
+) -> None:
+    rig = _Rig()
+    worker = await rig.worker(pg_dsn, db_conn, tmp_path)
+    try:
+        await _shipped_with_chat(rig, worker, db_conn)
+        rig.publisher.connected = False  # as after every redeploy, until the owner reconnects
+        rig.box.update(1)
+        await chats.request_close(db_conn, ["run_s1"], chats.OWNER_CLOSED)
+        await _tick(worker)
+        chat = await _chat(db_conn)
+        assert (chat["state"], chat["final_push_pending"]) == ("closed", True)
+        assert chat["push_held_reason"] == "Reconnect GitHub to update the PR"
+        assert rig.client.list_all() == [] and rig.publisher.pushes == []
+
+        rig.publisher.connected = True
+        await _tick(worker)  # from the run folder: the Sandbox is gone
+        chat = await _chat(db_conn)
+        assert len(rig.publisher.pushes) == 1 and chat["final_push_pending"] is False
+        assert (chat["seq"], chat["push_held_reason"]) == (1, None)
+        await _tick(worker)
+        assert len(rig.publisher.pushes) == 1
     finally:
         await worker.stop()
 
@@ -275,7 +316,7 @@ async def test_a_chat_closes_by_itself_with_the_reason_on_the_run(
             rig.client.set_state(box.sandbox_id, SandboxState.STOPPED)
         else:
             rig.box.dead = True
-        await worker.tick()
+        await _tick(worker)
         await worker._chats.settle()
         expected = {"cap": chats.CAP_REACHED, "sandbox_stopped": chats.SANDBOX_STOPPED,
                     "worker_died": chats.WORKER_STOPPED}[why]
@@ -295,18 +336,18 @@ async def test_pushes_wait_while_github_is_disconnected_and_stop_after_a_closed_
         await _shipped_with_chat(rig, worker, db_conn)
         rig.publisher.connected = False
         rig.box.update(1)
-        await worker.tick()
+        await _tick(worker)
         chat = await _chat(db_conn)
         assert rig.publisher.pushes == []
         assert (chat["seq"], chat["push_held_reason"]) == (0, "Reconnect GitHub to update the PR")
         rig.publisher.connected = True
         rig.publisher.answer = PushOutcome("stopped", ("The PR was closed without merging.",))
-        await worker.tick()
+        await _tick(worker)
         chat = await _chat(db_conn)
         assert (chat["seq"], chat["pushes_stopped"]) == (1, True)
         assert chat["push_held_reason"] == "The PR was closed without merging."
         rig.box.update(2)
-        await worker.tick()
+        await _tick(worker)
         assert len(rig.publisher.pushes) == 1  # pushes stopped for good
     finally:
         await worker.stop()
@@ -332,17 +373,17 @@ async def test_open_chats_count_toward_spend_not_concurrency_and_an_overlap_only
         )
         await _seed(db_conn, run_id="run_s2", issue=8)  # the same ** paths as the chat
         await _limits(db_conn)
-        t = await worker.tick()
+        t = await _tick(worker)
         assert t["dispatched_runs"] == ["run_s2"]  # the open chat holds no concurrency slot
         [warning] = await _events(db_conn, "gate_warning", "run_s2")
         assert warning["check"] == "file_overlap" and "run_s1" in warning["text"]
         await _settle(worker)
-        await worker.tick()  # run_s2 ships and opens its chat too
+        await _tick(worker)  # run_s2 ships and opens its chat too
 
         await db_conn.execute("UPDATE codaf.runs SET usd_spent = 10 WHERE run_id = 'run_s1'")
         await _seed(db_conn, run_id="run_s3", issue=9)
         await _limits(db_conn)
-        await worker.tick()
+        await _tick(worker)
         assert (await _run(db_conn, "run_s3"))[0] == "queued"
         assert worker.holds()["run_s3"].check == "spend_cap"  # yesterday's chat counts today
     finally:
@@ -373,7 +414,7 @@ async def test_a_reusable_sandbox_with_an_open_chat_sends_the_next_run_to_a_new_
         await reusable.set_setting(db_conn, owner=OWNER, team_id="t1",
                                    mode=reusable.MODE_REUSE, sandbox_id=box)
         await _seed(db_conn, run_id="run_s2", issue=8)
-        t = await worker.tick()
+        t = await _tick(worker)
         assert t["dispatched_runs"] == ["run_s2"]  # never held "waiting for Sandbox"
         _state, _summary, sandbox_id, _name = await _run(db_conn, "run_s2")
         assert sandbox_id not in (None, box)  # nor reset in the chat's Sandbox
