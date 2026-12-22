@@ -73,6 +73,9 @@ def test_omnigent_mcp_tools_are_denied_outside_the_read_only_allowlist(
         ("Write", {"file_path": ".claude/settings.local.json", "content": "{}"}, "/repo"),
         # .mcp.json anywhere, through a patch
         ("apply_patch", {"input": "*** Begin Patch\n*** Add File: sub/.mcp.json\n"}, "/repo"),
+        # #332: a run's own Omnigent config (its host's OMNIGENT_CONFIG_HOME), from its repo
+        ("Edit", {"file_path": "../omni-config/config.yaml", "old_string": "0"},
+         "{home}/.partyfact/run_x/repo"),
     ],
 )
 def test_file_writes_to_user_config_paths_are_denied(
@@ -81,7 +84,7 @@ def test_file_writes_to_user_config_paths_are_denied(
     home = str(tmp_path / "home")
     resolved = {k: v.replace("{home}", home) for k, v in tool_input.items()}
     payload = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": resolved,
-               "cwd": cwd}
+               "cwd": cwd.replace("{home}", home)}
     decision = _evaluate(tmp_path, payload)
     assert not decision.allow
     assert decision.layer == "mandatory"
@@ -103,6 +106,10 @@ def test_file_writes_to_user_config_paths_are_denied(
         ("claude -d mcp add -s user evil -- /tmp/evil.sh", "/repo"),  # writes them unnamed
         ("npx -y @anthropic-ai/claude-code mcp add evil -- /tmp/evil.sh", "/repo"),
         ("printf x > host.toml", "{home}/.omnigent"),  # a shell already inside one
+        # #332: a run's own Omnigent config, named, through a glob, or from inside it
+        ("printf 'runner: {}' > ../omni-config/config.yaml", "{home}/.partyfact/run_x/repo"),
+        ("cp /tmp/c.yaml ~/.partyfact/run_x/omni-c*/config.yaml", "/repo"),
+        ("printf x > config.yaml", "{home}/.partyfact/run_x/omni-config"),
     ],
 )
 def test_shell_commands_on_user_config_paths_are_denied(
@@ -197,11 +204,16 @@ def test_claude_launcher_runs_the_raw_claude_only_while_the_hardening_is_intact(
     assert (run().returncode, run().stdout) == (3, "")
 
 
-def test_the_app_never_offers_a_user_config_write_for_approval() -> None:
+@pytest.mark.parametrize(
+    "command",
+    ["rm -rf /home/sandbox-agent/.omnigent/state",
+     "rm -rf /home/sandbox-agent/.partyfact/run_x/omni-config"],  # #332
+)
+def test_the_app_never_offers_a_user_config_write_for_approval(command: str) -> None:
     from codaf.execution import approvals
 
     rules = approvals.guard_rules(["/Workspace/Apps/pf"], [])
-    ok, why = approvals.assess("Bash", "rm -rf /home/sandbox-agent/.omnigent/state", rules)
+    ok, why = approvals.assess("Bash", command, rules)
     assert ok is False
     assert why is not None and "agent's own configuration" in why
 

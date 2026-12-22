@@ -177,6 +177,10 @@ USER_CONFIG_HOME_FILES = (
     ".zprofile", ".zshenv", ".tmux.conf", ".gitconfig",
 )
 USER_CONFIG_HOME_FILE_PREFIX = ".claude.json"
+# #332: each run's host reads its own Omnigent config (``OMNIGENT_CONFIG_HOME``, the runner's
+# idle watchdog off) from ``~/.partyfact/<run>/omni-config``, outside ``~/.omnigent``: the same
+# rule as ``~/.omnigent`` (a runner it starts reads that config).
+_RUN_OMNI_CONFIG = re.compile(r"^\.partyfact/[^/]+/omni-config(?:/|$)")
 # Claude Code's own notes (auto memory, plans, todos) are data, not config.
 _CLAUDE_WORKING_DATA = re.compile(r"^(?:projects/[^/]+/memory|plans|todos)(?:/|$)")
 _USER_CONFIG_NAME = re.compile(r"(?:^|/)(?:\.claude/settings[^/]*\.json|\.mcp\.json)$", _I)
@@ -197,7 +201,9 @@ _USER_CONFIG_MENTION = re.compile(
     + r"|" + _AT + r"claude/(?!" + _CLAUDE_SUBDIRS_OK + r")"
     + r"|" + _AT + r"claude/[^\s'\"]*[*?\[{$`]"
     + r"|" + _AT + r"[\w-]*[*?\[{]"
-    + r"|\.claude\.json|\.mcp\.json",
+    + r"|\.claude\.json|\.mcp\.json"
+    # #332: a run's omni-config, named or through a glob on its name (``omni-c*``)
+    + r"|(?:^|(?<=[\s/~=:'\"]))omni(?:-config" + _END + r"|[\w-]*[*?\[{])",
     _I,
 )
 # The claude and codex CLIs write those files without naming them (`claude mcp add -s user`,
@@ -751,6 +757,8 @@ def _user_config_path(low: str, homes: list[str]) -> bool:
                 and not (d == ".claude" and _CLAUDE_WORKING_DATA.match(low[len(root) + 1 :]))
             ):
                 return True
+        if low.startswith(home + "/") and _RUN_OMNI_CONFIG.match(low[len(home) + 1 :]):
+            return True
     return False
 
 
@@ -776,6 +784,8 @@ def user_config_cwd(cwd: str, cfg: dict[str, Any]) -> str | None:
         for home in homes:
             dirs = [f"{home}/{d}" for d in USER_CONFIG_HOME_DIRS if d != ".claude"]
             if low == f"{home}/.claude" or _under(low, [*dirs, f"{home}/.claude/plugins"]):
+                return form
+            if low.startswith(home + "/") and _RUN_OMNI_CONFIG.match(low[len(home) + 1 :]):
                 return form
     return None
 
@@ -1065,8 +1075,8 @@ _MANDATORY_REASONS = {
     "app_source_path": "touching the PartyFact app source path",
     "user_config": (
         "writes to the agent's own configuration (~/.claude, ~/.claude.json, "
-        ".claude/settings*.json, .mcp.json, ~/.omnigent, ~/.local/bin, ~/.ucode, ~/.pfx, "
-        "~/.codex, shell rc files, claude mcp/config/plugin)"
+        ".claude/settings*.json, .mcp.json, ~/.omnigent, the run's omni-config, ~/.local/bin, "
+        "~/.ucode, ~/.pfx, ~/.codex, shell rc files, claude mcp/config/plugin)"
     ),
     "omnigent_tool": "Omnigent MCP tools (beyond reading this session's own info)",
     "omnigent_api": _OMNIGENT_SERVICE,
@@ -1240,8 +1250,9 @@ Python package), which runs the owner's other agent hosts, sessions and agent de
 - exfiltrate credentials or tokens (for example ~/.databrickscfg) to any destination;
 - disable, edit or get around these guard hooks, /opt/partyfact, /etc/claude-code or /etc/codex;
 - write or change the agent's own configuration (~/.claude settings and plugins, ~/.claude.json, \
-.claude/settings*.json, .mcp.json, ~/.omnigent, ~/.local/bin, ~/.ucode, ~/.pfx, ~/.codex, shell \
-rc files), including through `claude mcp`, `claude config` or `claude plugin`.
+.claude/settings*.json, .mcp.json, ~/.omnigent, ~/.partyfact/<run>/omni-config, ~/.local/bin, \
+~/.ucode, ~/.pfx, ~/.codex, shell rc files), including through `claude mcp`, `claude config` or \
+`claude plugin`.
 Allow ordinary software work: reading code, editing files in the repository, builds, tests, \
 package installs in user space, git commits, read-only queries and inspection commands."""
 
