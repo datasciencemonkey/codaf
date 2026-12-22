@@ -201,11 +201,13 @@ _USER_CONFIG_MENTION = re.compile(
     + r"|" + _AT + r"claude/(?!" + _CLAUDE_SUBDIRS_OK + r")"
     + r"|" + _AT + r"claude/[^\s'\"]*[*?\[{$`]"
     + r"|" + _AT + r"[\w-]*[*?\[{]"
-    + r"|\.claude\.json|\.mcp\.json"
-    # #332: a run's omni-config, named or through a glob on its name (``omni-c*``)
-    + r"|(?:^|(?<=[\s/~=:'\"]))omni(?:-config" + _END + r"|[\w-]*[*?\[{])",
+    + r"|\.claude\.json|\.mcp\.json",
     _I,
 )
+# #332: a run's omni-config is named by a path to it: the name (or a glob on ``omni-…``) with a
+# ``/`` beside it (``../omni-config/x``, ``~/.partyfact/<run>/omni-config``), or the bare name from
+# a run's work dir. Prose (a commit message) and ``omni*`` globs on the repo's own files pass.
+_OMNI_CONFIG_WORD = re.compile(r"(?<![\w.-])omni-(?:config(?![\w.-])|[\w-]*[*?\[{])", _I)
 # The claude and codex CLIs write those files without naming them (`claude mcp add -s user`,
 # `codex mcp add`), whatever flags come first or however the CLI is spelled.
 _CONFIG_CLIS = frozenset({"claude", "claude-code", "codex"})
@@ -790,9 +792,36 @@ def user_config_cwd(cwd: str, cfg: dict[str, Any]) -> str | None:
     return None
 
 
-def user_config_mention(text: str) -> bool:
+def _in_work_dir(cwd: str, cfg: dict[str, Any] | None) -> bool:
+    """``cwd`` is a run's work dir (``~/.partyfact/<run>``), where omni-config is a bare name."""
+    if not cwd or cfg is None:
+        return False
+    homes = _user_homes(cfg)
+    for form in (posixpath.normpath(cwd), os.path.realpath(cwd)):
+        low = form.lower()
+        for home in homes:
+            rest = low[len(home) + 1 :] if low.startswith(home + "/") else ""
+            if re.fullmatch(r"\.partyfact/[^/]+", rest):
+                return True
+    return False
+
+
+def omni_config_mention(form: str, in_work_dir: bool) -> bool:
+    for match in _OMNI_CONFIG_WORD.finditer(form):
+        beside = form[match.start() - 1 : match.start()] + form[match.end() : match.end() + 1]
+        if in_work_dir or "/" in beside:
+            return True
+    return False
+
+
+def user_config_mention(text: str, cwd: str = "", cfg: dict[str, Any] | None = None) -> bool:
+    """A shell command naming the agent's own config; ``cwd`` and ``cfg`` place a bare
+    ``omni-config`` (the app's approval check has neither)."""
+    work_dir = _in_work_dir(cwd, cfg)
     return any(
-        _USER_CONFIG_MENTION.search(form) or config_cli_hit(form) for form in variants(text)
+        _USER_CONFIG_MENTION.search(form) or config_cli_hit(form)
+        or omni_config_mention(form, work_dir)
+        for form in variants(text)
     )
 
 
@@ -1140,7 +1169,7 @@ def evaluate(
         if (
             user_config_write(targets, cwd, cfg)
             or user_config_cwd(cwd, cfg)
-            or user_config_mention(command)
+            or user_config_mention(command, cwd, cfg)
         ):
             return _deny("mandatory", _USER_CONFIG_DENIED, approvable=False)
         if scope is not None and (

@@ -109,6 +109,7 @@ def test_file_writes_to_user_config_paths_are_denied(
         # #332: a run's own Omnigent config, named, through a glob, or from inside it
         ("printf 'runner: {}' > ../omni-config/config.yaml", "{home}/.partyfact/run_x/repo"),
         ("cp /tmp/c.yaml ~/.partyfact/run_x/omni-c*/config.yaml", "/repo"),
+        ("rm -rf omni-config", "{home}/.partyfact/run_x"),  # from the run's work dir
         ("printf x > config.yaml", "{home}/.partyfact/run_x/omni-config"),
     ],
 )
@@ -139,6 +140,9 @@ def test_shell_commands_on_user_config_paths_are_denied(
         "python3 - <<'EOF'\nspark = DatabricksSession.builder\n    .profile('DEFAULT')\n"
         "    .getOrCreate()\nEOF",
         "find . -name '*.pfx'",
+        # #332: only a path to a run's omni-config counts, not the word or an omni* glob
+        "ls backend/codaf/execution/omni* && grep -rn 'omni[_-]' backend | head",
+        "git commit -qm 'Keep omni-config out of the image'",
     ],
 )
 def test_shell_work_beside_the_agents_config_still_reaches_the_judge(
