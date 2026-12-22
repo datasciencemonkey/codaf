@@ -16,21 +16,25 @@ which is git-ignored and redacted.
    - `pending_inputs` never clears.
 
    Both can be read from the run's Claude transcript in the Sandbox (verified).
-3. **An open chat loses its conversation whenever its Omnigent runner restarts, and the runner
-   restarted on its own about an hour into an idle chat.** After a restart, the next message is
-   answered by a new Claude conversation that remembers nothing (verified).
-   - Setting `external_session_id` on the session (`PATCH`, 200) did not bring `--resume` back.
-   - No fix was found. An owner decision is needed (options at the end).
+3. **An open chat loses its conversation when its Omnigent runner restarts.**
+   - **Verified, with a forced restart** (runs 6 and 7). After the runner is ended, the next message
+     relaunches it, and a new Claude conversation answers it, remembering nothing. Setting
+     `external_session_id` on the session (`PATCH`, 200) first did not bring `--resume` back.
+   - **Seen without forcing it** (run 4). The runner went offline by itself about an hour into an
+     idle chat, while its host stayed online. The next message brought it back.
+   - **Inferred, not checked:** that natural restart also lost the conversation, because run 4 did
+     not record its transcripts.
+   - No fix was found. An owner decision is needed (options below).
 
 ## Verdicts
 | # | Check | Verdict | Evidence in one line |
 |---|---|---|---|
 | 1 | Two hosts side by side under one home; stopping one leaves the other working | **FAIL as the code stands; PASS with two changes** | As today, host B exits ("A host daemon is already running…"). With its own data dir and name, both hosts, sessions and clones ran side by side (runs 4 to 7). Stopping one (`stop_session`, `killpg`, `stop_session_claude`) left 0 of its processes and the other chat working. |
 | 2 | An idle session takes a second message and edits again, including after ≥ 65 min | **PASS as asked; FAIL for "keep steering"** | After 103 to 114 s idle, and after **66.0 min** idle (run 4), a message went busy → idle and edited `b.txt`. But the runner had gone offline by 65 min, and a relaunched runner starts a **new** Claude conversation (runs 6 and 7: the code word was "unknown"). |
-| 3 | What the owner's sign-in expiry would stop | **The app's Omnigent calls; not the worker** (with the limits under check 3) | The worker and its host run on the Sandbox's own token (`client_id: databricks_service`). It rotated every ~30 min and still worked 71 min after create, past the creator token's `exp`. A token with only the app's OBO scopes gets **403** from Omnigent but can still exec in the Sandbox. |
+| 3 | What the owner's sign-in expiry would stop | **The app's Omnigent calls, and maybe the chat's runner; not the worker's own credential** | The worker and its host run on the Sandbox's own token (`client_id: databricks_service`). It rotated every ~30 min and still worked 71 min after create, past the creator token's `exp`. The session's runner went offline about an hour after launch; whether the owner token that launched it is the cause is not known. A token with only the app's OBO scopes gets **403** from Omnigent (read and post) but can still exec in the Sandbox. |
 | 4 | A second bundle to a PR branch | **Not live-checked** (by design) | A known code fix in #313 (`push_changes_via_git_data_api` parents on `base_sha` with `force: False`), tested there against a fake GitHub. Nothing was pushed to any GitHub repo. |
-| 5 | A message to a BUSY session is queued and delivered; busy → idle holds; the latest reply can be read | **Delivery and busy → idle: PASS. Reply from the session API: FAIL. Reply from the Sandbox: PASS** | The post answered 202 while the turn ran. Claude got it once, as a `queued_command`, mid-turn, and did both tasks in one busy period (runs 4 to 7). `/items` held only `resource_event` items. `extract_summary` on the transcript gave `done-slow\n\ndone-queued`. |
-| + | Do exec polls keep a per-run Sandbox from idle-stopping? (asked during the run) | **Yes, exec counts; an idle host does not** (tested at a 180 s timeout, not at 250 min) | An exec every 15 s kept it `RUNNING` for 355 s (24 samples). With no exec it was `STOPPING` 181 s after the last one, with the host connected. `inactivity_timeout` 0 with persistence off was accepted and read back as 0. |
+| 5 | A message to a BUSY session is queued and delivered; busy → idle holds; the latest reply can be read | **Delivery and busy → idle: PASS. Reply from the session API: FAIL. Reply from the Sandbox: PASS** | The post answered 202 while the turn ran. Claude got it once, mid-turn, and did both tasks in one busy period (runs 4 to 7). Runs 5 to 7 recorded it arriving as a `queued_command`. `/items` held only `resource_event` items. `extract_summary` on the transcript gave `done-slow\n\ndone-queued`. |
+| + | Do exec polls keep a per-run Sandbox from idle-stopping? (asked during the run) | **Yes, exec counts; a bare idle host does not** (tested at a 180 s timeout, not at 250 min; no session was open) | An exec every 15 s kept it `RUNNING` for 355 s (24 samples). With no exec it was `STOPPING` between about 136 and 196 s after the last one, with the host connected. `inactivity_timeout` 0 with persistence off was accepted and read back as 0. |
 
 ## What the design must change, or decide
 1. **Each run's host needs its own `OMNIGENT_DATA_DIR` and `OMNIGENT_HOST_NAME`.** Today
@@ -53,7 +57,13 @@ which is git-ignored and redacted.
    - (a) Ask the Omnigent team why a host-launched claude-native runner relaunches without
      `--resume` even with `external_session_id` set, and for a supported way to resume.
    - (b) Find and prevent the runner's exit. It went offline between 60.1 and 65.1 min after
-     create, just after the first Sandbox token's `exp` (60.0 min). The cause was not traced.
+     create. In run 4, two tokens expired in the same second just before that (60.0 min,
+     `exp` 1797919731): the first Sandbox token, and the owner token that launched the runner
+     (`POST /v1/hosts/<id>/runners`).
+     - Which one ends the runner is **not known**.
+     - If it is the owner's, a signed-out app cannot bring the chat back (OBO gets 403).
+     - To tell them apart, launch the runner on an owner token that expires well after the
+       Sandbox token.
    - (c) Have PartyFact re-brief a relaunched worker (the task, the conversation so far, the branch
      state).
    - (d) Bring the bridge hooks back safely (#218), which is how Omnigent captures the claude session
@@ -72,7 +82,8 @@ which is git-ignored and redacted.
 
 ## What ran
 Each run used **one** `pf-spike-311-*` Sandbox (persistence off, idle timeout 3600 s), and each was
-deleted in `finally`. The cleanup gate passed every time, and none was left at the end.
+deleted in `finally`. The exception is the idle run: one Sandbox with a 180 s timeout, and then the
+raw zero-timeout one. The cleanup gate passed every time, and none was left at the end.
 
 | Run | Flags | What it gave |
 |---|---|---|
@@ -110,7 +121,7 @@ reads every status.
 | omnigent (image) | `0.26.0.dev0+db.20261216.51550273`; the server reports `server_version` `0.27.0.dev0` |
 | Claude Code / ug / image | 2.1.348 / 0.2.3 (read after `ug upgrade` in run 5) / Ubuntu 24.04.5 LTS |
 | databricks-sdk | 0.178.0 |
-| Timings | `ug upgrade` 13.8 to 17.7 s; `harden` 5.0 to 5.3 s; hosts online in 3.8 to 7.0 s; each session's runner ready in 5.3 to 8.2 s |
+| Timings (runs 4 to 7 and idle) | `ug upgrade` 13.8 to 17.7 s; `harden` 5.0 to 8.2 s; hosts online in 3.8 to 7.7 s; each session's runner ready in 5.2 to 8.2 s |
 
 ## Endpoints and fields
 Every call goes to `https://<ws>/api/2.0/omnigent` and carries `Authorization: Bearer <owner
@@ -120,7 +131,7 @@ session's host id>`.
 | Call | Request | Answer (live) |
 |---|---|---|
 | Send a message, idle or busy | `POST /v1/sessions/{id}/events` `{"type":"message","data":{"role":"user","content":[{"type":"input_text","text":"…"}]}}` | **202** `{"queued": true, "pending_id": "pending_<32 hex>"}`, idle or busy alike |
-| End the chat | `POST /v1/sessions/{id}/events` `{"type":"stop_session","data":{}}` | **202** `{"queued": false}` while the host is up; **503** once the Sandbox is gone |
+| End the chat | `POST /v1/sessions/{id}/events` `{"type":"stop_session","data":{}}` | **202** `{"queued": false}` while the host is up. **503** once the session's host had been stopped. Just after the Sandbox delete it answered 503 (runs 5 to 7) or 202 (run 4) |
 | Set the claude session id | `PATCH /v1/sessions/{id}` `{"external_session_id": "<uuid>"}` | **200**, and the field reads back, but a relaunch still did not resume (run 7) |
 | Status | `GET /v1/sessions/{id}` | `status` (`idle` / `running`; the wrapper's busy set is `launching`, `running`, `waiting`), `runner_online`, `host_online`, `blocked_on`, `host_id`, `workspace`, `pending_inputs`, `dropped_pending_inputs`, `failed_inputs`, `external_session_id` (empty unless set), `items` (the snapshot nests `resource_id` under `data`), and 55 more keys (in `report.json`) |
 | Items | `GET /v1/sessions/{id}/items?limit=1000` | `{"object", "data", "first_id", "last_id", "has_more"}`; `data` held only `resource_event` items, **no `message` items** |
@@ -173,7 +184,7 @@ session's host id>`.
   the script: A `pf-guard:Bash:allow` 3 and `pf-judge:Bash:pass` 2; B 3 and 3.
 
 ## Check 2: more messages to an idle session, the soak, and a runner restart
-- **A second message after idle** (runs 4 and 5). B was idle 114 s (run 4) and 103 s (run 5). B2
+- **A second message after idle** (runs 4 to 7). B was idle 103 to 114 s. B2
   then went idle → running → idle in one busy period, and `b.txt` became `B1\nB2`.
 - **The soak** (run 4). B was left idle for **66.0 min** after B3, with a sample every 5 min:
   - the host stayed `online` in all 15 samples;
@@ -244,7 +255,12 @@ session's host id>`.
   - Not tested: the Sandbox's 24 h per-start cap (a platform fact, AGENTS.md §6).
 
   So, when the owner's sign-in expires, the evidence says:
-  - the running worker is **not** stopped (it holds no owner token and rotates its own);
+  - the worker's host and its Sandbox credential keep working (they hold no owner token, and the
+    Sandbox token rotates on its own);
+  - **but the session's runner went offline about an hour after it was launched** (check 2), and
+    the cause may be the owner token that launched it (see "What the design must change"). Only a
+    new message brings it back, and only the secure-code credential can post one, so a signed-out
+    app may not be able to revive the chat;
   - the app **can no longer message the worker or read its Omnigent status**;
   - the app can still reach the Sandbox and the run folder, but only through OBO while the owner has
     a page open (`OBO_POLICY` allows no background work).
@@ -271,13 +287,14 @@ Close or the 24 h cap.
 
 **The test** (run "idle", `--idle-probe 180`, Sandbox `pf-spike-311-454959c19d-2fc4959d52`):
 - a 180 s inactivity timeout, hardened as a real run;
-- one Omnigent host online and idle (no session turn);
+- one Omnigent host online and idle, with **no session open**: a bare host, so what an idle open
+  chat does is extrapolated from it;
 - the state read with the control-plane `GET` (`client.get`).
 
 | Phase | What touched the Sandbox | State |
 |---|---|---|
 | Polls | `exec /bin/true` every 15 s for 355 s (about 2 × the timeout) | `RUNNING` in all 24 samples |
-| Quiet | nothing; the host stayed connected; `get` once a minute | `RUNNING` at 60 s and 121 s, **`STOPPING` at 181 s**, and the host then `offline` |
+| Quiet | nothing; the host stayed connected; `get` once a minute, starting about 15 s after the last exec | `RUNNING` at 60 s and 121 s, **`STOPPING` at 181 s** (so about 136 to 196 s after the last exec), and the host then `offline` |
 
 **What it shows:**
 - **An exec counts as activity**, and the inactivity clock runs from the last one.
@@ -314,13 +331,15 @@ idle stop on a persistent Sandbox; on an ephemeral one only acceptance was check
   so counting idles does not count messages.
 - **`runner_online: false` with the host online is not a dead chat.** The next message relaunches
   the runner, but with a fresh Claude conversation (check 2).
-- **`stop_session` after the Sandbox is deleted answers 503.** End the session first if its
-  transcript view matters. The spike deletes first so that a second signal cannot leave a Sandbox
-  behind.
-- **`ug upgrade` can leave a process** (run 2, 1 of 8 `ug upgrade` runs). `ug_upgrade` raised
-  `ug_upgrade_lingering` about 15 s after create: `ug upgrade` had exited while a `ug`/`ucode`
-  process was still running. Production fails that attempt the same way. The spike now waits it out
-  (up to 60 s) and records it.
+- **`stop_session` once its host is gone usually answers 503** (and once answered 202 just after a
+  Sandbox delete). End the session first if its state matters. The spike deletes first so that a
+  second signal cannot leave a Sandbox behind.
+- **`ug upgrade` can leave a process** (2 of 8 `ug upgrade` runs: run 2 failed on it, run 3 waited
+  it out). `ug_upgrade` raised `ug_upgrade_lingering` about 15 s after create: `ug upgrade` had
+  exited while a `ug`/`ucode` process was still running. Run 3 recorded which: the image's own boot
+  `ug configure --profiles DEFAULT --agents claude,codex,pi … --use-pat` (pid 140) and a `ucode`
+  child, still running from boot. Production fails that attempt the same way, which makes it a
+  launch flake. The spike waits it out (up to 60 s) and records it.
 - **pf-guard denied one Bash call as "judge unavailable (HookError)"** (run 4, A2's file write). The
   agent used the Write tool instead. It was one of A's 3 Bash calls in that run (read by hand from
   run 4's run folder before cleanup; B's 3 passed), and run 5, which the script recorded, had none.

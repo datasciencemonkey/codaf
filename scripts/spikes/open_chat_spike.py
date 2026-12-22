@@ -25,7 +25,8 @@ Run (about 95 minutes with the soak):
 
 No token is printed, logged or written: tokens only go into request headers (and the owner's into
 the token-exchange form body), and inside the Sandbox only a JWT's ``iat``/``exp``/``client_id``/
-``scope`` claims are ever printed. Agent-written text (the transcript) is only summarized.
+``scope`` claims are ever printed. Agent-written text (the transcript) is only summarized: prompt
+labels and the latest reply, capped, go into the redacted report.
 """
 
 from __future__ import annotations
@@ -271,8 +272,10 @@ latest = w.extract_summary(files[-1]) if files else None
 print(json.dumps({"files": [str(p) for p in files], "latest_reply": latest}))
 """
 # The runner's exit, forced: every process carrying this run's OMNIGENT_HOST_ID except the host
-# itself (its runner, tmux and claude), TERM then KILL. Seen live without forcing it: about an hour
-# in, the idle session's runner went offline while its host stayed online.
+# itself, TERM then KILL. Live these were the runner's python processes only: tmux and claude do
+# not carry the id, and the old claude was gone once the runner was (the next claude had a new
+# pid). Seen live without forcing it: about an hour in, the idle session's runner went offline
+# while its host stayed online.
 END_RUNNER_PY = """
 import json, os, signal, sys, time
 hid, host = sys.argv[1].encode(), int(sys.argv[2])
@@ -589,8 +592,8 @@ class Spike:
 
     async def transcript(self, run: Run) -> dict[str, Any]:
         """The session's Claude transcript in the Sandbox: what Claude received (kind, time) and
-        its latest reply (the production ``extract_summary``, run in the Sandbox). Agent-written,
-        so it is only summarized, and nothing of it is written locally."""
+        its latest reply (the production ``extract_summary``, run in the Sandbox). Agent-written:
+        only prompt labels and the reply capped at 300 characters reach the (redacted) report."""
         found = await self.py(TRANSCRIPTS_PY, run.work)
         paths = found.get("files") if isinstance(found, dict) else None
         if not isinstance(paths, list) or not paths:
@@ -604,7 +607,7 @@ class Spike:
             "files": [p.rsplit("/", 1)[-1] for p in paths],
             "prompts_received": [prompt_label(text) for _, _, text in prompts],
             "prompt_records": [(prompt_label(text), kind, at) for kind, at, text in prompts],
-            "latest_reply": found.get("latest_reply"),
+            "latest_reply": str(found.get("latest_reply") or "")[:300] or None,
         }
 
     async def items(self, run: Run) -> dict[str, Any]:
@@ -1263,7 +1266,7 @@ class Spike:
             stopped, res["no_exec_host_connected"][-3:], finding=True,
         )
         await self.cleanup()
-        self.sid = ""
+        self.sid = self.pending_name = ""
         res["zero_timeout_ephemeral"] = await self.zero_timeout_probe()
         self.save()
 
@@ -1275,6 +1278,7 @@ class Spike:
 
         name = f"{SANDBOX_PREFIX}{secrets.token_hex(5)}"
         sid = new_sandbox_id(name)
+        self.sid, self.pending_name = sid, name  # so an interrupted run's cleanup deletes it
         body = sdk.Sandbox(display_name=name, spec=sdk.SandboxSpec(
             compute=sdk.ComputeSpec(inactivity_timeout=_duration(0)),
             storage=sdk.StorageSpec(persistence_enabled=False)))
@@ -1291,7 +1295,14 @@ class Spike:
         finally:
             with contextlib.suppress(Exception):
                 await self.client.delete(sid)
+            for _ in range(30):
+                if await self.client.get(sid) is None:
+                    break
+                await asyncio.sleep(2)
             out["gone"] = (await self.client.get(sid)) is None
+        if out["gone"]:
+            self.sid = self.pending_name = ""
+        self.gate("idle: the zero-timeout Sandbox is deleted", out["gone"], out)
         return out
 
     async def run(self) -> int:
@@ -1302,9 +1313,10 @@ class Spike:
                 self.report["error"] = f"{type(exc).__name__}: {str(exc)[:500]}"
                 _log(f"ERROR {self.report['error']}")
             finally:
-                if self.sid:
+                if self.sid or self.pending_name:
                     await self.cleanup()
-            return 1 if "error" in self.report else 0
+            failed = [g.name for g in self.gates if g.verdict == "FAIL"]
+            return 1 if failed or "error" in self.report else 0
         try:
             await self.create()
             await self.prepare()
