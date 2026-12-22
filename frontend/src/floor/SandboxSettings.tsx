@@ -11,12 +11,18 @@ export const PREFER_LABEL = "Prefer same Sandbox when available";
 export const PREFER_COPY =
   "New runs join this Sandbox when there's room, each in its own folder. Otherwise they get their own.";
 
-/** One reusable Sandbox's state, in plain words. */
+/** Whether the backend reports how many runs are in a Sandbox (#312; null until it does). */
+const reportsRuns = (box: ReusableSandboxView) => box.active_runs !== null && box.capacity !== null;
+
+/**
+ * One reusable Sandbox's state, in plain words. Once the backend reports the runs in it, their
+ * count (`boxLoad`) says what "In use by run …" said for one run at a time.
+ */
 export function boxWords(box: ReusableSandboxView): string {
   if (box.status === "creating") return "Being created…";
   if (box.status === "failed") return box.status_reason ? `Failed: ${box.status_reason}` : "Failed";
   if (box.status === "retired") return box.status_reason ?? "No longer used for runs";
-  if (box.in_use_by_run_id) return `In use by run ${box.in_use_by_run_id}`;
+  if (box.in_use_by_run_id && !reportsRuns(box)) return `In use by run ${box.in_use_by_run_id}`;
   switch (box.state) {
     case "running":
       return "Running";
@@ -32,6 +38,27 @@ export function boxWords(box: ReusableSandboxView): string {
       return "Ready";
   }
 }
+
+/**
+ * A Sandbox's runs out of its room (#318): "2 of 4 in use", open chats included. Null while the
+ * backend doesn't report it, and for one no run can be in (being created, failed, retired, or
+ * stopped or gone with none).
+ */
+export function boxLoad(box: ReusableSandboxView): string | null {
+  if (!reportsRuns(box) || box.status !== "ready") return null;
+  if ((box.state === "stopped" || box.state === "gone") && box.active_runs === 0) return null;
+  return `${box.active_runs} of ${box.capacity} in use`;
+}
+
+/** Delete's warning when runs are still in the Sandbox: their chats close with it (#318). */
+export function closesChats(runs: number): string {
+  return runs === 1
+    ? "1 run is in it now. Deleting it closes that run's chat."
+    : `${runs} runs are in it now. Deleting it closes their chats.`;
+}
+
+/** The slots drawn beside the count, up to this many; a larger room is the count alone. */
+const MAX_SLOTS = 8;
 
 /**
  * The Agent sheet's Sandboxes section (#290, #318): one switch, "Prefer same Sandbox when
@@ -125,9 +152,13 @@ export function SandboxSettings({
                 const deleteKey = `box:${box.name}:delete`;
                 const rowBusy = busy.has(stopKey) || busy.has(deleteKey);
                 const copyId = `${id}-del-${box.name}`;
+                const warnId = `${id}-warn-${box.name}`;
                 const stateId = `${id}-state-${box.name}`;
+                const loadId = `${id}-load-${box.name}`;
                 const confirmId = `${id}-confirm-${box.name}`;
                 const problem = errors[stopKey] ?? errors[deleteKey];
+                const load = boxLoad(box);
+                const inIt = box.active_runs ?? 0;
                 return (
                   <li className="fp-box-row" key={box.name} data-status={box.status} data-selected={box.selected || undefined}>
                     <label className="fp-box-pick">
@@ -137,7 +168,7 @@ export function SandboxSettings({
                         checked={box.selected}
                         disabled={!box.can_select}
                         aria-disabled={modeBusy || rowBusy || undefined}
-                        aria-describedby={`${stateId} ${id}-copy`}
+                        aria-describedby={[stateId, load && loadId, `${id}-copy`].filter(Boolean).join(" ")}
                         onChange={() => {
                           if (modeBusy || rowBusy) return;
                           onAct("sandbox:mode", { type: "use_sandbox", name: box.name });
@@ -145,8 +176,22 @@ export function SandboxSettings({
                       />
                       <span className="fp-box-name">{box.name}</span>
                     </label>
-                    <span className="fp-box-state" id={stateId}>
-                      {boxWords(box)}
+                    <span className="fp-box-about">
+                      <span className="fp-box-state" id={stateId}>
+                        {boxWords(box)}
+                      </span>
+                      {load && (
+                        <span className="fp-box-load" id={loadId}>
+                          {box.capacity! <= MAX_SLOTS && (
+                            <span className="fp-box-slots" aria-hidden="true">
+                              {Array.from({ length: box.capacity! }, (_, i) => (
+                                <span key={i} className="fp-box-slot" data-on={i < box.active_runs! || undefined} />
+                              ))}
+                            </span>
+                          )}
+                          {load}
+                        </span>
+                      )}
                     </span>
                     <span className="fp-box-actions">
                       {box.can_stop && (
@@ -191,9 +236,16 @@ export function SandboxSettings({
                           stepBack(box.name);
                         }}
                       >
-                        <p className="fp-box-copy" id={copyId}>
-                          Delete {box.name}? Its files go with it, earlier runs' folders too. Your runs, pull requests and run folders stay.
-                        </p>
+                        <div className="fp-box-copy">
+                          <p id={copyId}>
+                            Delete {box.name}? Its files go with it, earlier runs' folders too. Your runs, pull requests and run folders stay.
+                          </p>
+                          {inIt > 0 && (
+                            <p className="fp-box-warn" id={warnId}>
+                              {closesChats(inIt)}
+                            </p>
+                          )}
+                        </div>
                         <span className="fp-box-confirm-actions">
                           <HoldButton
                             key={box.name}
@@ -202,7 +254,7 @@ export function SandboxSettings({
                             confirmLabel="Confirm delete"
                             busyLabel="Deleting…"
                             busy={busy.has(deleteKey)}
-                            describedBy={copyId}
+                            describedBy={inIt > 0 ? `${copyId} ${warnId}` : copyId}
                             onConfirm={() => {
                               setDeleting(null);
                               onAct(deleteKey, { type: "delete_sandbox", name: box.name });

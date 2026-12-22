@@ -73,6 +73,8 @@ export interface FakeRun extends RunSummary {
   parent_run_id?: string | null;
   /** The owner's reusable Sandbox it ran in (#290, `sandboxes.fake.ts`); unset: a new one. */
   box?: string;
+  /** Its worker's chat is still open after it shipped (#312): it counts in its box's runs. */
+  chat_open?: boolean;
 }
 
 export interface World {
@@ -814,17 +816,20 @@ function errors(now: number): World {
 }
 
 /**
- * Reusing a Sandbox (#290): runs go to the owner's reusable `pf-box-1a2b3c4d5e`, one at a time.
- * One run works in it, the next waits for it, and an earlier one that shipped from it keeps its
- * link. A second reusable Sandbox is stopped (its files kept).
+ * Prefer same Sandbox when available (#290, #318): new runs join the owner's
+ * `pf-box-1a2b3c4d5e` while it has room, each in its own folder, and never wait for it. Two runs
+ * work in it (2 of 4 in use), and an earlier one that shipped from it keeps its link. Another
+ * PartyFact Sandbox still holds one shipped run's open chat, so its Delete warns; a third is
+ * stopped (its files kept).
  */
 export const REUSED_BOX = "pf-box-1a2b3c4d5e";
 export const STOPPED_BOX = "pf-box-9f8e7d6c5b";
+export const CHAT_BOX = "pf-box-5e4d3c2b1a";
 
 function reuseSandbox(now: number): World {
   const w = withConversation(connected(baseWorld(now)));
   const working: FakeRun = { ...seedRun(now, { n: 32, factory: CONNECTOR, state: "running", title: "check the User-Agent", ago: 4 * SEC }), box: REUSED_BOX };
-  const waiting = seedRun(now, { n: 33, factory: CONNECTOR, state: "queued", title: "retry on 429", ago: 2 * SEC });
+  const joined: FakeRun = { ...seedRun(now, { n: 33, factory: CONNECTOR, state: "running", title: "retry on 429", ago: 2 * SEC }), box: REUSED_BOX };
   const earlier: FakeRun = {
     ...seedRun(now, {
       n: 31,
@@ -837,15 +842,30 @@ function reuseSandbox(now: number): World {
     }),
     box: REUSED_BOX,
   };
+  const chatting: FakeRun = {
+    ...seedRun(now, {
+      n: 30,
+      factory: CONNECTOR,
+      state: "in_review",
+      title: "paginate the list call",
+      ago: 3 * HOUR,
+      pr: 30,
+      results: shippedResults("Opened PR #30 with the evidence pack"),
+    }),
+    box: CHAT_BOX,
+    chat_open: true,
+  };
   return {
     ...w,
     factories: [CONNECTOR],
-    runs: [working, waiting, earlier],
+    runs: [working, joined, earlier, chatting],
     sandboxes: {
       mode: "reuse",
       selected: REUSED_BOX,
+      capacity: 4,
       boxes: [
         { name: REUSED_BOX, status: "ready", status_reason: null, state: "running", created_at: now - 2 * HOUR },
+        { name: CHAT_BOX, status: "ready", status_reason: null, state: "running", created_at: now - 5 * HOUR },
         { name: STOPPED_BOX, status: "ready", status_reason: null, state: "stopped", created_at: now - 26 * HOUR },
       ],
     },

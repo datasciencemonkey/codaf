@@ -2,9 +2,11 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, describe, expect, it } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi, type FakeApi } from "../api/fake";
-import { REUSED_BOX, STOPPED_BOX } from "../api/fake/scenarios.fake";
+import { sandboxSettings } from "../api/fake/sandboxes.fake";
+import { CHAT_BOX, REUSED_BOX, STOPPED_BOX, seedWorld } from "../api/fake/scenarios.fake";
+import { FAKE_NOW } from "../api/fake/runView.fake";
 import { FloorShell } from "./FloorShell";
-import { PREFER_COPY, PREFER_LABEL } from "./SandboxSettings";
+import { boxLoad, boxWords, PREFER_COPY, PREFER_LABEL } from "./SandboxSettings";
 
 // #290: the Agent sheet's Sandboxes section on the fake backend, through the real client and
 // useAgentView. Runs get a new Sandbox each by default, or share one reusable Sandbox PartyFact
@@ -22,6 +24,9 @@ async function openSandboxes(api: FakeApi) {
 }
 
 const said = (section: HTMLElement) => section.querySelector(".fp-sheet-said")!.textContent;
+/** What a screen reader hears after an element's name: its described-by elements, in order. */
+const described = (el: HTMLElement) =>
+  el.getAttribute("aria-describedby")!.split(" ").map((id) => document.getElementById(id)?.textContent).join(" ");
 const rowOf = (section: HTMLElement, name: string) =>
   within(within(section).getByRole("list", { name: "Reusable Sandboxes" })).getByText(name).closest("li") as HTMLElement;
 
@@ -46,6 +51,8 @@ describe("SandboxSettings", () => {
     await waitFor(() => expect(said(section)).toBe("Creating a reusable Sandbox. It takes about half a minute."));
     const [box] = api.fake.world.sandboxes!.boxes;
     expect(rowOf(section, box.name).textContent).toContain("Being created…");
+    // This backend reports no runs per Sandbox (null): no count is drawn
+    expect(rowOf(section, box.name).textContent).not.toContain("in use");
 
     fireEvent.click(within(rowOf(section, box.name)).getByRole("radio"));
     await waitFor(() => expect(said(section)).toBe(`New runs join Sandbox ${box.name} when there's room.`));
@@ -62,14 +69,12 @@ describe("SandboxSettings", () => {
     const section = await openSandboxes(api);
     const busy = api.fake.world.runs.find((r) => r.box === REUSED_BOX && r.state === "running")!.run_id;
 
-    // In use: nothing to stop or delete, and it says by which run
+    // In use: nothing to stop or delete, and it says how many runs are in it out of its room
     const inUse = rowOf(section, REUSED_BOX);
     expect((within(inUse).getByRole("radio") as HTMLInputElement).checked).toBe(true);
-    expect(inUse.textContent).toContain(`In use by run ${busy}`);
     expect(within(inUse).queryByRole("button")).toBeNull();
-    // A screen reader hears why a row's radio is what it is: the row's state describes it
-    const radio = within(inUse).getByRole("radio");
-    expect(document.getElementById(radio.getAttribute("aria-describedby")!.split(" ")[0])?.textContent).toBe(`In use by run ${busy}`);
+    // A screen reader hears why a row's radio is what it is: the row's state, its room, the line
+    expect(described(within(inUse).getByRole("radio"))).toBe(`Running 2 of 4 in use ${PREFER_COPY}`);
 
     // Stopped: kept, and the next run starts it again; it can be deleted, after a hold
     const stopped = rowOf(section, STOPPED_BOX);
@@ -100,5 +105,23 @@ describe("SandboxSettings", () => {
     await act(async () => fireEvent.click(within(rowOf(section, STOPPED_BOX)).getByRole("button", { name: "Confirm delete" }), { detail: 1 }));
     await waitFor(() => expect(said(section)).toBe(`Deleted ${STOPPED_BOX} and its files.`));
     expect(within(section).queryByText(STOPPED_BOX)).toBeNull();
+  });
+
+  it("warns before a Delete that it closes the chats of the runs still in the Sandbox (#318)", async () => {
+    const api = createFakeApi("reuseSandbox");
+    const section = await openSandboxes(api);
+    const row = rowOf(section, CHAT_BOX);
+    expect(row.textContent).toContain("1 of 4 in use");
+
+    fireEvent.click(within(row).getByRole("button", { name: `Delete Sandbox ${CHAT_BOX}` }));
+    const warning = "1 run is in it now. Deleting it closes that run's chat.";
+    expect(within(row).getByText(warning)).toBeTruthy();
+    expect(described(within(row).getByRole("button", { name: "Hold to delete" }))).toContain(warning);
+  });
+
+  it("says a Sandbox's state in words; its room replaces the one run using it once the backend reports it (#318)", () => {
+    const box = { ...sandboxSettings(seedWorld("reuseSandbox", FAKE_NOW)).sandboxes[0], in_use_by_run_id: "run_32" };
+    expect([boxWords({ ...box, active_runs: null, capacity: null }), boxLoad({ ...box, active_runs: null, capacity: null })]).toEqual(["In use by run run_32", null]);
+    expect([boxWords(box), boxLoad(box)]).toEqual(["Running", "2 of 4 in use"]);
   });
 });

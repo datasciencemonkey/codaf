@@ -77,11 +77,50 @@
   overflow-wrap: anywhere;
 }
 
+/* Its state in words, then how many runs are in it out of its room */
+.fp-box-about {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--space-3);
+  min-width: 0;
+}
+
 .fp-box-state {
   font-size: 12px;
   line-height: 18px;
   color: var(--ink-secondary);
   overflow-wrap: anywhere;
+}
+
+/* "2 of 4 in use", with one slot per place: ink when a run holds it, an outline when free */
+.fp-box-load {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.fp-box-slots {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.fp-box-slot {
+  width: 6px;
+  height: 12px;
+  border: 1px solid var(--ink-muted);
+  border-radius: 1px;
+  transition: background-color var(--dur-2) var(--ease-out);
+}
+
+.fp-box-slot[data-on] {
+  border-color: var(--ink);
+  background: var(--ink);
 }
 
 .fp-box-actions {
@@ -106,10 +145,21 @@
 
 .fp-box-copy {
   flex: 1 1 240px;
-  margin: 0;
+  display: grid;
+  gap: var(--space-1);
   font-size: 13px;
   line-height: 20px;
   color: var(--ink);
+}
+
+.fp-box-copy p {
+  margin: 0;
+}
+
+/* What else the Delete ends: the runs still in it lose their chats (#318). Words, not colour */
+.fp-box-warn {
+  font-weight: 600;
+  color: var(--warn);
 }
 
 .fp-box-confirm-actions {
@@ -149,7 +199,7 @@
     grid-template-columns: minmax(0, 1fr) auto;
   }
 
-  .fp-box-state {
+  .fp-box-about {
     grid-column: 1 / -1;
     grid-row: 2;
     padding-left: var(--space-5);
