@@ -106,6 +106,7 @@ from codaf.github.vault import GitHubTokenVault
 from codaf.protocols import FakeCredentialBroker
 from codaf.runtime import bootstrap_runtime
 from codaf.server import DualListenerServer
+from codaf.worker import messaging
 from cuj_matrix import FULL_MATRIX, THEMES, views
 from secure_code_idp import SecureCodeIdP, serve_http
 
@@ -2210,9 +2211,9 @@ def _check_open_chat_316(browser: Any, origin: str, seen: _Seen, shots: Path) ->
     with page.expect_response(lambda r: r.url.endswith("/messages")) as sent:
         field.press("Enter")
     assert sent.value.status == 409
-    expect(bubble.get_by_role("status")).to_have_text(
-        "Not sent: Messages to the worker aren't available yet."
-    )
+    # The run has no chat in the database (only this page's reads add one), so the real route
+    # refuses it in the backend's words (#314)
+    expect(bubble.get_by_role("status")).to_have_text(f"Not sent: {messaging.STOPPED}")
     expect(field).to_have_value("Add the header to the token refresh too.")
     page.screenshot(path=str(shots / "316-refused-1440x900-light.png"))
     # Chrome logs each refused write: the only console errors this check allows

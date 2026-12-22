@@ -16,7 +16,9 @@ it like any other row. A new frame goes at the end of the yield union: the compa
 only an appended member as additive. Since #313 the worker writes the ``pr_updated`` rows (each
 update to the PR, the first publish included) and ``chat_closed`` (with the close, so it always
 precedes ``run_end``); a row whose data does not fit its frame goes out as a ``run_event``.
-``worker_message`` and ``worker_reply`` wait for #314.
+Since #314 each state a message to the worker reaches is a ``worker_message`` row (the route's
+when it is posted, the worker's when it arrives or fails) and each new reply a ``worker_reply``
+row (the worker's only; untrusted text, folded and clipped as the bubble shows it).
 
 The legacy route keeps its frames for the old UI until the Floor becomes the default (S9): both
 streams name their activity frame ``run_event``, so one stream cannot carry both shapes without
@@ -57,6 +59,7 @@ from codaf.api.views import (
     WorkerReplyView,
 )
 from codaf.execution.run_results import JUDGE_FLAG_OUTCOMES
+from codaf.worker import messaging
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["floorplan"])
@@ -209,8 +212,20 @@ def row_view(row: TailRow) -> RunEventView:
     )
 
 
-def _chat_frame(run_id: str, row: TailRow) -> tuple[str, PrUpdatedView | ChatClosedView] | None:
-    """The open-chat frame a worker row is (#313), or None to send it as a ``run_event``."""
+ChatFrame = PrUpdatedView | ChatClosedView | WorkerMessageView | WorkerReplyView
+
+
+def _chat_frame(run_id: str, row: TailRow) -> tuple[str, ChatFrame] | None:
+    """The open-chat frame a row is (#313, #314), or None to send it as a ``run_event``."""
+    if row.type == "worker_message" and row.source in {"human", "worker"}:
+        try:
+            message = WorkerMessageView.model_validate(row.data)
+        except ValueError:
+            return None
+        return ("worker_message", message) if message.run_id == run_id else None
+    if row.type == "worker_reply" and row.source == "worker":
+        reply = messaging.reply_view(run_id, row.data)
+        return None if reply is None else ("worker_reply", WorkerReplyView(**reply))
     if row.source != "worker" or row.type not in {"pr_updated", "chat_closed"}:
         return None
     at = row.at.isoformat() if row.at else ""
@@ -245,7 +260,7 @@ async def stream_floor_run(
             )
             return
         frame = None if isinstance(item, TailLine) else _chat_frame(run_id, item)
-        if frame is not None:  # #313: an update to the PR, or the chat's close
+        if frame is not None:  # #313: an update to the PR or the chat's close; #314: messages
             yield ServerSentEvent(data=frame[1], event=frame[0], id=str(item.event_id))  # type: ignore[misc]
             continue
         is_line = isinstance(item, TailLine)
