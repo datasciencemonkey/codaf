@@ -7,8 +7,9 @@ when the change is additive only; anything breaking lands first in a ``contract-
 
 Additive: a new path, method, response, media type or schema; a new optional field; a new
 required but nullable field on a schema only the server sends (a view, an event frame); a new
-optional parameter; a new enum member; a new member at the end of a union whose members are all
-named schemas (``$ref``), such as a new event frame. A schema a client sends (a request body or
+optional parameter; a new enum member; a new live frame: a member at the end of a union of named
+schemas (``$ref``) at the root of the events schema or under a ``text/event-stream`` media
+type. A schema a client sends (a request body or
 parameter, or a component one refers to) gains only optional fields. Prose (``title``,
 ``description``, ``examples``, ``tags``, ``info``) is not contract. Anything else is breaking,
 including every difference this script does not recognise (fail closed): a removal, a type
@@ -34,6 +35,7 @@ PROSE = frozenset({"title", "description", "examples", "tags", "info"})
 NAMED = frozenset({"paths", "$defs", "schemas", "responses", "content", "mapping"})
 METHODS = frozenset({"get", "put", "post", "delete", "patch", "options", "head", "trace"})
 UNIONS = frozenset({"oneOf", "anyOf"})
+SSE = "text/event-stream"
 _REF = "#/components/schemas/"
 _KEYWORDS, _NAMES, _PATHS, _PATH_ITEM = "keywords", "names", "paths", "path item"
 _MISSING = object()
@@ -73,13 +75,17 @@ def _nullable(schema: dict) -> bool:
     return any(_nullable(s) for s in (*schema.get("anyOf", ()), *schema.get("oneOf", ())))
 
 
+def _frames(at: tuple[str, ...]) -> bool:
+    """``at`` holds live frames: the events schema's root, or a ``text/event-stream`` item."""
+    return at == () or SSE in at
+
+
 def _appended_refs(old: Any, new: Any) -> bool:
-    """``new`` is ``old`` plus members at its end, and every member is a bare ``$ref``: a union
-    of named schemas that gained one, like the events root gaining a frame (#312). It is additive
-    like a new enum member: what was valid stays valid, and the new value is one more a reader may
-    see (a live frame reaches only the listeners of its ``event`` name). Anything else (a member
-    removed, reordered or changed; a type or ``null`` member) is left to the generic diff, which
-    fails closed."""
+    """``new`` is ``old`` plus members at its end, and every member is a bare ``$ref``: in a
+    frame position (``_frames``), a new event frame (#312). A frame reaches only the listeners
+    of its ``event`` name, so a client that does not know it never sees it. Anywhere else (an
+    ordinary response field), or for a member removed, reordered or changed, or a type or
+    ``null`` member, the generic diff decides, which fails closed."""
     if not (isinstance(old, list) and isinstance(new, list) and len(new) > len(old)):
         return False
     bare = all(
@@ -172,7 +178,7 @@ class _Diff:
                 yield from self.required(old, new, at)
             elif key == "enum" and isinstance(o, list) and isinstance(n, list):
                 yield from self.enum(o, n, (*at, key))
-            elif key in UNIONS and _appended_refs(o, n):
+            elif key in UNIONS and _frames(at) and _appended_refs(o, n):
                 for member in n[len(o) :]:
                     yield _change(False, (*at, key), f"added member {member['$ref']}")
             elif key == "parameters" and _lists(old, new, key):

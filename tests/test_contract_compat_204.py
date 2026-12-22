@@ -14,6 +14,10 @@ from scripts.check_contract_compat import compare
 
 FIXTURES = Path(__file__).parent / "fixtures" / "contract-compat"
 RUN = "components.schemas.Run.properties"
+STREAM = (
+    "paths./api/runs/{run_id}/stream.get.responses.200.content.text/event-stream.itemSchema"
+    ".properties.data.contentSchema"
+)
 
 
 def _changes(name: str) -> list[tuple[bool, str]]:
@@ -36,8 +40,8 @@ def test_additive_changes_are_not_breaking() -> None:
             f"{RUN}.sandbox_url: added (nullable)",
             f"{RUN}.queue_position: added (optional)",
             "components.schemas.TurnRequest.properties.mode: added (optional)",
-            # A union of named schemas gains one at its end: a new event frame (#312)
-            f"{RUN}.frame.oneOf: added member #/components/schemas/RunEnd",
+            # A live stream's union of named schemas gains a frame at its end (#312)
+            f"{STREAM}.anyOf: added member #/components/schemas/RunEnd",
         )
     )
 
@@ -62,8 +66,17 @@ def test_every_breaking_change_is_reported() -> None:
             "components.schemas.TurnRequest.properties.surface: added as required",
             # Anything not known to be additive is breaking: here, a new constraint
             f"{RUN}.repo.maxLength: added",
-            # A union gains a member that is not a named schema, or is not all named schemas
+            # A union outside a live stream; a frame not at the end; a member not a named schema
             f"{RUN}.frame.oneOf: changed",
-            f"{RUN}.track.anyOf: changed",
+            f"{STREAM}.anyOf: changed",
+            f"{STREAM.replace('runs/{run_id}', 'turns/{turn_id}')}.anyOf: changed",
         )
     )
+
+
+def test_a_frame_appended_to_the_events_root_is_additive() -> None:
+    frame = {"$ref": "#/$defs/RunEventFrame"}, {"$ref": "#/$defs/ChatClosedFrame"}
+    changes = compare({"oneOf": [frame[0]]}, {"oneOf": list(frame)})
+    assert [(c.breaking, str(c)) for c in changes] == [
+        (False, "oneOf: added member #/$defs/ChatClosedFrame")
+    ]

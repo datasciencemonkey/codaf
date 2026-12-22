@@ -2,6 +2,8 @@
   "openapi": "3.1.0",
   "info": {"title": "Fixture", "version": "1"},
   "paths": {
+    "/api/runs/{run_id}/stream": {"get": {"responses": {"200": {"description": "OK", "content": {"text/event-stream": {"itemSchema": {"type": "object", "properties": {"data": {"type": "string", "contentSchema": {"anyOf": [{"$ref": "#/components/schemas/RunEnd"}, {"$ref": "#/components/schemas/RunEvent"}]}}}}}}}}}},
+    "/api/turns/{turn_id}/stream": {"get": {"responses": {"200": {"description": "OK", "content": {"text/event-stream": {"itemSchema": {"type": "object", "properties": {"data": {"type": "string", "contentSchema": {"anyOf": [{"$ref": "#/components/schemas/RunEvent"}, {"type": "null"}]}}}}}}}}}},
     "/api/turn": {
       "post": {
         "requestBody": {
@@ -56,9 +58,9 @@
           "seq": {"type": "integer"},
           "repo": {"type": "string", "maxLength": 100},
           "state": {"type": "string", "enum": ["queued", "running"]},
-          "track": {"anyOf": [{"type": "string", "enum": ["a", "b"]}, {"type": "null"}, {"$ref": "#/components/schemas/Track"}]},
+          "track": {"anyOf": [{"type": "string", "enum": ["a", "b"]}, {"type": "null"}]},
           "note": {"type": "string"},
-          "frame": {"oneOf": [{"$ref": "#/components/schemas/RunEvent"}, {"type": "string"}]},
+          "frame": {"oneOf": [{"$ref": "#/components/schemas/RunEvent"}, {"$ref": "#/components/schemas/RunEnd"}]},
           "owner": {"type": "string"}
         }
       }
