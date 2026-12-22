@@ -675,9 +675,10 @@ async def _run_views(
             worker=worker,
             chat=chats.get(str(r["run_id"])),
             updates=updates.get(str(r["run_id"])),
-            messages=messaging_view(
-                request, targets[str(r["run_id"])], latest.get(str(r["run_id"])),
-                signed_out=missing.sign_in,
+            messages=(
+                messaging_view(request, targets[str(r["run_id"])], latest.get(str(r["run_id"])),
+                               signed_out=missing.sign_in)
+                if str(r["run_id"]) in targets else None  # deleted since the rows were read
             ),
         )
         for r in rows

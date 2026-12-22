@@ -145,15 +145,20 @@ async def test_a_message_goes_to_the_runs_own_session_as_the_owner_and_is_record
 
 
 @pytest.mark.parametrize(
-    ("status", "post_answer", "reason"),
+    ("status", "post_answer", "reason", "accepted"),
     [
-        ({}, 403, messaging.SIGN_IN),  # the owner's sign-in ran out (live, #311)
-        ({}, 503, messaging.OMNI_UNREACHABLE),
-        ({"runner_online": False}, 202, messaging.WORKER_OFFLINE),
+        ({}, 403, messaging.SIGN_IN, False),  # the owner's sign-in ran out (live, #311)
+        ({"runner_online": False}, 202, messaging.WORKER_OFFLINE, False),
+        # parked on a terminal prompt: a message would answer it unseen
+        ({"status": "running", "blocked_on": {"kind": "prompt"}}, 202,
+         messaging.WORKER_PROMPTED, False),
+        # Omni did not answer the post: it may have queued it, so the transcript decides
+        ({}, 503, messaging.UNSURE, None),
     ],
 )
 async def test_a_message_that_cannot_reach_the_worker_is_recorded_failed_with_the_reason(
-    db_conn: psycopg.AsyncConnection, status: dict[str, Any], post_answer: int, reason: str
+    db_conn: psycopg.AsyncConnection, status: dict[str, Any], post_answer: int, reason: str,
+    accepted: bool | None,
 ) -> None:
     await _factory(db_conn)
     await _open_chat(db_conn)
@@ -167,7 +172,7 @@ async def test_a_message_that_cannot_reach_the_worker_is_recorded_failed_with_th
     assert resp.status_code == 200, resp.text
     assert (resp.json()["state"], resp.json()["reason"]) == ("failed", reason)
     [row] = await _rows(db_conn)
-    assert (row["state"], row["reason"], row["accepted"]) == ("failed", reason, False)
+    assert (row["state"], row["reason"], row["accepted"]) == ("failed", reason, accepted)
     assert [data["state"] for _, data in await _message_events(db_conn)] == ["failed"]
 
 
@@ -251,6 +256,8 @@ def test_a_message_that_claude_would_read_as_a_command_reaches_it_as_text() -> N
     for text in ("/clear", "  !rm -rf build", "# remember this"):
         assert messaging.posted_text(text) == messaging.OWNER_PREFIX + text.strip()
     assert messaging.posted_text("Add a retry too") == "Add a retry too"
+    # Omnigent takes a pasted message of at most 8,000 characters, prefix included
+    assert messaging.fits_omni("x" * 8000) and not messaging.fits_omni("/" + "x" * 7999)
 
 
 async def test_messages_and_replies_are_frames_on_the_run_stream_and_show_on_the_run(

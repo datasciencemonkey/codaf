@@ -183,6 +183,7 @@ class _Transcripts:
         self.project = root / RUN_REPO_DIR
         self.project.mkdir(parents=True)
         self.reads = 0
+        self.broken = False  # the exec fails, as on a Sandbox hiccup
 
     def write(self, *records: dict[str, object]) -> None:
         (self.project / "t.jsonl").write_text("\n".join(json.dumps(r) for r in records))
@@ -191,6 +192,8 @@ class _Transcripts:
         if messaging.TRANSCRIPT_TAG not in call.argv[:6]:
             return None
         self.reads += 1
+        if self.broken:
+            return ExecResult(1, "", "")
         argv = [sys.executable, *call.argv[1:6], str(self.root), *call.argv[7:]]
         done = subprocess.run(argv, capture_output=True, text=True, timeout=30)  # noqa: S603
         return ExecResult(done.returncode, done.stdout, done.stderr)
@@ -220,7 +223,7 @@ async def _send(db: psycopg.AsyncConnection, text: str, minutes_ago: int = 0) ->
     assert target is not None and messaging.blocked_reason(target) is None
     message_id = await messaging.record(db, target, OWNER, text, None)
     assert message_id is not None
-    await messaging.settle_post(db, message_id, None)
+    await messaging.settle_post(db, message_id, messaging.Delivery(True))
     await db.execute(
         "UPDATE codaf.worker_messages SET sent_at = NOW() - make_interval(mins => %s)"
         " WHERE message_id = %s", (minutes_ago, message_id))
@@ -277,10 +280,11 @@ async def test_a_message_the_worker_has_not_picked_up_in_ten_minutes_fails_then_
     _rig, worker, _sessions_, transcripts = await _chat_rig(pg_dsn, db_conn, tmp_path)
     try:
         message_id = await _send(db_conn, "Add a retry too", minutes_ago=11)
-        transcripts.write(_assistant(_now_iso(), "Still on the task."))
+        transcripts.broken = True  # it times out even when the transcript cannot be read
         await _tick(worker)
         assert await _state(db_conn, message_id) == ("failed", messaging.NOT_PICKED_UP, False)
 
+        transcripts.broken = False
         transcripts.write(_user(_now_iso(), "Add a retry too"))  # late, but there
         await _tick(worker)
         assert await _state(db_conn, message_id) == ("delivered", None, True)

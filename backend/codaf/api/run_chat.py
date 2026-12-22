@@ -233,6 +233,8 @@ async def message_worker(
     text = messaging.clean_text(body.text)
     if text is None:
         raise HTTPException(status_code=422, detail=EMPTY_MESSAGE)
+    if not messaging.fits_omni(text):
+        raise HTTPException(status_code=422, detail=messaging.TOO_LONG)
     key = extract_idempotency_key(request)
     sessions = omni_sessions(request)
     async with request_db_connection(request) as conn:
@@ -252,13 +254,13 @@ async def message_worker(
             assert sent is not None
             return _replay(sent, text)
     # Outside the connection: the post waits on Omnigent (at most its 30 s timeout)
-    failure = await messaging.deliver(sessions, target, text)
+    outcome = await messaging.deliver(sessions, target, text)
     async with request_db_connection(request) as conn:
-        view = await messaging.settle_post(conn, message_id, failure)
+        view = await messaging.settle_post(conn, message_id, outcome)
     if view is None:
         raise HTTPException(status_code=404, detail="Run not found")
     watcher = getattr(getattr(request.app.state, "worker", None), "_messages", None)
     if watcher is not None:
-        watcher.posted(run_id, failure)  # the bubble's reach now, and an early delivery read
+        watcher.posted(run_id, outcome)  # the bubble's reach now, and an early delivery read
     _wake(request)
     return WorkerMessageView(**view)

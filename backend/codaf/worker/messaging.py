@@ -73,6 +73,14 @@ SIGN_IN = "Sign in again to message the worker"
 OMNI_UNREACHABLE = "Omni can't be reached right now, so the worker can't take messages."
 WORKER_OFFLINE = "The worker is offline in Omni, so it can't take messages."
 SESSION_GONE = "Omni no longer has this worker's session, so it can't take messages."
+WORKER_PROMPTED = (
+    "The worker is waiting on a prompt in Omni. Answer it there, then message it here."
+)
+UNSURE = (
+    "Omni didn't answer, so PartyFact can't tell whether the message arrived. It shows as"
+    " delivered if it did: wait a minute before you send it again."
+)
+TOO_LONG = "The message is too long for Omni: keep it under 8,000 characters."
 BETWEEN_TURNS = (
     "The worker isn't working on its task right now (it is starting, or has just finished)."
     " Try again in a moment."
@@ -86,6 +94,7 @@ STOPPED_BEFORE = "The worker stopped before PartyFact saw the message arrive."
 # note (as omni_task_message avoids for the task): such a message goes as plain text after this
 OWNER_PREFIX = "Message from the owner: "
 _COMMAND_STARTS = frozenset("/!#")
+OMNI_MESSAGE_MAX_CHARS = 8000  # Omnigent's cap on a pasted message (codaf_wrapper, #217)
 _BUSY = frozenset({"running", "waiting"})  # Omnigent's session status while a turn runs
 REPLY_MAX_CHARS = 240  # WorkerReplyView.text: the start of the reply
 REPLY_CLOCK_SKEW = timedelta(minutes=5)
@@ -273,6 +282,11 @@ def posted_text(text: str) -> str:
     return OWNER_PREFIX + stripped if stripped[:1] in _COMMAND_STARTS else stripped
 
 
+def fits_omni(text: str) -> bool:
+    """Omnigent takes the posted text whole (a longer paste is refused or cut)."""
+    return len(posted_text(text)) <= OMNI_MESSAGE_MAX_CHARS
+
+
 # --- the run's own session ------------------------------------------------------------------
 
 @dataclass(frozen=True, slots=True)
@@ -414,6 +428,8 @@ def status_reason(snapshot: dict[str, Any], target: MessageTarget) -> str | None
         return UNKNOWN_SESSION  # not on this run's host
     if snapshot.get("host_online") is False or snapshot.get("runner_online") is False:
         return WORKER_OFFLINE
+    if snapshot.get("blocked_on"):
+        return WORKER_PROMPTED  # parked on a terminal prompt: a message would answer it
     if target.working and snapshot.get("status") not in _BUSY:
         return BETWEEN_TURNS  # before the task is posted, a message would come first
     return None
@@ -429,18 +445,28 @@ async def reach(sessions: omni.OmniSessions, target: MessageTarget) -> str | Non
     return status_reason(snapshot, target)
 
 
-async def deliver(sessions: omni.OmniSessions, target: MessageTarget, text: str) -> str | None:
-    """Post the owner's ``text`` to the run's own session after a fresh status read. The
-    reason it did not go, or None when Omnigent took it."""
+@dataclass(frozen=True, slots=True)
+class Delivery:
+    """What the post came to: ``accepted`` True (Omnigent took it), False (nothing reached
+    it) or None (it did not answer the post: it may have queued it)."""
+
+    accepted: bool | None
+    reason: str | None = None
+
+
+async def deliver(sessions: omni.OmniSessions, target: MessageTarget, text: str) -> Delivery:
+    """Post the owner's ``text`` to the run's own session after a fresh status read."""
     reason = await reach(sessions, target)
     if reason is not None:
-        return reason
+        return Delivery(False, reason)
     assert target.host_id is not None and target.session_id is not None
     try:
         await sessions.post_message(target.host_id, target.session_id, posted_text(text))
     except omni.OmniCallError as exc:
-        return _call_reason(exc)
-    return None
+        if exc.kind == "unreachable":  # a timeout or a 5xx after the post went out
+            return Delivery(None, UNSURE)
+        return Delivery(False, _call_reason(exc))
+    return Delivery(True)
 
 
 # --- the audit record ---------------------------------------------------------------------
@@ -497,12 +523,11 @@ async def _event(conn: Any, source: str, kind: str, run: tuple[str, str, str, st
     )
 
 
-async def settle_post(
-    conn: Any, message_id: str, failure: str | None
-) -> dict[str, Any] | None:
+async def settle_post(conn: Any, message_id: str, outcome: Delivery) -> dict[str, Any] | None:
     """Record what Omnigent answered, and the ``worker_message`` event; the message's view
     (None when its run was deleted meanwhile). A message the worker already saw arrive (read
     meanwhile) stays delivered."""
+    failed = outcome.reason is not None
     async with conn.transaction():
         cur = await conn.execute(
             f"""
@@ -514,7 +539,7 @@ async def settle_post(
             WHERE message_id = %s
             RETURNING {_VIEW_COLUMNS}, team_id, launched_by, factory_id
             """,  # noqa: S608 - a constant
-            (failure is None, failure is not None, failure is not None, failure, message_id),
+            (outcome.accepted, failed, failed, outcome.reason, message_id),
         )
         row = await cur.fetchone()
         if row is None:
@@ -570,6 +595,7 @@ _READABLE = frozenset({None, FINISHING, CHAT_CLOSING})
 # What a status read or a post can say about the worker's reach (the rest say "try again")
 _REACH_REASONS = frozenset({
     SIGN_IN, OMNI_UNREACHABLE, WORKER_OFFLINE, SESSION_GONE, BETWEEN_TURNS, UNKNOWN_SESSION,
+    WORKER_PROMPTED,
 })
 
 # Its last column: the run has a message still waiting
@@ -585,6 +611,10 @@ _MATCH_SQL = f"""
     FROM codaf.worker_messages
     WHERE run_id = %s AND sent_at > NOW() - %s AND accepted IS NOT FALSE
     ORDER BY sent_at DESC, message_id DESC LIMIT %s
+"""  # noqa: S608 - constants
+_PENDING_SQL = f"""
+    SELECT {_VIEW_COLUMNS}, accepted, EXTRACT(EPOCH FROM sent_at)::float8
+    FROM codaf.worker_messages WHERE run_id = %s AND state = 'sent' ORDER BY sent_at
 """  # noqa: S608 - constants
 _TRANSITION_SQL = """
     WITH m AS (
@@ -643,10 +673,10 @@ class MessageWatcher:
         fresh = self._w._monotonic() - at < REACH_STALE_SECONDS
         return reason if fresh and self._w.is_leader else None
 
-    def posted(self, run_id: str, failure: str | None) -> None:
+    def posted(self, run_id: str, outcome: Delivery) -> None:
         """The route posted (or failed to): what it learned is the reach now, and the transcript
         is read on the next tick."""
-        reason = failure if failure in _REACH_REASONS else None
+        reason = outcome.reason if outcome.reason in _REACH_REASONS else None
         self._reach[run_id] = (reason, self._w._monotonic())
         self._next_poll[run_id] = 0.0
 
@@ -711,22 +741,25 @@ class MessageWatcher:
         state = blocked_reason(target)
         if state in _ENDED:
             self._reach.pop(target.run_id, None)
-            if waiting:
-                for sent in await self._sent(target.run_id):
-                    if sent.state == "sent":
-                        await self._transition(sent, "failed", STOPPED_BEFORE, ("sent",))
+            if waiting:  # every message still waiting, however old
+                for sent in await self._sent(target.run_id, _PENDING_SQL):
+                    await self._transition(sent, "failed", STOPPED_BEFORE, ("sent",))
             return
         sessions = dispatcher.omni_sessions
         if state is None and sessions is not None:
             self._reach[target.run_id] = (await reach(sessions, target), self._w._monotonic())
-        if state not in _READABLE:
-            return
-        sent = await self._sent(target.run_id)
-        if not self._transcript_due(target, sent):
-            return
-        read = await self._read(dispatcher.client, target, sent)
-        if read is not None:
-            await self._apply(target, sent, read)
+        read = None
+        if state in _READABLE:
+            sent = await self._sent(target.run_id)
+            if self._transcript_due(target, sent):
+                read = await self._read(dispatcher.client, target, sent)
+            if read is not None:
+                await self._apply(target, sent, read)
+        if waiting:  # not picked up in time, whether or not the transcript could be read
+            late = datetime.now(UTC) - DELIVERY_TIMEOUT
+            for sent in await self._sent(target.run_id, _PENDING_SQL):
+                if sent.sent_at < late:
+                    await self._transition(sent, "failed", NOT_PICKED_UP, ("sent",))
 
     def _transcript_due(self, target: MessageTarget, sent: list[_Sent]) -> bool:
         if not sent:
@@ -738,12 +771,15 @@ class MessageWatcher:
             for s in sent
         ) or sent[-1].sent_at > now - REPLY_WATCH
 
-    async def _sent(self, run_id: str) -> list[_Sent]:
-        """The run's newest messages Omnigent took (or may have), oldest first."""
+    async def _sent(self, run_id: str, sql: str = _MATCH_SQL) -> list[_Sent]:
+        """The run's newest messages Omnigent took (or may have), oldest first; with
+        ``_PENDING_SQL``, every message still waiting."""
+        params = (run_id,) if sql is _PENDING_SQL else (run_id, MATCH_WINDOW, MATCH_LIMIT)
         async with acquire_connection(self._w._conn) as db:
-            cur = await db.execute(_MATCH_SQL, (run_id, MATCH_WINDOW, MATCH_LIMIT))
+            cur = await db.execute(sql, params)
             rows = await cur.fetchall()
-        return [_Sent(message_view(r), r[6], float(r[7])) for r in reversed(rows)]
+        out = [_Sent(message_view(r), r[6], float(r[7])) for r in rows]
+        return out if sql is _PENDING_SQL else out[::-1]
 
     async def _read(
         self, client: Any, target: MessageTarget, sent: list[_Sent]
@@ -768,12 +804,9 @@ class MessageWatcher:
         return read_transcript_output(res.stdout) if res.exit_code == 0 else None
 
     async def _apply(self, target: MessageTarget, sent: list[_Sent], read: TranscriptRead) -> None:
-        now = datetime.now(UTC)
         for s in sent:
             if s.message_id in read.delivered and s.state != "delivered":
                 await self._transition(s, "delivered", None, ("sent", "failed"))
-            elif s.state == "sent" and s.sent_at < now - DELIVERY_TIMEOUT:
-                await self._transition(s, "failed", NOT_PICKED_UP, ("sent",))
         if read.reply is not None:
             await self._reply(target, read.reply)
 
