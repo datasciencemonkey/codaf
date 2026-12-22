@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from codaf.execution import codaf_wrapper
+from codaf.execution import codaf_wrapper, omni
 from test_codaf_wrapper_omni_217 import (
     APP_HANDOFF,
     HOST_ID,
@@ -70,8 +70,12 @@ class _Chat(FakeOmnigent):
         return response
 
 
+LAUNCH_ARGS = list(omni.OMNI_LAUNCH_ARGS)  # what the app opened the session with (#332)
+
+
 def _run_chat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo: tuple[Path, str],
               chat: Callable[[Path, Path], list[Any]], *, agent: Any = None,
+              on_start: Callable[[_Chat], None] | None = None,
               ) -> tuple[int, Path, _Chat, Path]:
     work, base = repo
     home = tmp_path / "home"
@@ -93,9 +97,11 @@ def _run_chat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo: tuple[Path,
         "base_sha": base, "branch": "codaf/7-run_o", "harness": "claude",
         "instructions_file": "instructions.md", "wall_clock_limit_seconds": 600,
         "omni": {"workspace_host": WS, "workspace_id": WSID, "host_id": HOST_ID,
-                 "host_name": "sbx-run-o-1a2b"},
+                 "host_name": "sbx-run-o-1a2b", "launch_args": LAUNCH_ARGS},
         "chat": {"max_seconds": 600},
     }))
+    if on_start is not None:
+        on_start(api)
     rc = codaf_wrapper.run_manifest(bundle / "manifest.json", work_dir=work, omni=True)
     return rc, run, api, record
 
@@ -173,15 +179,20 @@ def test_the_chat_stays_open_and_each_later_reply_is_one_update(
     ("ending", "reason"),
     [
         ("close_mid_reply", "closed"),
-        ("runner_lost", "omni_runner_lost"),
         ("host_exits", "omni_host_exited"),
+        # #332: a runner gone with its session failed, or a relaunch that never comes back
+        ("session_failed", "omni_session_ended"),
+        ("relaunch_hangs", "omni_runner_lost"),
     ],
 )
 def test_the_chat_ends_on_close_or_when_its_worker_goes_away_without_a_new_update(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo: tuple[Path, str],
     ending: str, reason: str,
 ) -> None:
+    monkeypatch.setattr(codaf_wrapper, "OMNI_RUNNER_READY_TIMEOUT_SECONDS", 0.2)
     work, _ = repo
+    gone = {"session_failed": {"status": "failed", "runner_online": False},
+            "relaunch_hangs": {"status": "running", "runner_online": False}}.get(ending)
 
     def busy_then_end(bundle: Path, record: Path) -> list[Any]:
         def mid_reply() -> dict[str, Any]:
@@ -191,13 +202,11 @@ def test_the_chat_ends_on_close_or_when_its_worker_goes_away_without_a_new_updat
             if ending == "close_mid_reply":  # Close confirmed while the worker is mid-reply
                 _close(bundle)
                 return {"status": "running"}
-            if ending == "host_exits":
-                os.kill(json.loads(record.read_text())["pid"], 9)
-                return {"status": "running"}
-            return {"status": "idle", "runner_online": False}
-        after = ({"status": "idle", "runner_online": False} if ending == "runner_lost"
-                 else {"status": "running"})
-        return [{"status": "running"}, mid_reply, after]
+            if gone is not None:
+                return gone
+            os.kill(json.loads(record.read_text())["pid"], 9)  # host_exits
+            return {"status": "running"}
+        return [{"status": "running"}, mid_reply, gone or {"status": "running"}]
 
     rc, run, api, record = _run_chat(tmp_path, monkeypatch, repo, busy_then_end)
     assert rc == 0

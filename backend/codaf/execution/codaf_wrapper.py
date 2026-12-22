@@ -30,10 +30,16 @@ session. Each later busy → idle commits uncommitted work as the WIP commit, an
 moved, writes one update to the run folder's ``chat/``: its full ``base..branch`` bundle, then
 ``update.json`` last (the newest update; the app pushes it through the same bundle check). It
 ends when the app asks (``close.json`` in the bundle dir; mid-reply, that reply is stopped and
-bundles nothing), when the host, runner or session goes away, or at its own time limit; then it
-stops the session, the host and this run's claude, and writes ``chat/closed.json``. The worker
-writes ``summary.json`` (``done``, ``you``) with each update; it travels with that update as
-untrusted text.
+bundles nothing), when the host or session goes away, or at its own time limit (a runner that
+goes away leaves it open, #332); then it stops the session, the host and this run's claude, and
+writes ``chat/closed.json``. The worker writes ``summary.json`` (``done``, ``you``) with each
+update; it travels with that update as untrusted text.
+
+**Online while idle, the same conversation on reconnect (#332).** Each run's host reads its own
+Omnigent config (``<work>/omni-config``: the runner's idle watchdog off). After the first reply
+the session's launch args gain ``--resume <claude session id>`` (``SessionResume``), so a
+relaunched runner continues the same conversation. A runner that goes away leaves the chat
+open; the owner's next message relaunches it.
 
 **Shared Sandbox (#315).** Several runs can share one Sandbox, each its own worker. Each run's
 host gets its own Omnigent data dir (``~/.omnigent/pf-runs/<run>``: a second host under one data
@@ -627,10 +633,87 @@ def omni_data_dir(run_id: str) -> Path:
     return Path(_real_home()) / ".omnigent" / "pf-runs" / run_id
 
 
-def omni_host_env(cfg: dict[str, str], repo_dir: Path, run_folder: Path) -> dict[str, str]:
+# #332: Omnigent's runner shuts itself down after ``runner.idle_timeout_s`` with no agent work
+# (default 3600 s; 0 = off), read from ``$OMNIGENT_CONFIG_HOME/config.yaml``: an open chat's
+# worker went offline an hour into an idle chat (#311, live). Each run's host gets its own config
+# home in the run's work dir (pf-guard never lets the agent write or name it), and its runners
+# inherit it (Omnigent's runner env allowlist passes it, live).
+OMNI_CONFIG_DIRNAME = "omni-config"
+OMNI_PLATFORM_CONFIG = "/run/lakebox/omnigent-config.yaml"  # what the image links it to (live)
+OMNI_CONFIG_MAX_BYTES = 1024 * 1024
+_RUNNER_NO_IDLE_STOP = "runner:\n  idle_timeout_s: 0\n"
+_YAML_RUNNER_KEY = re.compile(r"""^(?:runner|'runner'|"runner")\s*:""")
+
+
+def _without_runner_block(text: str) -> str:
+    """``text`` (YAML) without its top-level ``runner`` mapping: a duplicate key is ambiguous."""
+    out: list[str] = []
+    skipping = False
+    for line in text.splitlines():
+        if line and not line[0].isspace() and not line.startswith("#"):
+            skipping = _YAML_RUNNER_KEY.match(line) is not None
+        if not skipping:
+            out.append(line)
+    return "\n".join(out)
+
+
+def _same_file(st: os.stat_result, path: str) -> bool:
+    try:
+        other = os.stat(path)
+    except OSError:
+        return False
+    return (st.st_dev, st.st_ino) == (other.st_dev, other.st_ino)
+
+
+def write_omni_config(config_home: Path) -> None:
+    """This run's host's own ``config.yaml`` (0600 in a 0700 dir): the Sandbox's
+    ``~/.omnigent/config.yaml`` (the host's settings), its runner block replaced by the idle
+    watchdog off. The source is read only as a regular file or as the image's link to
+    ``OMNI_PLATFORM_CONFIG`` (an agent's link to a credential file is never copied); a link in
+    place of the config dir or its file is refused (``OSError``)."""
+    source = Path(_real_home()) / ".omnigent" / "config.yaml"
+    linked = source.is_symlink()
+    if linked and os.path.realpath(source) != os.path.realpath(OMNI_PLATFORM_CONFIG):
+        source = Path(os.devnull)  # skipped: the host gets the watchdog setting only
+    flags = os.O_RDONLY | os.O_NONBLOCK | (0 if linked else os.O_NOFOLLOW)  # a FIFO never blocks
+    try:
+        fd = os.open(source, flags)
+    except FileNotFoundError:
+        text = ""
+    else:
+        with os.fdopen(fd, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            # the image's link, checked again after the open (a swap meanwhile); or a file of
+            # its own (a hard link to a credential file has a second name)
+            ok = stat.S_ISREG(st.st_mode) and (
+                _same_file(st, OMNI_PLATFORM_CONFIG) if linked else st.st_nlink == 1)
+            raw = fh.read(OMNI_CONFIG_MAX_BYTES) if ok else b""
+        text = raw.decode("utf-8", errors="replace")
+    body = _without_runner_block(text).rstrip("\n")
+    data = (((body + "\n") if body else "") + _RUNNER_NO_IDLE_STOP).encode("utf-8")
+    config_home.mkdir(mode=0o700, exist_ok=True)
+    dfd = os.open(config_home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)  # never a link
+    try:
+        os.fchmod(dfd, 0o700)
+        try:
+            os.unlink("config.yaml.tmp", dir_fd=dfd)
+        except FileNotFoundError:
+            pass
+        fd = os.open("config.yaml.tmp", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                     0o600, dir_fd=dfd)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.replace("config.yaml.tmp", "config.yaml", src_dir_fd=dfd, dst_dir_fd=dfd)
+    finally:
+        os.close(dfd)
+
+
+def omni_host_env(
+    cfg: dict[str, str], repo_dir: Path, run_folder: Path, config_home: Path | None = None
+) -> dict[str, str]:
     """The host's env: the Sandbox's own (its DEFAULT profile), the hardened git settings for the
     agent's git calls, a root-owned PATH and the pinned claude launcher; its own data dir, and
-    the run's id for the session (#315)."""
+    the run's id for the session (#315); its own config home (#332)."""
     env = {k: v for k, v in os.environ.items() if k != ALLOW_UNHARDENED_ENV}
     env.update({k: v for k, v in _git_env(repo_dir).items() if k not in {"PATH", "HOME"}})
     env.update(
@@ -645,22 +728,28 @@ def omni_host_env(cfg: dict[str, str], repo_dir: Path, run_folder: Path) -> dict
         PF_REPO_DIR=str(repo_dir),
         PF_RUN_ID=run_folder.name,
     )
+    if config_home is not None:
+        env["OMNIGENT_CONFIG_HOME"] = str(config_home)
     return env
 
 
 def start_omni_host(
-    cfg: dict[str, str], repo_dir: Path, run_folder: Path, log_path: Path
+    cfg: dict[str, str], repo_dir: Path, run_folder: Path, log_path: Path,
+    config_home: Path | None = None,
 ) -> subprocess.Popen[bytes]:
+    """The run's host. ``config_home``: its own Omnigent config, written first (#332)."""
     argv = [OMNIGENT_BINARY, "host", "--server", omnigent_api_base(cfg), "--non-interactive",
             "--no-open"]
     omni_data_dir(run_folder.name).mkdir(mode=0o700, parents=True, exist_ok=True)
+    if config_home is not None:
+        write_omni_config(config_home)
     with log_path.open("ab") as log:
         return subprocess.Popen(  # noqa: S603
             argv,
             # Not the repo: the host's start-up `claude -p` probe must not leave a transcript in
             # the repo's project dir, where the run's transcript is looked up.
             cwd=str(log_path.parent),
-            env=omni_host_env(cfg, repo_dir, run_folder),
+            env=omni_host_env(cfg, repo_dir, run_folder, config_home),
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=subprocess.STDOUT,
@@ -893,7 +982,8 @@ def run_omni_session(
     try:
         handoff.unlink(missing_ok=True)  # only the app's upload, after the host is up, counts
         (work_dir / CHAT_CLOSE_REQUEST_FILE).unlink(missing_ok=True)
-        host = start_omni_host(cfg, repo_dir, run_folder, work_dir / OMNI_HOST_LOG)
+        host = start_omni_host(cfg, repo_dir, run_folder, work_dir / OMNI_HOST_LOG,
+                               config_home=work_dir.parent / OMNI_CONFIG_DIRNAME)
     except OSError:
         return 1, False, "omni_host_exited"
     session_id: str | None = None
@@ -962,6 +1052,173 @@ def run_omni_session(
             stop_omni_host(host)
             stop_session_claude(repo_dir)
     return outcome
+
+
+# --- Reconnect into the same conversation (#332) -----------------------------------------------
+# A relaunched runner starts a new Claude conversation unless the session's launch args hold
+# ``--resume <claude session id>`` (live, #311). The id is the name of the run's newest
+# transcript, a file the agent can name: only a plain uuid, only in this run's own project dir,
+# and never one another run's project dir also holds.
+_CLAUDE_SESSION_UUID_RE = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+)
+_LAUNCH_ARG_RE = re.compile(r"[A-Za-z0-9=/_.:,+@-]{0,512}")
+_SESSION_FLAGS = frozenset({"--resume", "-r", "--continue", "-c", "--session-id",
+                            "--fork-session"})
+OMNI_LAUNCH_ARGS_MAX = 32
+OMNI_RESUME_RETRY_SECONDS = 15.0  # a PATCH that failed is tried again this much later
+OMNI_RESUME_MAX_REFUSALS = 3  # then Omnigent's 4xx is final: nothing more is stored
+
+
+def omni_launch_args(raw: Any) -> list[str] | None:
+    """The launch args the app opened the session with (the manifest's ``omni.launch_args``):
+    plain words, none of them picking a conversation; None otherwise (nothing is stored)."""
+    if not isinstance(raw, list) or not 0 < len(raw) <= OMNI_LAUNCH_ARGS_MAX:
+        return None
+    if not all(isinstance(a, str) and _LAUNCH_ARG_RE.fullmatch(a) for a in raw):
+        return None
+    if any(a.split("=", 1)[0] in _SESSION_FLAGS for a in raw):
+        return None
+    return list(raw)
+
+
+def claude_session_uuid(repo_dir: Path, home: str) -> str | None:
+    """The run's Claude conversation: the newest ``<uuid>.jsonl`` (a regular file) in the run's
+    own project dir, or None. None too when another project dir holds a transcript of that id:
+    a copy of another run's conversation is never resumed."""
+    projects = Path(home) / ".claude" / "projects"
+    own = claude_project_dir(repo_dir)
+    newest: tuple[float, str] | None = None
+    try:
+        entries = list(os.scandir(projects / own))
+    except OSError:
+        return None
+    for entry in entries:
+        stem = entry.name.removesuffix(".jsonl")
+        if stem == entry.name or not _CLAUDE_SESSION_UUID_RE.fullmatch(stem):
+            continue
+        try:
+            st = entry.stat(follow_symlinks=False)
+        except OSError:
+            continue
+        if stat.S_ISREG(st.st_mode) and (newest is None or st.st_mtime > newest[0]):
+            newest = (st.st_mtime, stem)
+    if newest is None:
+        return None
+    try:
+        others = [e.name for e in os.scandir(projects) if e.name != own]
+    except OSError:
+        return None
+    if any(os.path.lexists(projects / name / f"{newest[1]}.jsonl") for name in others):
+        return None
+    return newest[1]
+
+
+class SessionResume:
+    """Keeps the open chat's session relaunching into the run's Claude conversation: stores
+    ``launch_args + --resume <id>`` (``PATCH /v1/sessions/<id>``, owner-only, on the Sandbox's
+    own token) after the first reply and again whenever the conversation changes."""
+
+    def __init__(self, live: LiveSession, launch_args: list[str] | None, repo_dir: Path) -> None:
+        self.live = live
+        self.launch_args = launch_args
+        self.repo_dir = repo_dir
+        self.applied: str | None = None
+        self.retry_at = 0.0
+        self.refusals = 0  # Omnigent's 4xx answers in a row
+
+    def apply(self) -> None:
+        if self.launch_args is None or time.monotonic() < self.retry_at:
+            return
+        sid = claude_session_uuid(self.repo_dir, _real_home())
+        if sid is None or sid == self.applied:
+            return
+        body = {"terminal_launch_args": [*self.launch_args, "--resume", sid]}
+        try:
+            self.live.api.call("PATCH", self.live.path, body)
+        except OmniError as exc:
+            self.retry_at = time.monotonic() + OMNI_RESUME_RETRY_SECONDS
+            refused = exc.status is not None and 400 <= exc.status < 500
+            self.refusals = self.refusals + 1 if refused else 0
+            if self.refusals >= OMNI_RESUME_MAX_REFUSALS:
+                self.launch_args = None  # given up: a relaunch starts a new conversation
+            return
+        self.applied, self.refusals = sid, 0
+
+
+# #332: a killed runner's claude lives on in its old tmux pane (live), and a relaunch puts a
+# second claude, with --resume, in the same repo. It is recorded at the first offline read and
+# stopped once a new runner is back (another ``runner_id``) or the runner has been offline this
+# long; a runner back under the same id (a tunnel blip) keeps its claude. Not "is any runner
+# process left": Omnigent's runner zygote, prestarted at host boot, carries the host id for the
+# host's whole life (review round 2).
+OMNI_LOST_CLAUDE_GRACE_SECONDS = 60.0
+
+
+def _start_time(pid: int, proc_root: str = "/proc") -> int | None:
+    """A live process's start time (``/proc/<pid>/stat`` field 22), None once it has exited (a
+    zombie included), so a pid the kernel hands to a new process never matches."""
+    try:
+        with open(f"{proc_root}/{pid}/stat", encoding="ascii", errors="replace") as fh:
+            raw = fh.read()
+    except OSError:
+        return None
+    fields = raw[raw.rfind(")") + 2 :].split()
+    if len(fields) < 20 or fields[0] == "Z":
+        return None
+    try:
+        return int(fields[19])
+    except ValueError:
+        return None
+
+
+def claude_processes(repo_dir: Path) -> list[tuple[int, int]]:
+    """This run's claude processes now, as (pid, start time)."""
+    return [(pid, start) for pid in session_claude_pids(repo_dir)
+            if (start := _start_time(pid)) is not None]
+
+
+def stop_claude_processes(procs: list[tuple[int, int]]) -> None:
+    """Stop exactly these (pid, start time) processes: never one started since."""
+    def alive() -> list[int]:
+        return [pid for pid, start in procs if _start_time(pid) == start]
+
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        pids = alive()
+        if not pids:
+            return
+        for pid in pids:
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                pass
+        end = time.monotonic() + OMNI_STOP_WAIT_SECONDS
+        while time.monotonic() < end and alive():
+            time.sleep(0.2)
+
+
+class _LostClaude:
+    """The claude of a runner that went away (see ``OMNI_LOST_CLAUDE_GRACE_SECONDS``)."""
+
+    def __init__(self, repo_dir: Path) -> None:
+        self.repo_dir = repo_dir
+        self.procs: list[tuple[int, int]] | None = None  # recorded in this offline spell
+        self.since = 0.0
+        self.runner_id: str | None = None  # the last runner seen online
+
+    def read(self, snap: dict[str, Any]) -> None:
+        runner_id = snap.get("runner_id") if isinstance(snap.get("runner_id"), str) else None
+        if snap.get("runner_online") is False:
+            if self.procs is None:
+                self.procs, self.since = claude_processes(self.repo_dir), time.monotonic()
+            elif self.procs and time.monotonic() - self.since >= OMNI_LOST_CLAUDE_GRACE_SECONDS:
+                stop_claude_processes(self.procs)
+                self.procs = []
+            return
+        if self.procs and runner_id and self.runner_id and runner_id != self.runner_id:
+            stop_claude_processes(self.procs)  # a new runner: the old claude is an orphan
+        self.procs = None
+        self.runner_id = runner_id or self.runner_id
 
 
 def _write_json(path: Path, data: dict[str, Any]) -> None:
@@ -1034,7 +1291,8 @@ def _idle_now(live: LiveSession) -> bool:
 
 
 def chat_loop(
-    live: LiveSession, updates: _ChatUpdates, work_dir: Path, *, max_seconds: float
+    live: LiveSession, updates: _ChatUpdates, work_dir: Path, *, max_seconds: float,
+    resume: SessionResume | None = None,
 ) -> str:
     """Watch the open chat's session until it ends (see the module doc); the reason."""
     deadline = time.monotonic() + max_seconds
@@ -1043,8 +1301,12 @@ def chat_loop(
     errors = 0
     strikes = 0  # consecutive reads that say the session or its runner went away
     reason = "closed"
+    keep_resuming = resume.apply if resume is not None else (lambda: None)
+    lost = _LostClaude(updates.repo_dir)
+    relaunching_since: float | None = None  # busy with the runner offline: a message woke it
     try:
         updates.status(busy=False)
+        keep_resuming()  # after the first reply (#332)
         while True:
             if close_request.exists():
                 # The app's close. Idle: the last finished reply's work is the final update.
@@ -1069,6 +1331,24 @@ def chat_loop(
                 continue
             errors = 0
             status = str(snap.get("status") or "")
+            lost.read(snap)
+            runner_off = snap.get("runner_online") is False
+            if runner_off and status in ("", "idle"):
+                # #332: the runner went away (a crash, a forced restart or the owner's Stop in
+                # Omni, which the snapshot cannot tell apart; never idleness, with the watchdog
+                # off). The chat stays open: the owner's next message relaunches it, and the
+                # stored --resume keeps the conversation.
+                strikes = 0
+                keep_resuming()
+                _Waiter.sleep()
+                continue
+            if runner_off and status in _BUSY:  # a message is relaunching it: bounded
+                relaunching_since = relaunching_since or time.monotonic()
+                if time.monotonic() - relaunching_since >= OMNI_RUNNER_READY_TIMEOUT_SECONDS:
+                    reason = "omni_runner_lost"
+                    break
+            else:
+                relaunching_since = None
             if status in _BUSY:
                 strikes = 0
                 if not busy:
@@ -1076,13 +1356,14 @@ def chat_loop(
                     _quietly(updates.status, busy=True)
             elif not status:
                 pass  # a read without a status says nothing; the next one will
-            elif status != "idle" or snap.get("runner_online") is False:
-                strikes += 1  # stopped from Omni, failed, or the runner went away: twice
+            elif status != "idle":
+                strikes += 1  # stopped from Omni or failed: twice
                 if strikes >= CHAT_END_STRIKES:
-                    reason = "omni_session_ended" if status != "idle" else "omni_runner_lost"
+                    reason = "omni_session_ended"
                     break
             else:
                 strikes = 0
+                keep_resuming()  # the conversation may be a new one (#332)
                 # A finished reply (even one too quick to be seen busy): keep its work
                 _quietly(updates.update, wip=True)
                 if busy:
@@ -1409,7 +1690,9 @@ def run_manifest(manifest_path: Path, *, work_dir: Path | None = None, omni: boo
             else CHAT_MAX_SECONDS
         )
         updates = _ChatUpdates(run_folder, repo_dir, base_sha, branch, chat_head)
-        chat_loop(live, updates, bundle_dir, max_seconds=max_seconds)
+        omni_cfg = manifest.get("omni") if isinstance(manifest.get("omni"), dict) else {}
+        resume = SessionResume(live, omni_launch_args(omni_cfg.get("launch_args")), repo_dir)
+        chat_loop(live, updates, bundle_dir, max_seconds=max_seconds, resume=resume)
     return exit_code
 
 

@@ -426,7 +426,12 @@ def status_reason(snapshot: dict[str, Any], target: MessageTarget) -> str | None
     """What the session's Omnigent status says about messaging its worker; None: it can."""
     if snapshot.get("host_id") not in (None, target.host_id):
         return UNKNOWN_SESSION  # not on this run's host
-    if snapshot.get("host_online") is False or snapshot.get("runner_online") is False:
+    if snapshot.get("host_online") is False:
+        return WORKER_OFFLINE
+    # #332: an open chat whose runner alone went away (a crash, or the owner's Stop in Omni)
+    # takes a message: Omnigent relaunches the runner for it, and the session's stored --resume
+    # keeps the conversation (live). On the first task the wrapper fails the attempt instead.
+    if snapshot.get("runner_online") is False and target.chat_state != "open":
         return WORKER_OFFLINE
     if snapshot.get("blocked_on"):
         return WORKER_PROMPTED  # parked on a terminal prompt: a message would answer it

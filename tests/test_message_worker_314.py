@@ -148,7 +148,7 @@ async def test_a_message_goes_to_the_runs_own_session_as_the_owner_and_is_record
     ("status", "post_answer", "reason", "accepted"),
     [
         ({}, 403, messaging.SIGN_IN, False),  # the owner's sign-in ran out (live, #311)
-        ({"runner_online": False}, 202, messaging.WORKER_OFFLINE, False),
+        ({"runner_online": False, "host_online": False}, 202, messaging.WORKER_OFFLINE, False),
         # parked on a terminal prompt: a message would answer it unseen
         ({"status": "running", "blocked_on": {"kind": "prompt"}}, 202,
          messaging.WORKER_PROMPTED, False),

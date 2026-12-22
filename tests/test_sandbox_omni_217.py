@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 from tests.fake_sandbox import ExecCall, InMemorySandboxClient
 
+from codaf.execution import omni
 from codaf.execution.sandbox import SandboxDispatcher, SandboxTarget
 from codaf.interfaces.credentials import BrokerCredentialProvider
 from codaf.interfaces.sandbox import ExecResult
@@ -125,6 +126,7 @@ async def test_omni_upgrades_ug_before_the_hardening_and_hands_the_wrapper_its_h
     assert manifest["omni"] == {
         "workspace_host": HOST, "workspace_id": WSID, "host_id": record.omni_host_id,
         "host_name": f"{record.sandbox_id}-{record.omni_host_id[:12]}",  # #315: unique
+        "launch_args": list(omni.OMNI_LAUNCH_ARGS),  # #332: the session's, for its --resume
     }
     assert len(record.omni_host_id) == 32 and int(record.omni_host_id, 16) >= 0
 
