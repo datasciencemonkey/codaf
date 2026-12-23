@@ -350,3 +350,27 @@ async def test_mcp_calls_and_writes_are_rate_limited(db_conn: psycopg.AsyncConne
     assert flooded.json()["error"]["code"] == mcp.RATE_LIMITED
     cur = await db_conn.execute("SELECT count(*) FROM codaf.intake")
     assert await cur.fetchone() == (1,)
+
+
+def test_the_smoke_script_follows_no_login_redirect_and_never_shows_the_token() -> None:
+    from scripts import mcp_smoke
+
+    token = ".".join(("eyJ" + "a" * 16, "eyJ" + "b" * 16, "c" * 16))  # JWT-shaped, built here
+    seen: list[str] = []
+
+    def client(answer: httpx.Response) -> mcp_smoke.McpClient:
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request.headers["authorization"])
+            return answer
+
+        return mcp_smoke.McpClient("https://app.example", lambda: {
+            "Authorization": f"Bearer {token}"}, transport=httpx.MockTransport(handler))
+
+    login = httpx.Response(302, headers={"Location": "https://ws.example/login.html"})
+    with pytest.raises(mcp_smoke.SmokeError, match="did not accept the token"):
+        mcp_smoke.run(client(login), repo=None, intent="x", list_only=True)
+    assert seen == [f"Bearer {token}"]  # sent once, to the app only
+    echoed = httpx.Response(500, text=f"upstream said Bearer {token}")
+    with pytest.raises(mcp_smoke.SmokeError) as failed:
+        mcp_smoke.run(client(echoed), repo=None, intent="x", list_only=True)
+    assert token not in str(failed.value) and "<redacted-jwt>" in str(failed.value)
