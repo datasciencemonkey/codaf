@@ -522,7 +522,7 @@ async def mcp_endpoint(request: Request) -> Response:
         return _reject(request, 400, INVALID_REQUEST, "Unsupported MCP-Protocol-Version")
     try:
         msg = json.loads(await request.body())
-    except ValueError:
+    except (ValueError, RecursionError):  # RecursionError: nested past Python's limit
         return _reject(request, 400, PARSE_ERROR, "Parse error")
     if isinstance(msg, list):
         return _reject(request, 400, INVALID_REQUEST, "Batches are not supported")

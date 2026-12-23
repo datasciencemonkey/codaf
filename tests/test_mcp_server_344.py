@@ -97,8 +97,9 @@ async def test_the_transport_is_stateless_json_over_post(db_conn: psycopg.AsyncC
 
     batch = await _post(app, [{"jsonrpc": "2.0", "id": 1, "method": "ping"}])
     assert (batch.status_code, batch.json()["error"]["code"]) == (400, -32600)
-    garbled = await _post(app, b"{not json")
-    assert (garbled.status_code, garbled.json()["error"]["code"]) == (400, -32700)
+    for garbled_body in (b"{not json", b"[" * 200_000):  # the second nests past recursion
+        garbled = await _post(app, garbled_body)
+        assert (garbled.status_code, garbled.json()["error"]["code"]) == (400, -32700)
     old = await _post(app, {"jsonrpc": "2.0", "id": 1, "method": "ping"},
                       **{"MCP-Protocol-Version": "2023-01-01"})
     assert old.status_code == 400
