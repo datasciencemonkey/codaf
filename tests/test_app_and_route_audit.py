@@ -44,6 +44,26 @@ OPEN_CLAIM_PAGE = frozenset(
 OPEN_CLAIM_API = frozenset({("GET", "/api/install/status"), ("POST", "/api/install/claim")})
 WS_REFUSED = 4403  # TrustBoundaryMiddleware's close code
 WS_REACHED = 4999  # the sentinel's close code
+# #344: the one route whose POST needs no CSRF token. Pinned here, like the claim routes.
+MCP_ROUTE = ("POST", "/mcp")
+_JSON = {"Content-Type": "application/json"}
+MCP_CLIENT = {"X-Forwarded-User": OWNER, "X-Forwarded-Access-Token": f"tok:{OWNER_SUB}", **_JSON}
+MCP_ALLOWED = {
+    "the app's own Origin": {**MCP_CLIENT, "Origin": BASE_URL, "Sec-Fetch-Site": "same-origin"},
+    "Sec-Fetch-Site none": {**MCP_CLIENT, "Sec-Fetch-Site": "none"},
+    "JSON with charset": {**MCP_CLIENT, "Content-Type": "application/json; charset=utf-8"},
+}
+MCP_REFUSALS = {
+    "foreign Origin": {**MCP_CLIENT, "Origin": "https://evil.example"},
+    "Origin null": {**MCP_CLIENT, "Origin": "null"},
+    "no Content-Type": {k: v for k, v in MCP_CLIENT.items() if k != "Content-Type"},
+    "form Content-Type": {**MCP_CLIENT, "Content-Type": "application/x-www-form-urlencoded"},
+    "text/plain": {**MCP_CLIENT, "Content-Type": "text/plain; application/json"},
+    "JSON in another charset": {**MCP_CLIENT, "Content-Type": "application/json; charset=utf-7"},
+    "cross-site fetch": {**MCP_CLIENT, "Sec-Fetch-Site": "cross-site"},
+    "same-site fetch": {**MCP_CLIENT, "Sec-Fetch-Site": "same-site"},
+    "a cookie": {**MCP_CLIENT, "Cookie": "session=1"},
+}
 
 
 def _prod_settings(**overrides: str):
@@ -213,7 +233,8 @@ def test_the_middleware_opens_exactly_the_pinned_claim_routes() -> None:
 async def test_every_mutating_route_requires_owner_jwks_origin_and_csrf() -> None:
     """The claimed-install boundary, for every registered route and WS upgrade.
 
-    Mutating routes need owner + JWKS + Origin + CSRF; reads need owner + JWKS.
+    Mutating routes need owner + JWKS + Origin + CSRF; reads need owner + JWKS. ``POST /mcp``
+    (#344) needs owner + JWKS + the MCP checks in place of CSRF (``mcp_refusal``).
     """
     app = _audited_app()
     owner_csrf = issue_csrf_token(CSRF_SECRET, OWNER)
@@ -256,6 +277,20 @@ async def test_every_mutating_route_requires_owner_jwks_origin_and_csrf() -> Non
                     assert resp.status_code == 403, (case, method, path, resp.status_code)
                 reads.add((method, path))
                 continue
+            if (method, path) == MCP_ROUTE:
+                # #344: an MCP client is no browser. The owner and JWKS stay; Origin, a strict
+                # JSON Content-Type, Sec-Fetch-Site and no cookies replace the CSRF token.
+                for case, headers in {"MCP client": MCP_CLIENT, **MCP_ALLOWED}.items():
+                    ok = await client.request(method, url, content=b"{}", headers=headers)
+                    assert ok.json() == {"reached": True}, case
+                for case, headers in {
+                    **{k: {**refusals[k], **_JSON} for k in identity_refusals},
+                    **MCP_REFUSALS,
+                }.items():
+                    resp = await client.request(method, url, content=b"{}", headers=headers)
+                    assert resp.status_code == 403, (case, resp.status_code)
+                checked.add((method, path))
+                continue
             if (method, path) in OPEN_CLAIM_API:
                 # The claim (#189) is the one mutating route that needs no owner yet: it still
                 # needs a verified token, Origin and the claim-scoped CSRF token, never the
@@ -287,6 +322,7 @@ async def test_every_mutating_route_requires_owner_jwks_origin_and_csrf() -> Non
         ("POST", "/api/auth/secure-code/start"),
         ("POST", "/api/install/claim"),
         ("WEBSOCKET", "/ws/terminal/{session_id}"),
+        MCP_ROUTE,
     ):
         assert must in checked, must
     assert len(checked) > 40

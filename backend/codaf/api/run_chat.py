@@ -230,12 +230,19 @@ def _replay(sent: tuple[str, dict[str, Any]], text: str) -> WorkerMessageView:
 async def message_worker(
     run_id: str, body: WorkerMessageRequest, request: Request
 ) -> WorkerMessageView:
-    text = messaging.clean_text(body.text)
+    return await post_worker_message(request, run_id, body.text, extract_idempotency_key(request))
+
+
+async def post_worker_message(
+    request: Request, run_id: str, raw_text: str, key: str | None = None
+) -> WorkerMessageView:
+    """Message the worker (#314): the owner's run only, its own session only, recorded. Also
+    the MCP ``message_worker`` tool's path (#344). Raises ``HTTPException`` with the reason."""
+    text = messaging.clean_text(raw_text)
     if text is None:
         raise HTTPException(status_code=422, detail=EMPTY_MESSAGE)
     if not messaging.fits_omni(text):
         raise HTTPException(status_code=422, detail=messaging.TOO_LONG)
-    key = extract_idempotency_key(request)
     sessions = omni_sessions(request)
     async with request_db_connection(request) as conn:
         assert conn is not None
