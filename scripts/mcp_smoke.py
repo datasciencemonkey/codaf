@@ -37,6 +37,7 @@ PROTOCOL = "2025-06-18"
 DEFAULT_INTENT = "MCP smoke check (#344): a proposal only; dismiss it in Needs you"
 JWT_SHAPE = re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*")
 _LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+APPS_DOMAIN = ".databricksapps.com"  # the only hosts that ever get the owner's token
 
 
 def redact(text: str) -> str:
@@ -114,6 +115,11 @@ def sdk_auth(profile: str, app: str | None) -> tuple[Callable[[], dict[str, str]
     return auth, url
 
 
+def _apps_url(url: str) -> bool:
+    parts = urlsplit(url)
+    return parts.scheme == "https" and (parts.hostname or "").endswith(APPS_DOMAIN)
+
+
 def _check(ok: bool, label: str, detail: str = "") -> None:
     print(f"[{'ok' if ok else 'FAIL'}] {label}{(': ' + detail) if detail else ''}")
     if not ok:
@@ -178,10 +184,12 @@ def main(argv: list[str] | None = None) -> int:
             auth: Callable[[], dict[str, str]] = dict
             url = args.url
         else:
+            if args.url and not _apps_url(args.url):
+                raise SmokeError(f"--url must be https://<app>{APPS_DOMAIN}")
             auth, found = sdk_auth(args.profile, args.app)
             url = found or args.url
-            if urlsplit(url).scheme != "https":
-                raise SmokeError("the app URL must be https")
+            if not _apps_url(url):
+                raise SmokeError(f"the app URL is not https://<app>{APPS_DOMAIN}")
         run(McpClient(url, auth), repo=args.repo, intent=args.intent, list_only=args.list_only)
     except (SmokeError, httpx.HTTPError) as exc:
         print(f"FAILED: {redact(str(exc))}", file=sys.stderr)

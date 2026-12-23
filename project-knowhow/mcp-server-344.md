@@ -10,7 +10,9 @@ Code: `backend/codaf/api/mcp.py` (route, tools, limits, audit); the `/mcp` rules
 
 ## What it serves
 **Transport.** Stateless streamable HTTP with JSON replies, as the spike proved: `POST /mcp`
-carries one JSON-RPC message. There are no batches (400, `-32600`), no SSE and no
+carries one JSON-RPC message. The id must be a string or an integer, and `NaN`/`Infinity` are a
+parse error, because a reply could not carry them. Configure the URL **without a trailing
+slash**: `/mcp/` gets the browser rules and a 403. There are no batches (400, `-32600`), no SSE and no
 `Mcp-Session-Id`. A notification answers 202. `GET /mcp` answers 405, so a client opens no stream
 (the official Python SDK and Claude Code both handle this).
 
@@ -38,10 +40,13 @@ Allow/Deny, Close, Archive, Delete and settings happen only in PartyFact. Argume
 models with `extra="forbid"`, so an unknown argument such as `approve: true` is a tool error, not
 ignored.
 
-**Results.** Each result is plain JSON in both `structuredContent` and one text item. Every value
-an agent or a repository wrote comes as `{"untrusted": "<text>"}`: intents, titles, summaries,
-Done/You/Matters, replies, blocked commands and questions. The server `instructions` tell the
-model to treat those as data.
+**Results.** Each result is plain JSON in both `structuredContent` and one text item. **Every
+free-text value** comes as `{"untrusted": "<text>"}`, not only what agents and repositories wrote
+(intents, titles, summaries, Done/You/Matters, replies, blocked commands, questions, the main
+agent's tool names) but the app's own reasons too. A bundle-check reason in `push_held_reason`
+quotes the repo's file names verbatim, so a worker can plant a sentence there (security review).
+Only enums, ids, numbers, times, repo slugs and the app's own links are bare. The server
+`instructions` tell the model to treat wrapped values as data.
 
 ## The trust boundary for `/mcp`
 - **Kept.** The bound owner (`X-Forwarded-User`) and JWKS on `x-forwarded-access-token` with
@@ -97,6 +102,12 @@ fresh U2M token comes from the Databricks CLI each time, and no token is written
 
 Only the app's owner gets through: anyone else gets 403 from PartyFact, even with `CAN_USE` on
 the app.
+
+**Verify the no-Cookie rule on the deployed path.** The MCP Python SDK, databricks-mcp and
+`mcp_smoke.py` all keep a cookie jar. If any hop behind the Apps proxy sets a cookie, the next
+call gets 403 "Cookies are not accepted on /mcp". The local check had no proxy, so it couldn't
+show this. The rule is defence in depth (a foreign `Origin` already stops browsers), so drop it
+if the deployed run shows a proxy cookie.
 
 **Not verified live.** The databricks-mcp source says the Apps proxy answers a bad or expired
 token with a **302 to its login page**, not a 401. If so, Claude Code's retry on 401 may not fire
@@ -186,7 +197,19 @@ has it:
   Build JWT-shaped strings at runtime.
 
 ## Follow-ups (not built)
-- The proposal card can't say a proposal came from MCP rather than chat. That needs a view field,
-  so it belongs to the contract lane.
+- **Provenance** (security review). An MCP-sent message is recorded and posted exactly as the
+  owner's own (`sent_by` = owner, "Message from the owner: ..."), and an MCP proposal looks like
+  a chat proposal. Only the `mcp_call` audit line tells them apart. So a client model that read
+  injected text in one run could message another run's worker as the owner. The issue asked for
+  the #314 path, so this is accepted for now. Next: record the principal on
+  `codaf.worker_messages` and `codaf.intake`, label it in the bubble and on the card (contract
+  lane), and mark MCP-sent text to the worker. Changing the posted text needs care: the
+  transcript matcher compares it.
+- **Shared budgets.** The rate windows and the 50-pending-proposal cap are shared with the chat
+  agent, so a runaway client can fill Needs you in about 5 minutes. An MCP-only pending cap needs
+  the provenance above.
+- **Refusal audit volume.** Each refused `/mcp` request logs one `mcp_refused` line, and
+  refusals are not rate-limited. Anyone with `CAN_USE` can add lines, as every request already
+  adds an `http_request` line; throttle it if it gets noisy.
 - `message_worker` takes no idempotency key, so a client that retries after a timeout may send a
   message twice. The HTTP route has `Idempotency-Key`.
