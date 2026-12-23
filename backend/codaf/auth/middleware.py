@@ -1,4 +1,10 @@
-"""Pure-ASGI trust-boundary middleware: owner check, JWKS, Origin, CSRF, body hash, CSP."""
+"""Pure-ASGI trust-boundary middleware: owner check, JWKS, Origin, CSRF, body hash, CSP.
+
+``POST /mcp`` (#344) is the owner's MCP endpoint for coding agents and Agent Bricks, which are
+not browsers: it keeps the owner and JWKS checks, gets its own principal (``owner_mcp``), never
+refreshes the browser's OBO token, and swaps the CSRF token for checks a cross-site browser
+request cannot pass (``mcp_refusal``).
+"""
 
 from __future__ import annotations
 
@@ -14,6 +20,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from codaf.auth.install_owner import BoundOwner, InstallOwnerBinding, normalize_identity
 from codaf.claim_page import claim_page_html
 from codaf.config import Settings
+from codaf.observability import emit_security_audit
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +35,10 @@ CLAIM_PAGE_ROUTES = frozenset(
     {("GET", "/claim"), ("GET", "/claim/claim.js"), ("GET", "/claim/claim.css")}
 )
 CLAIM_API_ROUTES = frozenset({("GET", "/api/install/status"), ("POST", "/api/install/claim")})
+# #344: the MCP endpoint. Every method on it is `owner_mcp`; only its POST skips the CSRF token.
+MCP_PATH = "/mcp"
+_MCP_FETCH_SITES = frozenset({"none", "same-origin"})
+_MCP_CHARSETS = frozenset({"", "charset=utf-8"})
 
 
 def issue_csrf_token(secret: str, owner_user: str) -> str:
@@ -74,6 +85,34 @@ def build_csp_header(app_host: str, *, dev_mode: bool = False) -> str:
     )
 
 
+def _is_json(content_type: str | None) -> bool:
+    """Exactly ``application/json``, optionally ``; charset=utf-8``. Any other type, or JSON
+    with another parameter, is refused: only these need a CORS preflight PartyFact never grants."""
+    essence, _, params = (content_type or "").partition(";")
+    charset = params.strip().lower().replace(" ", "").replace('"', "")
+    return essence.strip().lower() == "application/json" and charset in _MCP_CHARSETS
+
+
+def mcp_refusal(headers: Mapping[str, str], allowed_origins: tuple[str, ...]) -> str | None:
+    """Why a ``POST /mcp`` is refused in place of the browser CSRF check (#344); None passes.
+
+    An MCP client (Claude Code, Agent Bricks, the AI Gateway) sends no Origin and no cookie, so a
+    missing Origin is allowed and a foreign one is not. A cross-site page cannot send a JSON body
+    without a preflight, nor hide its Sec-Fetch-Site, nor leave out the browser's cookies.
+    """
+    origin = headers.get("origin")
+    if origin is not None and origin.strip().rstrip("/") not in allowed_origins:
+        return "Origin not allowed on /mcp"
+    if not _is_json(headers.get("content-type")):
+        return "Content-Type must be application/json on /mcp"
+    site = headers.get("sec-fetch-site")
+    if site is not None and site.strip().lower() not in _MCP_FETCH_SITES:
+        return "Cross-site requests are not allowed on /mcp"
+    if "cookie" in headers:
+        return "Cookies are not accepted on /mcp"
+    return None
+
+
 _SINGLETON_PROXY_HEADERS = frozenset({"x-forwarded-user", "x-forwarded-access-token"})
 
 
@@ -95,7 +134,7 @@ def _parse_headers_checked(scope: Scope) -> tuple[dict[str, str], str | None]:
 
 
 class TrustBoundaryMiddleware:
-    """Enforces owner_browser principal, JWKS hook, Origin, CSRF, body hashing, and CSP."""
+    """Enforces the owner principal, JWKS hook, Origin, CSRF, body hashing, and CSP."""
 
     def __init__(
         self,
@@ -150,20 +189,30 @@ class TrustBoundaryMiddleware:
             await self.app(scope, receive, send_with_security_headers)
             return
 
+        is_mcp = scope_type == "http" and path == MCP_PATH
+        # The SPA entry answers a refusal with the claim screen as its body (#189)
+        html_denial = route == ("GET", "/")
+        forwarded_user = ""
+
+        async def deny(status_code: int, detail: str) -> None:
+            if is_mcp:  # #344: every MCP call is audited, refusals too (never a token)
+                emit_security_audit(
+                    "mcp_refused",
+                    actor=forwarded_user[:200] or None,
+                    request_id=state.get("request_id"),
+                    details={"method": method, "status": status_code, "reason": detail},
+                )
+            await self._deny(
+                scope_type, receive, send_with_security_headers, status_code, detail, html_denial
+            )
+
         headers, dup_err = _parse_headers_checked(scope)
         if dup_err is not None:
-            await self._deny(scope_type, receive, send_with_security_headers, 400, dup_err)
+            await deny(400, dup_err)
             return
         forwarded_user = headers.get("x-forwarded-user", "").strip()
         if not forwarded_user and self.settings.dev_mode:
             forwarded_user = self.settings.owner_user
-        # The SPA entry answers a refusal with the claim screen as its body (#189)
-        html_denial = route == ("GET", "/")
-
-        async def deny(status_code: int, detail: str) -> None:
-            await self._deny(
-                scope_type, receive, send_with_security_headers, status_code, detail, html_denial
-            )
 
         claims: Mapping[str, Any] | None = None
         if self.jwks_verifier is not None:
@@ -200,38 +249,36 @@ class TrustBoundaryMiddleware:
                 logger.warning("JWKS reject: sub is not the bound owner")
                 await deny(403, "Access token JWKS verification failed")
                 return
-            state["principal"] = "owner_browser"
+            # #344: an MCP call is chosen by a model, so it is never the owner's own click
+            state["principal"] = "owner_mcp" if is_mcp else "owner_browser"
             state["owner_user"] = owner.proxy_user
             csrf_subject = owner.proxy_user
             obo_cache = getattr(getattr(scope.get("app"), "state", None), "obo_token_cache", None)
-            if obo_cache is not None:
+            # #344: an MCP call's token (maybe the Gateway's, shorter or narrower) never
+            # replaces the browser's, which the terminal and OBO callers reuse
+            if obo_cache is not None and not is_mcp:
                 obo_cache.update(headers.get("x-forwarded-access-token"))
 
         is_mutating_http = scope_type == "http" and method in MUTATING_METHODS
-        if scope_type == "websocket" or is_mutating_http:
+        mcp_post = is_mcp and method == "POST"
+        if mcp_post:
+            refusal = mcp_refusal(headers, self.settings.allowed_origins)
+            if refusal is not None:
+                await deny(403, refusal)
+                return
+        elif scope_type == "websocket" or is_mutating_http:
             origin = headers.get("origin", "").strip().rstrip("/")
             if not origin or origin not in self.settings.allowed_origins:
-                await self._deny(
-                    scope_type,
-                    receive,
-                    send_with_security_headers,
-                    403,
-                    "Origin header missing or not allowed",
-                )
+                await deny(403, "Origin header missing or not allowed")
+                return
+
+        if is_mutating_http and not mcp_post:
+            csrf_token = headers.get("x-codaf-csrf")
+            if not verify_csrf_token(self.settings.csrf_secret, csrf_subject, csrf_token):
+                await deny(403, "Missing or invalid X-CoDAF-CSRF token")
                 return
 
         if is_mutating_http:
-            csrf_token = headers.get("x-codaf-csrf")
-            if not verify_csrf_token(self.settings.csrf_secret, csrf_subject, csrf_token):
-                await self._deny(
-                    scope_type,
-                    receive,
-                    send_with_security_headers,
-                    403,
-                    "Missing or invalid X-CoDAF-CSRF token",
-                )
-                return
-
             # Buffer and hash raw request body with strict size cap (1 MB default)
             chunks: list[bytes] = []
             total_bytes = 0
@@ -242,13 +289,7 @@ class TrustBoundaryMiddleware:
                 chunk = event.get("body", b"")
                 total_bytes += len(chunk)
                 if total_bytes > self.settings.max_body_bytes:
-                    await self._deny(
-                        scope_type,
-                        receive,
-                        send_with_security_headers,
-                        413,
-                        "Request body exceeds maximum allowed size",
-                    )
+                    await deny(413, "Request body exceeds maximum allowed size")
                     return
                 if chunk:
                     chunks.append(chunk)
