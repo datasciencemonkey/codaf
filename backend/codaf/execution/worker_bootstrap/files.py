@@ -30,6 +30,7 @@ from codaf.interfaces.worker import (
     CODEX_REQUIREMENTS_PATH,
     CODEX_RULES_PATH,
     HOOKS_DIR,
+    PARTYFACT_BIN_DIR,
     PARTYFACT_ROOT,
     WORKER_USER,
     AgentHarness,
@@ -128,6 +129,19 @@ exec {CLAUDE_RAW_BINARY} "$@"
 """.encode("ascii")
 # The worker's home (spec §7.3): the config pf-guard keeps the agent from writing (#217).
 WORKER_HOME = f"/home/{WORKER_USER}"
+
+# #351: the direct terminal's bridge (``bin/pf_term_bridge.py``), which the app runs over SDK
+# PTY exec when Omnigent is out of reach. Root-owned and in the manifest like every other file;
+# the app checks its sha256 before it starts it (``codaf.terminal.sandbox_bridge``). A new
+# bridge changes the manifest, so a reusable Sandbox hardened before it reads as drifted.
+TERM_BRIDGE_PATH = f"{PARTYFACT_BIN_DIR}/pf-term-bridge"
+
+
+def term_bridge_source() -> bytes:
+    """The bridge's bytes, exactly as the bootstrap installs them."""
+    return resources.files("codaf.execution.worker_bootstrap").joinpath(
+        "bin", "pf_term_bridge.py"
+    ).read_bytes()
 
 # #250: the image has no pytest (and no pip). The root bootstrap installs these exact wheels
 # into the system Python with the image's own root-owned uv (``--require-hashes --no-deps
@@ -423,6 +437,7 @@ def render_fixed_files(
             CODEX_MANAGED_CONFIG_PATH, codex_config(attempt, settings).encode("utf-8"), 0o644
         ),
         InstalledFile(CLAUDE_LAUNCHER_PATH, CLAUDE_LAUNCHER_SCRIPT, 0o755),
+        InstalledFile(TERM_BRIDGE_PATH, term_bridge_source(), 0o755),
         InstalledFile(WORKER_TOOLCHAIN_PATH, toolchain_requirements(), 0o644),
     )
     manifest = "".join(

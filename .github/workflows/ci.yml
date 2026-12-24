@@ -41,6 +41,8 @@ jobs:
       - run: uv run python scripts/audit_marketplace_build.py
       # #195: the tree a listing ships (git ls-tree -r), as the release job audits it
       - run: uv run python scripts/audit_marketplace_build.py --git-ref HEAD
+      # #351: the terminal bridge tests drive real tmux (the Sandbox image has 3.4)
+      - run: command -v tmux || (sudo apt-get update -q && sudo apt-get install -y -q tmux)
       # Fast suite: pyproject addopts = -m "not chrome and not terminal" -n 4 (pytest-xdist).
       - run: uv run pytest -v
 
