@@ -65,6 +65,7 @@ def test_installs_exactly_partyfacts_fixed_files(installed: dict[str, files.Inst
         CODEX_RULES_PATH,
         files.CODEX_MANAGED_CONFIG_PATH,
         files.CLAUDE_LAUNCHER_PATH,
+        files.TERM_BRIDGE_PATH,
         files.WORKER_TOOLCHAIN_PATH,
         files.INSTALLED_MANIFEST_PATH,
     }
@@ -89,6 +90,7 @@ def test_modes_are_0755_for_scripts_and_0644_otherwise(
             f"{HOOKS_DIR}/pf-judge",
             f"{HOOKS_DIR}/pf-otel-headers",
             files.CLAUDE_LAUNCHER_PATH,
+            files.TERM_BRIDGE_PATH,
         }
         expected = 0o755 if path in scripts else 0o644
         assert item.mode == expected, path
@@ -97,13 +99,15 @@ def test_modes_are_0755_for_scripts_and_0644_otherwise(
 def test_hook_scripts_are_the_package_sources_with_an_isolated_shebang(
     installed: dict[str, files.InstalledFile],
 ) -> None:
-    for name, src in (
-        ("pf-guard", "pf_guard.py"),
-        ("pf-judge", "pf_judge.py"),
-        ("pf-otel-headers", "pf_otel_headers.py"),
+    for path, src in (
+        (f"{HOOKS_DIR}/pf-guard", HOOKS_SRC / "pf_guard.py"),
+        (f"{HOOKS_DIR}/pf-judge", HOOKS_SRC / "pf_judge.py"),
+        (f"{HOOKS_DIR}/pf-otel-headers", HOOKS_SRC / "pf_otel_headers.py"),
+        # #351: the terminal bridge the app runs over SDK PTY exec, root-owned like the hooks
+        (files.TERM_BRIDGE_PATH, HOOKS_SRC.parent / "bin" / "pf_term_bridge.py"),
     ):
-        content = installed[f"{HOOKS_DIR}/{name}"].content
-        assert content == (HOOKS_SRC / src).read_bytes()
+        content = installed[path].content
+        assert content == src.read_bytes()
         assert content.startswith(b"#!/usr/bin/python3 -I\n")
 
 
