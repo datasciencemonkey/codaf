@@ -10,6 +10,7 @@ import type {
 } from "../views";
 import { FAKE_CODES, type FakeRun, type World } from "./scenarios.fake";
 import { reusableLink } from "./sandboxes.fake";
+import { fakeTerminalView } from "./terminal.fake";
 import { chatLive, chatView, updatesOf } from "./chat.fake";
 import { VIA_APP } from "./via.fake";
 
@@ -154,6 +155,12 @@ function heldReasonOf(world: World, run: FakeRun, needs: RunView["needs_you"]): 
 }
 
 export function runView(world: World, run: FakeRun): RunView {
+  const view = withoutTerminal(world, run);
+  return { ...view, terminal: fakeTerminalView(world, run, view) } satisfies RunView;
+}
+
+/** Everything but Open terminal's offer (#348), which `terminal.fake.ts` reads it from. */
+function withoutTerminal(world: World, run: FakeRun): Omit<RunView, "terminal"> {
   const factory = factoryOf(world, run);
   const repo = factory?.config.repo ?? "unknown/repo";
   const last = Date.parse(run.last_event_at ?? "") || world.now;
@@ -227,7 +234,7 @@ export function runView(world: World, run: FakeRun): RunView {
     waiting_for_sandbox: null,
     chat: chatView(world, run),
     updates: updatesOf(world, run),
-  } satisfies RunView;
+  } satisfies Omit<RunView, "terminal">;
 }
 
 /** `GET /api/floor`: unfinished runs plus a page of Shipped, newest first. */

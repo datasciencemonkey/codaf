@@ -52,6 +52,8 @@ export function fakeRunView(over: Partial<RunView> = {}): RunView {
     // #312: null until the backend opens chats and writes update summaries
     chat: null,
     updates: null,
+    // #348: null while the app's run terminal is off
+    terminal: null,
     ...over,
   } satisfies RunView;
 }

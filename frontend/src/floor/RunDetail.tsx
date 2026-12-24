@@ -11,6 +11,7 @@ import { RunFeed } from "./RunFeed";
 import { OmniWatch, OutLink, PrState, RunLinks, safeUrl } from "./RunLinks";
 import { AGENT_LABEL, bayLabel, earlierCaption, guardrailWords } from "./runsModel";
 import { formatRelativeTime } from "./runText";
+import { RunTerminalSlot } from "./RunTerminal";
 import { StationTrack } from "./StationTrack";
 import { UpdateSummaries } from "./UpdateSummaries";
 import { useRunEvents } from "./useRunEvents";
@@ -200,6 +201,7 @@ export function RunDetail({
   earlier = [],
   onOpenRun,
   onMessage,
+  onRetry,
 }: {
   id: string;
   ref?: Ref<HTMLDivElement>;
@@ -213,6 +215,8 @@ export function RunDetail({
   onOpenRun?: (runId: string) => void;
   /** Message the worker (#317), on a working run and an open chat. */
   onMessage?: MessageHandler;
+  /** Try the run again: Open terminal's Re-run once its Sandbox is gone (#349). */
+  onRetry?: () => void;
 }) {
   const feed = useRunEvents(run.run_id);
   const updates = updatesOf(run.updates, feed.chat.updates);
@@ -231,6 +235,7 @@ export function RunDetail({
       ) : (
         <OmniWatch session={run.omni_session} allowedHosts={allowedHosts} />
       )}
+      <RunTerminalSlot run={run} allowedHosts={allowedHosts} onRetry={onRetry} />
       <UpdateSummaries updates={updates} now={now} />
       <p className="fp-detail-meta">
         <span className="fp-label">{kind}</span>

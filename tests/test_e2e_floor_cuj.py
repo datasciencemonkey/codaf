@@ -73,6 +73,10 @@ workstation, Home/Launch, secure-code and v1-loop CUJs into it (Floorplan spec Â
   requests no frame at rest, moves only when a real run event arrives over the SSE stream, and
   its WebGL context is lost on purpose once the bay closes. On a phone the Cell stays SVG and
   makes no context.
+- Open terminal (#349) on run-work's focused bay, with #348's relay frames and the run view's
+  ``terminal`` block handed to the page: hidden live (the flag is off), then view-only under
+  the real CSP, deaf to the pane's hostile title, OSC 52 and queries and sending nothing, the
+  shared-Sandbox notice, Copy SSH command on the Sandbox id, and 4410 said with a next step.
 - Claiming the install (#189): the Apps API failing, someone else, the creator claiming, and
   "not your install" after the claim, on the backend's claim screen; the claimed install opens
   on the Floor.
@@ -578,6 +582,116 @@ def _check_cell_227(open_page: Any, origin: str, shots: Path, pg_dsn: str) -> li
     return csp
 
 
+# Open terminal (#349) on #348's relay, which this harness does not mount (its run terminal flag
+# is off, so `RunView.terminal` is null), so the browser is handed the relay's frames by
+# Playwright and the view's `terminal` block as the labs app sends it. The pane's bytes are
+# hostile on purpose: a title, an OSC 52 clipboard write, a `javascript:` OSC 8 link and the
+# queries a terminal answers (DA1, CPR, OSC 11).
+_TERMINAL_WS = re.compile(r"/ws/runs/run-work/terminal$")
+_SANDBOX_ID = "pf-run-work-0a1b2c3d4e"
+_HOSTILE_SEED = (
+    b"\x1b]2;pwned-title\x07\x1b]52;c;cHduZWQ=\x07"
+    b"\x1b]8;;javascript:alert(1)\x07click me\x1b]8;;\x07 "
+    b"\x1b[c\x1b[6n\x1b]11;?\x07"
+    b"PF-CUJ-349 seed\r\n\x1b[32m> check the User-Agent\x1b[39m\r\n"
+)
+_SHARED_NOTICE = "Other runs' agents can see and type into this session. Never type secrets."
+
+
+def _with_terminal(route: Any) -> None:
+    """run-work's terminal can open, in a Sandbox other runs share. ``sandbox_id`` is #349's
+    backend ask (not in the contract yet): with it, Copy SSH command has the id ssh takes."""
+    resp = route.fetch()
+    body = resp.json()
+    for run in body.get("runs", [body]):
+        if run.get("run_id") == "run-work":
+            run["terminal"] = {
+                "can_open": True, "blocked_reason": None, "path": "omni",
+                "can_take_control": False, "shared_sandbox": True, "sandbox_id": _SANDBOX_ID,
+            }
+    route.fulfill(response=resp, json=body)
+
+
+def _check_run_terminal_349(open_page: Any, origin: str, shots: Path) -> list[str]:
+    """Open terminal on run-work's focused bay (#349); returns the CSP violations it saw. Live,
+    the flag is off and the view's terminal is null, so there is no button. Handed one, it opens
+    view-only on the relay's frames: the seed draws under the real CSP, the pane's title never
+    reaches the page, its OSC 52 never reaches the clipboard, the terminal answers none of the
+    pane's queries and nothing typed is sent (the browser sends the relay nothing at all), the
+    shared-Sandbox notice is the design's, and Copy SSH command copies the Sandbox id's command.
+    The relay closing 4410 says why, with a next step."""
+    from playwright.sync_api import expect
+
+    csp: list[str] = []
+    ctx, page = open_page(VIEWS["1440x900"], "light", "/#floor/run/run-work")
+    page.get_by_role("region", name="Run 02").wait_for()
+    assert page.get_by_role("button", name=re.compile("^Open terminal")).count() == 0
+    csp.extend(page.evaluate("window.__csp"))
+    ctx.close()
+
+    for theme in THEMES:
+        for name, size in views(VIEWS).items():
+            ctx, page = open_page(size, theme, "/#floor")
+            ctx.grant_permissions(["clipboard-read", "clipboard-write"], origin=origin)
+            sent: list[Any] = []
+            relay: dict[str, Any] = {}
+
+            def attach(ws: Any, sent: list[Any] = sent, relay: dict[str, Any] = relay) -> None:
+                relay["ws"] = ws
+                ws.on_message(lambda message: sent.append(message))
+                ws.send(json.dumps({"event": "terminal_open", "data": {
+                    "run_id": "run-work", "mode": "view", "source": "omni_attach",
+                    "closes_at": "2099-01-01T00:00:00Z", "shared_sandbox": True,
+                }}))
+                ws.send(_HOSTILE_SEED)
+
+            page.route_web_socket(_TERMINAL_WS, attach)
+            page.route(_FLOOR_READS, _with_terminal)
+            page.goto(origin + "/#floor/run/run-work", wait_until="networkidle")
+            title = page.title()
+            page.get_by_role("button", name="Open terminal: run 02, view-only").click()
+            panel = page.get_by_role("region", name="Terminal, run 02")
+            expect(panel.get_by_text("Watching Â· view-only", exact=True)).to_be_visible()
+            expect(panel.locator(".xterm-rows")).to_contain_text("PF-CUJ-349 seed")
+            expect(panel.get_by_role("note")).to_have_text(_SHARED_NOTICE)
+            panel.locator(".fp-term-screen").click()
+            page.keyboard.type("echo typed\n")
+            page.wait_for_timeout(300)
+            assert sent == [], sent
+            assert page.title() == title
+            assert page.evaluate("navigator.clipboard.readText()") != "pwned"
+            panel.get_by_role("button", name="Copy SSH command").click()
+            expect(panel.get_by_role("button", name="Copied")).to_be_visible()
+            assert page.evaluate("navigator.clipboard.readText()") == (
+                f"databricks sandbox ssh {_SANDBOX_ID}"
+            )
+            # xterm measures its glyphs in a hidden span it parks off-screen (left: -9999em)
+            spills = _FLOOR_VIOLATIONS_JS if size[0] > 640 else _BAY_VIOLATIONS_JS
+            violations = [
+                v for v in page.evaluate(spills) if not v.startswith("xterm-char-measure-element")
+            ]
+            assert violations == [], f"Open terminal overflow {name}: {violations[:5]}"
+            panel.scroll_into_view_if_needed()
+            page.wait_for_timeout(400)  # the panel's fade has landed
+            page.screenshot(path=str(shots / f"349-terminal-{name}-{theme}.png"))
+
+            reason = "The run is closed and its Sandbox is gone. See its results."
+            relay["ws"].send(json.dumps({"event": "terminal_closed", "data": {
+                "kind": "gone", "code": 4410, "reason": reason,
+            }}))
+            relay["ws"].close(code=4410, reason=reason)
+            expect(panel.locator(".fp-term-state")).to_contain_text(
+                "The run is closed and its Sandbox is gone"
+            )
+            close = panel.get_by_role("button", name="Close the terminal", exact=True)
+            expect(close).to_be_visible()
+            assert sent == [], sent
+            page.screenshot(path=str(shots / f"349-terminal-gone-{name}-{theme}.png"))
+            csp.extend(page.evaluate("window.__csp"))
+            ctx.close()
+    return csp
+
+
 _NEXT_SETTLED_JS = """() => {
     const line = document.querySelector('[data-testid=next-line]');
     return line && !line.textContent.includes('Checking');
@@ -868,6 +982,7 @@ def test_floor_preview_shell_in_real_chrome(
 
                 csp.extend(_check_runs_surface_209(_open, origin, shots))
                 csp.extend(_check_cell_227(_open, origin, shots, pg_dsn))
+                csp.extend(_check_run_terminal_349(_open, origin, shots))
                 browser.close()
         finally:
             srv = holder.get("srv")

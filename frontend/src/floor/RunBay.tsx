@@ -248,6 +248,7 @@ export function RunRow({ section, run, now, allowedHosts, focused, showRepo, git
             earlier={earlier}
             onOpenRun={onFocus}
             onMessage={onMessage}
+            onRetry={run.can_retry && onRetry ? () => onRetry(run) : undefined}
             action={
               // An open bay's actions, side by side: Cancel or Try again, Close (#316) and Archive (#266)
               <DetailActions>

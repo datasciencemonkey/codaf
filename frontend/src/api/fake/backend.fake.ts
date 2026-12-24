@@ -14,6 +14,7 @@ import { agentRoutes, agentView } from "./agent.fake";
 import { archiveRoutes } from "./archive.fake";
 import { chatBacklog, chatLive, chatRoutes, stepChats, type ChatSend } from "./chat.fake";
 import { sandboxRoutes } from "./sandboxes.fake";
+import { fakeRelay, type FakeTerminalSocket } from "./terminal.fake";
 import { earlierRoutes, seedEarlier } from "./earlier.fake";
 import { approvalLookup, approvalsView, connectionsView, floorStatsView, runsView, runView, signInHolds } from "./views.fake";
 
@@ -31,6 +32,8 @@ export interface FakeBackend {
   readonly world: World;
   /** Every request as "METHOD /path", oldest first. */
   readonly requests: string[];
+  /** Open terminal's sockets (#349), oldest first, open or closed. */
+  readonly terminals: FakeTerminalSocket[];
   /** Move the clock: run scripts step, streams emit, sign-in flows complete. */
   advance(ms: number): void;
 }
@@ -109,9 +112,11 @@ export function createFakeBackend(
   world.earlier = seedEarlier(scenario, world);
   const requests: string[] = [];
   const streams = new Set<FakeEventSource>();
+  const terminals: FakeTerminalSocket[] = [];
   const iso = (offsetMs = 0) => new Date(world.now + offsetMs).toISOString();
   const nextId = (prefix: string) => `${prefix}_${(world.seq += 1)}`;
   const findRun = (runId: string) => world.runs.find((r) => r.run_id === decodeURIComponent(runId));
+  const relay = fakeRelay(world, findRun);
   const dropAttention = (pred: (item: AttentionItem) => boolean) => {
     world.attention = world.attention.filter((item) => !pred(item));
   };
@@ -530,6 +535,12 @@ export function createFakeBackend(
       });
       return es as unknown as EventSource;
     },
+    openSocket(path) {
+      requests.push(`SOCKET ${path}`);
+      const socket = relay.open(path);
+      if (socket) terminals.push(socket as FakeTerminalSocket);
+      return socket;
+    },
   };
 
   return {
@@ -537,6 +548,7 @@ export function createFakeBackend(
     transport,
     world,
     requests,
+    terminals,
     advance(ms: number) {
       world.now += ms;
       const elapsed = world.now - world.start;
@@ -566,6 +578,7 @@ export function createFakeBackend(
             break;
           }
           if (step.state) run.state = step.state;
+          if (step.omni_session !== undefined) run.omni_session = step.omni_session;
           if (step.pr_url) run.pr_url = step.pr_url;
           if (step.results) run.results = step.results;
           if (step.event) runEvent(run, step.event);
@@ -576,6 +589,7 @@ export function createFakeBackend(
           }
         }
       }
+      relay.step();
     },
   };
 }
