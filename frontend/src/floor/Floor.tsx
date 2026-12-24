@@ -89,11 +89,8 @@ export function Floor({ session, view, stats = null, repos: counts, working, shi
   const live = useRef<HTMLParagraphElement | null>(null);
   const repos = useMemo(() => orderRepos(counts), [counts]);
   const scale = useMemo(() => laneScale(stats), [stats]);
-  // Open terminal (#349): on only where the app says so; a sign-in that ended is the Next line's
-  const terminal = useMemo(
-    () => ({ enabled: session.runTerminal, onSignIn: onLift ? () => onLift("sign_in") : undefined }),
-    [session.runTerminal, onLift]
-  );
+  // Open terminal (#349): a secure-code sign-in that ended is signed in again as the Next line does
+  const terminal = useMemo(() => ({ onSignIn: onLift ? () => onLift("sign_in") : undefined }), [onLift]);
   const bayOf = useMemo(() => {
     const seqs = new Map((view?.runs ?? []).map((r) => [r.run_id, r.seq]));
     return (runId: string) => seqs.get(runId) ?? null;

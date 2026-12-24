@@ -10,6 +10,7 @@ import type {
 } from "../views";
 import { FAKE_CODES, type FakeRun, type World } from "./scenarios.fake";
 import { reusableLink } from "./sandboxes.fake";
+import { fakeTerminalView } from "./terminal.fake";
 import { chatLive, chatView, updatesOf } from "./chat.fake";
 import { VIA_APP } from "./via.fake";
 
@@ -154,6 +155,12 @@ function heldReasonOf(world: World, run: FakeRun, needs: RunView["needs_you"]): 
 }
 
 export function runView(world: World, run: FakeRun): RunView {
+  // #349: `terminal`, ahead of the contract (#354 adds it)
+  return Object.assign(contractRunView(world, run), fakeTerminalView(world, run));
+}
+
+/** The run as the contract has it today (`terminal.fake.ts` reads this one). */
+export function contractRunView(world: World, run: FakeRun): RunView {
   const factory = factoryOf(world, run);
   const repo = factory?.config.repo ?? "unknown/repo";
   const last = Date.parse(run.last_event_at ?? "") || world.now;

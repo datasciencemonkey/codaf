@@ -1,10 +1,10 @@
-import { createContext, useContext, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { createContext, useContext, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import type { RunView } from "../api/types";
 import { CloseIcon, TerminalIcon } from "../components/Icons";
-import { useRunTerminal } from "../state/useRunTerminal";
+import { PANE, useRunTerminal } from "../state/useRunTerminal";
 import { OutLink, safeUrl } from "./RunLinks";
 import { bayLabel } from "./runsModel";
-import { nextSteps, PHASE_COPY, sshCommand, terminalSource, type NextStep } from "./terminalModel";
+import { nextSteps, PHASE_COPY, sshCommand, terminalOffer, type NextStep, type TerminalOffer } from "./terminalModel";
 import { loadXtermScreen, type TerminalScreen } from "./terminalScreen";
 import "./terminal.styles.css";
 
@@ -12,36 +12,35 @@ import "./terminal.styles.css";
  * Open terminal on a run (#349; design 2026-12-23 "UX"): the worker's own pane, view-only, at the
  * pane's size with the font scaled to fit. The bar says what it is watching and offers Open in
  * Omni and Copy SSH command; in a shared Sandbox it says who else can reach the session; every
- * other state names its cause and a next step over the screen. Hidden while the app's flag is
- * off (the session's `run_terminal`), and for a run with no Omni worker.
+ * other state names its cause and a next step over the screen. Offered only where the run view
+ * offers it (`RunView.terminal`, null while the app's flag is off).
  */
 
-export interface RunTerminalFlag {
-  /** Open terminal is on for this app. */
-  enabled: boolean;
-  /** The Floor's own sign-in (the Next line's), for a sign-in that ended. */
+export interface RunTerminalHandlers {
+  /** The Floor's own secure-code sign-in (the Next line's), for a sign-in that ended. */
   onSignIn?: () => void;
 }
 
-/** Set once by the Floor from the session; every focused bay reads it. */
-export const RunTerminalContext = createContext<RunTerminalFlag>({ enabled: false });
+/** Set once by the Floor; every focused bay reads it. */
+export const RunTerminalContext = createContext<RunTerminalHandlers>({});
 
 /** The design's words for a Sandbox other runs share (#315). */
 export const SHARED_NOTICE = "Other runs' agents can see and type into this session. Never type secrets.";
 
-const BROKEN = { word: "Not watching", text: "The terminal's screen didn't load. Reload the page to try again.", next: ["close"] } as const;
+const BROKEN = { word: "Not watching", text: "The terminal's screen didn't load. Reload the page to try again." };
 
 const STEP_LABEL: Record<Exclude<NextStep, "auto" | "omni">, string> = {
   retry: "Try again",
   results: "See results",
   rerun: "Re-run",
   signIn: "Sign in",
+  reload: "Reload the page",
   close: "Close the terminal",
 };
 
 function ModeMark({ live }: { live: boolean }) {
   return (
-    <svg className="fp-term-mark" viewBox="0 0 10 10" width="10" height="10" aria-hidden="true" focusable="false" data-live={live || undefined}>
+    <svg className="fp-term-mark" viewBox="0 0 10 10" width="10" height="10" aria-hidden="true" focusable="false">
       <circle cx="5" cy="5" r="4" fill="none" stroke="currentColor" strokeWidth="1.25" />
       {live && <circle cx="5" cy="5" r="2" fill="currentColor" />}
     </svg>
@@ -102,12 +101,14 @@ function LinkPrompt({ url, onDone }: { url: URL; onDone: () => void }) {
 
 export function RunTerminal({
   run,
+  offer,
   allowedHosts,
   onClose,
   onResults,
   onRetry,
 }: {
   run: RunView;
+  offer: TerminalOffer;
   allowedHosts: readonly string[];
   onClose(): void;
   /** Show the run's results (the bay's own outcome), when it has some. */
@@ -116,19 +117,19 @@ export function RunTerminal({
   onRetry?: () => void;
 }) {
   const { onSignIn } = useContext(RunTerminalContext);
-  const t = useRunTerminal(run.run_id, terminalSource(run));
+  const t = useRunTerminal(run.run_id);
   const host = useRef<HTMLDivElement | null>(null);
   const screen = useRef<TerminalScreen | null>(null);
   const [link, setLink] = useState<URL | null>(null);
   // The screen's chunk didn't load (an old page after a redeploy): say so, never a blank screen
   const [broken, setBroken] = useState(false);
-  const { attach, cols, rows } = t;
+  const { attach } = t;
 
-  // One screen for the panel's life; it gets the stream from the last seed on
+  // One screen for the panel's life; it gets the stream from the last attach on
   useEffect(() => {
     let gone = false;
     let detach = () => {};
-    loadXtermScreen(host.current!, { cols, rows, onLink: setLink }).then(
+    loadXtermScreen(host.current!, { ...PANE, onLink: setLink }).then(
       (s) => {
         if (gone) return s.dispose();
         screen.current = s;
@@ -143,25 +144,21 @@ export function RunTerminal({
       screen.current?.dispose();
       screen.current = null;
     };
-    // Made once: later sizes reach the screen through the stream, not by making a new one
   }, [attach]);
 
-  // The font follows the width it has and the pane's columns; the pane is never resized
+  // The font follows the width it has; the pane itself is never resized
   useEffect(() => {
     const el = host.current;
-    if (!el) return;
-    const fit = () => screen.current?.fit(el.clientWidth);
-    fit();
-    if (typeof ResizeObserver === "undefined") return;
-    const watch = new ResizeObserver(fit);
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(() => screen.current?.fit(el.clientWidth));
     watch.observe(el);
     return () => watch.disconnect();
-  }, [cols, rows]);
+  }, []);
 
-  const copy = broken ? BROKEN : PHASE_COPY[t.phase];
+  const copy = broken ? BROKEN : { ...PHASE_COPY[t.phase], text: t.reason ?? PHASE_COPY[t.phase].text };
   const omni = safeUrl(run.omni_session?.url, allowedHosts);
-  const ssh = sshCommand(t.hello?.sandboxId);
-  const shared = run.sandbox?.reusable === true || t.hello?.shared === true;
+  const ssh = sshCommand(offer.sandboxId);
+  const shared = offer.sharedSandbox || t.opened?.sharedSandbox === true;
   const available = new Set<NextStep>();
   if (omni) available.add("omni");
   if (onResults) available.add("results");
@@ -173,6 +170,7 @@ export function RunTerminal({
     results: () => onResults?.(),
     rerun: () => onRetry?.(),
     signIn: () => onSignIn?.(),
+    reload: () => window.location.reload(),
     close: onClose,
   };
   const watching = t.phase === "watching" && !broken;
@@ -192,8 +190,8 @@ export function RunTerminal({
         <span className="fp-term-mode">
           <ModeMark live={watching} />
           <span>{copy.word}</span>
-          {watching && <span className="fp-term-size">{`${cols}×${rows}`}</span>}
-          {watching && t.hello?.path === "sandbox_bridge" && <span className="fp-term-size">Pane resolved inside the Sandbox</span>}
+          {watching && <span className="fp-term-size">{`${PANE.cols}×${PANE.rows}`}</span>}
+          {offer.path === "direct" && <span className="fp-term-size">Pane resolved inside the Sandbox</span>}
         </span>
         <span className="fp-term-tools">
           {/* Once: here, unless the state over the screen offers it as its next step */}
@@ -212,7 +210,7 @@ export function RunTerminal({
           {SHARED_NOTICE}
         </p>
       )}
-      <div className="fp-term-view" data-dim={!watching || undefined}>
+      <div className="fp-term-view" data-dim={!watching || undefined} data-blank={!t.opened || broken || undefined}>
         <div className="fp-term-screen" ref={host} role="group" aria-label={`Run ${n}'s worker screen, view-only`} />
         {copy.text && (
           <div className="fp-term-state">
@@ -221,10 +219,14 @@ export function RunTerminal({
               <p className="fp-term-steps">
                 {steps.map((s) =>
                   s === "auto" ? null : s === "omni" ? (
-                    omni && <OutLink key={s} href={omni} className="fp-run-link">{"Open in Omni"}</OutLink>
+                    omni && (
+                      <OutLink key={s} href={omni}>
+                        Open in Omni
+                      </OutLink>
+                    )
                   ) : (
                     <button key={s} type="button" className="fp-run-action" onClick={act[s]}>
-                      {s === "retry" && t.phase === "paused" ? "Watch again" : STEP_LABEL[s]}
+                      {s === "retry" && (t.phase === "paused" || t.phase === "exited") ? "Watch again" : STEP_LABEL[s]}
                     </button>
                   )
                 )}
@@ -242,23 +244,23 @@ export function RunTerminal({
 }
 
 /**
- * "Open terminal" on a focused bay, and the panel once open; nothing while the flag is off or
- * the run has no worker pane. Closing gives focus back to the button.
+ * "Open terminal" on a focused bay, and the panel once open. Nothing when the run view offers no
+ * terminal; the backend's reason beside a disabled button when it can't open now. Closing gives
+ * focus back to the button.
  */
 export function RunTerminalSlot({ run, allowedHosts, onRetry }: { run: RunView; allowedHosts: readonly string[]; onRetry?: () => void }) {
-  const { enabled } = useContext(RunTerminalContext);
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement | null>(null);
   const panel = useRef<HTMLDivElement | null>(null);
   const was = useRef(false);
-  const source = terminalSource(run);
-  const offered = enabled && (source === "ready" || source === "waiting");
+  const why = useId();
+  const offer = terminalOffer(run);
   useEffect(() => {
     if (open) panel.current?.querySelector<HTMLElement>(".fp-term")?.focus({ preventScroll: true });
     else if (was.current) button.current?.focus();
     was.current = open;
   }, [open]);
-  if (!enabled || (!open && !offered)) return null;
+  if (!offer) return null;
   const n = bayLabel(run.seq);
   const results = () => {
     const el = panel.current?.closest(".fp-detail")?.querySelector<HTMLElement>(".fp-detail-results");
@@ -266,16 +268,40 @@ export function RunTerminalSlot({ run, allowedHosts, onRetry }: { run: RunView; 
     el?.scrollIntoView?.({ block: "nearest" });
   };
   const hasResults = Boolean(run.outcome.summary || run.outcome.reason || run.pr || run.evidence);
-  return open ? (
-    <div ref={panel}>
-      <RunTerminal run={run} allowedHosts={allowedHosts} onClose={() => setOpen(false)} onResults={hasResults ? results : undefined} onRetry={onRetry} />
-    </div>
-  ) : (
+  if (open) {
+    return (
+      <div ref={panel}>
+        <RunTerminal
+          run={run}
+          offer={offer}
+          allowedHosts={allowedHosts}
+          onClose={() => setOpen(false)}
+          onResults={hasResults ? results : undefined}
+          onRetry={onRetry}
+        />
+      </div>
+    );
+  }
+  const blocked = offer.canOpen ? null : (offer.blockedReason ?? "The terminal can't open right now.");
+  return (
     <p className="fp-term-open">
-      <button ref={button} type="button" className="fp-run-action" aria-label={`Open terminal: run ${n}, view-only`} onClick={() => setOpen(true)}>
+      <button
+        ref={button}
+        type="button"
+        className="fp-run-action"
+        aria-label={`Open terminal: run ${n}, view-only`}
+        aria-describedby={blocked ? why : undefined}
+        disabled={blocked !== null}
+        onClick={() => setOpen(true)}
+      >
         <TerminalIcon size={14} />
         Open terminal
       </button>
+      {blocked && (
+        <span id={why} className="fp-term-size">
+          {blocked}
+        </span>
+      )}
     </p>
   );
 }

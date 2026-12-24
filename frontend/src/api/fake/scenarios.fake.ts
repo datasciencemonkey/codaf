@@ -88,8 +88,9 @@ export interface World {
   /** When the scenario started (scripts count from here). */
   start: number;
   csrf: string;
-  /** `run_terminal` (#349): Open terminal on runs is on; unset: off, as the default build. */
-  me: { dev_mode: boolean; owner_user: string; app_host: string; run_terminal?: boolean };
+  me: { dev_mode: boolean; owner_user: string; app_host: string };
+  /** `CODAF_ENABLE_RUN_TERMINAL` (#348, #349): Open terminal on runs; unset: off, as the default build. */
+  runTerminal?: boolean;
   authState: string;
   /** `flowId` + `expiresAt` (epoch ms): a GitHub device flow in progress; polls left until approved. */
   github: { configured: boolean; login: string | null; pollsUntilAuth: number; flowId: string | null; expiresAt?: number | null };
@@ -991,7 +992,7 @@ function chatOpen(now: number): World {
  * Open terminal (#349) on the labs build: every working run's worker pane. Its own Sandbox;
  * two runs sharing the owner's reusable one (the shared-Sandbox notice); one starting that
  * attaches on its own when its session goes live; one reached by the direct path inside the
- * Sandbox; and one whose relay can't reach Omni.
+ * Sandbox; one whose relay can't reach Omni; and a headless one, which can't open a terminal.
  */
 function openTerminal(now: number): World {
   const w = withConversation(connected(baseWorld(now)));
@@ -1010,7 +1011,6 @@ function openTerminal(now: number): World {
     ...seedRun(now, { n: 52, factory: MCP, state: "running", title: "OAuth instead of PATs", ago: 8 * SEC }),
     omni_session: omni(52),
     box: REUSED_BOX,
-    terminal: { cols: 120, rows: 36 },
   };
   const starting: FakeRun = {
     ...seedRun(now, {
@@ -1026,18 +1026,20 @@ function openTerminal(now: number): World {
   const direct: FakeRun = {
     ...seedRun(now, { n: 54, factory: MCP, state: "running", title: "schema check on every tool", ago: 12 * SEC }),
     omni_session: omni(54),
-    terminal: { path: "sandbox_bridge", cols: 80, rows: 24 },
+    terminal: { direct: true },
   };
   const unreachable: FakeRun = {
     ...seedRun(now, { n: 55, factory: SHARE, state: "running", title: "share the sample tables", ago: 20 * SEC }),
     omni_session: omni(55),
     terminal: { refuse: 4502 },
   };
+  // Headless: no Omni session, so no pane; the view says why the button can't open
+  const headless = seedRun(now, { n: 56, factory: MCP, state: "running", title: "pagination on list endpoints", ago: 30 * SEC });
   return {
     ...w,
-    me: { ...w.me, run_terminal: true },
+    runTerminal: true,
     factories: [CONNECTOR, MCP, SHARE],
-    runs: [starting, own, shared, neighbour, direct, unreachable],
+    runs: [starting, own, shared, neighbour, direct, unreachable, headless],
     sandboxes: {
       mode: "reuse",
       selected: REUSED_BOX,

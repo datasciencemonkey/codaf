@@ -1,25 +1,37 @@
 import type { Socket } from "../http";
-import type { TerminalPath } from "../runTerminal";
 import { CLOSE } from "../runTerminal";
+import type { RunView } from "../types";
 import type { FakeRun, World } from "./scenarios.fake";
-import { runView } from "./views.fake";
+import { contractRunView } from "./views.fake";
 
 /**
- * Open terminal's relay in memory (#349; the real one is #348's `WS /ws/runs/{run_id}/terminal`).
- * It speaks the frames `runTerminal.ts` reads: on open the run's pane is attached (`hello`, then
- * a seed of the worker's screen), or it says the worker is starting, or it closes with the code
- * the real relay would. `advance` ticks the worker's spinner and follows the run: a Sandbox gone
- * closes 4404, a run closed 4410.
+ * Open terminal's relay in memory (#349), speaking #348's `WS /ws/runs/{run_id}/terminal`: on
+ * open the run's pane is attached (`terminal_open`, then a seed of the worker's screen), or the
+ * relay says why not (`terminal_closed`, then the close with its code). `advance` pings every
+ * 25 s, ticks the worker's spinner and follows the run: a run closed or its Sandbox gone closes
+ * 4410. The route is mounted only while the world's `runTerminal` flag is on.
  */
 
-/** How a run's relay behaves; unset: it attaches Omni's pane at 100x30. */
+/** How a run's relay behaves; unset: it attaches the run's Omni pane. */
 export interface FakeTerminal {
-  path?: TerminalPath;
-  cols?: number;
-  rows?: number;
   /** The relay refuses the socket with this close code once it opens. */
   refuse?: number;
+  /** Its pane is reached directly inside the Sandbox (PR4's path), as `RunView.terminal.path` says. */
+  direct?: boolean;
 }
+
+/** The relay's own words for each refusal (`run_relay.CLOSES`). */
+const SAID: Record<number, [string, string]> = {
+  [CLOSE.expired]: ["expired", "Your browser sign-in expired. Reconnect to keep watching."],
+  [CLOSE.signedOut]: ["signed_out", "Sign in with secure code to watch the worker's terminal."],
+  [CLOSE.notFound]: ["not_found", "Run not found."],
+  [CLOSE.noTerminal]: ["no_terminal", "This run's worker isn't an Omni session, so it has no terminal."],
+  [CLOSE.gone]: ["gone", "The run is closed and its Sandbox is gone. See its results."],
+  [CLOSE.exited]: ["exited", "Claude exited in the worker's pane. Message the worker to start it."],
+  [CLOSE.starting]: ["starting", "The worker is starting. The terminal opens once it's ready."],
+  [CLOSE.busy]: ["busy", "This run already has 3 terminals open. Close one first."],
+  [CLOSE.unreachable]: ["unreachable", "Omni can't be reached right now. Try again in a moment."],
+};
 
 /** A stand-in for the browser's WebSocket, with the relay's side to drive it. */
 export class FakeTerminalSocket implements Socket {
@@ -34,8 +46,6 @@ export class FakeTerminalSocket implements Socket {
   closedWith: number | null = null;
   /** Attached to the pane (a `hello` went out). */
   attached = false;
-  /** Said the worker is starting. */
-  waiting = false;
 
   constructor(
     readonly path: string,
@@ -90,14 +100,38 @@ export function fakeSandboxId(run: FakeRun): string {
   return run.box ?? `pf-run-${run.run_id.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-0a1b2c3d4e`;
 }
 
-type Pane = "waiting" | "ready" | "gone" | "closed";
+type Pane = "waiting" | "ready" | "gone";
 
 function paneOf(world: World, run: FakeRun): Pane {
-  const view = runView(world, run);
+  const view = contractRunView(world, run);
   const box = view.sandbox;
   if (box?.state === "deleted" || (box?.state === "ended" && !box.reusable)) return "gone";
-  if (!view.omni_session || view.omni_session.state === "ended") return "closed";
+  if (!view.omni_session || view.omni_session.state === "ended") return "gone";
   return view.omni_session.state === "starting" || !box || box.state === "starting" ? "waiting" : "ready";
+}
+
+/**
+ * `RunView.terminal` as #354 will send it (ahead of the contract: `views.test.ts` lets this one
+ * key through until it lands): null while the flag is off or once the run's pane is gone for good.
+ */
+export function fakeTerminalView(world: World, run: FakeRun): { terminal: unknown } | Record<string, never> {
+  if (!world.runTerminal) return {};
+  const view: Pick<RunView, "sandbox" | "omni_session"> = contractRunView(world, run);
+  if (!view.omni_session) {
+    const blocked_reason = "This run's worker isn't an Omni session, so it has no terminal.";
+    return { terminal: { can_open: false, blocked_reason, path: null, can_take_control: false, shared_sandbox: false, sandbox_id: null } };
+  }
+  if (paneOf(world, run) === "gone") return { terminal: null };
+  return {
+    terminal: {
+      can_open: true,
+      blocked_reason: null,
+      path: run.terminal?.direct ? "direct" : "omni",
+      can_take_control: false,
+      shared_sandbox: Boolean(run.box),
+      sandbox_id: fakeSandboxId(run),
+    },
+  };
 }
 
 const CSI = "\x1b[";
@@ -115,15 +149,15 @@ function seed(run: FakeRun, cols: number): string {
     "",
     `${dim(">")} ${run.title ?? "check the repo"}`,
     "",
-    `${tone(32, "⏺")} I'll start with how the connector builds its HTTP requests.`,
+    `${tone(32, "●")} I'll start with how the connector builds its HTTP requests.`,
     "",
-    `${tone(32, "⏺")} ${"Read"}(src/client.py)`,
-    `  ${dim("⎿  Read 182 lines")}`,
+    `${tone(32, "●")} ${"Read"}(src/client.py)`,
+    `  ${dim("└  Read 182 lines")}`,
     "",
-    `${tone(32, "⏺")} Every request goes through one session, so the header belongs there.`,
+    `${tone(32, "●")} Every request goes through one session, so the header belongs there.`,
     "",
-    `${tone(32, "⏺")} Update(src/client.py)`,
-    `  ${dim("⎿  Updated src/client.py with 3 additions")}`,
+    `${tone(32, "●")} Update(src/client.py)`,
+    `  ${dim("└  Updated src/client.py with 3 additions")}`,
     `       ${tone(32, '41 +    self._session.headers["User-Agent"] = PARTNER_USER_AGENT')}`,
     "",
   ];
@@ -137,36 +171,46 @@ const spinner = (seconds: number) => `\r${CSI}2K${tone(91, "✻")} Running the t
 export function fakeRelay(world: World, findRun: (runId: string) => FakeRun | undefined) {
   const sockets = new Set<FakeTerminalSocket>();
 
-  function attach(socket: FakeTerminalSocket, run: FakeRun) {
-    const cols = run.terminal?.cols ?? 100;
-    const rows = run.terminal?.rows ?? 30;
-    socket.attached = true;
-    socket.emit({
-      type: "hello",
-      path: run.terminal?.path ?? "omni_attach",
-      mode: "view",
-      cols,
-      rows,
-      sandbox_id: fakeSandboxId(run),
-      shared: Boolean(run.box),
-    });
-    socket.bytes(seed(run, cols) + spinner(Math.floor((world.now - world.start) / 1000)));
+  const lastPing = new WeakMap<FakeTerminalSocket, number>();
+
+  /** `terminal_closed`, then the close frame with the same code, as the relay does. */
+  function refuse(socket: FakeTerminalSocket, code: number) {
+    const [kind, reason] = SAID[code] ?? ["error", "PartyFact couldn't relay the terminal. Open it again."];
+    socket.emit({ event: "terminal_closed", data: { kind, code, reason } });
+    socket.end(code, reason);
   }
 
-  /** Where the run's pane stands now: attach it, or close with the relay's code. */
+  function attach(socket: FakeTerminalSocket, run: FakeRun) {
+    socket.attached = true;
+    lastPing.set(socket, world.now);
+    socket.emit({
+      event: "terminal_open",
+      data: {
+        run_id: run.run_id,
+        mode: "view",
+        source: "omni_attach",
+        closes_at: new Date(world.now + 3_600_000).toISOString(),
+        shared_sandbox: Boolean(run.box),
+      },
+    });
+    socket.bytes(seed(run, 80) + spinner(Math.floor((world.now - world.start) / 1000)));
+  }
+
+  /** Where the run's pane stands now: attach it, tick it, or close with the relay's code. */
   function follow(socket: FakeTerminalSocket) {
+    // The route is unmounted with the flag off: the upgrade fails, as a browser sees it
+    if (!world.runTerminal) return socket.end(1006);
     const run = findRun(decodeURIComponent(runOfPath(socket.path) ?? ""));
-    if (!run || !world.me.run_terminal) return socket.end(run ? CLOSE.refused : CLOSE.runClosed);
-    if (run.terminal?.refuse) return socket.end(run.terminal.refuse);
+    if (!run) return refuse(socket, CLOSE.notFound);
+    if (run.terminal?.refuse) return refuse(socket, run.terminal.refuse);
     const pane = paneOf(world, run);
-    if (pane === "gone") return socket.end(CLOSE.sandboxGone);
-    if (pane === "closed") return socket.end(CLOSE.runClosed);
-    if (pane === "waiting") {
-      if (!socket.waiting) socket.emit({ type: "status", status: "starting" });
-      socket.waiting = true;
-      return;
-    }
+    if (pane === "gone") return refuse(socket, CLOSE.gone);
+    if (pane === "waiting") return refuse(socket, CLOSE.starting);
     if (!socket.attached) return attach(socket, run);
+    if (world.now - (lastPing.get(socket) ?? 0) >= 25_000) {
+      lastPing.set(socket, world.now);
+      socket.emit({ event: "terminal_ping", data: { at: new Date(world.now).toISOString() } });
+    }
     socket.bytes(spinner(Math.floor((world.now - world.start) / 1000)));
   }
 

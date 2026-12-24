@@ -1,49 +1,62 @@
-import type { RunView } from "../api/types";
+import { record } from "../api/http";
 import { CLOSE } from "../api/runTerminal";
+import type { RunView } from "../api/types";
 
 /**
- * Open terminal on a run (design 2026-12-23 "Edge cases", "UX"; #349): which runs have a worker
- * pane to watch, what each close from the relay means, and the plain words and next step for
- * every state. Every failure names its cause and one next step.
+ * Open terminal on a run (design 2026-12-23 "Edge cases", "UX"; #349): what the run view offers,
+ * what each close from the relay (#348) means, and the plain words and next step for every
+ * state. Every failure names its cause and one next step.
  */
 
 /**
- * What the run view says about the worker's pane. `none`: no Omni worker (a headless run has no
- * TUI; its activity is already on the Floor). `waiting`: the worker is starting. `ready`: attach.
- * `gone`: its Sandbox was stopped or deleted. `closed`: the run's session is over.
+ * `RunView.terminal`, which #354 adds to the contract (null while the app's flag is off). Read
+ * here, ahead of the generated types, so a run without it (today's backend) offers nothing.
+ * `sandbox_id` is the backend ask for Copy SSH command: the id `databricks sandbox ssh` takes.
  */
-export type TerminalSource = "none" | "waiting" | "ready" | "gone" | "closed";
+export interface TerminalOffer {
+  canOpen: boolean;
+  /** Why it can't open now, in the backend's words. */
+  blockedReason: string | null;
+  /** How the pane is reached: Omni's attach, or directly inside the Sandbox (PR4). */
+  path: "omni" | "direct" | null;
+  /** The run's worker shares its Sandbox with other runs' workers. */
+  sharedSandbox: boolean;
+  sandboxId: string | null;
+}
 
-export function terminalSource(run: RunView): TerminalSource {
-  const session = run.omni_session;
-  if (!session) return "none";
-  const box = run.sandbox;
-  // The owner's reusable Sandbox outlives the attempt (#290): an open chat goes on in it
-  if (box?.state === "deleted" || (box?.state === "ended" && !box.reusable)) return "gone";
-  if (session.state === "ended") return "closed";
-  if (session.state === "starting" || !box || box.state === "starting") return "waiting";
-  return "ready";
+export function terminalOffer(run: RunView): TerminalOffer | null {
+  const t = record((run as unknown as Record<string, unknown>).terminal);
+  if (!t) return null;
+  return {
+    canOpen: t.can_open === true,
+    blockedReason: typeof t.blocked_reason === "string" && t.blocked_reason ? t.blocked_reason : null,
+    path: t.path === "omni" || t.path === "direct" ? t.path : null,
+    sharedSandbox: t.shared_sandbox === true,
+    sandboxId: typeof t.sandbox_id === "string" ? t.sandbox_id : null,
+  };
 }
 
 export type TerminalPhase =
-  | "waiting"
   | "connecting"
   | "watching"
+  | "waiting"
+  | "slowStart"
   | "reconnecting"
   | "restarting"
-  | "relaunching"
+  | "lagging"
   | "exited"
   | "gone"
-  | "closed"
   | "busy"
   | "signedOut"
+  | "expired"
   | "unreachable"
-  | "refused"
-  | "lost"
+  | "noTerminal"
+  | "notFound"
+  | "error"
   | "paused";
 
 /** What the owner can do next. `auto`: nothing; it happens on its own, and the words say so. */
-export type NextStep = "auto" | "retry" | "results" | "rerun" | "omni" | "signIn" | "close";
+export type NextStep = "auto" | "retry" | "results" | "rerun" | "omni" | "signIn" | "reload" | "close";
 
 export interface PhaseCopy {
   /** The panel bar's word for it. */
@@ -55,57 +68,74 @@ export interface PhaseCopy {
 }
 
 export const PHASE_COPY: Record<TerminalPhase, PhaseCopy> = {
-  waiting: { word: "Worker starting…", text: "Worker starting… The screen opens here on its own once the worker is up.", next: ["auto"] },
   connecting: { word: "Connecting…", text: "Connecting to the worker's screen…", next: ["auto"] },
   watching: { word: "Watching · view-only", text: null, next: [] },
+  waiting: { word: "Worker starting…", text: "Worker starting… The screen opens here on its own once it's ready.", next: ["auto"] },
+  slowStart: { word: "Still starting", text: "The worker is taking a while to start.", next: ["retry", "omni"] },
   reconnecting: { word: "Reconnecting…", text: "The connection dropped. Reconnecting…", next: ["auto"] },
   restarting: { word: "Reconnecting…", text: "PartyFact restarted. Reconnecting, view-only…", next: ["auto"] },
-  relaunching: { word: "Reattaching…", text: "The worker is restarting. Reattaching with a fresh screen…", next: ["auto"] },
+  lagging: { word: "Repainting…", text: "The screen fell behind. Repainting it…", next: ["auto"] },
   exited: {
     word: "Claude exited",
-    text: "Claude exited in this Sandbox. Message the worker to resume it; the screen comes back here on its own.",
-    next: ["auto", "omni"],
+    text: "Claude exited in the worker's pane. Message the worker to start it again, then watch again.",
+    next: ["retry", "omni"],
   },
-  gone: { word: "Sandbox gone", text: "Sandbox gone: it was stopped or deleted, so there is no screen left to watch.", next: ["results", "rerun"] },
-  closed: { word: "Run closed", text: "This run is closed, so its worker's screen is gone.", next: ["results"] },
-  busy: { word: "Not watching", text: "Three viewers are already watching this run. Close one of them, then try again.", next: ["retry"] },
-  signedOut: { word: "Signed out", text: "Watching needs your Databricks sign-in, and it has ended.", next: ["signIn"] },
+  gone: { word: "Run closed", text: "The run is closed and its Sandbox is gone, so there's no screen left to watch.", next: ["results", "rerun"] },
+  busy: { word: "Not watching", text: "This run already has 3 terminals open. Close one of them, then try again.", next: ["retry"] },
+  signedOut: { word: "Signed out", text: "Watching needs your secure-code sign-in to Databricks. Sign in, then watch again.", next: ["signIn", "retry"] },
+  expired: { word: "Signed out", text: "Your browser sign-in expired. Reload the page to keep watching.", next: ["reload"] },
   unreachable: { word: "Can't attach", text: "Omni isn't answering, so the worker's screen can't be reached right now.", next: ["retry", "omni"] },
-  refused: { word: "Off", text: "Open terminal is off for this app.", next: ["omni"] },
-  lost: { word: "Not watching", text: "Couldn't reach the worker's screen.", next: ["retry"] },
+  noTerminal: { word: "No terminal", text: "This run's worker isn't an Omni session PartyFact can reach, so it has no terminal.", next: ["omni"] },
+  notFound: { word: "Not watching", text: "This run isn't here any more.", next: [] },
+  error: { word: "Not watching", text: "PartyFact couldn't relay the terminal.", next: ["retry"] },
   paused: { word: "Paused", text: "Stopped watching while this tab was hidden. It picks up again when you come back.", next: ["retry"] },
 };
 
 /** The phase's next steps the panel can offer now; closing the panel when it can offer none. */
 export function nextSteps(phase: TerminalPhase, available: ReadonlySet<NextStep>): NextStep[] {
-  const offered = PHASE_COPY[phase].next.filter((s) => s === "auto" || s === "retry" || available.has(s));
+  const always: readonly NextStep[] = ["auto", "retry", "reload"];
+  const offered = PHASE_COPY[phase].next.filter((s) => always.includes(s) || available.has(s));
   return offered.length > 0 ? offered : ["close"];
 }
 
+/** How to go on after a close: at once, after the backoff, on the starting schedule, or not. */
+export type Retry = "now" | "later" | "starting" | "no";
+
 /**
- * After the relay closed the socket: the phase it means, and whether to reconnect. `phase` null:
- * stay as it was (the OBO token's expiry reconnects silently).
+ * After the relay closed the socket: the phase it means, and whether to reconnect. `phase`
+ * null: stay as it was (the browser token's expiry reconnects silently).
  */
-export function afterClose(code: number): { phase: TerminalPhase | null; retry: "now" | "later" | "no" } {
+export function afterClose(code: number): { phase: TerminalPhase | null; retry: Retry } {
   switch (code) {
     case CLOSE.expired:
       return { phase: null, retry: "now" };
+    case CLOSE.starting:
+      return { phase: "waiting", retry: "starting" };
+    case CLOSE.lagging:
+      return { phase: "lagging", retry: "later" };
     case CLOSE.restart:
       return { phase: "restarting", retry: "later" };
-    case CLOSE.normal:
-      return { phase: "lost", retry: "no" };
-    case CLOSE.refused:
-      return { phase: "refused", retry: "no" };
-    case CLOSE.sandboxGone:
+    case CLOSE.signedOut:
+      return { phase: "signedOut", retry: "no" };
+    case CLOSE.notFound:
+      return { phase: "notFound", retry: "no" };
+    case CLOSE.noTerminal:
+      return { phase: "noTerminal", retry: "no" };
+    case CLOSE.gone:
       return { phase: "gone", retry: "no" };
-    case CLOSE.runClosed:
-      return { phase: "closed", retry: "no" };
+    case CLOSE.exited:
+      return { phase: "exited", retry: "no" };
     case CLOSE.busy:
       return { phase: "busy", retry: "no" };
     case CLOSE.unreachable:
       return { phase: "unreachable", retry: "no" };
+    case CLOSE.closed:
+    case CLOSE.tooBig:
+    case CLOSE.error:
+      return { phase: "error", retry: "no" };
     default:
-      return { phase: "reconnecting", retry: "later" };
+      // A dropped connection (1006, 1001, …) comes back; an app code this build doesn't know does not
+      return code >= 4000 ? { phase: "error", retry: "no" } : { phase: "reconnecting", retry: "later" };
   }
 }
 

@@ -1,37 +1,49 @@
 import { describe, expect, it } from "vitest";
 import { fakeRunView } from "../api/fake/runView.fake";
 import { CLOSE } from "../api/runTerminal";
-import { afterClose, nextSteps, PHASE_COPY, sshCommand, terminalSource, type TerminalPhase } from "./terminalModel";
+import type { RunView } from "../api/types";
+import { afterClose, nextSteps, PHASE_COPY, sshCommand, terminalOffer, type TerminalPhase } from "./terminalModel";
 
-// Open terminal (design 2026-12-23 "Edge cases", "UX"): which runs have a pane to watch, what
-// each close from the relay means, and the words and next step for every state.
+// Open terminal (design 2026-12-23 "Edge cases", "UX"): what the run view offers, what each of
+// the relay's closes (#348) means, and the words and next step for every state.
 
-const omni = (state: "starting" | "live" | "ended") => ({ state, url: "https://ws.example.com/omnigent/c/s1?o=1", ended_at: null });
-const box = (state: "starting" | "running" | "ended" | "deleted", reusable = false) => ({ name: "pf-run-08", state, url: null, deleted_at: null, reusable });
+const withTerminal = (terminal: unknown) => ({ ...fakeRunView(), terminal }) as unknown as RunView;
 
 describe("Open terminal's model", () => {
-  it("offers a pane only to a run with an Omni worker, and says when it is starting or gone", () => {
-    expect(terminalSource(fakeRunView({ omni_session: null }))).toBe("none"); // headless: no TUI
-    expect(terminalSource(fakeRunView({ omni_session: omni("live"), sandbox: box("running") }))).toBe("ready");
-    expect(terminalSource(fakeRunView({ omni_session: omni("starting"), sandbox: box("running") }))).toBe("waiting");
-    expect(terminalSource(fakeRunView({ omni_session: omni("live"), sandbox: box("starting") }))).toBe("waiting");
-    expect(terminalSource(fakeRunView({ omni_session: omni("live"), sandbox: box("deleted") }))).toBe("gone");
-    expect(terminalSource(fakeRunView({ omni_session: omni("live"), sandbox: box("ended") }))).toBe("gone");
-    // The owner's reusable Sandbox outlives the attempt: an open chat goes on in it
-    expect(terminalSource(fakeRunView({ omni_session: omni("live"), sandbox: box("ended", true) }))).toBe("ready");
-    expect(terminalSource(fakeRunView({ omni_session: omni("ended"), sandbox: box("ended", true) }))).toBe("closed");
+  it("reads the run view's offer, and a run without one offers nothing", () => {
+    expect(terminalOffer(fakeRunView())).toBeNull(); // today's backend, or the flag off
+    expect(terminalOffer(withTerminal(null))).toBeNull();
+    expect(
+      terminalOffer(withTerminal({ can_open: true, blocked_reason: null, path: "omni", can_take_control: false, shared_sandbox: true, sandbox_id: "pf-box-1a2b3c4d5e" }))
+    ).toEqual({ canOpen: true, blockedReason: null, path: "omni", sharedSandbox: true, sandboxId: "pf-box-1a2b3c4d5e" });
+    expect(terminalOffer(withTerminal({ can_open: "yes", blocked_reason: "Headless run.", path: "ssh" }))).toEqual({
+      canOpen: false,
+      blockedReason: "Headless run.",
+      path: null,
+      sharedSandbox: false,
+      sandboxId: null,
+    });
   });
 
-  it("reads each close: expiry reconnects at once, a restart or a drop later, a refusal says why", () => {
+  it("reads each close: expiry reconnects at once, starting and drops later, every refusal says why", () => {
     expect(afterClose(CLOSE.expired)).toEqual({ phase: null, retry: "now" });
+    expect(afterClose(CLOSE.starting)).toEqual({ phase: "waiting", retry: "starting" });
+    expect(afterClose(CLOSE.lagging)).toEqual({ phase: "lagging", retry: "later" });
     expect(afterClose(CLOSE.restart)).toEqual({ phase: "restarting", retry: "later" });
     expect(afterClose(1006)).toEqual({ phase: "reconnecting", retry: "later" });
-    expect(afterClose(CLOSE.normal)).toEqual({ phase: "lost", retry: "no" });
-    expect(afterClose(CLOSE.refused)).toEqual({ phase: "refused", retry: "no" });
-    expect(afterClose(CLOSE.sandboxGone)).toEqual({ phase: "gone", retry: "no" });
-    expect(afterClose(CLOSE.runClosed)).toEqual({ phase: "closed", retry: "no" });
-    expect(afterClose(CLOSE.busy)).toEqual({ phase: "busy", retry: "no" });
-    expect(afterClose(CLOSE.unreachable)).toEqual({ phase: "unreachable", retry: "no" });
+    const refusals: [number, TerminalPhase][] = [
+      [CLOSE.signedOut, "signedOut"],
+      [CLOSE.notFound, "notFound"],
+      [CLOSE.noTerminal, "noTerminal"],
+      [CLOSE.gone, "gone"],
+      [CLOSE.exited, "exited"],
+      [CLOSE.busy, "busy"],
+      [CLOSE.unreachable, "unreachable"],
+      [CLOSE.error, "error"],
+      [CLOSE.tooBig, "error"],
+      [4499, "error"], // an app code this build doesn't know never loops
+    ];
+    for (const [code, phase] of refusals) expect(afterClose(code), String(code)).toEqual({ phase, retry: "no" });
   });
 
   it("gives every state but watching a plain message and a next step, even with nothing optional on offer", () => {

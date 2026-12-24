@@ -44,8 +44,6 @@ export interface Session {
   devMode: boolean;
   ownerUser: string;
   workspaceHost: string;
-  /** Open terminal on runs is on for this app (`/api/me` `run_terminal`, #349). */
-  runTerminal: boolean;
   /** The JSON + CSRF headers, for the one control that still posts on its own (secure code). */
   mutatingHeaders(): Record<string, string>;
   notice: Notice | null;
@@ -77,7 +75,6 @@ export function useSession({
   const [devMode, setDevMode] = useState(true);
   const [ownerUser, setOwnerUser] = useState("owner");
   const [workspaceHost, setWorkspaceHost] = useState(initialHost);
-  const [runTerminal, setRunTerminal] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const noticeTimer = useRef<number | null>(null);
   const slices = useRef<readonly LiveSlice[]>([]);
@@ -122,7 +119,6 @@ export function useSession({
         setDevMode(me.data.devMode);
         if (me.data.ownerUser) setOwnerUser(me.data.ownerUser);
         if (me.data.appHost) setWorkspaceHost(me.data.appHost);
-        setRunTerminal(me.data.runTerminal);
       }
       for (const commit of loaded) {
         if (commit.status === "fulfilled") commit.value();
@@ -157,7 +153,6 @@ export function useSession({
       devMode,
       ownerUser,
       workspaceHost,
-      runTerminal,
       mutatingHeaders,
       notice,
       notify,
@@ -177,7 +172,6 @@ export function useSession({
       devMode,
       ownerUser,
       workspaceHost,
-      runTerminal,
       mutatingHeaders,
       notice,
       notify,

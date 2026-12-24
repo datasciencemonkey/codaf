@@ -3,7 +3,16 @@
    lean: jsdom slows down past ~1,000 selectors (#327). */
 
 .fp-term-open {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
   margin: 0 0 var(--space-3);
+}
+
+/* Can't open now: the reason beside it says why; never a busy cursor */
+.fp-term-open .fp-run-action:disabled {
+  cursor: not-allowed;
 }
 
 .fp-term {
@@ -43,6 +52,11 @@
   font-weight: 500;
 }
 
+/* Wrapped under the mode, the tools stay at the right */
+.fp-term-tools {
+  margin-left: auto;
+}
+
 .fp-term-mark {
   flex: none;
 }
@@ -78,6 +92,10 @@
   padding: var(--space-2);
   background: var(--console-bg);
   color: var(--console-ink);
+}
+
+/* On the console Navy in both themes: the button's own ink would be the page's */
+.fp-term-view .fp-run-action {
   --fp-btn-ink: var(--console-ink);
   --fp-btn-border: var(--console-border);
   --fp-btn-bg-hover: var(--console-bar);
@@ -95,6 +113,12 @@
 
 .fp-term-view[data-dim] .fp-term-screen {
   opacity: 0.25;
+}
+
+/* Nothing attached yet: the message alone. Height only, so the screen still measures its width */
+.fp-term-view[data-blank] .fp-term-screen {
+  height: 0;
+  overflow: hidden;
 }
 
 .fp-term-state {

@@ -1,21 +1,20 @@
 import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi, type FakeApi } from "../api/fake";
-import { PONG } from "../api/runTerminal";
-import type { TerminalSource } from "../floor/terminalModel";
 import type { TerminalScreen } from "../floor/terminalScreen";
 import { useRunTerminal } from "./useRunTerminal";
 
-// Open terminal's socket (design 2026-12-23 "Edge cases", must-have 9), through the real client
-// on the fake relay: attach at the pane's size, expiry reconnects silently, a restart or a drop
-// reconnects with backoff and then says so, a hidden tab stops after 15 min, and the run view
-// decides when there is a pane at all.
+// Open terminal's socket (design 2026-12-23 "Edge cases", must-have 9; #348's relay), through
+// the real client on the fake relay: attach at the pane's size and send nothing, expiry
+// reconnects silently, a starting worker is tried until it is up, a restart, a drop or a silent
+// socket reconnects with backoff and then says so, and a hidden tab stops after 15 minutes.
 
 const RUN = "run_50conn";
 const STARTING = "run_53shar";
 const flush = () => act(async () => {});
+const tick = (ms: number) => act(async () => void vi.advanceTimersByTime(ms));
 
 function recordingScreen() {
   const calls: string[] = [];
@@ -29,15 +28,15 @@ function recordingScreen() {
   return { screen, calls };
 }
 
-function mount(source: TerminalSource = "ready", runId = RUN) {
+function mount(runId = RUN) {
   const api = createFakeApi("openTerminal");
   const wrapper = ({ children }: { children: ReactNode }) => <ApiProvider api={api}>{children}</ApiProvider>;
-  const hook = renderHook(({ s }: { s: TerminalSource }) => useRunTerminal(runId, s), { wrapper, initialProps: { s: source } });
-  return { api, hook };
+  return { api, hook: renderHook(() => useRunTerminal(runId), { wrapper }) };
 }
 
 const sockets = (api: FakeApi) => api.fake.terminals;
-const run = (api: FakeApi) => api.fake.world.runs.find((r) => r.run_id === RUN)!;
+const run = (api: FakeApi, id = RUN) => api.fake.world.runs.find((r) => r.run_id === id)!;
+const ping = { event: "terminal_ping", data: { at: "2026-12-24T00:00:25Z" } };
 
 function setVisibility(state: "hidden" | "visible") {
   Object.defineProperty(document, "visibilityState", { value: state, configurable: true });
@@ -45,26 +44,27 @@ function setVisibility(state: "hidden" | "visible") {
 }
 
 describe("useRunTerminal", () => {
+  beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
   afterEach(() => {
     vi.useRealTimers();
     setVisibility("visible");
   });
 
-  it("attaches, draws the seed at the pane's size, and answers a ping with the only frame a viewer sends", async () => {
+  it("attaches, draws the seed at the pane's size, and sends the relay nothing", async () => {
     const { api, hook } = mount();
     expect(hook.result.current.phase).toBe("connecting");
     await flush();
     expect(hook.result.current.phase).toBe("watching");
-    expect(hook.result.current.hello).toMatchObject({ path: "omni_attach", cols: 100, rows: 30, sandboxId: "pf-run-run-50conn-0a1b2c3d4e" });
-    // A screen that loads after the seed still gets it, at the pane's size
+    expect(hook.result.current.opened).toMatchObject({ sharedSandbox: false });
+    // A screen that loads after the seed still gets it, at the pane's 80x24
     const { screen, calls } = recordingScreen();
     act(() => void hook.result.current.attach(screen));
-    expect(calls).toEqual(["reset", "resize 100x30", "write true"]);
-    act(() => sockets(api)[0].emit({ type: "ping" }));
-    expect(sockets(api)[0].sent).toEqual([PONG]);
+    expect(calls).toEqual(["reset", "resize 80x24", "write true"]);
+    act(() => sockets(api)[0].emit(ping));
+    expect(sockets(api)[0].sent).toEqual([]);
   });
 
-  it("reconnects at once and silently when the sign-in token expires, and says signed out when it can't", async () => {
+  it("reconnects at once and silently when the browser token expires, and says to reload when it can't", async () => {
     const { api, hook } = mount();
     await flush();
     act(() => sockets(api)[0].end(4401));
@@ -72,35 +72,37 @@ describe("useRunTerminal", () => {
     await flush();
     expect(sockets(api)).toHaveLength(2);
     expect(hook.result.current.phase).toBe("watching");
-    // Expired again before the pane came back: the sign-in itself has ended
+    // Expired again before the pane came back
     run(api).terminal = { refuse: 4401 };
     act(() => sockets(api)[1].end(4401));
     await flush();
     await flush();
     expect(sockets(api)).toHaveLength(3);
-    expect(hook.result.current.phase).toBe("signedOut");
+    expect(hook.result.current.phase).toBe("expired");
   });
 
-  it("reconnects view-only with backoff after a restart or a drop, then offers Try again", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  it("reconnects view-only with backoff after a restart, a drop or a silent minute, then offers Try again", async () => {
     const { api, hook } = mount();
     await flush();
     act(() => sockets(api)[0].end(1012));
     expect(hook.result.current.phase).toBe("restarting");
-    await act(async () => vi.advanceTimersByTime(999));
+    await tick(999);
     expect(sockets(api)).toHaveLength(1);
-    await act(async () => vi.advanceTimersByTime(1));
+    await tick(1);
     await flush();
     expect(hook.result.current.phase).toBe("watching");
 
-    run(api).terminal = { refuse: 1006 };
-    act(() => sockets(api)[1].end(1006));
+    // No frame for a minute (the relay pings every 25 s): the socket is dead
+    await tick(60_000);
+    expect(sockets(api)[1].closedWith).toBe(4000);
     expect(hook.result.current.phase).toBe("reconnecting");
+
+    run(api).terminal = { refuse: 1006 };
     for (let i = 0; i < 8; i += 1) {
-      await act(async () => vi.advanceTimersByTime(30_000));
+      await tick(30_000);
       await flush();
     }
-    expect(hook.result.current.phase).toBe("lost");
+    expect(hook.result.current.phase).toBe("error");
     const tries = sockets(api).length;
     run(api).terminal = undefined;
     act(() => hook.result.current.retry());
@@ -110,13 +112,16 @@ describe("useRunTerminal", () => {
   });
 
   it("stops watching after 15 minutes in a hidden tab, and picks up again when the tab is back", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { api, hook } = mount();
     await flush();
     act(() => setVisibility("hidden"));
-    await act(async () => vi.advanceTimersByTime(15 * 60_000 - 1));
+    for (let i = 0; i < 17; i += 1) {
+      act(() => sockets(api)[0].emit(ping));
+      await tick(50_000);
+    }
     expect(sockets(api)[0].closedWith).toBeNull();
-    await act(async () => vi.advanceTimersByTime(1));
+    act(() => sockets(api)[0].emit(ping));
+    await tick(50_000);
     expect(sockets(api)[0].closedWith).toBe(1000);
     expect(hook.result.current.phase).toBe("paused");
     act(() => setVisibility("visible"));
@@ -125,15 +130,16 @@ describe("useRunTerminal", () => {
     expect(hook.result.current.phase).toBe("watching");
   });
 
-  it("waits while the worker starts, attaches the moment the relay has it, and stops when the Sandbox is gone", async () => {
-    const { api, hook } = mount("waiting", STARTING);
+  it("says the worker is starting, and attaches on its own once it is up", async () => {
+    const { api, hook } = mount(STARTING);
     await flush();
     expect(hook.result.current.phase).toBe("waiting");
-    // The worker comes up: the relay attaches before the Floor's next read of the run
+    // The relay refused 4425; the worker comes up, and the next try attaches
     act(() => api.fake.advance(6000));
+    await tick(2000);
+    await flush();
+    expect(sockets(api)).toHaveLength(2);
     expect(hook.result.current.phase).toBe("watching");
-    hook.rerender({ s: "gone" });
-    expect(sockets(api)[0].closedWith).toBe(1000);
-    expect(hook.result.current.phase).toBe("gone");
+    expect(run(api, STARTING).state).toBe("running");
   });
 });

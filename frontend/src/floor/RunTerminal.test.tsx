@@ -49,16 +49,20 @@ describe("Open terminal on a run (#349)", () => {
     vi.unstubAllGlobals();
   });
 
-  it("is offered only while the app's flag is on, on a bay whose worker has a pane", async () => {
+  it("is offered only where the run view offers it, and says why when it can't open", async () => {
     const off = createFakeApi("openTerminal");
-    off.fake.world.me.run_terminal = false;
+    off.fake.world.runTerminal = false; // the app's flag off: the view offers nothing
     const { unmount } = renderFloor(off, "run_50conn");
     await waitFor(() => expect(screen.getByRole("region", { name: "Run 50" })).toBeTruthy());
     expect(screen.queryByRole("button", { name: /^Open terminal/ })).toBeNull();
     unmount();
 
-    renderFloor(createFakeApi("openTerminal"), "run_50conn");
-    expect(await screen.findByRole("button", { name: "Open terminal: run 50, view-only" })).toBeTruthy();
+    renderFloor(createFakeApi("openTerminal"), "run_56mcp");
+    const button = (await screen.findByRole("button", { name: "Open terminal: run 56, view-only" })) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(document.getElementById(button.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "This run's worker isn't an Omni session, so it has no terminal."
+    );
   });
 
   it("watches view-only at the pane's size, copies the Sandbox id's SSH command, asks before a link, and Escape closes only the panel", async () => {
@@ -71,8 +75,8 @@ describe("Open terminal on a run (#349)", () => {
     const panel = await openTerminal("50");
 
     await waitFor(() => expect(panel.getByText("Watching · view-only")).toBeTruthy());
-    expect(panel.getByText("100×30")).toBeTruthy();
-    expect(drawn[0].calls).toContain("resize 100x30");
+    expect(panel.getByText("80×24")).toBeTruthy();
+    expect(drawn[0].calls).toContain("resize 80x24");
     expect(drawn[0].calls.some((c) => c.includes("Welcome to Claude Code"))).toBe(true);
     expect(panel.getByRole("link", { name: "Open in Omni (opens in a new tab)" }).getAttribute("href")).toBe(
       "https://partner.cloud.databricks.com/omnigent/c/sess_50?o=7474"
@@ -90,7 +94,8 @@ describe("Open terminal on a run (#349)", () => {
     fireEvent.click(within(ask).getByRole("button", { name: "Open link" }));
     expect(open).toHaveBeenCalledWith("https://evil.example/login?next=/", "_blank", "noopener,noreferrer");
 
-    // The viewer sent the relay nothing at all: no input, no resize
+    // The viewer sent the relay nothing at all: no input, no resize, no reply to a ping
+    act(() => api.fake.terminals[0].emit({ event: "terminal_ping", data: { at: new Date().toISOString() } }));
     expect(api.fake.terminals.flatMap((s) => s.sent)).toEqual([]);
     fireEvent.keyDown(panel.getByText("Watching · view-only"), { key: "Escape" });
     expect(screen.queryByRole("region", { name: "Terminal, run 50" })).toBeNull();
@@ -109,8 +114,8 @@ describe("Open terminal on a run (#349)", () => {
       window.dispatchEvent(new HashChangeEvent("hashchange"));
     });
     const direct = await openTerminal("54");
-    await waitFor(() => expect(direct.getByText("Pane resolved inside the Sandbox")).toBeTruthy());
-    expect(direct.getByText("80×24")).toBeTruthy();
+    await waitFor(() => expect(direct.getByText("Watching · view-only")).toBeTruthy());
+    expect(direct.getByText("Pane resolved inside the Sandbox")).toBeTruthy();
     expect(direct.queryByRole("note")).toBeNull();
   });
 
