@@ -360,11 +360,25 @@ def _assert_status_chart_320(page: Any, floor: dict[str, Any], where: str) -> No
     )
 
 
-def _check_runs_surface_209(open_page: Any, origin: str, shots: Path) -> list[str]:
+def _touch_running(pg_dsn: str, run_id: str) -> None:
+    """The worker's touch of a running run (``Worker._touch_running``): its Sandbox spoke just
+    now. The Floor reads a running run "quiet" after a minute with no event (``QUIET_MS``), and
+    a seeded stamp ages with the whole CUJ, so a step that reads "Working · N events" touches the
+    run first rather than count on what ran before it (#360: the screenshot matrix's steps took
+    longer than that minute)."""
+    with psycopg.connect(pg_dsn, autocommit=True) as db:
+        db.execute(
+            "UPDATE codaf.runs SET last_event_at = NOW() WHERE run_id = %s AND state = 'running'",
+            (run_id,),
+        )
+
+
+def _check_runs_surface_209(open_page: Any, origin: str, shots: Path, pg_dsn: str) -> list[str]:
     """The #209 runs surface on the live API; returns the CSP violations it saw."""
     csp: list[str] = []
     for theme in THEMES:
         for name, size in views(VIEWS).items():
+            _touch_running(pg_dsn, "run-work")
             ctx, page = open_page(size, theme, "/#floor")
             page.wait_for_function(_NEXT_SETTLED_JS)
             assert page.locator(".fp-run-bay").count() == 3, name
@@ -980,7 +994,7 @@ def test_floor_preview_shell_in_real_chrome(
 
                 csp.extend(_check_legacy_redirects_249(_open, origin, shots))
 
-                csp.extend(_check_runs_surface_209(_open, origin, shots))
+                csp.extend(_check_runs_surface_209(_open, origin, shots, pg_dsn))
                 csp.extend(_check_cell_227(_open, origin, shots, pg_dsn))
                 csp.extend(_check_run_terminal_349(_open, origin, shots))
                 browser.close()
