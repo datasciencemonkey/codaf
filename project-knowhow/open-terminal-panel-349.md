@@ -50,8 +50,6 @@ PR2 of the Open terminal design (`docs/superpowers/specs/2026-12-23-open-termina
   (#139 made them differ; the legacy `/api/runs` `ssh_command` still uses the name). `sshCommandOf`
   reads `terminal.sandbox_id` ahead of the contract and validates it against the platform's id
   grammar, so nothing shows until the backend sends it; the CUJ hands it.
-- Regenerating `schema.ts` here also brought #346's `via`/`mcp_client` (the contract had them;
-  nobody had run `api:gen`): the fakes and `readChatFrame` fill them (null from an older backend).
 
 ## Hardening (R3 §5.7, must-have 11)
 - No xterm addon at all (the image addon needs `wasm-unsafe-eval`; the clipboard addon turns an
