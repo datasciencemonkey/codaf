@@ -51,6 +51,8 @@ export type PullRequestLink = Schemas["PullRequestLink"];
 /** `POST /api/runs/{id}/close`'s reply: the chat after the close. */
 export type CloseRunReply = Schemas["CloseRunReply"];
 export type PrUpdatedView = Schemas["PrUpdatedView"];
+/** `POST /api/runs/{id}/terminal/control`'s reply (#350): a single-use ticket for one terminal socket. */
+export type TerminalTicketReply = Schemas["TerminalTicketReply"];
 export type ChatClosedView = Schemas["ChatClosedView"];
 /** A run stream's frames (`GET /api/floor/runs/{id}/stream`, #220): `run_event` and `run_end`. */
 export type RunEventView = Schemas["RunEventView"];
