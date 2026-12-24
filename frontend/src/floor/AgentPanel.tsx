@@ -294,7 +294,8 @@ export function AgentPanel({
   // Widening is laid out at the final width at once, then revealed from the right edge with
   // clip-path, so text never reflows per frame (§4.2 #15); narrowing and reduced motion are instant.
   // Narrowing or closing ends a reveal still under way: left running, its clip-path hid the
-  // narrower panel's left side, and a press there landed on the Floor below (#309)
+  // narrower panel's left side, and a press there landed on the Floor below (#309). Keep this
+  // effect above the flight's: closing disposes the scope first, then the flight plays
   const shownSize = useRef(size);
   useLayoutEffect(() => {
     const from = shownSize.current;

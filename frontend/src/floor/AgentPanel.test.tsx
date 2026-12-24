@@ -373,6 +373,10 @@ describe("AgentPanel", () => {
       expect(panel().style.clipPath).toMatch(/^inset\(/);
       size("Dock");
       expect(panel().style.clipPath).toBe("");
+      // Closing does too (jsdom has no rect for the flight to the pill, so none plays)
+      size("Full");
+      size("Collapse to the composer");
+      expect(panel().style.clipPath).toBe("");
     } finally {
       vi.unstubAllGlobals();
     }
