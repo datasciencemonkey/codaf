@@ -145,7 +145,7 @@ async def test_list_runs_keeps_every_legacy_field_unchanged(
     assert run["pr_url"] == "https://github.com/datasciencemonkey/codaf/pull/94"
     assert run["report_json"] == {"status": "ok"}
     assert run["sandbox_name"] == "codaf-sbx-7a"
-    # Deprecated (#359; nothing reads it): the id, which `databricks sandbox ssh` takes, not the name
+    # Deprecated (#359; nothing reads it): the id `databricks sandbox ssh` takes, not the name
     assert run["ssh_command"] == "databricks sandbox ssh sbx-7a1b2c3d"
     one = await _get(db_conn, "/api/runs/run-review")
     assert one.json()["ssh_command"] == "databricks sandbox ssh sbx-7a1b2c3d"
