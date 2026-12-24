@@ -1,4 +1,3 @@
-import { record } from "../api/http";
 import { CLOSE } from "../api/runTerminal";
 import type { RunView } from "../api/types";
 
@@ -123,12 +122,7 @@ export function sshCommand(sandboxId: string | null | undefined): string | null 
   return sandboxId && SANDBOX_ID.test(sandboxId) ? `databricks sandbox ssh ${sandboxId}` : null;
 }
 
-/**
- * The run's SSH command, from `RunView.terminal.sandbox_id`: this PR's backend ask, read ahead of
- * the contract, so nothing is offered until the backend sends the id (the `pf-run-*` name in
- * `RunView.sandbox.name` is not what `databricks sandbox ssh` takes).
- */
+/** The run's SSH command, from `RunView.terminal.sandbox_id` (#359); null while it has none. */
 export function sshCommandOf(run: RunView): string | null {
-  const id = record(run.terminal)?.sandbox_id;
-  return sshCommand(typeof id === "string" ? id : null);
+  return sshCommand(run.terminal?.sandbox_id);
 }

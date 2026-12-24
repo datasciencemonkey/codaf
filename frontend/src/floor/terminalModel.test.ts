@@ -7,9 +7,17 @@ import { afterClose, nextSteps, PHASE_COPY, sshCommand, sshCommandOf, type Termi
 // Open terminal (design 2026-12-23 "Edge cases", "UX"): what each of the relay's closes (#348)
 // means, the words and next step for every state, and the SSH command.
 
-const offer = { can_open: true, blocked_reason: null, path: "omni", can_take_control: false, shared_sandbox: false } as const;
-// `sandbox_id` is the backend ask: not in the contract yet
-const withSandboxId = (sandbox_id: unknown) => fakeRunView({ terminal: { ...offer, sandbox_id } as unknown as RunView["terminal"] });
+type Offer = NonNullable<RunView["terminal"]>;
+const offer: Offer = {
+  can_open: true,
+  blocked_reason: null,
+  path: "omni",
+  can_take_control: true,
+  shared_sandbox: false,
+  sandbox_id: null,
+  control_blocked_reason: null,
+};
+const withSandboxId = (sandbox_id: string | null) => fakeRunView({ terminal: { ...offer, sandbox_id } });
 
 describe("Open terminal's model", () => {
   it("reads each close: expiry reconnects at once, starting and drops later, every refusal says why", () => {
@@ -50,9 +58,9 @@ describe("Open terminal's model", () => {
   it("builds the SSH command from the Sandbox id, and from nothing that isn't one", () => {
     expect(sshCommand("pf-run-run-08-0a1b2c3d4e")).toBe("databricks sandbox ssh pf-run-run-08-0a1b2c3d4e");
     expect(sshCommandOf(withSandboxId("pf-box-1a2b3c4d5e"))).toBe("databricks sandbox ssh pf-box-1a2b3c4d5e");
-    // Today's view has no id (its `sandbox.name` is the pf-run-* name, not what ssh takes)
-    expect(sshCommandOf(fakeRunView({ terminal: offer }))).toBeNull();
-    expect(sshCommandOf(withSandboxId(42))).toBeNull();
+    // No live Sandbox (`sandbox_id` null), or no terminal at all: nothing, never the pf-run-* name
+    expect(sshCommandOf(withSandboxId(null))).toBeNull();
+    expect(sshCommandOf(fakeRunView({ terminal: null }))).toBeNull();
     for (const bad of [null, "", "pf-run-08; rm -rf ~", "PF-RUN", "-pf", "pf-", `p${"a".repeat(63)}`]) {
       expect(sshCommand(bad), String(bad)).toBeNull();
     }

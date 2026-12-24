@@ -81,8 +81,9 @@ describe("Open terminal on a run (#349)", () => {
     );
     expect(panel.queryByRole("note")).toBeNull(); // its own Sandbox: no one else is in it
 
-    // No Sandbox id in today's view (the backend ask), so no SSH command: never the pf-run-* name
-    expect(panel.queryByRole("button", { name: "Copy SSH command" })).toBeNull();
+    // Copy SSH command on the Sandbox id (#359); where the clipboard is refused, it is shown
+    fireEvent.click(panel.getByRole("button", { name: "Copy SSH command" }));
+    await waitFor(() => expect(panel.getByText(/^databricks sandbox ssh /).textContent).toBe("databricks sandbox ssh pf-run-50-0a1b2c3d4e"));
     // Take control is PR3's
     expect(panel.queryByRole("button", { name: /Take control/ })).toBeNull();
 

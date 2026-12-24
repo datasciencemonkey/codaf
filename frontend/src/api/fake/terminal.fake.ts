@@ -114,10 +114,22 @@ export function fakeTerminalView(world: World, run: FakeRun, view: PaneView): Ru
   if (!world.runTerminal) return null;
   const shared_sandbox = Boolean(run.box);
   const pane = paneOf(view);
+  const sandbox_id = sandboxIdOf(run, view);
   const refused = !view.omni_session ? CLOSE.noTerminal : pane === "gone" ? CLOSE.gone : pane === "waiting" ? CLOSE.starting : null;
-  if (refused !== null) return { can_open: false, blocked_reason: SAID[refused][1], path: null, can_take_control: false, shared_sandbox };
+  const common = { can_take_control: false, control_blocked_reason: null, shared_sandbox, sandbox_id };
+  if (refused !== null) return { ...common, can_open: false, blocked_reason: SAID[refused][1], path: null };
   const direct = run.terminal?.direct || world.secureCode.state !== "signed_in";
-  return { can_open: true, blocked_reason: null, path: direct ? "direct" : "omni", can_take_control: false, shared_sandbox };
+  return { ...common, can_open: true, blocked_reason: null, path: direct ? "direct" : "omni" };
+}
+
+/**
+ * The run's live Sandbox id (#359): the owner's reusable box's, else its own (the platform's id,
+ * not the `pf-run-*` display name); null once the Sandbox is gone.
+ */
+function sandboxIdOf(run: FakeRun, view: PaneView): string | null {
+  const box = view.sandbox;
+  if (!box || box.state === "deleted" || box.state === "ended") return null;
+  return run.box ?? `pf-run-${run.issue_number}-0a1b2c3d4e`;
 }
 
 const CSI = "\x1b[";

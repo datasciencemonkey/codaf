@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:7f0c9a09b104c4b13a451958bbeac4ccd06e8549f67c5c3038477e33bba608ff
+// shared/openapi.json sha256:b53a7edb69130ac71d72b6fc0b483a3383f0b09a8a9ccfea32c4f889b32271ec
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -2930,6 +2930,56 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/runs/{run_id}/terminal/control": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    run_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["TakeControlRequest"];
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["TerminalTicketReply"];
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/runs": {
         parameters: {
             query?: never;
@@ -5280,7 +5330,7 @@ export interface components {
             path: ("omni" | "direct") | null;
             /**
              * Can Take Control
-             * @description False until Take control lands (PR3)
+             * @description Take control (#350) would be granted now: on the omni path always (a shared Sandbox only adds the notice); on the direct path only while the Sandbox holds just this run; never while another tab holds control
              */
             can_take_control: boolean;
             /**
@@ -5288,6 +5338,16 @@ export interface components {
              * @description Other runs are active in this run's Sandbox (the app's records); their workers can see and type into its session: show the notice
              */
             shared_sandbox: boolean;
+            /**
+             * Sandbox Id
+             * @description The run's live Sandbox id (#359), what `databricks sandbox ssh` takes (RunView.sandbox.name is the pf-run-* display name); null when its newest attempt has no Sandbox or has ended
+             */
+            sandbox_id: string | null;
+            /**
+             * Control Blocked Reason
+             * @description Why Take control is not offered, in plain words with one next step; null when it is (#350)
+             */
+            control_blocked_reason: string | null;
         };
         /**
          * RunView
@@ -5692,6 +5752,31 @@ export interface components {
             source_ref?: string | null;
             /** Expires At */
             expires_at?: string | null;
+        };
+        /**
+         * TakeControlRequest
+         * @description Take control of one open terminal socket (its ``terminal_control.socket_id``).
+         */
+        TakeControlRequest: {
+            /** Socket Id */
+            socket_id: string;
+        };
+        /**
+         * TerminalTicketReply
+         * @description Take control (#350): a ticket for one terminal socket. Send it on that socket as
+         *     ``{"type": "take_control", "ticket": ...}``; it works once, for that socket only.
+         */
+        TerminalTicketReply: {
+            /**
+             * Ticket
+             * @description Secret: never put it in a URL, never log it
+             */
+            ticket: string;
+            /**
+             * Expires At
+             * @description ISO 8601: unused, it is refused after this (30 s)
+             */
+            expires_at: string;
         };
         /**
          * Track
