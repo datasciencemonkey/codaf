@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi, type FakeApi } from "../api/fake";
+import { loadGsap } from "../motion/gsapMotion";
 import { cardAnchorId } from "./approvalText";
 import { FloorShell } from "./FloorShell";
 
@@ -357,6 +358,27 @@ describe("AgentPanel", () => {
     } finally {
       w.mockRestore();
       h.mockRestore();
+    }
+  });
+
+  // #309: a widening reveals with clip-path; narrowing back before it lands left the narrower
+  // panel's left side hidden, and a press there (the header's double-click) hit the Floor below
+  it("ends a widening's reveal when the panel narrows before it lands", async () => {
+    vi.stubGlobal("matchMedia", (q: string) => ({ matches: q === "(min-width: 1180px)", media: q, addEventListener() {}, removeEventListener() {} }));
+    try {
+      await loadGsap();
+      await openFloor(createFakeApi("runsInFlight"));
+      const size = (name: string) => fireEvent.click(within(panel()).getByRole("button", { name }));
+      size("Full");
+      expect(panel().style.clipPath).toMatch(/^inset\(/);
+      size("Dock");
+      expect(panel().style.clipPath).toBe("");
+      // Closing does too (jsdom has no rect for the flight to the pill, so none plays)
+      size("Full");
+      size("Collapse to the composer");
+      expect(panel().style.clipPath).toBe("");
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });

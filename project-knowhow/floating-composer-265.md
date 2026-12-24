@@ -121,3 +121,35 @@ window's bottom-right corner, and the owner may move it. Dock, Wide and Full are
   three sizes and two icon buttons only with a 4 px gap (the CUJ asserts
   `scrollWidth <= clientWidth`).
 
+
+## The flaky header double-click in the #291 CUJ (#309)
+- **Symptom.** About 1 CI run in 10 failed `_check_open_panel_291` at the header's double-click:
+  `home` was still `right: 324`, inline `324px`, with the spot still stored (the double-click
+  did nothing), and a re-run passed. Locally it passed 20 of 20 at load average 35 to 40 on 8
+  cores: under load the steps are slower than the animation, so the race never happens there.
+  On CI the test is alone on the runner by step 8, and fast.
+- **Cause: a reveal left running.** Dock to Full starts the widening reveal, `clip-path:
+  inset(0 0 0 952px)` to `0` over `--dur-3` (420 ms, `EASE_OUT`, so the last 40 px take about
+  230 ms). Full back to Dock returned early ("narrowing is instant") and never ended it, so for up
+  to about 300 ms the 400 px dock's left side was clipped. Clipped is un-hittable:
+  `elementFromPoint` there returns an element of the Floor (`.fp-stage`). The CUJ clicks Dock and double-clicks the title
+  inside that window. Playwright retries until the title's centre is hittable (a fractional
+  point, 753.72), but `onDoubleClick` hit-tests again at the `dblclick`'s integer `clientX`
+  (753). With the clip edge in that sub-pixel band the press reached the header and the
+  double-click hit the Floor, so it was ignored. A real owner who clicks Dock right after Full
+  saw the dock's left side missing, and a click there went to the Floor.
+- **Fix.** Narrowing or closing calls `scope.dispose()`, which reverts everything the panel's one
+  scope was still animating (the reveal, a glide, a flight), so the smaller size really is
+  instant. Closing's own flight still plays: its effect comes after and calls `scope.play`. On a
+  phone the effect returns first (no reveal plays there). `scope.play` reverts what the scope was
+  animating; an early return doesn't. A tween the next state doesn't replace must be ended.
+- **Reproducing it.** Slow GSAP's clock (it reads `Date.now`) with an init script, `Date.now =
+  () => t0 + (real() - t0) / 100`, click Full then Dock, wait until the clip edge sits between
+  `floor(cx)` and `cx` of the title, then double-click: the CI failure every time. A CUJ that
+  passes under load and fails on fast CI points at a transition longer than the steps.
+- **Still sub-pixel (not fixed here).** `onDoubleClick` hit-tests at the `dblclick`'s whole-pixel
+  `clientX`, so a double-click within 1 px of another edge beside the title could still be
+  ignored. Keeping the press's own `e.target` from `onPointerDown` would remove that.
+- **GSAP in jsdom.** Stub `matchMedia` (not reduced motion) and `await loadGsap()`. A `fromTo`
+  writes its start state at once, so a unit test can read `style.clipPath` right after the click
+  (`AgentPanel.test.tsx`, "ends a widening's reveal when the panel narrows before it lands").
