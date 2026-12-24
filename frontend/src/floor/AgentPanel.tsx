@@ -292,16 +292,21 @@ export function AgentPanel({
   }, [covers]);
 
   // Widening is laid out at the final width at once, then revealed from the right edge with
-  // clip-path, so text never reflows per frame (§4.2 #15); narrowing and reduced motion are instant
+  // clip-path, so text never reflows per frame (§4.2 #15); narrowing and reduced motion are instant.
+  // Narrowing or closing ends a reveal still under way: left running, its clip-path hid the
+  // narrower panel's left side, and a press there landed on the Floor below (#309)
   const shownSize = useRef(size);
   useLayoutEffect(() => {
     const from = shownSize.current;
     shownSize.current = size;
     const el = panelRef.current;
-    if (!el || from === size || from === "pill" || size === "pill" || phone) return;
+    if (!el || from === size || from === "pill" || phone) return;
     const vw = window.innerWidth;
-    const grow = widthOf(size, vw) - widthOf(from, vw);
-    if (grow <= 0) return;
+    const grow = size === "pill" ? 0 : widthOf(size, vw) - widthOf(from, vw);
+    if (grow <= 0) {
+      scope.dispose();
+      return;
+    }
     scope.play((gsap) => {
       gsap.fromTo(
         el,
