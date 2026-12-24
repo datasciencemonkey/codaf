@@ -93,8 +93,12 @@ browser ⇄ WS /ws/runs/{run_id}/terminal ⇄ TerminalRelay (app process)
   | `path` | `omni` when signed in, else `direct` |
   | `can_take_control` | false until PR3 |
   | `shared_sandbox` | `holds_other_runs` |
+  | `sandbox_id` | the newest attempt's, null once it ended or was deleted (#359) |
 
-  It costs one sign-in read per Floor page.
+  It costs one sign-in read per Floor page. `sandbox_id` is what `databricks sandbox ssh` takes;
+  the `pf-run-*` name is not (#139 made them differ). It stays set while the terminal can't open
+  (a headless worker still takes SSH). The legacy `/api/runs` `ssh_command` now uses
+  `runs.sandbox_id` too, and is deprecated: nothing reads it, so it is kept, not removed.
 - **Live (9cefok, `--fallback-check`):** signed in, the route served Omni's attach (1,235 B).
   Signed out of secure code, it served the real bridge in the Sandbox (1,524 B). The pane stayed
   80×24. The U2M token stood in for the browser's OBO token, because the SDK exec needs a real
