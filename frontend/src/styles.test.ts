@@ -284,8 +284,9 @@ describe("stylesheets in jsdom (#327)", () => {
   it("gives jsdom no rules: a sheet a component imports stays blank in tests", () => {
     // jsdom's selector engine (nwsapi) caches 1,000 compiled selectors. Past that, every
     // getComputedStyle (each getByRole) recompiles them all: with src/'s ~1,200 injected, the
-    // Floor and Archive tests ran over 10x slower and timed out. vite.config.ts css.include keeps
-    // real CSS for the ?raw reads above only, so a new selector never slows a test down.
+    // Floor and Archive tests went from under 2 s each to about 20 s and timed out.
+    // vite.config.ts css.include keeps real CSS only for the ?raw reads above (and the @font-face
+    // files, which hold no selectors), so a new selector never slows a test down.
     expect(Object.keys(importedSheets).length).toBeGreaterThan(10);
     const rules = [...document.styleSheets].flatMap((sheet) => [...sheet.cssRules]);
     expect(rules.length, "a component's stylesheet reached jsdom: see vite.config.ts css.include").toBe(0);
