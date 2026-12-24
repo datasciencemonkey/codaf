@@ -15,7 +15,7 @@ import { emptyConversation, type FakeConversation } from "./conversation.fake";
 import type { FakeSandboxes } from "./sandboxes.fake";
 import type { FakeEarlier } from "./earlier.fake";
 import { seedChat, withHistory, type FakeChat } from "./chat.fake";
-import { VIA_APP, type CameIn } from "./via.fake";
+import { VIA_APP, viaMcp, type CameIn } from "./via.fake";
 
 /**
  * The Floorplan scenarios (spec §7.3; the GitHub-held two since #260, `archive` for #266, `everySection` for #293), as today's route payloads. Every payload is typed
@@ -920,7 +920,8 @@ function chatOpen(now: number): World {
   const chats: Record<string, FakeChat> = {
     [shippedOpen.run_id]: seedChat(now, {
       openedAgo: 25 * MIN,
-      messages: [message(shippedOpen, 1, "Add a test for the 503 path too, and read the retry count from GENIE_RETRIES.", 9 * MIN, "delivered")],
+      // Sent by a coding agent through PartyFact's /mcp (#346)
+      messages: [message(shippedOpen, 1, "Add a test for the 503 path too, and read the retry count from GENIE_RETRIES.", 9 * MIN, "delivered", viaMcp("Claude Code"))],
       reply: { text: "Added a test for the 503 path and moved the retry count into GENIE_RETRIES (default 3). All 24 tests pass, and I pushed it to the PR.", at: now - 3 * MIN },
       last_push_at: now - 3 * MIN,
       updates: [
