@@ -3,8 +3,9 @@ import { enc, record, type Http, type Socket } from "./http";
 /**
  * Open terminal's wire, as the relay speaks it (#348, PR #354; `shared/events.schema.json`
  * `terminal_*`): `WS /ws/runs/{run_id}/terminal`. Binary frames carry the pane's bytes; text
- * frames are `{event, data}` JSON: `terminal_open` once attached, `terminal_ping` every 25 s,
- * and `terminal_closed` just before every close the relay makes. View-only, the browser sends
+ * frames are `{event, data}` JSON: `terminal_open` once attached, `terminal_state` when the
+ * Sandbox's sharing or the path changes, `terminal_ping` every 25 s, and `terminal_closed` just
+ * before every close the relay makes. View-only, the browser sends
  * nothing at all. This module is the one place the frontend reads the protocol.
  */
 
@@ -31,6 +32,8 @@ export type ServerFrame =
    * Omnigent's attach, or the direct path inside the Sandbox (#351).
    */
   | { type: "open"; source: "omni_attach" | "sandbox_bridge"; sharedSandbox: boolean; closesAt: string | null }
+  /** Mid-stream: whether other runs share the Sandbox now, and the path. */
+  | { type: "state"; source: "omni_attach" | "sandbox_bridge"; sharedSandbox: boolean }
   | { type: "ping" }
   /** The close that follows, in the relay's words (plain, with one next step). */
   | { type: "closed"; kind: TerminalCloseKind | null; code: number; reason: string };
@@ -80,6 +83,8 @@ export function parseFrame(data: unknown): ServerFrame | null {
         sharedSandbox: d.shared_sandbox === true,
         closesAt: typeof d.closes_at === "string" ? d.closes_at : null,
       };
+    case "terminal_state":
+      return { type: "state", source: d.source === "sandbox_bridge" ? "sandbox_bridge" : "omni_attach", sharedSandbox: d.shared_sandbox === true };
     case "terminal_ping":
       return { type: "ping" };
     case "terminal_closed":

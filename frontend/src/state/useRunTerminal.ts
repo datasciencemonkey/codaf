@@ -10,10 +10,16 @@ import type { TerminalScreen } from "../floor/terminalScreen";
  * token's expiry (4401) reconnects at once and silently; a starting worker (4425) is tried again
  * until it is up; a restart (1012), a drop or a socket silent for a minute (the relay pings every
  * 25 s) reconnects with backoff and then says so; a tab hidden for 15 minutes stops until it is
- * back. Every other close is the relay's refusal, said once.
+ * back. An Omni socket that loses its sign-in or Omni (4403, 4502) reconnects once, so the relay
+ * can take the direct path (owner decision 1). Every other close is the relay's refusal, said once.
+ * The budgets refill only once a socket has proven itself (a ping, or 30 s up), so a relay that
+ * opens and closes at once never loops.
  */
 
 export type Opened = Extract<ServerFrame, { type: "open" }>;
+
+const SIGNED_OUT = 4403;
+const UNREACHABLE = 4502;
 
 /** Waits before each reconnect after a drop; after the last one the panel offers Try again. */
 const BACKOFF_MS = [1000, 2000, 4000, 8000, 15_000, 30_000];
@@ -22,6 +28,8 @@ const STARTING_MS = [2000, 3000, 5000, 10_000, 15_000];
 const STARTING_TRIES = 40;
 /** No frame for this long means the socket is dead (`terminal_ping` comes every 25 s). */
 export const SILENT_MS = 60_000;
+/** Up this long (or pinged once), a socket refills the reconnect budgets. */
+const HEALTHY_MS = 30_000;
 /** A hidden tab keeps streaming this long (design "Lifecycle": close after 15 min hidden). */
 export const HIDDEN_LIMIT_MS = 15 * 60_000;
 /** What is kept for a screen that has not loaded yet. */
@@ -73,7 +81,7 @@ export interface RunTerminal {
   retry(): void;
 }
 
-export function useRunTerminal(runId: string): RunTerminal {
+export function useRunTerminal(runId: string, enabled = true): RunTerminal {
   const api = useApi();
   const [feed] = useState(() => new Feed());
   const [phase, setPhase] = useState<TerminalPhase>("connecting");
@@ -83,11 +91,13 @@ export function useRunTerminal(runId: string): RunTerminal {
   const [paused, setPaused] = useState(false);
   const failures = useRef(0);
   const starts = useRef(0);
-  // A 4401 since the last attach: a second one before the pane is back is a sign-in that ended
+  // A 4401 not yet followed by a healthy socket: a second one is a sign-in that ended
   const expired = useRef(false);
+  // An Omni socket already reconnected once for the direct path, and not yet healthy since
+  const triedDirect = useRef(false);
 
   useEffect(() => {
-    if (paused) return;
+    if (paused || !enabled) return;
     const socket = api.runTerminal.open(runId);
     if (!socket) {
       setPhase("error");
@@ -96,12 +106,29 @@ export function useRunTerminal(runId: string): RunTerminal {
     let done = false;
     let timer: number | undefined;
     let silent: number | undefined;
+    let healthy: number | undefined;
     let said: string | null = null;
+    let source: Opened["source"] | null = null;
+    const proven = () => {
+      window.clearTimeout(healthy);
+      failures.current = 0;
+      starts.current = 0;
+      expired.current = false;
+      triedDirect.current = false;
+    };
 
     const closed = (code: number) => {
       if (done) return;
       done = true;
       window.clearTimeout(silent);
+      window.clearTimeout(healthy);
+      // The Omni socket lost its sign-in or Omni: once, the relay may take the direct path
+      if ((code === SIGNED_OUT || code === UNREACHABLE) && source === "omni_attach" && !triedDirect.current) {
+        triedDirect.current = true;
+        return setAttempt((a) => a + 1);
+      }
+      // Expired, then refused at the upgrade (a browser sees 1006): the sign-in itself has ended
+      if (expired.current && source === null && code === 1006) return setPhase("expired");
       const next = afterClose(code);
       setReason(next.phase === "error" ? said : null);
       const later = (delays: readonly number[], n: number) => {
@@ -144,13 +171,17 @@ export function useRunTerminal(runId: string): RunTerminal {
         case "data":
           return feed.write(frame.bytes);
         case "open":
-          failures.current = 0;
-          starts.current = 0;
-          expired.current = false;
+          source = frame.source;
+          healthy = window.setTimeout(proven, HEALTHY_MS);
           feed.reset();
           setOpened(frame);
           setReason(null);
           return setPhase("watching");
+        case "state":
+          source = frame.source;
+          return setOpened((o) => (o ? { ...o, source: frame.source, sharedSandbox: frame.sharedSandbox } : o));
+        case "ping":
+          return proven();
         case "closed":
           said = frame.kind === null ? frame.reason || null : null;
           return;
@@ -161,11 +192,12 @@ export function useRunTerminal(runId: string): RunTerminal {
       done = true;
       window.clearTimeout(timer);
       window.clearTimeout(silent);
+      window.clearTimeout(healthy);
       socket.onmessage = null;
       socket.onclose = null;
       if (socket.readyState < 2) socket.close(1000);
     };
-  }, [api, runId, paused, attempt, feed]);
+  }, [api, runId, paused, enabled, attempt, feed]);
 
   // Stream only while it is seen: a tab hidden for 15 minutes stops, and starts again on return
   useEffect(() => {
@@ -195,6 +227,7 @@ export function useRunTerminal(runId: string): RunTerminal {
     failures.current = 0;
     starts.current = 0;
     expired.current = false;
+    triedDirect.current = false;
     setPaused(false);
     setPhase("connecting");
     setAttempt((a) => a + 1);

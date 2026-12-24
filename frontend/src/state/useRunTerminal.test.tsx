@@ -64,21 +64,36 @@ describe("useRunTerminal", () => {
     expect(sockets(api)[0].sent).toEqual([]);
   });
 
-  it("reconnects at once and silently when the browser token expires, and says to reload when it can't", async () => {
+  it("reconnects at once and silently when the browser token expires, never loops, and says to reload when it can't", async () => {
     const { api, hook } = mount();
     await flush();
+    act(() => sockets(api)[0].emit(ping)); // a socket that has proven itself
     act(() => sockets(api)[0].end(4401));
     expect(hook.result.current.phase).toBe("watching");
     await flush();
     expect(sockets(api)).toHaveLength(2);
     expect(hook.result.current.phase).toBe("watching");
-    // Expired again before the pane came back
-    run(api).terminal = { refuse: 4401 };
+    // Opened, then expired at once (a token inside the clock skew): no second silent try
     act(() => sockets(api)[1].end(4401));
     await flush();
-    await flush();
-    expect(sockets(api)).toHaveLength(3);
+    expect(sockets(api)).toHaveLength(2);
     expect(hook.result.current.phase).toBe("expired");
+  });
+
+  it("reconnects an Omni socket once when it loses the sign-in, so the relay can take the direct path", async () => {
+    const { api, hook } = mount();
+    await flush();
+    run(api).terminal = { direct: true };
+    act(() => sockets(api)[0].end(4403));
+    await flush();
+    expect(sockets(api)).toHaveLength(2);
+    expect(hook.result.current.opened?.source).toBe("sandbox_bridge");
+    expect(hook.result.current.phase).toBe("watching");
+    // The direct path refused too: said, not tried again
+    act(() => sockets(api)[1].end(4403));
+    await flush();
+    expect(sockets(api)).toHaveLength(2);
+    expect(hook.result.current.phase).toBe("signedOut");
   });
 
   it("reconnects view-only with backoff after a restart, a drop or a silent minute, then offers Try again", async () => {

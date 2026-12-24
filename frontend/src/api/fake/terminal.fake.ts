@@ -106,18 +106,18 @@ function paneOf(view: PaneView): Pane {
 }
 
 /**
- * `RunView.terminal` as #348 composes it: null while the app's flag is off, or once the run's
- * pane is gone for good; can't open, with the reason, for a headless run.
+ * `RunView.terminal` as #348's `terminal_view` composes it: null only while the app's flag is
+ * off; can't open, with the relay's own refusal, for a headless run, a starting worker and a
+ * run whose pane is gone; the path is Omni's with the secure-code sign-in, else the direct one.
  */
 export function fakeTerminalView(world: World, run: FakeRun, view: PaneView): RunView["terminal"] {
   if (!world.runTerminal) return null;
   const shared_sandbox = Boolean(run.box);
-  if (!view.omni_session) {
-    const blocked_reason = "This run's worker isn't an Omni session, so it has no terminal.";
-    return { can_open: false, blocked_reason, path: null, can_take_control: false, shared_sandbox };
-  }
-  if (paneOf(view) === "gone") return null;
-  return { can_open: true, blocked_reason: null, path: run.terminal?.direct ? "direct" : "omni", can_take_control: false, shared_sandbox };
+  const pane = paneOf(view);
+  const refused = !view.omni_session ? CLOSE.noTerminal : pane === "gone" ? CLOSE.gone : pane === "waiting" ? CLOSE.starting : null;
+  if (refused !== null) return { can_open: false, blocked_reason: SAID[refused][1], path: null, can_take_control: false, shared_sandbox };
+  const direct = run.terminal?.direct || world.secureCode.state !== "signed_in";
+  return { can_open: true, blocked_reason: null, path: direct ? "direct" : "omni", can_take_control: false, shared_sandbox };
 }
 
 const CSI = "\x1b[";
@@ -174,7 +174,7 @@ export function fakeRelay(world: World, findRun: (runId: string) => FakeRun | un
       data: {
         run_id: run.run_id,
         mode: "view",
-        source: run.terminal?.direct ? "sandbox_bridge" : "omni_attach",
+        source: run.terminal?.direct || world.secureCode.state !== "signed_in" ? "sandbox_bridge" : "omni_attach",
         closes_at: new Date(world.now + 3_600_000).toISOString(),
         shared_sandbox: Boolean(run.box),
       },
@@ -189,7 +189,9 @@ export function fakeRelay(world: World, findRun: (runId: string) => FakeRun | un
     const run = findRun(decodeURIComponent(runOfPath(socket.path) ?? ""));
     if (!run) return refuse(socket, CLOSE.notFound);
     if (run.terminal?.refuse) return refuse(socket, run.terminal.refuse);
-    const pane = paneOf(runView(world, run));
+    const view = runView(world, run);
+    if (!view.omni_session) return refuse(socket, CLOSE.noTerminal);
+    const pane = paneOf(view);
     if (pane === "gone") return refuse(socket, CLOSE.gone);
     if (pane === "waiting") return refuse(socket, CLOSE.starting);
     if (!socket.attached) return attach(socket, run);

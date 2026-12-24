@@ -9,7 +9,7 @@ import { createRunTerminalApi, parseFrame } from "./runTerminal";
 const json = (v: unknown) => JSON.stringify(v);
 
 describe("the run terminal's frames", () => {
-  it("reads the pane's bytes and the relay's three frames, and drops anything else", () => {
+  it("reads the pane's bytes and the relay's four frames, and drops anything else", () => {
     expect(parseFrame(new Uint8Array([104, 105]).buffer)).toEqual({ type: "data", bytes: new Uint8Array([104, 105]) });
     const open = { run_id: "r1", mode: "view", source: "omni_attach", closes_at: "2026-12-24T01:00:00Z", shared_sandbox: true };
     expect(parseFrame(json({ event: "terminal_open", data: open }))).toEqual({
@@ -19,6 +19,11 @@ describe("the run terminal's frames", () => {
       closesAt: "2026-12-24T01:00:00Z",
     });
     expect(parseFrame(json({ event: "terminal_open", data: { ...open, source: "sandbox_bridge" } }))).toMatchObject({ source: "sandbox_bridge" });
+    expect(parseFrame(json({ event: "terminal_state", data: { mode: "view", source: "omni_attach", shared_sandbox: false } }))).toEqual({
+      type: "state",
+      source: "omni_attach",
+      sharedSandbox: false,
+    });
     expect(parseFrame(json({ event: "terminal_ping", data: { at: "2026-12-24T00:00:25Z" } }))).toEqual({ type: "ping" });
     expect(parseFrame(json({ event: "terminal_closed", data: { kind: "gone", code: 4410, reason: "The run is closed." } }))).toEqual({
       type: "closed",

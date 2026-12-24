@@ -120,12 +120,13 @@ export function RunTerminal({
   onRetry?: () => void;
 }) {
   const { onSignIn } = useContext(RunTerminalContext);
-  const t = useRunTerminal(run.run_id);
+  // The screen's chunk didn't load (an old page after a redeploy): say so, never a blank screen,
+  // and hold no relay slot meanwhile
+  const [broken, setBroken] = useState(false);
+  const t = useRunTerminal(run.run_id, !broken);
   const host = useRef<HTMLDivElement | null>(null);
   const screen = useRef<TerminalScreen | null>(null);
   const [link, setLink] = useState<URL | null>(null);
-  // The screen's chunk didn't load (an old page after a redeploy): say so, never a blank screen
-  const [broken, setBroken] = useState(false);
   const { attach } = t;
 
   // One screen for the panel's life; it gets the stream from the last attach on
@@ -169,7 +170,7 @@ export function RunTerminal({
   if (onResults) available.add("results");
   if (onRetry && run.can_retry) available.add("rerun");
   if (onSignIn) available.add("signIn");
-  const steps: readonly NextStep[] = broken ? ["close"] : copy.text ? nextSteps(t.phase, available) : [];
+  const steps: readonly NextStep[] = broken ? ["reload", "close"] : copy.text ? nextSteps(t.phase, available) : [];
   const act: Record<Exclude<NextStep, "auto" | "omni">, () => void> = {
     retry: t.retry,
     results: () => onResults?.(),
@@ -259,7 +260,10 @@ export function RunTerminalSlot({ run, allowedHosts, onRetry }: { run: RunView; 
   const panel = useRef<HTMLDivElement | null>(null);
   const was = useRef(false);
   const why = useId();
-  const offer = run.terminal;
+  // An open panel stays while the run moves on (closed, Sandbox gone): it says so itself
+  const last = useRef(run.terminal);
+  if (run.terminal) last.current = run.terminal;
+  const offer = open ? last.current : run.terminal;
   useEffect(() => {
     if (open) panel.current?.querySelector<HTMLElement>(".fp-term")?.focus({ preventScroll: true });
     else if (was.current) button.current?.focus();
