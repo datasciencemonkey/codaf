@@ -310,6 +310,7 @@ class MessageTarget:
     chat_is_this_attempt: bool = True
     session_shared: bool = False
     worker_busy: bool | None = None  # the open chat's (ChatView.worker_busy)
+    sandbox_shared: bool = False  # #348: the attempt ran in the owner's reusable Sandbox
 
     @property
     def working(self) -> bool:
@@ -334,11 +335,12 @@ _TARGET_SQL = """
            EXISTS (
                SELECT 1 FROM codaf.worker_messages m
                WHERE m.run_id = r.run_id AND m.state = 'sent'
-           )
+           ),
+           COALESCE(a.reusable, FALSE)
     FROM codaf.runs r
     LEFT JOIN LATERAL (
         SELECT sa.state, sa.ended_at, sa.deleted_at, sa.sandbox_id, sa.attempt_id,
-               sa.omni_host_id, sa.omni_session_id
+               sa.omni_host_id, sa.omni_session_id, sa.reusable
         FROM codaf.sandbox_attempts sa WHERE sa.run_id = r.run_id
         ORDER BY sa.created_at DESC LIMIT 1
     ) a ON TRUE
@@ -352,7 +354,7 @@ def _target(row: Any) -> MessageTarget:
         launched_by=str(row[3]), factory_id=str(row[4]), chat_state=row[5],
         attempt_state=row[6], attempt_ended=bool(row[7]), sandbox_id=row[8], attempt_id=row[9],
         host_id=row[10], session_id=row[11], chat_is_this_attempt=bool(row[12]),
-        session_shared=bool(row[13]), worker_busy=row[14],
+        session_shared=bool(row[13]), worker_busy=row[14], sandbox_shared=bool(row[16]),
     )
 
 

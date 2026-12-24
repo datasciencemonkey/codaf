@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/datasciencemonkey/codaf/shared/events.schema.json",
   "title": "PartyFact live event frames",
-  "description": "Generated from backend/codaf/api/views.py by scripts/export_openapi.py; do not edit. Each frame is one server-sent event: `event: <event>`, then `data: <JSON>`.",
+  "description": "Generated from backend/codaf/api/views.py by scripts/export_openapi.py; do not edit. Each frame is one server-sent event: `event: <event>`, then `data: <JSON>`; the `terminal_*` frames are JSON text frames on WS /ws/runs/{run_id}/terminal.",
   "$defs": {
     "ApprovalCommand": {
       "additionalProperties": false,
@@ -781,6 +781,159 @@
       "title": "RunEventView",
       "type": "object"
     },
+    "TerminalClosedFrame": {
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "const": "terminal_closed",
+          "title": "Event",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/TerminalClosedView"
+        }
+      },
+      "required": [
+        "event",
+        "data"
+      ],
+      "title": "TerminalClosedFrame",
+      "type": "object"
+    },
+    "TerminalClosedView": {
+      "additionalProperties": false,
+      "description": "Why the terminal closed, sent just before the close frame that carries ``code``.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "closed",
+            "too_big",
+            "error",
+            "expired",
+            "signed_out",
+            "not_found",
+            "lagging",
+            "no_terminal",
+            "gone",
+            "exited",
+            "starting",
+            "busy",
+            "unreachable"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "code": {
+          "title": "Code",
+          "type": "integer"
+        },
+        "reason": {
+          "description": "Plain words with one next step; also the close reason",
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "code",
+        "reason"
+      ],
+      "title": "TerminalClosedView",
+      "type": "object"
+    },
+    "TerminalOpenFrame": {
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "const": "terminal_open",
+          "title": "Event",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/TerminalOpenView"
+        }
+      },
+      "required": [
+        "event",
+        "data"
+      ],
+      "title": "TerminalOpenFrame",
+      "type": "object"
+    },
+    "TerminalOpenView": {
+      "additionalProperties": false,
+      "description": "The relay is attached (#348): the pane's screen follows as binary frames, then its live\noutput. View-only: nothing the browser sends reaches the pane, and it never resizes it.",
+      "properties": {
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "mode": {
+          "const": "view",
+          "title": "Mode",
+          "type": "string"
+        },
+        "source": {
+          "const": "omni_attach",
+          "description": "Omnigent's own attach for the session",
+          "title": "Source",
+          "type": "string"
+        },
+        "closes_at": {
+          "description": "ISO 8601: the socket closes then (4401, expired) unless closed before",
+          "title": "Closes At",
+          "type": "string"
+        },
+        "shared_sandbox": {
+          "description": "The run's worker shares its Sandbox with other runs' workers, who can see and type into its session",
+          "title": "Shared Sandbox",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "run_id",
+        "mode",
+        "source",
+        "closes_at",
+        "shared_sandbox"
+      ],
+      "title": "TerminalOpenView",
+      "type": "object"
+    },
+    "TerminalPingFrame": {
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "const": "terminal_ping",
+          "title": "Event",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/TerminalPingView"
+        }
+      },
+      "required": [
+        "event",
+        "data"
+      ],
+      "title": "TerminalPingFrame",
+      "type": "object"
+    },
+    "TerminalPingView": {
+      "additionalProperties": false,
+      "description": "Sent every 25 s: no frame for a minute means the socket is dead.",
+      "properties": {
+        "at": {
+          "title": "At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "at"
+      ],
+      "title": "TerminalPingView",
+      "type": "object"
+    },
     "TurnFrame": {
       "additionalProperties": false,
       "properties": {
@@ -1157,6 +1310,9 @@
       "pr_updated": "#/$defs/PrUpdatedFrame",
       "run_end": "#/$defs/RunEndFrame",
       "run_event": "#/$defs/RunEventFrame",
+      "terminal_closed": "#/$defs/TerminalClosedFrame",
+      "terminal_open": "#/$defs/TerminalOpenFrame",
+      "terminal_ping": "#/$defs/TerminalPingFrame",
       "turn": "#/$defs/TurnFrame",
       "worker_message": "#/$defs/WorkerMessageFrame",
       "worker_reply": "#/$defs/WorkerReplyFrame"
@@ -1187,6 +1343,15 @@
     },
     {
       "$ref": "#/$defs/WorkerReplyFrame"
+    },
+    {
+      "$ref": "#/$defs/TerminalOpenFrame"
+    },
+    {
+      "$ref": "#/$defs/TerminalPingFrame"
+    },
+    {
+      "$ref": "#/$defs/TerminalClosedFrame"
     }
   ]
 }
