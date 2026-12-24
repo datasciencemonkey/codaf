@@ -989,7 +989,8 @@ function chatOpen(now: number): World {
 
 /** The world a scenario starts in, at `now`. */
 /**
- * Open terminal (#349) on the labs build: every working run's worker pane. Its own Sandbox;
+ * Open terminal (#349) on the labs build: every working run's worker pane. Its own Sandbox (its
+ * worker mid-turn at first, for Take control's held input, #350);
  * two runs sharing the owner's reusable one (the shared-Sandbox notice); one starting that
  * attaches on its own when its session goes live; one reached by the direct path inside the
  * Sandbox; one whose relay can't reach Omni; and a headless one, which can't open a terminal.
@@ -1001,7 +1002,12 @@ function openTerminal(now: number): World {
     url: `https://${w.me.app_host}/omnigent/c/sess_${n}?o=7474`,
     ended_at: null,
   });
-  const own: FakeRun = { ...seedRun(now, { n: 50, factory: CONNECTOR, state: "running", title: "check the User-Agent", ago: 3 * SEC }), omni_session: omni(50) };
+  // Mid-turn for its first 45 s: what the owner types in control is held until the turn ends (#350)
+  const own: FakeRun = {
+    ...seedRun(now, { n: 50, factory: CONNECTOR, state: "running", title: "check the User-Agent", ago: 3 * SEC }),
+    omni_session: omni(50),
+    terminal: { busyUntil: 45 * SEC },
+  };
   const shared: FakeRun = {
     ...seedRun(now, { n: 51, factory: CONNECTOR, state: "running", title: "retry on 429", ago: 5 * SEC }),
     omni_session: omni(51),

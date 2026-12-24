@@ -1,0 +1,274 @@
+/* Take control (#350) on the Open terminal panel (#349's terminal.styles.css): what it means
+   before the owner says yes, the amber banner while they type, held input, the Ctrl-C question,
+   what just happened, and why it can't. Amber is the caution colour, always beside its glyph or
+   its words, never colour alone; Lava stays the Next line's. One fade on --dur-2, none reduced. */
+
+/* Brought into view clear of the top bar, and of the composer docked at a phone's bottom */
+.fp-term {
+  scroll-margin-top: calc(var(--bar-h) + var(--space-4));
+}
+
+.fp-term-held,
+.fp-term-confirm .fp-run-action {
+  scroll-margin-bottom: var(--space-4);
+}
+
+/* In control: the panel's edge and its mark turn amber, the screen gets a ring: it takes keys */
+.fp-term[data-control] {
+  border-color: var(--warn-border);
+}
+
+.fp-term-mark[data-control] {
+  color: var(--warn);
+}
+
+.fp-term[data-control] .fp-term-screen {
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px var(--warn-fill);
+}
+
+.fp-term[data-control] .fp-term-screen:focus-within {
+  box-shadow: 0 0 0 2px var(--warn-fill);
+}
+
+.fp-term-caution {
+  flex: none;
+  color: var(--warn);
+  transform: translateY(2px);
+}
+
+/* Why it can't, in the backend's words: quiet, under the bar */
+.fp-term-why {
+  margin: 0;
+  padding: 0 var(--space-3) var(--space-2);
+  max-width: 72ch;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-muted);
+}
+
+.fp-term-ask,
+.fp-term-control,
+.fp-term-said,
+.fp-term-held,
+.fp-term-confirm {
+  font-size: 13px;
+  line-height: 20px;
+  animation: fp-fade var(--dur-2) var(--ease-out) 1;
+}
+
+.fp-term-ask p,
+.fp-term-control p,
+.fp-term-confirm p {
+  margin: 0;
+}
+
+.fp-term-ask-title,
+.fp-term-control-head strong,
+.fp-term-confirm-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+/* What it means, first: a Rule Strong box on its own line, the yes outlined in ink */
+.fp-term-ask {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-top: 1px solid var(--rule-strong);
+}
+
+.fp-term-ask-list {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--ink-secondary);
+}
+
+.fp-term-ask-list li {
+  position: relative;
+  padding-left: 20px;
+  max-width: 72ch;
+}
+
+.fp-term-ask-list li:not(:has(.fp-term-caution))::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 10px;
+  width: 6px;
+  height: 1px;
+  background: var(--ink-muted);
+}
+
+.fp-term-ask-list .fp-term-caution {
+  position: absolute;
+  left: 0;
+  top: 4px;
+  transform: none;
+}
+
+/* The banner: amber, a 3 px edge, Hand back beside the words */
+.fp-term-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+  padding: var(--space-3) var(--space-3) var(--space-3) calc(var(--space-3) + 3px);
+  border-top: 1px solid var(--warn-border);
+  background: var(--warn-tint);
+  box-shadow: inset 3px 0 0 var(--warn-fill);
+}
+
+.fp-term-control-text {
+  display: grid;
+  gap: 2px;
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
+.fp-term-control-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* Omnigent's reading of the turn, in words: unconfirmed, so a quiet outline */
+.fp-term-turn {
+  padding: 0 var(--space-2);
+  border: 1px solid var(--rule-strong);
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 18px;
+  letter-spacing: 0.04em;
+  color: var(--ink-secondary);
+}
+
+.fp-term-bang {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  font-weight: 600;
+}
+
+/* On the console Navy, under the screen: never over the pane's own lines */
+.fp-term-held,
+.fp-term-confirm {
+  margin-top: var(--space-2);
+  border: 1px solid var(--warn-fill);
+  border-radius: var(--radius);
+  background: var(--console-bar);
+  color: var(--console-ink);
+}
+
+.fp-term-held {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+}
+
+.fp-term-held-word {
+  font-weight: 500;
+}
+
+/* What waits, as typed: plain mono on the console, never the page's code chip. Cut at its
+   start (rtl around an ltr <bdi>), so the newest keys stay in view */
+.fp-term-held-text {
+  direction: rtl;
+  text-align: left;
+  flex: 1 1 12ch;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--console-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fp-term-confirm {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-3) var(--space-3) calc(var(--space-3) + 3px);
+  box-shadow: inset 3px 0 0 var(--warn-fill);
+}
+
+/* The yes on the console: outlined in its ink, as the page's is in Ink */
+.fp-term-view .fp-run-action[data-lift] {
+  --fp-btn-ink: var(--console-ink);
+  --fp-btn-border: var(--console-muted);
+  --fp-btn-bg-hover: var(--console-border);
+  --fp-btn-border-hover: var(--console-ink);
+}
+
+/* What just happened, once, until dismissed */
+.fp-term-said {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3);
+  border-top: 1px solid var(--rule);
+  color: var(--ink-secondary);
+}
+
+.fp-term-said[data-tone="warn"] {
+  color: var(--ink);
+}
+
+.fp-term-said span {
+  flex: 1;
+  min-width: 0;
+}
+
+.fp-term-said .fp-icon-btn {
+  width: 28px;
+  height: 28px;
+}
+
+@media (max-width: 640px) {
+  .fp-term-held,
+  .fp-term-confirm .fp-run-action {
+    scroll-margin-bottom: 128px;
+  }
+
+  .fp-term-control {
+    padding: var(--space-3);
+    padding-left: calc(var(--space-3) + 3px);
+  }
+
+  .fp-term-control .fp-run-action {
+    width: 100%;
+  }
+
+  /* The words on their own line; what waits and Discard share the next */
+  .fp-term-held-word {
+    flex-basis: 100%;
+  }
+
+  .fp-term-said .fp-icon-btn {
+    width: 44px;
+    height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fp-term-ask,
+  .fp-term-control,
+  .fp-term-said,
+  .fp-term-held,
+  .fp-term-confirm {
+    animation: none;
+  }
+}

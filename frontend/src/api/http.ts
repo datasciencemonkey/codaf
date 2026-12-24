@@ -10,7 +10,8 @@
 /** A WebSocket, narrowed to what the app uses: Open terminal's relay (#349). */
 export interface Socket {
   readonly readyState: number;
-  send(data: string): void;
+  /** A JSON control frame as text, or the owner's input as a binary frame (Take control, #350). */
+  send(data: string | Uint8Array): void;
   close(code?: number, reason?: string): void;
   onopen: ((ev: Event) => void) | null;
   onmessage: ((ev: MessageEvent) => void) | null;

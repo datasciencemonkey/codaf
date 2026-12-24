@@ -41,7 +41,7 @@ PR2 of the Open terminal design (`docs/superpowers/specs/2026-12-23-open-termina
 - The slot reads `RunView.terminal` (`can_open`, `blocked_reason`, `path` omni|direct|null,
   `can_take_control`, `shared_sandbox`): null (the flag off, or no pane any more) shows nothing,
   `can_open` false a disabled button with the backend's reason beside it (`aria-describedby`).
-  Take control stays hidden until PR3, whatever `can_take_control` says.
+  Take control came with PR3 (#350): `open-terminal-take-control-ui-350.md`.
 - "Pane resolved inside the Sandbox": from `terminal_open.source == "sandbox_bridge"` once
   attached, from the view's `path == "direct"` before.
 - The shared-Sandbox notice: the view's `shared_sandbox` or the frame's.

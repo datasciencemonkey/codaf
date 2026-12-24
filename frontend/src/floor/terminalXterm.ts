@@ -1,11 +1,12 @@
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { screenOptions, type ScreenSetup, type TerminalScreen } from "./terminalScreen";
+import { screenKey, screenOptions, type ScreenSetup, type TerminalScreen } from "./terminalScreen";
 
 /**
  * The real screen (`terminalScreen.loadXtermScreen` imports this on first use): xterm 6 with the
  * hardened options and no addon. It draws at the pane's size and scales its font to the width it
- * has; it never resizes the pane.
+ * has; it never resizes the pane. It takes the owner's keys only while `input` has a handler
+ * (Take control, #350), and is deaf again the moment it is cleared.
  */
 
 const MIN_FONT = 6;
@@ -17,6 +18,16 @@ export async function createXtermScreen(host: HTMLElement, setup: ScreenSetup): 
   const term = new Terminal({ ...screenOptions(setup.onLink), cols: setup.cols, rows: setup.rows });
   term.open(host);
   const drawn = () => host.querySelector<HTMLElement>(".xterm-screen")?.getBoundingClientRect().width ?? 0;
+  let typing: { dispose(): void } | null = null;
+  // false: xterm leaves the key alone, so the page acts on it (never a keyboard trap)
+  term.attachCustomKeyEventHandler((e) => {
+    const goes = screenKey(e, typing !== null);
+    if (goes === "leave") {
+      e.preventDefault();
+      setup.onLeave?.();
+    }
+    return goes === "terminal";
+  });
   return {
     write: (bytes) => term.write(bytes),
     reset: () => term.reset(),
@@ -29,6 +40,16 @@ export async function createXtermScreen(host: HTMLElement, setup: ScreenSetup): 
       const actual = drawn();
       if (actual > 0) term.options.fontSize = font((guess * width) / actual);
     },
-    dispose: () => term.dispose(),
+    input(onData) {
+      typing?.dispose();
+      typing = null;
+      term.options.disableStdin = onData === null;
+      if (onData) typing = term.onData(onData);
+    },
+    focus: () => term.focus(),
+    dispose: () => {
+      typing?.dispose();
+      term.dispose();
+    },
   };
 }

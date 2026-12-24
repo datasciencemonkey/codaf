@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import xtermSource from "./terminalXterm.ts?raw";
-import { screenOptions, terminalLink } from "./terminalScreen";
+import { screenKey, screenOptions, terminalLink } from "./terminalScreen";
 
 // The worker's screen is untrusted bytes (R3 §5.7, design must-have 11): the xterm that draws
 // it takes no input, answers no query, opens only http(s) links and only after the owner sees
@@ -31,5 +31,15 @@ describe("the terminal's screen", () => {
   it("loads no xterm addon, and never wires the pane's title, bell or a paste", () => {
     expect(xtermSource).toMatch(/from "@xterm\/xterm"/);
     expect(xtermSource).not.toMatch(/@xterm\/addon-|onTitleChange|onBell|\.paste\(|loadAddon/);
+  });
+
+  it("never traps the keyboard: watching, Tab and Escape act as anywhere; in control, F6 leaves the screen", () => {
+    const key = (k: string, over: Partial<KeyboardEvent> = {}) => ({ type: "keydown", key: k, shiftKey: false, ...over });
+    for (const k of [key("Tab"), key("Tab", { shiftKey: true }), key("Escape")]) expect(screenKey(k, false), k.key).toBe("page");
+    expect(screenKey(key("a"), false)).toBe("terminal");
+    // In control Tab, Shift+Tab and Esc are the worker's (completion, modes, the interrupt)
+    for (const k of [key("Tab"), key("Tab", { shiftKey: true }), key("Escape")]) expect(screenKey(k, true), k.key).toBe("terminal");
+    expect(screenKey(key("F6"), true)).toBe("leave");
+    expect(screenKey({ ...key("F6"), type: "keyup" }, true)).toBe("page");
   });
 });
