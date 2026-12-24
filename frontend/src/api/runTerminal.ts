@@ -26,8 +26,11 @@ export type TerminalCloseKind =
 
 export type ServerFrame =
   | { type: "data"; bytes: Uint8Array }
-  /** Attached: the pane's screen follows as binary frames, then its live output. */
-  | { type: "open"; sharedSandbox: boolean; closesAt: string | null }
+  /**
+   * Attached: the pane's screen follows as binary frames, then its live output. `source`:
+   * Omnigent's attach, or the direct path inside the Sandbox (#351).
+   */
+  | { type: "open"; source: "omni_attach" | "sandbox_bridge"; sharedSandbox: boolean; closesAt: string | null }
   | { type: "ping" }
   /** The close that follows, in the relay's words (plain, with one next step). */
   | { type: "closed"; kind: TerminalCloseKind | null; code: number; reason: string };
@@ -71,7 +74,12 @@ export function parseFrame(data: unknown): ServerFrame | null {
   if (!d) return null;
   switch (body?.event) {
     case "terminal_open":
-      return { type: "open", sharedSandbox: d.shared_sandbox === true, closesAt: typeof d.closes_at === "string" ? d.closes_at : null };
+      return {
+        type: "open",
+        source: d.source === "sandbox_bridge" ? "sandbox_bridge" : "omni_attach",
+        sharedSandbox: d.shared_sandbox === true,
+        closesAt: typeof d.closes_at === "string" ? d.closes_at : null,
+      };
     case "terminal_ping":
       return { type: "ping" };
     case "terminal_closed":

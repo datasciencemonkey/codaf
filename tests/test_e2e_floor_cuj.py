@@ -74,7 +74,7 @@ workstation, Home/Launch, secure-code and v1-loop CUJs into it (Floorplan spec Â
   its WebGL context is lost on purpose once the bay closes. On a phone the Cell stays SVG and
   makes no context.
 - Open terminal (#349) on run-work's focused bay, with #348's relay frames and the run view's
-  ``terminal`` block (#354) handed to the page: hidden live (no block yet), then view-only under
+  ``terminal`` block handed to the page: hidden live (the flag is off), then view-only under
   the real CSP, deaf to the pane's hostile title, OSC 52 and queries and sending nothing, the
   shared-Sandbox notice, Copy SSH command on the Sandbox id, and 4410 said with a next step.
 - Claiming the install (#189): the Apps API failing, someone else, the creator claiming, and
@@ -582,10 +582,11 @@ def _check_cell_227(open_page: Any, origin: str, shots: Path, pg_dsn: str) -> li
     return csp
 
 
-# Open terminal (#349) on #348's relay, which this harness does not mount (its flag is off), so
-# the browser is handed the relay's frames by Playwright and the run view's `terminal` block as
-# #354 will send it. The pane's bytes are hostile on purpose: a title, an OSC 52 clipboard
-# write, a `javascript:` OSC 8 link and the queries a terminal answers (DA1, CPR, OSC 11).
+# Open terminal (#349) on #348's relay, which this harness does not mount (its run terminal flag
+# is off, so `RunView.terminal` is null), so the browser is handed the relay's frames by
+# Playwright and the view's `terminal` block as the labs app sends it. The pane's bytes are
+# hostile on purpose: a title, an OSC 52 clipboard write, a `javascript:` OSC 8 link and the
+# queries a terminal answers (DA1, CPR, OSC 11).
 _TERMINAL_WS = re.compile(r"/ws/runs/run-work/terminal$")
 _SANDBOX_ID = "pf-run-work-0a1b2c3d4e"
 _HOSTILE_SEED = (
@@ -598,7 +599,8 @@ _SHARED_NOTICE = "Other runs' agents can see and type into this session. Never t
 
 
 def _with_terminal(route: Any) -> None:
-    """run-work as #354 will send it: its terminal can open, in a Sandbox other runs share."""
+    """run-work's terminal can open, in a Sandbox other runs share. ``sandbox_id`` is #349's
+    backend ask (not in the contract yet): with it, Copy SSH command has the id ssh takes."""
     resp = route.fetch()
     body = resp.json()
     for run in body.get("runs", [body]):
@@ -612,7 +614,7 @@ def _with_terminal(route: Any) -> None:
 
 def _check_run_terminal_349(open_page: Any, origin: str, shots: Path) -> list[str]:
     """Open terminal on run-work's focused bay (#349); returns the CSP violations it saw. Live,
-    the run view has no terminal block yet, so there is no button. Handed one, the panel opens
+    the flag is off and the view's terminal is null, so there is no button. Handed one, it opens
     view-only on the relay's frames: the seed draws under the real CSP, the pane's title never
     reaches the page, its OSC 52 never reaches the clipboard, the terminal answers none of the
     pane's queries and nothing typed is sent (the browser sends the relay nothing at all), the

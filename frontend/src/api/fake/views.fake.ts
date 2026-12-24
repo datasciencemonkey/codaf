@@ -155,12 +155,12 @@ function heldReasonOf(world: World, run: FakeRun, needs: RunView["needs_you"]): 
 }
 
 export function runView(world: World, run: FakeRun): RunView {
-  // #349: `terminal`, ahead of the contract (#354 adds it)
-  return Object.assign(contractRunView(world, run), fakeTerminalView(world, run));
+  const view = withoutTerminal(world, run);
+  return { ...view, terminal: fakeTerminalView(world, run, view) } satisfies RunView;
 }
 
-/** The run as the contract has it today (`terminal.fake.ts` reads this one). */
-export function contractRunView(world: World, run: FakeRun): RunView {
+/** Everything but Open terminal's offer (#348), which `terminal.fake.ts` reads it from. */
+function withoutTerminal(world: World, run: FakeRun): Omit<RunView, "terminal"> {
   const factory = factoryOf(world, run);
   const repo = factory?.config.repo ?? "unknown/repo";
   const last = Date.parse(run.last_event_at ?? "") || world.now;
@@ -234,7 +234,7 @@ export function contractRunView(world: World, run: FakeRun): RunView {
     waiting_for_sandbox: null,
     chat: chatView(world, run),
     updates: updatesOf(world, run),
-  } satisfies RunView;
+  } satisfies Omit<RunView, "terminal">;
 }
 
 /** `GET /api/floor`: unfinished runs plus a page of Shipped, newest first. */

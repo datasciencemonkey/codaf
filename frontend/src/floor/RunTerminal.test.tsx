@@ -65,10 +65,8 @@ describe("Open terminal on a run (#349)", () => {
     );
   });
 
-  it("watches view-only at the pane's size, copies the Sandbox id's SSH command, asks before a link, and Escape closes only the panel", async () => {
+  it("watches view-only at the pane's size, asks before a link, and Escape closes only the panel", async () => {
     const api = createFakeApi("openTerminal");
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     const open = vi.fn();
     vi.stubGlobal("open", open);
     renderFloor(api, "run_50conn");
@@ -83,9 +81,10 @@ describe("Open terminal on a run (#349)", () => {
     );
     expect(panel.queryByRole("note")).toBeNull(); // its own Sandbox: no one else is in it
 
-    await act(async () => fireEvent.click(panel.getByRole("button", { name: "Copy SSH command" })));
-    expect(writeText).toHaveBeenCalledWith("databricks sandbox ssh pf-run-run-50conn-0a1b2c3d4e");
-    expect(panel.getByRole("button", { name: "Copied" })).toBeTruthy();
+    // No Sandbox id in today's view (the backend ask), so no SSH command: never the pf-run-* name
+    expect(panel.queryByRole("button", { name: "Copy SSH command" })).toBeNull();
+    // Take control is PR3's
+    expect(panel.queryByRole("button", { name: /Take control/ })).toBeNull();
 
     // A link in the worker's screen: its real host first, then a new tab with no opener
     act(() => drawn[0].setup.onLink(new URL("https://evil.example/login?next=/")));

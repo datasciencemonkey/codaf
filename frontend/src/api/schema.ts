@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:f1bb4ba46243ace2464559816afddcaaaa59c385328b4a066a1864098a138820
+// shared/openapi.json sha256:7f0c9a09b104c4b13a451958bbeac4ccd06e8549f67c5c3038477e33bba608ff
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -5261,6 +5261,35 @@ export interface components {
             reason: string | null;
         };
         /**
+         * RunTerminalView
+         * @description Open terminal (#348): whether the owner can watch this run's worker pane now, composed as
+         *     ``WS /ws/runs/{run_id}/terminal`` checks it when it opens.
+         */
+        RunTerminalView: {
+            /** Can Open */
+            can_open: boolean;
+            /**
+             * Blocked Reason
+             * @description Why it cannot open, in plain words with one next step; null when it can
+             */
+            blocked_reason: string | null;
+            /**
+             * Path
+             * @description How it opens: omni (Omnigent's attach, with the secure-code sign-in); direct (the Sandbox path, #351, on the browser's sign-in) when that is missing, or when Omni turns out to be down at open; null when it cannot open
+             */
+            path: ("omni" | "direct") | null;
+            /**
+             * Can Take Control
+             * @description False until Take control lands (PR3)
+             */
+            can_take_control: boolean;
+            /**
+             * Shared Sandbox
+             * @description Other runs are active in this run's Sandbox (the app's records); their workers can see and type into its session: show the notice
+             */
+            shared_sandbox: boolean;
+        };
+        /**
          * RunView
          * @description One run (a bay on the Floor).
          *
@@ -5379,6 +5408,8 @@ export interface components {
              * @description One summary per update to the PR, newest first (#312); null until the backend reports them
              */
             updates: components["schemas"]["UpdateSummary"][] | null;
+            /** @description Open terminal (#348); null while the app's run terminal is off (no button) */
+            terminal: components["schemas"]["RunTerminalView"] | null;
         };
         /**
          * RunsView

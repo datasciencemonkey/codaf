@@ -94,9 +94,7 @@ describe("the fake's Floorplan views", () => {
         }
       }
     }
-    // #349: Open terminal's `RunView.terminal` runs ahead of the contract until #354 adds it.
-    // Delete this filter when `npm run api:gen` brings it in.
-    expect(failures.filter((f) => !f.endsWith(".terminal: not in the contract"))).toEqual([]);
+    expect(failures).toEqual([]);
   });
 
   it("counts the floor stats from the same runs as the Floor: the sections now, and shipped on each of the asker's last seven days (#320)", async () => {

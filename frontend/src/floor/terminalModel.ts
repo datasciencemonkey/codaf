@@ -3,38 +3,10 @@ import { CLOSE } from "../api/runTerminal";
 import type { RunView } from "../api/types";
 
 /**
- * Open terminal on a run (design 2026-12-23 "Edge cases", "UX"; #349): what the run view offers,
- * what each close from the relay (#348) means, and the plain words and next step for every
- * state. Every failure names its cause and one next step.
+ * Open terminal on a run (design 2026-12-23 "Edge cases", "UX"; #349): what each close from the
+ * relay (#348) means, the plain words and next step for every state, and the SSH command. Every
+ * failure names its cause and one next step. What the run offers is `RunView.terminal` itself.
  */
-
-/**
- * `RunView.terminal`, which #354 adds to the contract (null while the app's flag is off). Read
- * here, ahead of the generated types, so a run without it (today's backend) offers nothing.
- * `sandbox_id` is the backend ask for Copy SSH command: the id `databricks sandbox ssh` takes.
- */
-export interface TerminalOffer {
-  canOpen: boolean;
-  /** Why it can't open now, in the backend's words. */
-  blockedReason: string | null;
-  /** How the pane is reached: Omni's attach, or directly inside the Sandbox (PR4). */
-  path: "omni" | "direct" | null;
-  /** The run's worker shares its Sandbox with other runs' workers. */
-  sharedSandbox: boolean;
-  sandboxId: string | null;
-}
-
-export function terminalOffer(run: RunView): TerminalOffer | null {
-  const t = record((run as unknown as Record<string, unknown>).terminal);
-  if (!t) return null;
-  return {
-    canOpen: t.can_open === true,
-    blockedReason: typeof t.blocked_reason === "string" && t.blocked_reason ? t.blocked_reason : null,
-    path: t.path === "omni" || t.path === "direct" ? t.path : null,
-    sharedSandbox: t.shared_sandbox === true,
-    sandboxId: typeof t.sandbox_id === "string" ? t.sandbox_id : null,
-  };
-}
 
 export type TerminalPhase =
   | "connecting"
@@ -149,4 +121,14 @@ const SANDBOX_ID = /^[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
  */
 export function sshCommand(sandboxId: string | null | undefined): string | null {
   return sandboxId && SANDBOX_ID.test(sandboxId) ? `databricks sandbox ssh ${sandboxId}` : null;
+}
+
+/**
+ * The run's SSH command, from `RunView.terminal.sandbox_id`: this PR's backend ask, read ahead of
+ * the contract, so nothing is offered until the backend sends the id (the `pf-run-*` name in
+ * `RunView.sandbox.name` is not what `databricks sandbox ssh` takes).
+ */
+export function sshCommandOf(run: RunView): string | null {
+  const id = record(run.terminal)?.sandbox_id;
+  return sshCommand(typeof id === "string" ? id : null);
 }

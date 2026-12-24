@@ -2,7 +2,7 @@ import type { Socket } from "../http";
 import { CLOSE } from "../runTerminal";
 import type { RunView } from "../types";
 import type { FakeRun, World } from "./scenarios.fake";
-import { contractRunView } from "./views.fake";
+import { runView } from "./views.fake";
 
 /**
  * Open terminal's relay in memory (#349), speaking #348's `WS /ws/runs/{run_id}/terminal`: on
@@ -95,15 +95,10 @@ export class FakeTerminalSocket implements Socket {
 
 const runOfPath = (path: string) => path.match(/^\/ws\/runs\/([^/]+)\/terminal$/)?.[1];
 
-/** The run's Sandbox id, the one `databricks sandbox ssh` takes (not its `pf-run-*` name). */
-export function fakeSandboxId(run: FakeRun): string {
-  return run.box ?? `pf-run-${run.run_id.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-0a1b2c3d4e`;
-}
-
 type Pane = "waiting" | "ready" | "gone";
+type PaneView = Pick<RunView, "sandbox" | "omni_session">;
 
-function paneOf(world: World, run: FakeRun): Pane {
-  const view = contractRunView(world, run);
+function paneOf(view: PaneView): Pane {
   const box = view.sandbox;
   if (box?.state === "deleted" || (box?.state === "ended" && !box.reusable)) return "gone";
   if (!view.omni_session || view.omni_session.state === "ended") return "gone";
@@ -111,27 +106,18 @@ function paneOf(world: World, run: FakeRun): Pane {
 }
 
 /**
- * `RunView.terminal` as #354 will send it (ahead of the contract: `views.test.ts` lets this one
- * key through until it lands): null while the flag is off or once the run's pane is gone for good.
+ * `RunView.terminal` as #348 composes it: null while the app's flag is off, or once the run's
+ * pane is gone for good; can't open, with the reason, for a headless run.
  */
-export function fakeTerminalView(world: World, run: FakeRun): { terminal: unknown } | Record<string, never> {
-  if (!world.runTerminal) return {};
-  const view: Pick<RunView, "sandbox" | "omni_session"> = contractRunView(world, run);
+export function fakeTerminalView(world: World, run: FakeRun, view: PaneView): RunView["terminal"] {
+  if (!world.runTerminal) return null;
+  const shared_sandbox = Boolean(run.box);
   if (!view.omni_session) {
     const blocked_reason = "This run's worker isn't an Omni session, so it has no terminal.";
-    return { terminal: { can_open: false, blocked_reason, path: null, can_take_control: false, shared_sandbox: false, sandbox_id: null } };
+    return { can_open: false, blocked_reason, path: null, can_take_control: false, shared_sandbox };
   }
-  if (paneOf(world, run) === "gone") return { terminal: null };
-  return {
-    terminal: {
-      can_open: true,
-      blocked_reason: null,
-      path: run.terminal?.direct ? "direct" : "omni",
-      can_take_control: false,
-      shared_sandbox: Boolean(run.box),
-      sandbox_id: fakeSandboxId(run),
-    },
-  };
+  if (paneOf(view) === "gone") return null;
+  return { can_open: true, blocked_reason: null, path: run.terminal?.direct ? "direct" : "omni", can_take_control: false, shared_sandbox };
 }
 
 const CSI = "\x1b[";
@@ -188,7 +174,7 @@ export function fakeRelay(world: World, findRun: (runId: string) => FakeRun | un
       data: {
         run_id: run.run_id,
         mode: "view",
-        source: "omni_attach",
+        source: run.terminal?.direct ? "sandbox_bridge" : "omni_attach",
         closes_at: new Date(world.now + 3_600_000).toISOString(),
         shared_sandbox: Boolean(run.box),
       },
@@ -203,7 +189,7 @@ export function fakeRelay(world: World, findRun: (runId: string) => FakeRun | un
     const run = findRun(decodeURIComponent(runOfPath(socket.path) ?? ""));
     if (!run) return refuse(socket, CLOSE.notFound);
     if (run.terminal?.refuse) return refuse(socket, run.terminal.refuse);
-    const pane = paneOf(world, run);
+    const pane = paneOf(runView(world, run));
     if (pane === "gone") return refuse(socket, CLOSE.gone);
     if (pane === "waiting") return refuse(socket, CLOSE.starting);
     if (!socket.attached) return attach(socket, run);

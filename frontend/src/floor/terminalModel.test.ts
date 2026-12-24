@@ -2,29 +2,16 @@ import { describe, expect, it } from "vitest";
 import { fakeRunView } from "../api/fake/runView.fake";
 import { CLOSE } from "../api/runTerminal";
 import type { RunView } from "../api/types";
-import { afterClose, nextSteps, PHASE_COPY, sshCommand, terminalOffer, type TerminalPhase } from "./terminalModel";
+import { afterClose, nextSteps, PHASE_COPY, sshCommand, sshCommandOf, type TerminalPhase } from "./terminalModel";
 
-// Open terminal (design 2026-12-23 "Edge cases", "UX"): what the run view offers, what each of
-// the relay's closes (#348) means, and the words and next step for every state.
+// Open terminal (design 2026-12-23 "Edge cases", "UX"): what each of the relay's closes (#348)
+// means, the words and next step for every state, and the SSH command.
 
-const withTerminal = (terminal: unknown) => ({ ...fakeRunView(), terminal }) as unknown as RunView;
+const offer = { can_open: true, blocked_reason: null, path: "omni", can_take_control: false, shared_sandbox: false } as const;
+// `sandbox_id` is the backend ask: not in the contract yet
+const withSandboxId = (sandbox_id: unknown) => fakeRunView({ terminal: { ...offer, sandbox_id } as unknown as RunView["terminal"] });
 
 describe("Open terminal's model", () => {
-  it("reads the run view's offer, and a run without one offers nothing", () => {
-    expect(terminalOffer(fakeRunView())).toBeNull(); // today's backend, or the flag off
-    expect(terminalOffer(withTerminal(null))).toBeNull();
-    expect(
-      terminalOffer(withTerminal({ can_open: true, blocked_reason: null, path: "omni", can_take_control: false, shared_sandbox: true, sandbox_id: "pf-box-1a2b3c4d5e" }))
-    ).toEqual({ canOpen: true, blockedReason: null, path: "omni", sharedSandbox: true, sandboxId: "pf-box-1a2b3c4d5e" });
-    expect(terminalOffer(withTerminal({ can_open: "yes", blocked_reason: "Headless run.", path: "ssh" }))).toEqual({
-      canOpen: false,
-      blockedReason: "Headless run.",
-      path: null,
-      sharedSandbox: false,
-      sandboxId: null,
-    });
-  });
-
   it("reads each close: expiry reconnects at once, starting and drops later, every refusal says why", () => {
     expect(afterClose(CLOSE.expired)).toEqual({ phase: null, retry: "now" });
     expect(afterClose(CLOSE.starting)).toEqual({ phase: "waiting", retry: "starting" });
@@ -62,6 +49,10 @@ describe("Open terminal's model", () => {
 
   it("builds the SSH command from the Sandbox id, and from nothing that isn't one", () => {
     expect(sshCommand("pf-run-run-08-0a1b2c3d4e")).toBe("databricks sandbox ssh pf-run-run-08-0a1b2c3d4e");
+    expect(sshCommandOf(withSandboxId("pf-box-1a2b3c4d5e"))).toBe("databricks sandbox ssh pf-box-1a2b3c4d5e");
+    // Today's view has no id (its `sandbox.name` is the pf-run-* name, not what ssh takes)
+    expect(sshCommandOf(fakeRunView({ terminal: offer }))).toBeNull();
+    expect(sshCommandOf(withSandboxId(42))).toBeNull();
     for (const bad of [null, "", "pf-run-08; rm -rf ~", "PF-RUN", "-pf", "pf-", `p${"a".repeat(63)}`]) {
       expect(sshCommand(bad), String(bad)).toBeNull();
     }

@@ -4,7 +4,7 @@ import { CloseIcon, TerminalIcon } from "../components/Icons";
 import { PANE, useRunTerminal } from "../state/useRunTerminal";
 import { OutLink, safeUrl } from "./RunLinks";
 import { bayLabel } from "./runsModel";
-import { nextSteps, PHASE_COPY, sshCommand, terminalOffer, type NextStep, type TerminalOffer } from "./terminalModel";
+import { nextSteps, PHASE_COPY, sshCommandOf, type NextStep } from "./terminalModel";
 import { loadXtermScreen, type TerminalScreen } from "./terminalScreen";
 import "./terminal.styles.css";
 
@@ -13,8 +13,11 @@ import "./terminal.styles.css";
  * pane's size with the font scaled to fit. The bar says what it is watching and offers Open in
  * Omni and Copy SSH command; in a shared Sandbox it says who else can reach the session; every
  * other state names its cause and a next step over the screen. Offered only where the run view
- * offers it (`RunView.terminal`, null while the app's flag is off).
+ * offers it (`RunView.terminal`, null while the app's flag is off). Take control (PR3) is not
+ * offered yet, whatever `can_take_control` says.
  */
+
+type Offer = NonNullable<RunView["terminal"]>;
 
 export interface RunTerminalHandlers {
   /** The Floor's own secure-code sign-in (the Next line's), for a sign-in that ended. */
@@ -108,7 +111,7 @@ export function RunTerminal({
   onRetry,
 }: {
   run: RunView;
-  offer: TerminalOffer;
+  offer: Offer;
   allowedHosts: readonly string[];
   onClose(): void;
   /** Show the run's results (the bay's own outcome), when it has some. */
@@ -157,8 +160,10 @@ export function RunTerminal({
 
   const copy = broken ? BROKEN : { ...PHASE_COPY[t.phase], text: t.reason ?? PHASE_COPY[t.phase].text };
   const omni = safeUrl(run.omni_session?.url, allowedHosts);
-  const ssh = sshCommand(offer.sandboxId);
-  const shared = offer.sharedSandbox || t.opened?.sharedSandbox === true;
+  const ssh = sshCommandOf(run);
+  const shared = offer.shared_sandbox || t.opened?.sharedSandbox === true;
+  // Which path reached the pane: the frame once attached, the view's guess before
+  const direct = t.opened ? t.opened.source === "sandbox_bridge" : offer.path === "direct";
   const available = new Set<NextStep>();
   if (omni) available.add("omni");
   if (onResults) available.add("results");
@@ -191,7 +196,7 @@ export function RunTerminal({
           <ModeMark live={watching} />
           <span>{copy.word}</span>
           {watching && <span className="fp-term-size">{`${PANE.cols}×${PANE.rows}`}</span>}
-          {offer.path === "direct" && <span className="fp-term-size">Pane resolved inside the Sandbox</span>}
+          {direct && <span className="fp-term-size">Pane resolved inside the Sandbox</span>}
         </span>
         <span className="fp-term-tools">
           {/* Once: here, unless the state over the screen offers it as its next step */}
@@ -254,7 +259,7 @@ export function RunTerminalSlot({ run, allowedHosts, onRetry }: { run: RunView; 
   const panel = useRef<HTMLDivElement | null>(null);
   const was = useRef(false);
   const why = useId();
-  const offer = terminalOffer(run);
+  const offer = run.terminal;
   useEffect(() => {
     if (open) panel.current?.querySelector<HTMLElement>(".fp-term")?.focus({ preventScroll: true });
     else if (was.current) button.current?.focus();
@@ -282,7 +287,7 @@ export function RunTerminalSlot({ run, allowedHosts, onRetry }: { run: RunView; 
       </div>
     );
   }
-  const blocked = offer.canOpen ? null : (offer.blockedReason ?? "The terminal can't open right now.");
+  const blocked = offer.can_open ? null : (offer.blocked_reason ?? "The terminal can't open right now.");
   return (
     <p className="fp-term-open">
       <button

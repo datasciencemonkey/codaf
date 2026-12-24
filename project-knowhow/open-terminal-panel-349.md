@@ -17,7 +17,8 @@ PR2 of the Open terminal design (`docs/superpowers/specs/2026-12-23-open-termina
 - `frontend/src/floor/RunTerminal.tsx` + `terminal.styles.css`: the slot and the panel, mounted
   once in `RunDetail` under the watch line. `Floor.tsx` provides `RunTerminalContext` (the Next
   line's sign-in for `signed_out`); `RunBay` passes `onRetry` for Re-run.
-- Fakes: `api/fake/terminal.fake.ts` (the relay in memory), the `openTerminal` scenario.
+- Fakes: `api/fake/terminal.fake.ts` (the relay in memory and `RunView.terminal`), the
+  `openTerminal` scenario (own, shared, starting, direct, unreachable and headless runs).
 
 ## The wire as #348 speaks it (PR #354)
 - Binary frames: the pane's bytes. Text frames: `{event, data}` JSON, `terminal_open` (`mode`,
@@ -36,15 +37,21 @@ PR2 of the Open terminal design (`docs/superpowers/specs/2026-12-23-open-termina
   the relay's own `reason` is shown for it.
 - A hidden tab stops after 15 minutes and starts again when it is back.
 
-## RunView.terminal, ahead of the contract
-- #354 adds `RunView.terminal` (`can_open`, `blocked_reason`, `path` omni|direct|null,
-  `can_take_control`, `shared_sandbox`; null while the flag is off). `terminalOffer` reads it
-  untyped, so today's backend (no key) shows no button, and the flag is the run view itself.
-- `sandbox_id` in it is this PR's backend ask: `databricks sandbox ssh` takes the id, not the
-  `pf-run-*` name (the legacy `/api/runs` `ssh_command` still uses the name, #145's note).
-- The fake sends it, so `fake/views.test.ts` lets exactly `*.terminal: not in the contract`
-  through. **When #354 lands: `npm run api:gen`, type `terminalOffer` from the schema, and delete
-  that filter.**
+## RunView.terminal (#354) and the SSH command
+- The slot reads `RunView.terminal` (`can_open`, `blocked_reason`, `path` omni|direct|null,
+  `can_take_control`, `shared_sandbox`): null (the flag off, or no pane any more) shows nothing,
+  `can_open` false a disabled button with the backend's reason beside it (`aria-describedby`).
+  Take control stays hidden until PR3, whatever `can_take_control` says.
+- "Pane resolved inside the Sandbox": from `terminal_open.source == "sandbox_bridge"` once
+  attached, from the view's `path == "direct"` before.
+- The shared-Sandbox notice: the view's `shared_sandbox` or the frame's.
+- **Copy SSH command needs `sandbox_id`, which the contract doesn't have** (the backend ask):
+  `databricks sandbox ssh` takes the id, and `RunView.sandbox.name` is the `pf-run-*` display name
+  (#139 made them differ; the legacy `/api/runs` `ssh_command` still uses the name). `sshCommandOf`
+  reads `terminal.sandbox_id` ahead of the contract and validates it against the platform's id
+  grammar, so nothing shows until the backend sends it; the CUJ hands it.
+- Regenerating `schema.ts` here also brought #346's `via`/`mcp_client` (the contract had them;
+  nobody had run `api:gen`): the fakes and `readChatFrame` fill them (null from an older backend).
 
 ## Hardening (R3 §5.7, must-have 11)
 - No xterm addon at all (the image addon needs `wasm-unsafe-eval`; the clipboard addon turns an
