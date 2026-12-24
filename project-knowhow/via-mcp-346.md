@@ -66,12 +66,26 @@ as null before it validates.
   those columns at `_AFTER_VIEW`. Use `_AFTER_VIEW` when you add a view column; never hard-code
   an index.
 
+## The badge (frontend, fe PR for #346)
+- **`ViaBadge`** (`frontend/src/floor/ViaBadge.tsx`) renders only for `via === "mcp"`: "via
+  MCP", then " · " and the client's name when there is one. `app` and null render nothing, so
+  nothing on screen ever reads as "the owner, verified".
+- **Where.** The bubble's newest message (`latestMessage(...)`, so the view's
+  `chat.latest_message`, the send's reply and the `worker_message` frame all carry it) and the
+  run proposal card (`ApprovalView.proposal`), outside the "Agent-written text" block: the route
+  is the app's words, not the agent's. The agent panel's copy of the card gets it too.
+- **The name is untrusted** even after `client_name()`: the frontend cleans it again
+  (`\p{C}` to spaces, whitespace folded), clips it to 24 code points with an ellipsis, renders
+  it as a text node in a `<bdi>`, and puts the whole cleaned name in the tooltip between FSI and
+  PDI (U+2068, U+2069) with "that name isn't verified".
+- **Live frames.** `readChatFrame` reads a `via` it can't name, or none, as null: a frame never
+  loses its message over its route, and never shows a badge it can't back.
+- **Fakes.** `api/fake/via.fake.ts` (`VIA_APP`, `viaMcp(name)`). `chatOpen`'s run 44 message is
+  MCP-sent ("Claude Code"); `needsApproval`'s proposal is too ("Agent Bricks", through
+  `World.proposalVia` by intake id, since the legacy attention item has no route). The app's own
+  `POST /api/runs/{id}/messages` records `app`.
+
 ## Not done (follow-ups)
-- **The "via MCP" badge (frontend).** It goes in a separate `fe-` PR after this merges: on
-  the bubble's latest message (`ChatView.latest_message.via`) and on the proposal card
-  (`ApprovalView.proposal.via`). Show `mcp_client` as plain text inside a bidi isolate
-  (`<bdi>` or `dir="auto"`): `client_name()` drops bidi overrides, but right-to-left letters
-  can still reorder the text next to them.
 - **The text posted to the worker is unchanged.** An MCP-sent message still reaches Claude as
   the owner's own words. Marking it in the posted text needs care: the transcript matcher
   compares that text (#314).
