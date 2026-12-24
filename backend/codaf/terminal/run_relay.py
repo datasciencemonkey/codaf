@@ -1,5 +1,6 @@
 """Open terminal on runs (#348; ``docs/superpowers/specs/2026-12-23-open-terminal-design.md``):
-the in-process relay from a run's worker pane to the owner's browser, view-only.
+the in-process relay from a run's worker pane to the owner's browser. Every socket opens
+view-only; Take control (#350, ``codaf.terminal.control``) swaps in the writable pane and back.
 
 browser ⇄ ``WS /ws/runs/{run_id}/terminal`` (``api/run_terminal.py``) ⇄ ``TerminalRelay`` ⇄
 Omnigent's own attach for the run's session (``OmniSessions.attach_terminal``: ``read_only=true``,
@@ -11,6 +12,7 @@ newest attempt (``codaf.sandbox_attempts``), never one the browser or the Sandbo
   control frames (``tmux-replies``, ``clipboard-write``) are dropped.
 * View-only: nothing the browser sends goes to Omnigent (no input, resize or query reply), so the
   viewer never types into or resizes the pane; a browser frame over ``FRAME_MAX`` closes (1009).
+  In control only the owner's input goes, through ``control.InputGate``; never a resize.
 * At most ``QUEUE_MAX`` bytes wait for a slow browser. Past that the relay stops reading Omnigent
   for up to ``lag_seconds``, then closes (``lagging``: a reconnect repaints the screen). tmux keeps
   reading the worker's pane whatever its clients do, so the worker is never slowed.

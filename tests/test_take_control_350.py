@@ -269,6 +269,9 @@ async def test_ctrl_c_asks_before_it_is_sent(
     await _until_state(browser, pending_confirm="interrupt")
     browser.type(text=json.dumps({"type": "confirm", "action": "interrupt"}))
     await _eventually(lambda: omni.typed() == b"ab\x03")
+    paste = b"\x1b[200~x\x03y\x1b[201~"  # in a bracketed paste a ^C is text: sent whole
+    browser.type(bytes=paste)
+    await _eventually(lambda: omni.typed() == b"ab\x03" + paste)
     browser.leave()
 
 

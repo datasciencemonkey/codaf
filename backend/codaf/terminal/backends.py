@@ -14,8 +14,10 @@
 from Omnigent: ``async for`` over it gives ``bytes`` (pane output; anything else is the backend's
 own and is dropped), then ``close_code`` says why it ended (``4404`` Claude's pane ended, the
 code Omnigent uses; ``1000`` it was closed; ``None`` it was cut, so the relay reads the worker's
-state), and ``await close()`` lets it go. ``send_input`` is the Take control path (PR3): it raises
-``TerminalRefusedError("view_only")`` on a view.
+state), and ``await close()`` lets it go. ``send_input`` is the Take control path (#350,
+``codaf.terminal.control``): it raises ``TerminalRefusedError("view_only")`` on a view. Both
+backends open ``control`` on the same target: Omnigent's writable attach, or the bridge's
+``control`` mode (refused while ``holds_other_runs``).
 
 **Refusals** at open are ``TerminalRefusedError``, whose ``kind`` is one of the relay's close
 kinds (``run_relay.CLOSES``: ``signed_out``, ``gone``, ``starting``, ``no_terminal``, ``exited``,

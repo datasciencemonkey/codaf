@@ -201,8 +201,10 @@ class InputGate:
         fed = Fed(typed=True)
         self.frames += 1
         self.bytes += len(data)
-        cut = data.find(CTRL_C)
-        if cut >= 0:  # the Ctrl-C guard: it waits for a confirm; what follows it is dropped
+        # The Ctrl-C guard: it waits for a confirm, and what follows it is dropped. Inside a
+        # bracketed paste a ^C is text, and cutting the paste would leave it unterminated
+        cut = -1 if data.startswith(PASTE_START) else data.find(CTRL_C)
+        if cut >= 0:
             data = data[:cut]
             fed.confirm = self.pending_since is None
             self.pending_since = self.pending_since or self._clock()
