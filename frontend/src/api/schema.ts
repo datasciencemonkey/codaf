@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:123fddfdf60f8a8810d07d74e680d223e44ce18e20cb409cbf0e1519acd2fbc7
+// shared/openapi.json sha256:8e6fc2a15b2e8b2d848a1369aaeccef2a816448f61d139eed9303131216e3528
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -4267,7 +4267,7 @@ export interface components {
         BuiltinSkills: {
             /**
              * State
-             * @description The built-in skill pack, all of them at once: on by default (#264), off when the owner turned it off (PUT /api/agent/builtin-skills, #280). On, the chat agent reads them all from the app bundle, every run gets the Databricks skills and a run gets the Partner skills its track needs; off, neither chat nor a run prepared after it gets any. Never turning_on since #264
+             * @description The built-in skill pack, all of them at once: on by default (#264), off when the owner turned it off (PUT /api/agent/builtin-skills, #280). On, the chat agent reads them all from the app bundle, and every run gets the Databricks skills and the Partner AI Dev-Kit (its track's bundle, or all 18 with no track, #334); off, neither chat nor a run prepared after it gets any. Never turning_on since #264
              * @enum {string}
              */
             state: "off" | "turning_on" | "on";
