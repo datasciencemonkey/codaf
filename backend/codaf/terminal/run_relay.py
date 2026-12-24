@@ -33,6 +33,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
+from starlette.websockets import WebSocketDisconnect
 from websockets.exceptions import ConnectionClosed
 
 from codaf.execution import omni
@@ -83,8 +84,16 @@ UNKNOWN_SESSION = replace(
 NO_OMNI = replace(
     CLOSES["no_terminal"], reason="This app doesn't run its workers in Omni: there's no terminal."
 )
+APP_BUSY = replace(
+    CLOSES["busy"], reason="PartyFact already has 8 terminals open. Close one first."
+)
 _LIVE_CHAT = frozenset({"open", "closing"})
 _LIVE_RUN = frozenset({"running", "publishing"})
+_LIVE_ATTEMPT = frozenset({"launched", "result_ready"})
+# Omnigent closes that say nothing about why: read the worker's state. Any other close (a
+# protocol, policy or app code it does not document) is an error, never "starting", so the
+# browser does not retry it forever.
+_DIAGNOSED_CLOSES = frozenset({None, 1000, 1001, 1006, 1011, 1012, 1013, 4405, 4500})
 
 
 def refusal(target: MessageTarget | None, *, has_omni: bool) -> Close | None:
@@ -99,7 +108,7 @@ def refusal(target: MessageTarget | None, *, has_omni: bool) -> Close | None:
             None, "created", "prepared"
         }:
             return CLOSES["starting"]
-        if target.run_state not in _LIVE_RUN:
+        if target.run_state not in _LIVE_RUN or target.attempt_state not in _LIVE_ATTEMPT:
             return CLOSES["gone"]
     if target.host_id is None:
         return CLOSES["no_terminal"]
@@ -122,7 +131,9 @@ def call_close(exc: omni.OmniCallError) -> Close | None:
         return UNKNOWN_SESSION
     if exc.kind == "unreachable":
         return CLOSES["unreachable"]
-    return None  # gone (404) or refused: no terminal yet, or no worker any more
+    if exc.kind == "gone":
+        return None  # 404: no terminal yet, or no worker any more
+    return CLOSES["error"]  # any other answer, a redirect included
 
 
 def upstream_close(code: int | None) -> Close | None:
@@ -133,7 +144,7 @@ def upstream_close(code: int | None) -> Close | None:
         return CLOSES["exited"]
     if code in {4401, 4403}:
         return CLOSES["signed_out"]
-    return None
+    return None if code in _DIAGNOSED_CLOSES else CLOSES["error"]
 
 
 class TerminalSlots:
@@ -142,13 +153,14 @@ class TerminalSlots:
     def __init__(self) -> None:
         self._viewers: dict[str, int] = {}
 
-    def take(self, run_id: str) -> bool:
+    def take(self, run_id: str) -> Close | None:
+        """None when a slot is taken for ``run_id``; else why not (``busy``)."""
         if self._viewers.get(run_id, 0) >= VIEWERS_PER_RUN:
-            return False
+            return CLOSES["busy"]
         if sum(self._viewers.values()) >= STREAMS_MAX:
-            return False
+            return APP_BUSY
         self._viewers[run_id] = self._viewers.get(run_id, 0) + 1
-        return True
+        return None
 
     def give(self, run_id: str) -> None:
         left = self._viewers.get(run_id, 0) - 1
@@ -169,12 +181,14 @@ def frame(event: str, data: dict[str, Any]) -> str:
 class TerminalRelay:
     """One viewer's relay: Omnigent's attach to the browser, until one side ends it.
 
-    ``recheck`` reads the run, its attempt and the sign-in again (a ``Close`` ends the relay);
-    ``diagnose`` reads the worker's state when Omnigent ends the attach without saying why.
+    ``first`` is the first frame to send (``terminal_open``), queued like the rest so a browser
+    that never reads cannot hold the relay; ``recheck`` reads the run, its attempt and the
+    sign-in again (a ``Close`` ends the relay); ``diagnose`` reads the worker's state when
+    Omnigent ends the attach without saying why.
     """
 
     def __init__(
-        self, browser: Any, upstream: Any, *, deadline: float,
+        self, browser: Any, upstream: Any, *, first: str, deadline: float,
         recheck: Callable[[], Awaitable[Close | None]],
         diagnose: Callable[[], Awaitable[Close]],
         timing: Timing, clock: Callable[[], float] = time.time,
@@ -192,6 +206,7 @@ class TerminalRelay:
         self._drained = asyncio.Event()
         self._drained.set()
         self.bytes_sent = 0
+        self._put(first)
 
     async def run(self) -> Close:
         tasks = [
@@ -246,7 +261,7 @@ class TerminalRelay:
                         self.bytes_sent += len(item)
                     else:
                         await self._browser.send_text(item)
-                except (OSError, RuntimeError):  # the browser went away mid-send
+                except (OSError, RuntimeError, WebSocketDisconnect):  # it left mid-send
                     return CLOSES["closed"]
                 self._queue.popleft()
                 self._queued -= len(item)
@@ -277,8 +292,12 @@ class TerminalRelay:
                 self._put(frame("terminal_ping", {"at": iso(now)}))
                 next_ping = now + self._timing.ping_seconds
             if now >= next_check:
-                why = await self._recheck()
+                try:  # a slow read never holds back the exp close or the pings for long
+                    why = await asyncio.wait_for(self._recheck(), self._timing.recheck_seconds)
+                except TimeoutError:
+                    why = None  # read again at the next one
                 if why is not None:
                     return why
                 next_check = self._clock() + self._timing.recheck_seconds
+                continue
             await asyncio.sleep(max(0.0, min(next_ping, next_check, self._deadline) - now))

@@ -612,7 +612,7 @@ _REACH_REASONS = frozenset({
     WORKER_PROMPTED,
 })
 
-# Its last column: the run has a message still waiting
+# Its column 15 (row[15]): the run has a message still waiting
 _WATCH_SQL = _TARGET_SQL + """
     WHERE r.run_id IN (
         SELECT run_id FROM codaf.runs WHERE state IN ('running', 'publishing')

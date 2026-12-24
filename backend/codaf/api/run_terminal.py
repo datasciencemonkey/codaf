@@ -13,15 +13,15 @@ boot on a Marketplace build); with it off the route does not exist.
   (``omni_host_id``/``omni_session_id``); the browser sends only the run id.
 * The socket closes at the browser token's ``exp`` (read from the token the middleware verified)
   or after an hour, whichever is first.
-* Open, close and refusal are audited (``emit_security_audit``; open and close also as the run's
-  ``terminal_opened``/``terminal_closed`` events). Never a token, never what is on the screen.
+* Open, close and refusal are audited (``emit_security_audit``: who, run, attempt, session,
+  kind, code, seconds, bytes). Never a token, never what is on the screen. Watching writes no
+  run event: it is not run activity (the Floor's "last event"); Take control's grants will be.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 import re
 import time
@@ -55,7 +55,8 @@ MOUNTED_WHEN = "enable_run_terminal"  # registry.py mounts this router only whil
 router = APIRouter(tags=["runs"])
 _RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _NOT_RUNNING = frozenset({SandboxState.STOPPING, SandboxState.STOPPED, SandboxState.FAILED})
-_FINAL_SECONDS = 2.0  # the terminal_closed frame and the close, to a browser that may not read
+_FINAL_SECONDS = 1.0  # the terminal_closed frame, then the close, to a browser that may not read
+_DIAGNOSE_SECONDS = 10.0  # reading the worker's state (the Sandbox, then the Omni session)
 
 
 def _resolver(app: Any) -> Any:
@@ -79,24 +80,18 @@ async def _load(websocket: WebSocket, run_id: str, owner: str) -> messaging.Mess
         return await messaging.load_target(conn, run_id, owner)
 
 
-async def _record(websocket: WebSocket, target: messaging.MessageTarget, kind: str,
-                  data: dict[str, Any]) -> None:
-    """The run's ``terminal_opened``/``terminal_closed`` event (source ``human``)."""
-    async with request_db_connection(websocket) as conn:  # type: ignore[arg-type]
-        await conn.execute(
-            """
-            INSERT INTO codaf.events (team_id, launched_by, factory_id, run_id, source, type, data)
-            VALUES (%s, %s, %s, %s, 'human', %s, %s::jsonb)
-            """,
-            (target.team_id, target.launched_by, target.factory_id, target.run_id, kind,
-             json.dumps(data, ensure_ascii=True)),
-        )
-
-
 async def _diagnose(app: Any, target: messaging.MessageTarget) -> Close:
-    """Omnigent ended the attach (or refused one) without saying why: read the worker's state.
-    A Sandbox that is gone or stopped is final; a runner offline is relaunching; a runner online
-    with no claude pane means Claude exited."""
+    """Omnigent ended the attach (or refused one) without saying why: read the worker's state,
+    within ``_DIAGNOSE_SECONDS`` (else ``unreachable``)."""
+    try:
+        return await asyncio.wait_for(_worker_state(app, target), _DIAGNOSE_SECONDS)
+    except TimeoutError:
+        return CLOSES["unreachable"]
+
+
+async def _worker_state(app: Any, target: messaging.MessageTarget) -> Close:
+    """A Sandbox that is gone or stopped is final; a runner offline is relaunching; a runner
+    online with no claude pane means Claude exited."""
     client = getattr(_resolver(app), "client", None)
     if client is not None and target.sandbox_id:
         try:
@@ -141,16 +136,15 @@ def _deadline(websocket: WebSocket, timing: Timing, now: float) -> float:
 
 
 async def _final(websocket: WebSocket, close: Close) -> None:
-    """``terminal_closed``, then the close frame; bounded, for a browser that does not read."""
+    """``terminal_closed``, then the close frame, each bounded: a browser that stopped reading
+    (``lagging``) still gets the close code when the frame before it cannot go."""
     payload = frame("terminal_closed", {"kind": close.kind, "code": close.code,
                                         "reason": close.reason})
-
-    async def send() -> None:
-        await websocket.send_text(payload)
-        await websocket.close(code=close.code, reason=close.reason)
-
     with contextlib.suppress(Exception):
-        await asyncio.wait_for(send(), _FINAL_SECONDS)
+        await asyncio.wait_for(websocket.send_text(payload), _FINAL_SECONDS)
+    with contextlib.suppress(Exception):
+        await asyncio.wait_for(websocket.close(code=close.code, reason=close.reason),
+                               _FINAL_SECONDS)
 
 
 @router.websocket("/ws/runs/{run_id}/terminal")
@@ -186,8 +180,9 @@ async def run_terminal(websocket: WebSocket, run_id: str) -> None:
         if not await sessions.signed_in():
             close = CLOSES["signed_out"]
             return
-        if not slots.take(run_id):
-            close = CLOSES["busy"]
+        busy = slots.take(run_id)
+        if busy is not None:
+            close = busy
             return
         holds_slot = True
         deadline = _deadline(websocket, timing, started)
@@ -200,14 +195,12 @@ async def run_terminal(websocket: WebSocket, run_id: str) -> None:
         audit.update(sandbox_id=target.sandbox_id, attempt_id=target.attempt_id,
                      omni_session_id=target.session_id, mode="view", source="omni_attach")
         emit_security_audit("run_terminal_opened", actor=owner, details=dict(audit))
-        await _record(websocket, target, "terminal_opened", {
-            "text": "The owner opened the worker's terminal, view-only.", **audit})
-        await websocket.send_text(frame("terminal_open", {
-            "run_id": run_id, "mode": "view", "source": "omni_attach",
-            "closes_at": iso(deadline), "shared_sandbox": target.sandbox_shared,
-        }))
         relay = TerminalRelay(
             websocket, upstream, deadline=deadline, timing=timing,
+            first=frame("terminal_open", {
+                "run_id": run_id, "mode": "view", "source": "omni_attach",
+                "closes_at": iso(deadline), "shared_sandbox": target.sandbox_shared,
+            }),
             recheck=lambda: _recheck(websocket, owner, target, sessions),
             diagnose=lambda: _diagnose(app, target),
         )
@@ -223,9 +216,6 @@ async def run_terminal(websocket: WebSocket, run_id: str) -> None:
             details.update(seconds=round(time.time() - started, 1),
                            bytes=relay.bytes_sent if relay is not None else 0)
             emit_security_audit("run_terminal_closed", actor=owner, details=details)
-            with contextlib.suppress(Exception):
-                await _record(websocket, target, "terminal_closed", {
-                    "text": f"The worker's terminal closed: {close.reason}", **details})
         else:
             emit_security_audit("run_terminal_refused", actor=owner, details=details)
         if close.kind != "closed":  # the browser left: nothing to tell it

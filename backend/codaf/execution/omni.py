@@ -63,6 +63,8 @@ ATTACH_MAX_BYTES = 16 * 1024 * 1024
 # Closing waits this long for Omnigent's close frame, which a relay that stopped reading (its
 # browser fell behind) may never see
 ATTACH_CLOSE_SECONDS = 2.0
+# Messages websockets buffers while the relay is not reading (its browser fell behind)
+ATTACH_MAX_QUEUE = 4
 # The session's claude: the headless isolation (#239: managed settings only, no repo
 # .mcp.json) and the worker skills (#259: `--plugin-dir` is repeatable, so the one Omnigent
 # appends loads too). Claude runs in Omnigent's tmux, so a question dialog would park the turn:
@@ -156,6 +158,15 @@ class _NoDebug(logging.LoggerAdapter):  # type: ignore[type-arg]
 _ATTACH_LOG = _NoDebug(logging.getLogger(f"{__name__}.attach"), {})
 
 
+class _connect_no_redirect(connect):  # noqa: N801 - websockets' own name, subclassed
+    """websockets follows up to 10 redirects, with the Authorization header on the same host
+    (where a ``Location`` could drop ``read_only=true``): like every Omnigent call here, the
+    attach follows none (a 3xx is ``InvalidStatus``)."""
+
+    def process_redirect(self, exc: Exception) -> Exception:
+        return exc
+
+
 def _call_kind(status: int) -> str:
     if status in {401, 403}:
         return "signed_out"
@@ -229,10 +240,10 @@ class OmniSessions:
         except CredentialUnavailableError:
             raise OmniCallError("signed_out") from None
         try:
-            return await connect(
+            return await _connect_no_redirect(
                 url, additional_headers=headers, max_size=ATTACH_MAX_BYTES,
-                open_timeout=self._timeout, close_timeout=ATTACH_CLOSE_SECONDS,
-                logger=_ATTACH_LOG,
+                max_queue=ATTACH_MAX_QUEUE, open_timeout=self._timeout,
+                close_timeout=ATTACH_CLOSE_SECONDS, logger=_ATTACH_LOG,
             )
         except InvalidStatus as exc:
             status = exc.response.status_code

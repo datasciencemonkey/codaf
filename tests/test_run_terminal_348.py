@@ -98,7 +98,15 @@ class _Omnigent:
         return httpx.Response(200, json=self.session)
 
     def process_request(self, conn: ServerConnection, request: Any) -> Any:
-        return None if self.status == 200 else conn.respond(self.status, "refused\n")
+        if self.status == 200:
+            return None
+        if self.status != 302:
+            self.requests.append((request.path, {}))
+            return conn.respond(self.status, "refused\n")
+        self.requests.append((request.path, {}))
+        response = conn.respond(302, "moved\n")
+        response.headers["Location"] = request.path.replace("read_only=true", "read_only=false")
+        return response
 
 
 _FAKE_LOG = logging.getLogger("test_run_terminal_348.omnigent")
@@ -160,7 +168,7 @@ class _Browser:
         self.task = asyncio.create_task(app(scope, self.inbox.get, self._send))
 
     async def _send(self, message: dict[str, Any]) -> None:
-        if self.slow and message.get("bytes") is not None:
+        if self.slow and message["type"] == "websocket.send":
             await asyncio.Event().wait()  # never reads: the relay must not wait on it for long
         self.sent.append(message)
         self.changed.set()
@@ -279,8 +287,9 @@ async def test_a_browser_that_falls_behind_is_closed_and_the_relay_never_waits_l
 ) -> None:
     omnigent.script = [("bytes", b"x" * FRAME_MAX)] * 40  # 2.5 MiB the browser never reads
     browser = _Browser(_terminal_app(run_a, omnigent), slow=True)
-    assert (await browser.closed())[0] == 4408  # after lag_seconds, not when Omnigent is done
-    assert browser.closed_frame()["kind"] == "lagging"
+    # after lag_seconds, not when Omnigent is done; the close code even though the browser
+    # never took the terminal_closed frame
+    assert (await browser.closed())[0] == 4408
     await asyncio.wait_for(omnigent.closed.wait(), 5)  # the relay let go of Omnigent
 
 
@@ -381,10 +390,23 @@ async def _omnigent_down(db: psycopg.AsyncConnection, fake: _Omnigent, owner: _O
     return "run-a"
 
 
+async def _omnigent_redirects(db: psycopg.AsyncConnection, fake: _Omnigent,
+                              owner: _Owner) -> str:
+    fake.status = 302  # to the same attach with read_only=false: never followed
+    return "run-a"
+
+
+async def _omnigent_answers_otherwise(db: psycopg.AsyncConnection, fake: _Omnigent,
+                                      owner: _Owner) -> str:
+    fake.status = 422  # not "no terminal yet": the browser must not retry it as "starting"
+    return "run-a"
+
+
 @pytest.mark.parametrize(("setup", "code", "kind"), [
     (_not_owners, 4404, "not_found"), (_headless, 4409, "no_terminal"),
     (_queued, 4425, "starting"), (_chat_closed, 4410, "gone"), (_signed_out, 4403, "signed_out"),
     (_omnigent_refuses, 4403, "signed_out"), (_omnigent_down, 4502, "unreachable"),
+    (_omnigent_redirects, 1011, "error"), (_omnigent_answers_otherwise, 1011, "error"),
 ])
 async def test_refusals_come_after_accept_with_their_close_code(
     run_a: psycopg.AsyncConnection, omnigent: _Omnigent, setup: Any, code: int, kind: str,
@@ -397,6 +419,7 @@ async def test_refusals_come_after_accept_with_their_close_code(
     view = browser.closed_frame()
     assert (closed, view["kind"], view["code"]) == ((code, view["reason"]), kind, code)
     assert view["reason"] and len(view["reason"].encode()) <= 123
+    assert len(omnigent.requests) <= 1  # one attach at most: a redirect is not followed
 
 
 async def test_a_fourth_viewer_of_a_run_is_refused(
@@ -448,11 +471,8 @@ async def test_open_close_and_refusal_are_audited_without_a_token(
               if a["audit_event"].startswith("run_terminal")]
     assert events == [("run_terminal_opened", None), ("run_terminal_closed", "closed"),
                       ("run_terminal_refused", "not_found")]
-    cur = await run_a.execute("SELECT source, type, data FROM codaf.events WHERE run_id = 'run-a' "
-                              "ORDER BY event_id")
-    rows = await cur.fetchall()
-    assert [(r[0], r[1]) for r in rows] == [("human", "terminal_opened"),
-                                            ("human", "terminal_closed")]
-    assert rows[0][2]["mode"] == "view" and rows[1][2]["kind"] == "closed"
-    assert TOKEN not in caplog.text and TOKEN not in json.dumps([r[2] for r in rows])
-    assert "Bearer" not in caplog.text
+    assert audits[0]["details"]["mode"] == "view" and audits[0]["actor"] == OWNER
+    # Watching is not run activity: nothing on the run's timeline (the Floor's "last event")
+    cur = await run_a.execute("SELECT count(*) FROM codaf.events WHERE run_id = 'run-a'")
+    assert (await cur.fetchone()) == (0,)
+    assert TOKEN not in caplog.text and "Bearer" not in caplog.text
