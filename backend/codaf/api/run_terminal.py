@@ -93,6 +93,7 @@ def terminal_view(
         can_open=why is None, blocked_reason=None if why is None else why.reason,
         path=None if why is not None else ("omni" if signed_in else "direct"),
         can_take_control=False, shared_sandbox=holds_other_runs,
+        sandbox_id=None if target.attempt_ended else target.sandbox_id,
     )
 
 

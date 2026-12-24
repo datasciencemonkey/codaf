@@ -6483,6 +6483,18 @@
             "type": "boolean",
             "title": "Shared Sandbox",
             "description": "Other runs are active in this run's Sandbox (the app's records); their workers can see and type into its session: show the notice"
+          },
+          "sandbox_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sandbox Id",
+            "description": "The run's live Sandbox id (#359), what `databricks sandbox ssh` takes (RunView.sandbox.name is the pf-run-* display name); null when its newest attempt has no Sandbox or has ended"
           }
         },
         "additionalProperties": false,
@@ -6492,7 +6504,8 @@
           "blocked_reason",
           "path",
           "can_take_control",
-          "shared_sandbox"
+          "shared_sandbox",
+          "sandbox_id"
         ],
         "title": "RunTerminalView",
         "description": "Open terminal (#348): whether the owner can watch this run's worker pane now, composed as\n``WS /ws/runs/{run_id}/terminal`` checks it when it opens."
