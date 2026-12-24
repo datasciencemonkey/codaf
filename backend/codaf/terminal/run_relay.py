@@ -1,5 +1,6 @@
 """Open terminal on runs (#348; ``docs/superpowers/specs/2026-12-23-open-terminal-design.md``):
-the in-process relay from a run's worker pane to the owner's browser, view-only.
+the in-process relay from a run's worker pane to the owner's browser. Every socket opens
+view-only; Take control (#350, ``codaf.terminal.control``) swaps in the writable pane and back.
 
 browser ⇄ ``WS /ws/runs/{run_id}/terminal`` (``api/run_terminal.py``) ⇄ ``TerminalRelay`` ⇄
 Omnigent's own attach for the run's session (``OmniSessions.attach_terminal``: ``read_only=true``,
@@ -11,6 +12,7 @@ newest attempt (``codaf.sandbox_attempts``), never one the browser or the Sandbo
   control frames (``tmux-replies``, ``clipboard-write``) are dropped.
 * View-only: nothing the browser sends goes to Omnigent (no input, resize or query reply), so the
   viewer never types into or resizes the pane; a browser frame over ``FRAME_MAX`` closes (1009).
+  In control only the owner's input goes, through ``control.InputGate``; never a resize.
 * At most ``QUEUE_MAX`` bytes wait for a slow browser. Past that the relay stops reading Omnigent
   for up to ``lag_seconds``, then closes (``lagging``: a reconnect repaints the screen). tmux keeps
   reading the worker's pane whatever its clients do, so the worker is never slowed.
@@ -57,6 +59,10 @@ class Timing:
     recheck_seconds: float = 15.0
     lag_seconds: float = 10.0
     max_lifetime_seconds: float = 3600.0  # when the browser token carries no exp
+    # Take control (#350, ``codaf.terminal.control``)
+    turn_seconds: float = 2.0  # the worker's turn, read from Omnigent while in control
+    control_idle_seconds: float = 300.0  # control drops to view after this without input
+    confirm_seconds: float = 10.0  # a Ctrl-C waits this long for the owner's OK
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,12 +156,12 @@ def refused_close(exc: TerminalRefusedError) -> Close:
 
 
 class OmniUpstream:
-    """Omnigent's attach as a ``TerminalUpstream``: view-only, its own close codes."""
+    """Omnigent's attach as a ``TerminalUpstream``, its own close codes. In ``control`` (#350)
+    input goes to Omnigent as binary frames; nothing else is ever sent (no resize)."""
 
-    mode: TerminalMode = "view"
-
-    def __init__(self, conn: Any) -> None:
+    def __init__(self, conn: Any, mode: TerminalMode = "view") -> None:
         self._conn = conn
+        self.mode = mode
 
     @property
     def close_code(self) -> int | None:
@@ -165,7 +171,9 @@ class OmniUpstream:
         return self._conn.__aiter__()
 
     async def send_input(self, data: bytes) -> None:
-        raise TerminalRefusedError("view_only", "This terminal is view-only.")
+        if self.mode != "control":
+            raise TerminalRefusedError("view_only", "This terminal is view-only.")
+        await self._conn.send(bytes(data))
 
     async def close(self) -> None:
         await self._conn.close()
@@ -173,7 +181,8 @@ class OmniUpstream:
 
 class OmniAttachBackend:
     """``TerminalBackend`` ``omni_attach`` (#348, the default): Omnigent's own attach for the
-    run's session, read-only, on the owner's secure-code credential (``OmniSessions``).
+    run's session, on the owner's secure-code credential (``OmniSessions``): read-only to view,
+    writable for Take control (#350).
 
     A refusal is ``TerminalRefusedError`` with the relay's kind; ``unknown`` (an attach answered
     404) means only the worker's state can say why (no terminal yet, or no worker any more)."""
@@ -184,18 +193,19 @@ class OmniAttachBackend:
         self._sessions = sessions
 
     async def open(self, target: TerminalTarget, mode: TerminalMode) -> OmniUpstream:
-        if mode != "view":
-            raise TerminalRefusedError("view_only", "Take control isn't available yet.")
+        if mode not in ("view", "control"):
+            raise TerminalRefusedError("view_only", "This terminal is view-only.")
         if target.host_id is None or target.session_id is None:
             raise TerminalRefusedError("no_terminal", CLOSES["no_terminal"].reason)
         try:
-            conn = await self._sessions.attach_terminal(target.host_id, target.session_id)
+            conn = await self._sessions.attach_terminal(
+                target.host_id, target.session_id, writable=mode == "control")
         except omni.OmniCallError as exc:
             close = call_close(exc)
             if close is None:
                 raise TerminalRefusedError("unknown", "") from None
             raise TerminalRefusedError(close.kind, close.reason) from None
-        return OmniUpstream(conn)
+        return OmniUpstream(conn, mode)
 
 
 def upstream_close(code: int | None) -> Close | None:
@@ -240,6 +250,9 @@ def frame(event: str, data: dict[str, Any]) -> str:
     return json.dumps({"event": event, "data": data}, ensure_ascii=True)
 
 
+_SWAPPED = object()  # a pane reader whose upstream was swapped out (Take control, #350)
+
+
 class TerminalRelay:
     """One viewer's relay: Omnigent's attach to the browser, until one side ends it.
 
@@ -247,13 +260,19 @@ class TerminalRelay:
     that never reads cannot hold the relay; ``recheck`` reads the run, its attempt and the
     sign-in again (a ``Close`` ends the relay); ``diagnose`` reads the worker's state when
     Omnigent ends the attach without saying why.
+
+    ``control`` (#350, ``codaf.terminal.control.ControlSession``) takes the browser's frames
+    (``text`` for JSON control frames, ``data`` for binary input; without it both are dropped),
+    runs alongside (``run``: its ``Close`` ends the relay) and may ``swap`` the pane for another
+    (view to control and back): the new pane is read at once, after the frame that says so,
+    and nothing more of the old one reaches the browser.
     """
 
     def __init__(
         self, browser: Any, upstream: Any, *, first: str, deadline: float,
         recheck: Callable[[], Awaitable[Close | None]],
         diagnose: Callable[[], Awaitable[Close]],
-        timing: Timing, clock: Callable[[], float] = time.time,
+        timing: Timing, clock: Callable[[], float] = time.time, control: Any = None,
     ) -> None:
         self._browser = browser
         self._upstream = upstream
@@ -268,27 +287,72 @@ class TerminalRelay:
         self._drained = asyncio.Event()
         self._drained.set()
         self.bytes_sent = 0
+        self._control = control
+        self._pane: asyncio.Task[Any] | None = None
+        self._retired: list[asyncio.Task[Any]] = []
+        self._swapped = asyncio.Event()
+        self._overflow = asyncio.Event()
         self._put(first)
+
+    @property
+    def upstream(self) -> Any:
+        """The pane the relay reads now (the caller closes it at the end)."""
+        return self._upstream
 
     async def run(self) -> Close:
         tasks = [
-            asyncio.create_task(self._from_omnigent()),
             asyncio.create_task(self._from_browser()),
             asyncio.create_task(self._to_browser()),
             asyncio.create_task(self._watch()),
         ]
+        if self._control is not None:
+            tasks.append(asyncio.create_task(self._control.run()))
+            tasks.append(asyncio.create_task(self._overflowed()))
+        self._pane = asyncio.create_task(self._from_omnigent(self._upstream))
         try:
-            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            first = next(t for t in tasks if t in done)
-            return first.result() if first.exception() is None else CLOSES["error"]
+            while True:
+                pane = self._pane
+                self._swapped.clear()
+                swapped = asyncio.create_task(self._swapped.wait())
+                done, _ = await asyncio.wait([*tasks, pane, swapped],
+                                             return_when=asyncio.FIRST_COMPLETED)
+                swapped.cancel()
+                first = next((t for t in [*tasks, pane] if t in done), None)
+                if first is None or (first is pane and pane is not self._pane):
+                    continue  # a swap: read the new pane
+                if first.exception() is not None:
+                    return CLOSES["error"]
+                if first.result() is not _SWAPPED:
+                    return first.result()  # type: ignore[no-any-return]
         finally:  # the caller closes Omnigent's side once it has told the browser
-            for task in tasks:
+            rest = [*tasks, *self._retired, *([self._pane] if self._pane else [])]
+            for task in rest:
                 task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            await asyncio.gather(*rest, return_exceptions=True)
+
+    def swap(self, upstream: Any, first: str) -> Any:
+        """Read ``upstream`` from now on, after ``first`` (``terminal_control``); the old one,
+        which the caller closes, is returned."""
+        old, self._upstream = self._upstream, upstream
+        self._put(first)
+        if self._pane is not None:
+            self._retired.append(self._pane)
+        self._pane = asyncio.create_task(self._from_omnigent(upstream))
+        self._swapped.set()
+        return old
 
     def push_text(self, text: str) -> None:
-        """A control frame for the browser (``terminal_state``), in order with the pane."""
+        """A control frame for the browser (``terminal_state``, ``terminal_control``), in order
+        with the pane. A browser that sends but never reads cannot grow the queue past
+        ``QUEUE_MAX`` this way either: the relay closes (``lagging``)."""
+        if self._queued >= QUEUE_MAX:
+            self._overflow.set()
+            return
         self._put(text)
+
+    async def _overflowed(self) -> Close:
+        await self._overflow.wait()
+        return CLOSES["lagging"]
 
     def _put(self, item: bytes | str) -> None:
         self._queue.append(item)
@@ -296,9 +360,12 @@ class TerminalRelay:
         self._drained.clear()
         self._ready.set()
 
-    async def _from_omnigent(self) -> Close:
+    async def _from_omnigent(self, upstream: Any) -> Any:
+        """One pane's bytes, until it ends (a ``Close``) or is swapped out (``_SWAPPED``)."""
         try:
-            async for message in self._upstream:
+            async for message in upstream:
+                if upstream is not self._upstream:
+                    return _SWAPPED
                 if not isinstance(message, bytes):
                     continue  # Omnigent's own control frames stay with Omnigent
                 for start in range(0, len(message), FRAME_MAX):
@@ -306,11 +373,18 @@ class TerminalRelay:
                         try:
                             await asyncio.wait_for(self._drained.wait(), self._timing.lag_seconds)
                         except TimeoutError:
-                            return CLOSES["lagging"]
+                            return _SWAPPED if upstream is not self._upstream else (
+                                CLOSES["lagging"])
+                    if upstream is not self._upstream:
+                        return _SWAPPED
                     self._put(message[start:start + FRAME_MAX])
-            code = getattr(self._upstream, "close_code", None)
+            code = getattr(upstream, "close_code", None)
         except ConnectionClosed as exc:
             code = exc.rcvd.code if exc.rcvd is not None else None
+        if upstream is not self._upstream or (
+            self._control is not None and await self._control.upstream_ended(upstream)
+        ):
+            return _SWAPPED
         why = upstream_close(code) or await self._diagnose()
         with contextlib.suppress(TimeoutError):  # the pane's last bytes before it ended
             await asyncio.wait_for(self._drained.wait(), 2.0)
@@ -339,12 +413,17 @@ class TerminalRelay:
             message = await self._browser.receive()
             if message["type"] == "websocket.disconnect":
                 return CLOSES["closed"]
-            data = message.get("bytes")
-            if data is None and message.get("text") is not None:
-                data = message["text"].encode("utf-8", errors="replace")
-            if data is not None and len(data) > FRAME_MAX:
+            data, text = message.get("bytes"), message.get("text")
+            size = len(data) if data is not None else (
+                len(text.encode("utf-8", errors="replace")) if text is not None else 0)
+            if size > FRAME_MAX:
                 return CLOSES["too_big"]
-            # View-only: dropped here; nothing the browser sends ever reaches Omnigent
+            # Without Take control (#350) both are dropped here: nothing reaches the pane. With
+            # it, the control session decides (input only ever in control)
+            if self._control is not None and text is not None:
+                await self._control.text(text)
+            elif self._control is not None and data is not None:
+                await self._control.data(data)
 
     async def _watch(self) -> Close:
         now = self._clock()

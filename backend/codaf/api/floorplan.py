@@ -45,7 +45,7 @@ from codaf.api.attention import (
 )
 from codaf.api.run_archive import ARCHIVABLE_STATES
 from codaf.api.run_chat import Messaging, chat_rows, chat_view, messaging_view, omni_sessions
-from codaf.api.run_terminal import holds_other_runs, terminal_view
+from codaf.api.run_terminal import control_board, holds_other_runs, terminal_view
 from codaf.api.runs import _run_results, _secure_code_signed_out
 from codaf.api.sandboxes import settings_view
 from codaf.api.setup import injection_judge, sandbox_reachability
@@ -656,6 +656,7 @@ async def _run_views(
     signed_in = terminal_on and sessions is not None and await sessions.signed_in()
     shared = ({rid: await holds_other_runs(conn, t) for rid, t in targets.items()}
               if terminal_on else {})
+    board = control_board(request.app)  # #350: a tab holds the run's writer lease
     return [
         _run_view(
             r,
@@ -681,7 +682,8 @@ async def _run_views(
             terminal=(
                 terminal_view(targets[str(r["run_id"])], enabled=terminal_on,
                               signed_in=signed_in,
-                              holds_other_runs=shared.get(str(r["run_id"]), False))
+                              holds_other_runs=shared.get(str(r["run_id"]), False),
+                              controlled=board.writer(str(r["run_id"])) is not None)
                 if str(r["run_id"]) in targets else None
             ),
         )

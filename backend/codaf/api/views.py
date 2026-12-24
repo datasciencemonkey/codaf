@@ -376,7 +376,11 @@ class RunTerminalView(View):
         " direct (the Sandbox path, #351, on the browser's sign-in) when that is missing, or"
         " when Omni turns out to be down at open; null when it cannot open"
     )
-    can_take_control: bool = Field(description="False until Take control lands (PR3)")
+    can_take_control: bool = Field(
+        description="Take control (#350) would be granted now: on the omni path always (a shared"
+        " Sandbox only adds the notice); on the direct path only while the Sandbox holds just"
+        " this run; never while another tab holds control"
+    )
     shared_sandbox: bool = Field(
         description="Other runs are active in this run's Sandbox (the app's records); their"
         " workers can see and type into its session: show the notice"
@@ -385,6 +389,10 @@ class RunTerminalView(View):
         description="The run's live Sandbox id (#359), what `databricks sandbox ssh` takes"
         " (RunView.sandbox.name is the pf-run-* display name); null when its newest attempt"
         " has no Sandbox or has ended"
+    )
+    control_blocked_reason: str | None = Field(
+        description="Why Take control is not offered, in plain words with one next step; null"
+        " when it is (#350)"
     )
 
 
@@ -1134,6 +1142,14 @@ class ChatClosedView(View):
     reason: str = Field(description="Why, in plain words: ChatView.closed_reason")
 
 
+class TerminalTicketReply(View):
+    """Take control (#350): a ticket for one terminal socket. Send it on that socket as
+    ``{"type": "take_control", "ticket": ...}``; it works once, for that socket only."""
+
+    ticket: str = Field(description="Secret: never put it in a URL, never log it")
+    expires_at: str = Field(description="ISO 8601: unused, it is refused after this (30 s)")
+
+
 # --- Open terminal (#348): the JSON text frames of WS /ws/runs/{run_id}/terminal ------------
 # They arrive on the terminal's WebSocket, never on an SSE stream: pane bytes are binary frames,
 # and these are its control frames (the browser sends none that reach the pane in view-only).
@@ -1194,11 +1210,80 @@ class TerminalClosedView(View):
 
 class TerminalStateView(View):
     """Sent when what ``terminal_open`` said changes mid-stream (the re-check every 15 s): for
-    now, other runs became active in the Sandbox, or stopped being."""
+    now, other runs became active in the Sandbox, or stopped being. Only in view: a socket in
+    control (#350) says it in ``terminal_control``."""
 
     mode: Literal["view"]
     source: TerminalSourceName
     shared_sandbox: bool
+
+
+TerminalControlReason = Literal[
+    "opened",  # the socket's first control state, right after terminal_open
+    "granted",  # this socket took control (its ticket was good)
+    "refused",  # take_control was refused: message says why; the socket stays in view
+    "handed_back",  # the owner handed back
+    "idle",  # no input for idle_drop_seconds: control dropped to view
+    "shared_sandbox",  # other runs' activity changed: the notice (omni), or view (direct)
+    "taken_elsewhere",  # another socket of this run took control
+    "released_elsewhere",  # the other socket handed back or closed: control is free
+    "turn",  # the worker's turn changed (Omnigent's reading, unconfirmed)
+    "held",  # input held while the worker is mid-turn (or the held buffer is full)
+    "held_sent",  # the held input was sent once the turn ended
+    "held_dropped",  # the owner discarded the held input
+    "confirm_interrupt",  # Ctrl-C waits for the owner's OK (the Ctrl-C guard)
+    "interrupt_sent",  # the owner confirmed: one Ctrl-C was sent
+    "interrupt_cancelled",  # the owner cancelled, or the confirm timed out
+    "unguarded_command",  # a line typed in control starts with ! (show the warning)
+    "not_sent",  # input could not reach the pane (the Sandbox is not taking input)
+]
+
+
+class TerminalControlView(View):
+    """Take control (#350): this socket's control state, sent right after ``terminal_open`` and
+    whenever it changes. The newest one is the truth (``terminal_state`` is only sent in view).
+
+    To take control: ``POST /api/runs/{run_id}/terminal/control`` with ``socket_id`` (CSRF
+    checked) mints a 30 s single-use ticket for this socket; send it on this socket as the text
+    frame ``{"type": "take_control", "ticket": ...}`` (never in a URL). Other browser frames:
+    ``{"type": "hand_back"}``, ``{"type": "confirm"|"cancel", "action": "interrupt"}``,
+    ``{"type": "discard_held"}``; input is binary frames, one per xterm ``onData``, sent only
+    in control (dropped in view). Resize is never sent to the pane: render it at its size."""
+
+    socket_id: str = Field(description="This socket's id: the ticket POST names it")
+    mode: Literal["view", "control"]
+    can_take_control: bool = Field(description="A ticket for this socket would be granted now")
+    blocked_reason: str | None = Field(
+        description="Why not, in plain words with one next step; null when it can (or has it)"
+    )
+    writer: Literal["this", "other"] | None = Field(
+        description="Which socket holds the run's one writer lease; null: nobody"
+    )
+    idle_drop_seconds: int | None = Field(
+        description="In control: it drops to view after this long without input (count from"
+        " the last keystroke); null in view"
+    )
+    shared_sandbox: bool = Field(
+        description="Other runs' workers in this Sandbox could see this screen: show the notice"
+        " (Don't type secrets)"
+    )
+    turn: Literal["busy", "idle", "asking", "unknown"] = Field(
+        description="The worker's turn as Omnigent reports it, read while in control on the omni"
+        " path (unconfirmed: Esc and Ctrl-C leave it idle); asking: it waits on a question or"
+        " permission, so input goes through; unknown: not read (view, or the direct path)"
+    )
+    held_bytes: int = Field(
+        description="Input held while the worker is mid-turn, sent when the turn ends; 0: none"
+    )
+    held_preview: str | None = Field(
+        description="The held input as text (the owner's own typing, edits applied), for the"
+        " banner; null when nothing is held"
+    )
+    pending_confirm: Literal["interrupt"] | None = Field(
+        description="interrupt: a Ctrl-C waits for the owner's OK (confirm or cancel frame)"
+    )
+    reason: TerminalControlReason = Field(description="Why this frame was sent")
+    message: str | None = Field(description="Plain words for reason, when it needs saying")
 
 
 class TerminalOpenFrame(View):
@@ -1219,6 +1304,11 @@ class TerminalClosedFrame(View):
 class TerminalStateFrame(View):
     event: Literal["terminal_state"]
     data: TerminalStateView
+
+
+class TerminalControlFrame(View):
+    event: Literal["terminal_control"]
+    data: TerminalControlView
 
 
 class RunEventFrame(View):
@@ -1277,7 +1367,8 @@ EventFrame = Annotated[
     | TerminalOpenFrame
     | TerminalPingFrame
     | TerminalClosedFrame
-    | TerminalStateFrame,
+    | TerminalStateFrame
+    | TerminalControlFrame,
     Field(discriminator="event"),
 ]
 

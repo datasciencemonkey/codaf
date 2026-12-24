@@ -841,6 +841,188 @@
       "title": "TerminalClosedView",
       "type": "object"
     },
+    "TerminalControlFrame": {
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "const": "terminal_control",
+          "title": "Event",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/TerminalControlView"
+        }
+      },
+      "required": [
+        "event",
+        "data"
+      ],
+      "title": "TerminalControlFrame",
+      "type": "object"
+    },
+    "TerminalControlView": {
+      "additionalProperties": false,
+      "description": "Take control (#350): this socket's control state, sent right after ``terminal_open`` and\nwhenever it changes. The newest one is the truth (``terminal_state`` is only sent in view).\n\nTo take control: ``POST /api/runs/{run_id}/terminal/control`` with ``socket_id`` (CSRF\nchecked) mints a 30 s single-use ticket for this socket; send it on this socket as the text\nframe ``{\"type\": \"take_control\", \"ticket\": ...}`` (never in a URL). Other browser frames:\n``{\"type\": \"hand_back\"}``, ``{\"type\": \"confirm\"|\"cancel\", \"action\": \"interrupt\"}``,\n``{\"type\": \"discard_held\"}``; input is binary frames, one per xterm ``onData``, sent only\nin control (dropped in view). Resize is never sent to the pane: render it at its size.",
+      "properties": {
+        "socket_id": {
+          "description": "This socket's id: the ticket POST names it",
+          "title": "Socket Id",
+          "type": "string"
+        },
+        "mode": {
+          "enum": [
+            "view",
+            "control"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "can_take_control": {
+          "description": "A ticket for this socket would be granted now",
+          "title": "Can Take Control",
+          "type": "boolean"
+        },
+        "blocked_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why not, in plain words with one next step; null when it can (or has it)",
+          "title": "Blocked Reason"
+        },
+        "writer": {
+          "anyOf": [
+            {
+              "enum": [
+                "this",
+                "other"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which socket holds the run's one writer lease; null: nobody",
+          "title": "Writer"
+        },
+        "idle_drop_seconds": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "In control: it drops to view after this long without input (count from the last keystroke); null in view",
+          "title": "Idle Drop Seconds"
+        },
+        "shared_sandbox": {
+          "description": "Other runs' workers in this Sandbox could see this screen: show the notice (Don't type secrets)",
+          "title": "Shared Sandbox",
+          "type": "boolean"
+        },
+        "turn": {
+          "description": "The worker's turn as Omnigent reports it, read while in control on the omni path (unconfirmed: Esc and Ctrl-C leave it idle); asking: it waits on a question or permission, so input goes through; unknown: not read (view, or the direct path)",
+          "enum": [
+            "busy",
+            "idle",
+            "asking",
+            "unknown"
+          ],
+          "title": "Turn",
+          "type": "string"
+        },
+        "held_bytes": {
+          "description": "Input held while the worker is mid-turn, sent when the turn ends; 0: none",
+          "title": "Held Bytes",
+          "type": "integer"
+        },
+        "held_preview": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The held input as text (the owner's own typing, edits applied), for the banner; null when nothing is held",
+          "title": "Held Preview"
+        },
+        "pending_confirm": {
+          "anyOf": [
+            {
+              "const": "interrupt",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "interrupt: a Ctrl-C waits for the owner's OK (confirm or cancel frame)",
+          "title": "Pending Confirm"
+        },
+        "reason": {
+          "description": "Why this frame was sent",
+          "enum": [
+            "opened",
+            "granted",
+            "refused",
+            "handed_back",
+            "idle",
+            "shared_sandbox",
+            "taken_elsewhere",
+            "released_elsewhere",
+            "turn",
+            "held",
+            "held_sent",
+            "held_dropped",
+            "confirm_interrupt",
+            "interrupt_sent",
+            "interrupt_cancelled",
+            "unguarded_command",
+            "not_sent"
+          ],
+          "title": "Reason",
+          "type": "string"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Plain words for reason, when it needs saying",
+          "title": "Message"
+        }
+      },
+      "required": [
+        "socket_id",
+        "mode",
+        "can_take_control",
+        "blocked_reason",
+        "writer",
+        "idle_drop_seconds",
+        "shared_sandbox",
+        "turn",
+        "held_bytes",
+        "held_preview",
+        "pending_confirm",
+        "reason",
+        "message"
+      ],
+      "title": "TerminalControlView",
+      "type": "object"
+    },
     "TerminalOpenFrame": {
       "additionalProperties": false,
       "properties": {
@@ -958,7 +1140,7 @@
     },
     "TerminalStateView": {
       "additionalProperties": false,
-      "description": "Sent when what ``terminal_open`` said changes mid-stream (the re-check every 15 s): for\nnow, other runs became active in the Sandbox, or stopped being.",
+      "description": "Sent when what ``terminal_open`` said changes mid-stream (the re-check every 15 s): for\nnow, other runs became active in the Sandbox, or stopped being. Only in view: a socket in\ncontrol (#350) says it in ``terminal_control``.",
       "properties": {
         "mode": {
           "const": "view",
@@ -1363,6 +1545,7 @@
       "run_end": "#/$defs/RunEndFrame",
       "run_event": "#/$defs/RunEventFrame",
       "terminal_closed": "#/$defs/TerminalClosedFrame",
+      "terminal_control": "#/$defs/TerminalControlFrame",
       "terminal_open": "#/$defs/TerminalOpenFrame",
       "terminal_ping": "#/$defs/TerminalPingFrame",
       "terminal_state": "#/$defs/TerminalStateFrame",
@@ -1408,6 +1591,9 @@
     },
     {
       "$ref": "#/$defs/TerminalStateFrame"
+    },
+    {
+      "$ref": "#/$defs/TerminalControlFrame"
     }
   ]
 }

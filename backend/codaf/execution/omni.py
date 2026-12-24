@@ -223,18 +223,24 @@ class OmniSessions:
         except Exception:  # noqa: BLE001 - a broken credential store reads as signed out
             return False
 
-    async def attach_terminal(self, host_id: str, session_id: str) -> ClientConnection:
+    async def attach_terminal(
+        self, host_id: str, session_id: str, *, writable: bool = False
+    ) -> ClientConnection:
         """Omnigent's own attach for the session's claude pane, **read-only** (#348): the server
-        and the runner both drop input on it. The ids pass their strict patterns, or nothing is
-        sent; the owner's token goes only into a request header, and the attach's own loopback
-        URL (``direct_attach_url``) is never asked for. ``OmniCallError`` otherwise."""
+        and the runner both drop input on it. ``writable`` (Take control, #350) asks for
+        ``read_only=false``: Omnigent types binary frames into that pane with ``send-keys -H``
+        (the session's tmux has no prefix bound) and needs the session owner's token. The ids
+        pass their strict patterns, or nothing is sent; the owner's token goes only into a
+        request header, and the attach's own loopback URL (``direct_attach_url``) is never asked
+        for. ``OmniCallError`` otherwise."""
         if not HOST_ID_RE.fullmatch(host_id) or not SESSION_ID_RE.fullmatch(session_id):
             raise OmniCallError("invalid")
         scheme, sep, rest = self._root.partition("://")
         if scheme not in {"https", "http"} or not sep:
             raise OmniCallError("invalid")
         url = (f"{'wss' if scheme == 'https' else 'ws'}://{rest}/v1/sessions/{session_id}"
-               f"/resources/terminals/{TERMINAL_ID}/attach?read_only=true")
+               f"/resources/terminals/{TERMINAL_ID}/attach"
+               f"?read_only={'false' if writable else 'true'}")
         try:
             headers = await self._headers(host_id)
         except CredentialUnavailableError:

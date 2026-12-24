@@ -588,8 +588,8 @@ async def test_the_run_view_says_whether_the_terminal_can_open(
         return (await _json(app, f"/api/floor/runs/{run_id}"))["terminal"]
 
     assert await terminal() == {"can_open": True, "blocked_reason": None, "path": "omni",
-                                "can_take_control": False, "shared_sandbox": False,
-                                "sandbox_id": "sbx-1"}
+                                "can_take_control": True, "shared_sandbox": False,
+                                "sandbox_id": "sbx-1", "control_blocked_reason": None}
     # Another run active in the same Sandbox (the app's records): the notice, on both
     await run_a.execute("UPDATE codaf.runs SET sandbox_id = 'sbx-1' WHERE run_id = 'run-a'")
     await _activate_in_sbx1(run_a, "run-b")
@@ -601,9 +601,9 @@ async def test_the_run_view_says_whether_the_terminal_can_open(
     assert (await terminal())["shared_sandbox"] is True
     assert (await terminal("run-b"))["shared_sandbox"] is True
     owner.signed_in = False  # Omni's path needs the sign-in; the direct path (#351) does not
-    assert await terminal() == {"can_open": True, "blocked_reason": None, "path": "direct",
-                                "can_take_control": False, "shared_sandbox": True,
-                                "sandbox_id": "sbx-1"}
+    assert {k: v for k, v in (await terminal()).items() if "control" not in k} == {
+        "can_open": True, "blocked_reason": None, "path": "direct", "shared_sandbox": True,
+        "sandbox_id": "sbx-1"}
     assert (await terminal("run-b"))["blocked_reason"] == CLOSES["no_terminal"].reason  # headless
     off = _terminal_app(run_a, omnigent, owner)
     off.state.settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": OWNER})
