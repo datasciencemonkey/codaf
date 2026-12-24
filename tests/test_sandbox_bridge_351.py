@@ -178,7 +178,7 @@ async def test_view_runs_the_bridge_over_pty_exec_with_ids_only_and_relays_the_p
 ) -> None:
     sock = box.omni_terminal()
     stream = await _backend(api).open(_target(), "view")
-    assert (stream.mode, stream.cols, stream.rows) == ("view", 80, 24)
+    assert (stream.mode, stream.cols, stream.rows) == ("view", 100, 30)  # the pane's
     assert b"SEED-LINE" in await _read_until(stream, b"SEED-LINE")
     [call] = api.calls
     assert call["name"] == f"sandboxes/{SANDBOX}" and call["cmd"] == "/bin/sh"

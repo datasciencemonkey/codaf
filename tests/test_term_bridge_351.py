@@ -66,14 +66,16 @@ class Box:
 
     def omni_terminal(self, run_id: str = RUN, session_id: str = SESSION, *,
                       cmd: str = "printf 'SEED-LINE\\n'; exec cat") -> Path:
-        """An Omnigent runner terminal: its own server, session ``main``, an 80x24 pane."""
+        """An Omnigent runner terminal: its own server, session ``main``. The pane is 100x30:
+        neither the PTY's 200x60 nor the 80x24 tmux gives a control client by default, so a
+        client that counted for the size would show."""
         sock = self.root / f"omnigent-terminal-{len(self.sockets):08d}" / "tmux.sock"
         sock.parent.mkdir(mode=0o700)
-        self.tmux(sock, "-f", "/dev/null", "new-session", "-d", "-s", "main", "-x", "80",
-                  "-y", "24", "-c", str(self.repo(run_id)), "-e", f"PF_RUN_ID={run_id}",
+        self.tmux(sock, "-f", "/dev/null", "new-session", "-d", "-s", "main", "-x", "100",
+                  "-y", "30", "-c", str(self.repo(run_id)), "-e", f"PF_RUN_ID={run_id}",
                   "sh", "-c", cmd)
         self.sockets.append(sock)
-        for option in (("window-size", "latest"), ("default-size", "80x24"),
+        for option in (("window-size", "latest"), ("default-size", "100x30"),
                        ("@omnigent-conversation-link",
                         f"https://ws.example.com/omnigent/c/{session_id}?o=7")):
             self.tmux(sock, "set-option", "-g", *option)
@@ -232,15 +234,15 @@ def test_view_seeds_and_streams_the_runs_pane_and_never_resizes_it(
     sock = box.omni_terminal()
     bridge = bridges(box, "view")
     ready = bridge.ready()
-    assert (ready["mode"], ready["cols"], ready["rows"]) == ("view", 80, 24)
+    assert (ready["mode"], ready["cols"], ready["rows"]) == ("view", 100, 30)
     bridge.pump(lambda: b"SEED-LINE" in bridge.output)
     box.tmux(sock, "send-keys", "-t", "main", "-l", "LIVE-OUTPUT")  # cat echoes it to the pane
     bridge.pump(lambda: b"LIVE-OUTPUT" in bridge.output)
-    assert box.size(sock) == "80x24"  # a 200x60 PTY, and the pane keeps its own size
+    assert box.size(sock) == "100x30"  # a 200x60 PTY, and the pane keeps its own size
     assert len(box.clients(sock)) == 1
     bridge.send(b"bye\n")
     assert bridge.wait() == 0
-    assert box.size(sock) == "80x24" and box.clients(sock) == []
+    assert box.size(sock) == "100x30" and box.clients(sock) == []
 
 
 def test_view_drops_every_input_frame(box: Box, bridges: Callable[..., Bridge]) -> None:
