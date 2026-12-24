@@ -79,6 +79,24 @@ def test_prod_defaults_reject_local_peers_and_marketplace_variant() -> None:
     assert settings.build_variant == "marketplace"
 
 
+def test_the_run_terminal_is_refused_on_a_marketplace_build() -> None:
+    """#348: on in labs (the dev build), refused at boot on a Marketplace build."""
+    env = {"CODAF_DEV_MODE": "true", "CODAF_ENABLE_RUN_TERMINAL": "true"}
+    assert load_settings({**env, "CODAF_BUILD_VARIANT": "dev"}).enable_run_terminal is True
+    with pytest.raises(ConfigurationError, match="CODAF_ENABLE_RUN_TERMINAL"):
+        load_settings(env)  # the build variant defaults to marketplace
+    assert load_settings({"CODAF_DEV_MODE": "true"}).enable_run_terminal is False
+
+
+def test_the_local_terminal_flag_is_reserved_and_refused() -> None:
+    """#348: the app-container terminal is parked; its own flag cannot turn it on yet."""
+    for variant in ("dev", "marketplace"):
+        with pytest.raises(ConfigurationError, match="CODAF_ENABLE_LOCAL_TERMINAL"):
+            load_settings({"CODAF_DEV_MODE": "true", "CODAF_BUILD_VARIANT": variant,
+                           "CODAF_ENABLE_LOCAL_TERMINAL": "true"})
+    load_settings({"CODAF_DEV_MODE": "true", "CODAF_ENABLE_LOCAL_TERMINAL": "false"})
+
+
 def test_peer_policy_allow_cidrs_parses_networks() -> None:
     settings = load_settings(
         {

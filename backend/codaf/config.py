@@ -91,6 +91,9 @@ class Settings:
     workspace_id: str | None = None
     allow_unverified_proxy: bool = False
     enable_terminal: bool = False
+    # #348: Open terminal on runs (WS /ws/runs/{run_id}/terminal). Labs only: refused at boot on
+    # a Marketplace build (``CODAF_BUILD_VARIANT=marketplace``).
+    enable_run_terminal: bool = False
     enable_omnigent_host: bool = False
     # #217: CODAF_WORKER_MODE (WORKER_MODE_CHOICES). The dev target runs omni.
     worker_mode: str = "headless"
@@ -213,6 +216,18 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
         )
     default_local_exec = dev_mode or build_variant != "marketplace"
     enable_terminal = _parse_bool(source.get("CODAF_ENABLE_TERMINAL"), default=default_local_exec)
+    enable_run_terminal = _parse_bool(source.get("CODAF_ENABLE_RUN_TERMINAL"), default=False)
+    if enable_run_terminal and build_variant == "marketplace":
+        raise ConfigurationError(
+            "CODAF_ENABLE_RUN_TERMINAL=true is forbidden in Marketplace builds: Open terminal is "
+            "on in labs only."
+        )
+    # #348: the app-container terminal is parked (it comes back labs-only in PR5), so its own
+    # flag is reserved and cannot turn it on yet.
+    if _parse_bool(source.get("CODAF_ENABLE_LOCAL_TERMINAL"), default=False):
+        raise ConfigurationError(
+            "CODAF_ENABLE_LOCAL_TERMINAL is reserved: the app-container terminal is parked."
+        )
     enable_omnigent_host = _parse_bool(source.get("CODAF_ENABLE_OMNIGENT_HOST"), default=False)
     worker_mode = (source.get("CODAF_WORKER_MODE") or "headless").strip().lower()
     if worker_mode not in WORKER_MODE_CHOICES:
@@ -251,6 +266,7 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
         workspace_id=ws_id or None,
         allow_unverified_proxy=allow_unverified_proxy,
         enable_terminal=enable_terminal,
+        enable_run_terminal=enable_run_terminal,
         enable_omnigent_host=enable_omnigent_host,
         worker_mode=worker_mode,
     )
