@@ -716,7 +716,7 @@ async def approve_proposal(
                     return cached
             cur = await conn.execute(
                 """
-                SELECT team_id, factory_id, body FROM codaf.intake
+                SELECT team_id, factory_id, body, via, mcp_client FROM codaf.intake
                 WHERE intake_id = %s AND source = %s AND state = 'queued'
                 FOR UPDATE
                 """,
@@ -727,6 +727,7 @@ async def approve_proposal(
                 raise HTTPException(status_code=404, detail="Pending proposal not found")
             team_id, factory_id = str(row[0]), str(row[1])
             issues = proposal_issues(str(row[2]))
+            came_in = {"via": row[3], "mcp_client": row[4]}  # #346: PartyFact or its /mcp
             requested = sorted(t.issue_number for t in payload.tickets)
             if issues is None or requested != issues:
                 raise HTTPException(
@@ -770,7 +771,7 @@ async def approve_proposal(
                     team_id,
                     owner,
                     factory_id,
-                    json.dumps({"intake_id": intake_id, "issues": issues}),
+                    json.dumps({"intake_id": intake_id, "issues": issues, **came_in}),
                 ),
             )
             result = {
@@ -801,7 +802,7 @@ async def dismiss_proposal(intake_id: int, request: Request) -> dict[str, Any]:
                 """
                 UPDATE codaf.intake SET state = 'rejected', resolved_at = NOW()
                 WHERE intake_id = %s AND source = %s AND state = 'queued'
-                RETURNING team_id, factory_id
+                RETURNING team_id, factory_id, via, mcp_client
                 """,
                 (intake_id, MAIN_AGENT_INTAKE_SOURCE),
             )
@@ -813,7 +814,8 @@ async def dismiss_proposal(intake_id: int, request: Request) -> dict[str, Any]:
                 INSERT INTO codaf.events (team_id, launched_by, factory_id, source, type, data)
                 VALUES (%s, %s, %s, 'human', 'run_proposal_dismissed', %s::jsonb)
                 """,
-                (str(row[0]), owner, str(row[1]), json.dumps({"intake_id": intake_id})),
+                (str(row[0]), owner, str(row[1]), json.dumps(
+                    {"intake_id": intake_id, "via": row[2], "mcp_client": row[3]})),
             )
     return {"intake_id": intake_id, "state": "rejected"}
 

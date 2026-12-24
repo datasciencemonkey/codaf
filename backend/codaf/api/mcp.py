@@ -24,6 +24,10 @@ forwarded token) and replaces the browser CSRF check for this POST (``mcp_refusa
 call never refreshes the OBO token cache. Here: an in-process rate limit (every request, and a
 smaller budget for the two writes), and one ``mcp_call`` audit event per message, never with a
 token or the text sent.
+
+**Provenance (#346).** A proposal or message sent here is recorded ``via`` ``mcp`` (PartyFact's
+own are ``app``), with the name the client gave itself on the request, if any
+(``client_name``): self-reported and unverified, so one clipped line shown only as text.
 """
 
 from __future__ import annotations
@@ -32,6 +36,7 @@ import json
 import logging
 import math
 import time
+import unicodedata
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -79,6 +84,10 @@ START_NOTE = (
 )
 NEEDS_YOU_NOTE = "Decide these in PartyFact: this server cannot approve, deny, answer or dismiss."
 _RUN_ID = r"^[A-Za-z0-9_.:-]{1,128}$"
+# The client on each request (MCP 2026-07-28 reserves this `_meta` key for display and logging;
+# a stateless server never sees `initialize`'s clientInfo again)
+CLIENT_INFO_META = "io.modelcontextprotocol/clientInfo"
+MCP_CLIENT_CHARS = 64  # the column's CHECK (migration 195)
 
 
 # --- Rate limits ------------------------------------------------------------------------------
@@ -168,6 +177,20 @@ def _untrusted(text: str | None) -> dict[str, str] | None:
     return None if text is None else {"untrusted": text}
 
 
+def client_name(params: Any) -> str | None:
+    """The name the MCP client gave itself on this request (``_meta`` clientInfo), or None.
+    Self-reported and unverified, so it is only ever shown as text: control and format
+    characters (line breaks, bidi overrides, zero-width) become spaces, whitespace is folded,
+    and it is clipped to ``MCP_CLIENT_CHARS``."""
+    meta = params.get("_meta") if isinstance(params, dict) else None
+    info = meta.get(CLIENT_INFO_META) if isinstance(meta, dict) else None
+    name = info.get("name") if isinstance(info, dict) else None
+    if not isinstance(name, str):
+        return None
+    plain = "".join(" " if unicodedata.category(c)[0] == "C" else c for c in name[:1024])
+    return " ".join(plain.split())[:MCP_CLIENT_CHARS].rstrip() or None
+
+
 def _links(v: RunView) -> dict[str, Any]:
     return {
         "repo": v.repo_url,
@@ -229,6 +252,8 @@ def _run_detail(v: RunView, items: list[ApprovalView]) -> dict[str, Any]:
                 "state": chat.latest_message.state,
                 "sent_at": chat.latest_message.sent_at,
                 "reason": _untrusted(chat.latest_message.reason),
+                "via": chat.latest_message.via,
+                "mcp_client": _untrusted(chat.latest_message.mcp_client),
             },
             "latest_reply": None if chat.latest_reply is None else {
                 "at": chat.latest_reply.at, "text": _untrusted(chat.latest_reply.text),
@@ -250,7 +275,7 @@ def _needs_you_item(a: ApprovalView) -> dict[str, Any]:
             {"repo": r.repo, "intent": _untrusted(r.intent), "title": _untrusted(r.title),
              "issue_number": r.issue_number}
             for r in a.proposal.runs
-        ]}
+        ], "via": a.proposal.via, "mcp_client": _untrusted(a.proposal.mcp_client)}
     elif a.command is not None:
         detail = {"tool": _untrusted(a.command.tool), "command": _untrusted(a.command.command),
                   "reason": _untrusted(a.agent_text), "approvable": a.command.approvable}
@@ -288,24 +313,26 @@ async def _pending(request: Request) -> list[ApprovalView]:
     return [a for a in await floorplan.list_approvals(request) if a.status == "pending"]
 
 
-async def _list_runs(request: Request, args: ListRunsArgs) -> ToolResult:
+async def _list_runs(request: Request, args: ListRunsArgs, _client: str | None) -> ToolResult:
     view = await floorplan.floor(request, repo=args.repo, shipped_cursor=None)
     runs = [r for r in view.runs if args.state is None or r.state == args.state]
     return False, {"runs": [_run_summary(r) for r in runs], "shipped_total": view.shipped_total}
 
 
-async def _get_run(request: Request, args: GetRunArgs) -> ToolResult:
+async def _get_run(request: Request, args: GetRunArgs, _client: str | None) -> ToolResult:
     view = await floorplan.floor_run(args.run_id, request)
     items = [a for a in await _pending(request) if a.run_id == args.run_id]
     return False, _run_detail(view, items)
 
 
-async def _floor_stats(request: Request, args: FloorStatsArgs) -> ToolResult:
+async def _floor_stats(
+    request: Request, args: FloorStatsArgs, _client: str | None
+) -> ToolResult:
     view = await floorplan.floor_stats(request, utc_offset_minutes=args.utc_offset_minutes)
     return False, view.model_dump(mode="json")
 
 
-async def _list_needs_you(request: Request, _args: NoArgs) -> ToolResult:
+async def _list_needs_you(request: Request, _args: NoArgs, _client: str | None) -> ToolResult:
     floor = await floorplan.floor(request, repo=None, shipped_cursor=None)
     return False, {
         "items": [_needs_you_item(a) for a in await _pending(request)],
@@ -314,11 +341,11 @@ async def _list_needs_you(request: Request, _args: NoArgs) -> ToolResult:
     }
 
 
-async def _start_run(request: Request, args: StartRunArgs) -> ToolResult:
+async def _start_run(request: Request, args: StartRunArgs, client: str | None) -> ToolResult:
     lookup = getattr(request.app.state, "repo_lookup", None) or lookup_public_repo
     res = await dispatch_run(
         _db(request), owner_user=_owner(request), repo=args.repo, intent=args.intent,
-        lookup=lookup,
+        lookup=lookup, via="mcp", mcp_client=client,
     )
     if res.get("status") != "pending_owner_approval":
         return True, res  # nothing was recorded; its note says why
@@ -331,8 +358,11 @@ async def _start_run(request: Request, args: StartRunArgs) -> ToolResult:
     }
 
 
-async def _message_worker(request: Request, args: MessageWorkerArgs) -> ToolResult:
-    view = await post_worker_message(request, args.run_id, args.text)
+async def _message_worker(
+    request: Request, args: MessageWorkerArgs, client: str | None
+) -> ToolResult:
+    view = await post_worker_message(request, args.run_id, args.text, via="mcp",
+                                     mcp_client=client)
     return False, view.model_dump(mode="json")
 
 
@@ -342,7 +372,7 @@ class Tool:
     title: str
     description: str
     args: type[_Args]
-    run: Callable[[Request, Any], Awaitable[ToolResult]]
+    run: Callable[[Request, Any, str | None], Awaitable[ToolResult]]  # (…, the client's name)
     write: bool = False
 
     def listing(self) -> dict[str, Any]:
@@ -431,7 +461,9 @@ class _Audit:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
-async def _call_tool(request: Request, msg_id: Any, params: Any, audit: _Audit) -> dict[str, Any]:
+async def _call_tool(
+    request: Request, msg_id: Any, params: Any, audit: _Audit, client: str | None
+) -> dict[str, Any]:
     params = params if isinstance(params, dict) else {}
     name = params.get("name")
     tool = TOOLS.get(name) if isinstance(name, str) else None
@@ -457,7 +489,7 @@ async def _call_tool(request: Request, msg_id: Any, params: Any, audit: _Audit) 
                 "note": "Too many writes through MCP; try again later.",
             }))
     try:
-        is_error, data = await tool.run(request, args)
+        is_error, data = await tool.run(request, args, client)
     except HTTPException as exc:
         is_error, data = True, {"error": exc.detail, "status_code": exc.status_code}
     except ValidationError as exc:  # its text quotes the input: the type name only
@@ -475,7 +507,9 @@ async def _call_tool(request: Request, msg_id: Any, params: Any, audit: _Audit) 
     return _result(msg_id, _tool_result(is_error, data))
 
 
-async def _answer(request: Request, msg: dict[str, Any], audit: _Audit) -> dict[str, Any]:
+async def _answer(
+    request: Request, msg: dict[str, Any], audit: _Audit, client: str | None
+) -> dict[str, Any]:
     msg_id, method, params = msg.get("id"), msg["method"], msg.get("params")
     if method == "initialize":
         asked = params.get("protocolVersion") if isinstance(params, dict) else None
@@ -491,7 +525,7 @@ async def _answer(request: Request, msg: dict[str, Any], audit: _Audit) -> dict[
     if method == "tools/list":
         return _result(msg_id, {"tools": [t.listing() for t in TOOLS.values()]})
     if method == "tools/call":
-        return await _call_tool(request, msg_id, params, audit)
+        return await _call_tool(request, msg_id, params, audit, client)
     audit.outcome = "invalid"
     return _error(msg_id, METHOD_NOT_FOUND, f"Method not found: {method[:64]}")
 
@@ -543,10 +577,13 @@ async def mcp_endpoint(request: Request) -> Response:
         return _reject(request, 400, INVALID_REQUEST, "The id must be a string or an integer")
     method = msg.get("method")
     audit = _Audit(method[:64] if isinstance(method, str) else None)
+    client = client_name(msg.get("params"))
+    if client is not None:
+        audit.extra["mcp_client"] = client
     if not isinstance(method, str) or "id" not in msg:
         # A notification, or a reply to a request this server never sends: nothing to answer
         _emit(request, audit)
         return Response(status_code=202)
-    reply = await _answer(request, msg, audit)
+    reply = await _answer(request, msg, audit, client)
     _emit(request, audit)
     return JSONResponse(reply)

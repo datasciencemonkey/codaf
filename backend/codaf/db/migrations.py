@@ -977,6 +977,25 @@ MIGRATION_V194_SQL: tuple[str, ...] = (
     ON codaf.sandbox_attempts (omni_session_id) WHERE omni_session_id IS NOT NULL
     """,
 )
+MIGRATION_V195_SQL: tuple[str, ...] = (
+    # #346: where the owner's message (#314) or run proposal (dispatch_run) came in: PartyFact
+    # itself ('app') or its /mcp endpoint ('mcp', #344), and the name the MCP client gave itself
+    # (self-reported, unverified: one clipped line, shown only as text). NULL on rows recorded
+    # before this, when an MCP-sent one could not be told apart. No token is ever stored here.
+    "ALTER TABLE codaf.worker_messages ADD COLUMN IF NOT EXISTS via TEXT"
+    " CHECK (via IN ('app', 'mcp'))",
+    "ALTER TABLE codaf.worker_messages ADD COLUMN IF NOT EXISTS mcp_client TEXT",
+    """
+    ALTER TABLE codaf.worker_messages ADD CONSTRAINT worker_messages_mcp_client
+    CHECK (mcp_client IS NULL OR (via = 'mcp' AND char_length(mcp_client) BETWEEN 1 AND 64))
+    """,
+    "ALTER TABLE codaf.intake ADD COLUMN IF NOT EXISTS via TEXT CHECK (via IN ('app', 'mcp'))",
+    "ALTER TABLE codaf.intake ADD COLUMN IF NOT EXISTS mcp_client TEXT",
+    """
+    ALTER TABLE codaf.intake ADD CONSTRAINT intake_mcp_client
+    CHECK (mcp_client IS NULL OR (via = 'mcp' AND char_length(mcp_client) BETWEEN 1 AND 64))
+    """,
+)
 
 # --- Migration numbering (PartyFact spec §18, #137) -------------------------------------------
 # Versions 1..LEGACY_MAX_VERSION predate PartyFact and are frozen: never add another one there.
@@ -1061,6 +1080,7 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     (192, "builtin_skills_pack", MIGRATION_V192_SQL),
     (193, "open_chats", MIGRATION_V193_SQL),
     (194, "worker_messages", MIGRATION_V194_SQL),
+    (195, "message_and_proposal_via", MIGRATION_V195_SQL),
 )
 
 

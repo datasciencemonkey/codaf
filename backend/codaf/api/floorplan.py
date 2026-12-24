@@ -975,7 +975,8 @@ async def _proposal_approvals(request: Request, conn: Any, scope: _Scope) -> lis
     decided_recently = _RECENT.format(col="i.resolved_at")
     cur = await conn.execute(
         f"""
-        SELECT i.intake_id, i.factory_id, i.body, i.created_at, f.config, i.state, i.resolved_at
+        SELECT i.intake_id, i.factory_id, i.body, i.created_at, f.config, i.state, i.resolved_at,
+               i.via, i.mcp_client
         FROM codaf.intake i
         LEFT JOIN codaf.factories f ON f.factory_id = i.factory_id
         WHERE i.source = %(source)s
@@ -991,7 +992,8 @@ async def _proposal_approvals(request: Request, conn: Any, scope: _Scope) -> lis
     # dispatch_run never files more than MAX_PENDING_PROPOSALS pending ones
     pending = [r for r in fetched if r[5] == "queued"][:MAX_PENDING_PROPOSALS]
     rows = [
-        (int(r[0]), str(r[1]), issues, r[3], r[4] if isinstance(r[4], dict) else {}, r[5], r[6])
+        (int(r[0]), str(r[1]), issues, r[3], r[4] if isinstance(r[4], dict) else {}, r[5], r[6],
+         r[7], r[8])
         for r in [*pending, *(r for r in fetched if r[5] != "queued")]
         if (issues := proposal_issues(str(r[2]))) is not None
     ]
@@ -1008,7 +1010,7 @@ async def _proposal_approvals(request: Request, conn: Any, scope: _Scope) -> lis
     tickets = {(str(t[0]), int(t[1])): t for t in await cur.fetchall()}
     host = _github_host(request)
     out = []
-    for intake_id, factory_id, issues, created_at, config, state, resolved_at in rows:
+    for intake_id, factory_id, issues, created_at, config, state, resolved_at, via, client in rows:
         known = [n for n in issues if (factory_id, n) in tickets]
         out.append(
             _approval(
@@ -1022,6 +1024,8 @@ async def _proposal_approvals(request: Request, conn: Any, scope: _Scope) -> lis
                 proposal=ApprovalProposal(
                     runs=[_proposed_run(config, tickets[(factory_id, n)], host) for n in known],
                     unknown_issues=[n for n in issues if n not in known],
+                    via=via,
+                    mcp_client=client,
                 ),
             )
         )
