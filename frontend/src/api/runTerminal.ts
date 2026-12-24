@@ -60,7 +60,8 @@ function size(value: unknown, fallback: number): number | null {
 
 /** One frame off the wire, or null for anything the panel doesn't read. */
 export function parseFrame(data: unknown): ServerFrame | null {
-  if (data instanceof ArrayBuffer) return { type: "data", bytes: new Uint8Array(data) };
+  // By tag, not instanceof: a buffer from another realm (a worker, a test's encoder) is one too
+  if (Object.prototype.toString.call(data) === "[object ArrayBuffer]") return { type: "data", bytes: new Uint8Array(data as ArrayBuffer) };
   if (ArrayBuffer.isView(data)) return { type: "data", bytes: new Uint8Array(data.buffer, data.byteOffset, data.byteLength) };
   if (typeof data !== "string") return null;
   let body: Record<string, unknown> | null;
