@@ -54,6 +54,7 @@ async def _insert_run(
     report: object | None = None,
     pr_url: str | None = None,
     sandbox_name: str | None = None,
+    sandbox_id: str | None = None,
     started_offset: str = "0 minutes",
     last_event_offset: str = "0 minutes",
 ) -> None:
@@ -61,8 +62,8 @@ async def _insert_run(
         """
         INSERT INTO codaf.runs
           (run_id, team_id, launched_by, factory_id, issue_number, target, state,
-           summary, report_json, pr_url, sandbox_name, started_at, last_event_at)
-        VALUES (%s, 't1', %s, %s, %s, 'sandbox', %s, %s, %s::jsonb, %s, %s,
+           summary, report_json, pr_url, sandbox_name, sandbox_id, started_at, last_event_at)
+        VALUES (%s, 't1', %s, %s, %s, 'sandbox', %s, %s, %s::jsonb, %s, %s, %s,
                 NOW() - %s::interval, NOW() - %s::interval)
         """,
         (
@@ -75,6 +76,7 @@ async def _insert_run(
             json.dumps(report) if report is not None else None,
             pr_url,
             sandbox_name,
+            sandbox_id,
             started_offset,
             last_event_offset,
         ),
@@ -128,6 +130,7 @@ async def test_list_runs_keeps_every_legacy_field_unchanged(
         state="in_review",
         pr_url="https://github.com/datasciencemonkey/codaf/pull/94",
         sandbox_name="codaf-sbx-7a",
+        sandbox_id="sbx-7a1b2c3d",
         report={"status": "ok"},
     )
 
@@ -142,7 +145,10 @@ async def test_list_runs_keeps_every_legacy_field_unchanged(
     assert run["pr_url"] == "https://github.com/datasciencemonkey/codaf/pull/94"
     assert run["report_json"] == {"status": "ok"}
     assert run["sandbox_name"] == "codaf-sbx-7a"
-    assert run["ssh_command"] == "databricks sandbox ssh codaf-sbx-7a"
+    # Deprecated (#359; nothing reads it): the id `databricks sandbox ssh` takes, not the name
+    assert run["ssh_command"] == "databricks sandbox ssh sbx-7a1b2c3d"
+    one = await _get(db_conn, "/api/runs/run-review")
+    assert one.json()["ssh_command"] == "databricks sandbox ssh sbx-7a1b2c3d"
 
 
 async def test_list_runs_title_is_null_without_a_ticket_and_never_crosses_factories(

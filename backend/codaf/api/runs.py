@@ -191,6 +191,12 @@ def _run_results(
     }
 
 
+def _ssh_command(sandbox_id: str | None) -> str | None:
+    """Deprecated (#359): nothing reads it; ``RunView.terminal.sandbox_id`` is the contract's.
+    Kept for old callers, on the id ``databricks sandbox ssh`` takes, never the pf-run-* name."""
+    return f"databricks sandbox ssh {sandbox_id}" if sandbox_id else None
+
+
 # Both run getters add the self-explaining triage columns (#101) as plain SQL literals:
 # - summary: the worker-observed summary wins; the untrusted agent report summary is only a
 #   fallback (`->>` yields NULL for non-object reports).
@@ -213,7 +219,8 @@ async def list_runs(request: Request) -> dict[str, Any]:
                    GREATEST(r.last_event_at, ev.newest_at),
                    rr.data,
                    r.summary,
-                   ep.data
+                   ep.data,
+                   r.sandbox_id
             FROM recent r
             LEFT JOIN codaf.tickets t
               ON t.factory_id = r.factory_id AND t.issue_number = r.issue_number
@@ -247,7 +254,7 @@ async def list_runs(request: Request) -> dict[str, Any]:
                 "state": r[6],
                 "pr_url": r[7],
                 "report_json": r[8],
-                "ssh_command": f"databricks sandbox ssh {r[5]}" if r[5] else None,
+                "ssh_command": _ssh_command(r[15]),
                 "summary": r[9],
                 "title": r[10],
                 "last_event_at": _iso(r[11]),
@@ -319,7 +326,7 @@ async def get_run(run_id: str, request: Request) -> dict[str, Any]:
         "usd_spent": float(r[10] or 0.0),
         "summary": r[13],
         "report_json": r[12],
-        "ssh_command": f"databricks sandbox ssh {r[6]}" if r[6] else None,
+        "ssh_command": _ssh_command(r[5]),
         "title": r[14],
         "last_event_at": _iso(r[15]),
         "results": _run_results(

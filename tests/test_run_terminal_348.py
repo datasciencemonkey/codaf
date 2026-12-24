@@ -588,7 +588,8 @@ async def test_the_run_view_says_whether_the_terminal_can_open(
         return (await _json(app, f"/api/floor/runs/{run_id}"))["terminal"]
 
     assert await terminal() == {"can_open": True, "blocked_reason": None, "path": "omni",
-                                "can_take_control": False, "shared_sandbox": False}
+                                "can_take_control": False, "shared_sandbox": False,
+                                "sandbox_id": "sbx-1"}
     # Another run active in the same Sandbox (the app's records): the notice, on both
     await run_a.execute("UPDATE codaf.runs SET sandbox_id = 'sbx-1' WHERE run_id = 'run-a'")
     await _activate_in_sbx1(run_a, "run-b")
@@ -601,9 +602,20 @@ async def test_the_run_view_says_whether_the_terminal_can_open(
     assert (await terminal("run-b"))["shared_sandbox"] is True
     owner.signed_in = False  # Omni's path needs the sign-in; the direct path (#351) does not
     assert await terminal() == {"can_open": True, "blocked_reason": None, "path": "direct",
-                                "can_take_control": False, "shared_sandbox": True}
+                                "can_take_control": False, "shared_sandbox": True,
+                                "sandbox_id": "sbx-1"}
     assert (await terminal("run-b"))["blocked_reason"] == CLOSES["no_terminal"].reason  # headless
     off = _terminal_app(run_a, omnigent, owner)
     off.state.settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": OWNER})
     assert await _json(off, "/api/floor/runs/run-a") is not None
     assert (await _json(off, "/api/floor/runs/run-a"))["terminal"] is None  # flag off: no button
+
+
+async def test_the_run_views_sandbox_id_is_null_once_the_attempt_ended(
+    run_a: psycopg.AsyncConnection, omnigent: _Omnigent,
+) -> None:
+    """``RunView.terminal.sandbox_id`` (#359, the id ``databricks sandbox ssh`` takes): set while
+    the newest attempt is live (the test above), null once it ended."""
+    await _end_attempt(run_a, _Owner())
+    terminal = (await _json(_terminal_app(run_a, omnigent), "/api/floor/runs/run-a"))["terminal"]
+    assert terminal["sandbox_id"] is None

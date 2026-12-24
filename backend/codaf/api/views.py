@@ -381,6 +381,11 @@ class RunTerminalView(View):
         description="Other runs are active in this run's Sandbox (the app's records); their"
         " workers can see and type into its session: show the notice"
     )
+    sandbox_id: str | None = Field(
+        description="The run's live Sandbox id (#359), what `databricks sandbox ssh` takes"
+        " (RunView.sandbox.name is the pf-run-* display name); null when its newest attempt"
+        " has no Sandbox or has ended"
+    )
 
 
 class RunView(View):
