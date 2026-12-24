@@ -44,7 +44,8 @@ from codaf.api.attention import (
     proposal_issues,
 )
 from codaf.api.run_archive import ARCHIVABLE_STATES
-from codaf.api.run_chat import Messaging, chat_rows, chat_view, messaging_view
+from codaf.api.run_chat import Messaging, chat_rows, chat_view, messaging_view, omni_sessions
+from codaf.api.run_terminal import holds_other_runs, terminal_view
 from codaf.api.runs import _run_results, _secure_code_signed_out
 from codaf.api.sandboxes import settings_view
 from codaf.api.setup import injection_judge, sandbox_reachability
@@ -84,6 +85,7 @@ from codaf.api.views import (
     RunHold,
     RunOutcome,
     RunsView,
+    RunTerminalView,
     RunView,
     SandboxesReadout,
     SandboxLink,
@@ -518,6 +520,7 @@ def _run_view(
     chain: list[tuple[str, str, str]],
     worker: _WorkerHolds,
     workspace: tuple[str, str | None] = ("", None),
+    terminal: RunTerminalView | None = None,
     chat: dict[str, Any] | None = None,
     updates: list[UpdateSummary] | None = None,
     messages: Messaging | None = None,
@@ -593,6 +596,7 @@ def _run_view(
         waiting_for_sandbox=None,  # #315: runs never wait for a shared Sandbox
         chat=chat_view(chat, messages),
         updates=updates or [],
+        terminal=terminal,
     )
 
 
@@ -646,6 +650,12 @@ async def _run_views(
     # #314: Message the worker, composed as the route checks it
     targets = await messaging.load_targets(conn, ids)
     latest = await messaging.latest(conn, ids)
+    # #348: Open terminal, composed as its route checks it (one sign-in read for the page)
+    sessions = omni_sessions(request)
+    terminal_on = bool(getattr(request.app.state.settings, "enable_run_terminal", False))
+    signed_in = terminal_on and sessions is not None and await sessions.signed_in()
+    shared = ({rid: await holds_other_runs(conn, t) for rid, t in targets.items()}
+              if terminal_on else {})
     return [
         _run_view(
             r,
@@ -667,6 +677,12 @@ async def _run_views(
                 messaging_view(request, targets[str(r["run_id"])], latest.get(str(r["run_id"])),
                                signed_out=missing.sign_in)
                 if str(r["run_id"]) in targets else None  # deleted since the rows were read
+            ),
+            terminal=(
+                terminal_view(targets[str(r["run_id"])], enabled=terminal_on,
+                              signed_in=signed_in,
+                              holds_other_runs=shared.get(str(r["run_id"]), False))
+                if str(r["run_id"]) in targets else None
             ),
         )
         for r in rows

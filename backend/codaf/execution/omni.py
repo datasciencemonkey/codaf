@@ -24,6 +24,8 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
+from websockets.asyncio.client import ClientConnection, connect
+from websockets.exceptions import InvalidStatus, WebSocketException
 
 from codaf.execution.codaf_wrapper import CLAUDE_ISOLATION_ARGS, message_event
 from codaf.interfaces.credentials import CredentialProvider, CredentialUnavailableError
@@ -53,6 +55,16 @@ CLAUDE_NATIVE_AGENT_BUNDLE_SHA256 = (
     "0766681fcb2c1ed0e7e720d5f3a8418a846e26ca2e75b180245df5ae8605627a"  # 9cefok, 2026-12-21
 )
 AGENT_BUNDLE_MAX_BYTES = 1024 * 1024
+# #348: the session's claude pane, as Omnigent names it; the same id keeps working after a runner
+# relaunch (Omnigent re-resolves the socket, live). Its attach is Omnigent's own web terminal.
+TERMINAL_ID = "terminal_claude_main"
+# A message from the attach (the screen it seeds first can be large); the relay splits them
+ATTACH_MAX_BYTES = 16 * 1024 * 1024
+# Closing waits this long for Omnigent's close frame, which a relay that stopped reading (its
+# browser fell behind) may never see
+ATTACH_CLOSE_SECONDS = 2.0
+# Messages websockets buffers while the relay is not reading (its browser fell behind)
+ATTACH_MAX_QUEUE = 4
 # The session's claude: the headless isolation (#239: managed settings only, no repo
 # .mcp.json) and the worker skills (#259: `--plugin-dir` is repeatable, so the one Omnigent
 # appends loads too). Claude runs in Omnigent's tmux, so a question dialog would park the turn:
@@ -132,6 +144,29 @@ class OmniCallError(RuntimeError):
         super().__init__(f"{kind} (HTTP {status})" if status else kind)
 
 
+class _NoDebug(logging.LoggerAdapter):  # type: ignore[type-arg]
+    """websockets logs every handshake header at DEBUG, the Authorization one included: this
+    logger never emits DEBUG, whatever the logging level (#348)."""
+
+    def isEnabledFor(self, level: int) -> bool:  # noqa: N802 - logging's name
+        return level > logging.DEBUG and self.logger.isEnabledFor(level)
+
+    def debug(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+_ATTACH_LOG = _NoDebug(logging.getLogger(f"{__name__}.attach"), {})
+
+
+class _connect_no_redirect(connect):  # noqa: N801 - websockets' own name, subclassed
+    """websockets follows up to 10 redirects, with the Authorization header on the same host
+    (where a ``Location`` could drop ``read_only=true``): like every Omnigent call here, the
+    attach follows none (a 3xx is ``InvalidStatus``)."""
+
+    def process_redirect(self, exc: Exception) -> Exception:
+        return exc
+
+
 def _call_kind(status: int) -> str:
     if status in {401, 403}:
         return "signed_out"
@@ -180,6 +215,42 @@ class OmniSessions:
         return httpx.AsyncClient(
             timeout=self._timeout, transport=self._transport, follow_redirects=False
         )
+
+    async def signed_in(self) -> bool:
+        """The owner's credential for Omnigent is there (the secure-code sign-in, #348)."""
+        try:
+            return bool(await self._credentials.is_available())
+        except Exception:  # noqa: BLE001 - a broken credential store reads as signed out
+            return False
+
+    async def attach_terminal(self, host_id: str, session_id: str) -> ClientConnection:
+        """Omnigent's own attach for the session's claude pane, **read-only** (#348): the server
+        and the runner both drop input on it. The ids pass their strict patterns, or nothing is
+        sent; the owner's token goes only into a request header, and the attach's own loopback
+        URL (``direct_attach_url``) is never asked for. ``OmniCallError`` otherwise."""
+        if not HOST_ID_RE.fullmatch(host_id) or not SESSION_ID_RE.fullmatch(session_id):
+            raise OmniCallError("invalid")
+        scheme, sep, rest = self._root.partition("://")
+        if scheme not in {"https", "http"} or not sep:
+            raise OmniCallError("invalid")
+        url = (f"{'wss' if scheme == 'https' else 'ws'}://{rest}/v1/sessions/{session_id}"
+               f"/resources/terminals/{TERMINAL_ID}/attach?read_only=true")
+        try:
+            headers = await self._headers(host_id)
+        except CredentialUnavailableError:
+            raise OmniCallError("signed_out") from None
+        try:
+            return await _connect_no_redirect(
+                url, additional_headers=headers, max_size=ATTACH_MAX_BYTES,
+                max_queue=ATTACH_MAX_QUEUE, open_timeout=self._timeout,
+                close_timeout=ATTACH_CLOSE_SECONDS, logger=_ATTACH_LOG,
+            )
+        except InvalidStatus as exc:
+            status = exc.response.status_code
+            raise OmniCallError(_call_kind(status), status) from None
+        except (OSError, TimeoutError, WebSocketException) as exc:
+            logger.info("Omnigent terminal attach failed: %s", type(exc).__name__)
+            raise OmniCallError("unreachable") from None
 
     async def host_online(self, host_id: str) -> bool:
         """The host registered and is online. Signed out, a network error or a host that has not

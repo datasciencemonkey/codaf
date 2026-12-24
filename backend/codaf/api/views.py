@@ -363,6 +363,26 @@ class UpdateSummary(View):
     matters: list[UpdateMatter] = Field(description="Empty: nothing risky")
 
 
+class RunTerminalView(View):
+    """Open terminal (#348): whether the owner can watch this run's worker pane now, composed as
+    ``WS /ws/runs/{run_id}/terminal`` checks it when it opens."""
+
+    can_open: bool
+    blocked_reason: str | None = Field(
+        description="Why it cannot open, in plain words with one next step; null when it can"
+    )
+    path: Literal["omni", "direct"] | None = Field(
+        description="How it opens: omni (Omnigent's attach, with the secure-code sign-in);"
+        " direct (the Sandbox path, #351, on the browser's sign-in) when that is missing, or"
+        " when Omni turns out to be down at open; null when it cannot open"
+    )
+    can_take_control: bool = Field(description="False until Take control lands (PR3)")
+    shared_sandbox: bool = Field(
+        description="Other runs are active in this run's Sandbox (the app's records); their"
+        " workers can see and type into its session: show the notice"
+    )
+
+
 class RunView(View):
     """One run (a bay on the Floor).
 
@@ -444,6 +464,9 @@ class RunView(View):
             "One summary per update to the PR, newest first (#312); null until the backend"
             " reports them"
         )
+    )
+    terminal: RunTerminalView | None = Field(
+        description="Open terminal (#348); null while the app's run terminal is off (no button)"
     )
 
 
@@ -1106,6 +1129,93 @@ class ChatClosedView(View):
     reason: str = Field(description="Why, in plain words: ChatView.closed_reason")
 
 
+# --- Open terminal (#348): the JSON text frames of WS /ws/runs/{run_id}/terminal ------------
+# They arrive on the terminal's WebSocket, never on an SSE stream: pane bytes are binary frames,
+# and these are its control frames (the browser sends none that reach the pane in view-only).
+
+TerminalCloseKind = Literal[
+    "closed",  # 1000: the viewer closed it
+    "too_big",  # 1009: the browser sent a frame over 64 KiB
+    "error",  # 1011: PartyFact failed; open it again
+    "expired",  # 4401: the browser's sign-in reached its exp; reconnect
+    "signed_out",  # 4403: the secure-code sign-in is missing or Omni refused it; sign in
+    "not_found",  # 4404: not the owner's run
+    "lagging",  # 4408: the browser fell more than 1 MiB behind; reconnect to repaint
+    "no_terminal",  # 4409: the run's worker is not an Omni session PartyFact can address
+    "gone",  # 4410: the run is closed or its Sandbox is gone; see its results
+    "exited",  # 4411: Claude exited in the pane; a message to the worker starts it again
+    "starting",  # 4425: the worker is starting or relaunching; reconnect shortly
+    "busy",  # 4429: the run already has 3 viewers
+    "unreachable",  # 4502: Omni did not answer; try again
+]
+
+
+TerminalSourceName = Literal["omni_attach", "sandbox_bridge"]
+
+
+class TerminalOpenView(View):
+    """The relay is attached (#348): the pane's screen follows as binary frames, then its live
+    output. View-only: nothing the browser sends reaches the pane, and it never resizes it."""
+
+    run_id: str
+    mode: Literal["view"]
+    source: TerminalSourceName = Field(
+        description="omni_attach: Omnigent's own attach for the session; sandbox_bridge: the"
+        " direct path in the Sandbox (#351), when Omni is down or the secure-code sign-in is"
+        " missing (label it: pane resolved inside the Sandbox)"
+    )
+    closes_at: str = Field(
+        description="ISO 8601: the socket closes then (4401, expired) unless closed before"
+    )
+    shared_sandbox: bool = Field(
+        description="The run's worker shares its Sandbox with other runs' workers, who can see"
+        " and type into its session"
+    )
+
+
+class TerminalPingView(View):
+    """Sent every 25 s: no frame for a minute means the socket is dead."""
+
+    at: str
+
+
+class TerminalClosedView(View):
+    """Why the terminal closed, sent just before the close frame that carries ``code``."""
+
+    kind: TerminalCloseKind
+    code: int
+    reason: str = Field(description="Plain words with one next step; also the close reason")
+
+
+class TerminalStateView(View):
+    """Sent when what ``terminal_open`` said changes mid-stream (the re-check every 15 s): for
+    now, other runs became active in the Sandbox, or stopped being."""
+
+    mode: Literal["view"]
+    source: TerminalSourceName
+    shared_sandbox: bool
+
+
+class TerminalOpenFrame(View):
+    event: Literal["terminal_open"]
+    data: TerminalOpenView
+
+
+class TerminalPingFrame(View):
+    event: Literal["terminal_ping"]
+    data: TerminalPingView
+
+
+class TerminalClosedFrame(View):
+    event: Literal["terminal_closed"]
+    data: TerminalClosedView
+
+
+class TerminalStateFrame(View):
+    event: Literal["terminal_state"]
+    data: TerminalStateView
+
+
 class RunEventFrame(View):
     event: Literal["run_event"]
     data: RunEventView
@@ -1158,7 +1268,11 @@ EventFrame = Annotated[
     | PrUpdatedFrame
     | ChatClosedFrame
     | WorkerMessageFrame
-    | WorkerReplyFrame,
+    | WorkerReplyFrame
+    | TerminalOpenFrame
+    | TerminalPingFrame
+    | TerminalClosedFrame
+    | TerminalStateFrame,
     Field(discriminator="event"),
 ]
 
@@ -1174,7 +1288,8 @@ def events_json_schema() -> dict[str, Any]:
         "title": "PartyFact live event frames",
         "description": (
             "Generated from backend/codaf/api/views.py by scripts/export_openapi.py; do not edit."
-            " Each frame is one server-sent event: `event: <event>`, then `data: <JSON>`."
+            " Each frame is one server-sent event: `event: <event>`, then `data: <JSON>`;"
+            " the `terminal_*` frames are JSON text frames on WS /ws/runs/{run_id}/terminal."
         ),
         **schema,
     }

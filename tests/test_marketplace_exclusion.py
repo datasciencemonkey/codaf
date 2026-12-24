@@ -226,6 +226,8 @@ def test_secure_code_allowlist_does_not_exempt_other_core_bans(tmp_path: Path) -
 
 OFF_EVERYWHERE = {
     "enable_terminal": "CODAF_ENABLE_TERMINAL",
+    # #348: the app-container terminal is parked behind its own flag (PR5 brings it back)
+    "enable_local_terminal": "CODAF_ENABLE_LOCAL_TERMINAL",
 }
 
 
@@ -299,6 +301,25 @@ def test_every_target_boots_with_the_terminal_off() -> None:
             assert settings.enable_terminal is False, (target, variant)
 
 
+def test_the_run_terminal_boots_on_in_dev_and_off_in_marketplace() -> None:
+    """#348: the env each target deploys, read by the real settings loader."""
+    import yaml
+
+    from codaf.config import load_settings
+
+    dab = yaml.safe_load((REPO_ROOT / "databricks.yml").read_text())
+    runtime = {
+        "DATABRICKS_APP_NAME": "codaf",
+        "DATABRICKS_APP_PORT": "8000",
+        "DATABRICKS_APP_URL": "https://codaf-1234567890123456.aws.databricksapps.com",
+        "DATABRICKS_HOST": "https://ws.cloud.databricks.com",
+        "DATABRICKS_WORKSPACE_ID": "1234567890123456",
+    }
+    booted = {t: load_settings({**_target_app_env(dab, t), **runtime}).enable_run_terminal
+              for t in dab["targets"]}
+    assert booted == {"dev": True, "marketplace": False}
+
+
 def _rewrite_dab(root: Path, mutate) -> None:
     import yaml
 
@@ -364,6 +385,42 @@ def test_audit_fails_when_app_env_drops_or_hardcodes_the_off_flags(tmp_path: Pat
         _rewrite_dab(root, mutate)
         errors = audit_repo(root)
         assert any("CODAF_ENABLE_TERMINAL" in e for e in errors), (mutate.__name__, errors)
+
+
+def test_audit_keeps_the_run_terminal_off_on_marketplace(tmp_path: Path) -> None:
+    """#348: default false, false on the marketplace target, wired once, absent from app.yaml
+    (a Marketplace listing boots from it)."""
+    import yaml
+
+    root = _copy_minimal_repo(tmp_path)
+    original = (root / "databricks.yml").read_text()
+    assert audit_repo(root) == []
+
+    def _app_env(d: dict) -> list:
+        return d["resources"]["apps"]["codaf_app"]["config"]["env"]
+
+    def _drop_wiring(d: dict) -> None:
+        _app_env(d)[:] = [e for e in _app_env(d) if e["name"] != "CODAF_ENABLE_RUN_TERMINAL"]
+
+    cases = {
+        "marketplace on": lambda d: d["targets"]["marketplace"]["variables"].update(
+            enable_run_terminal="true"),
+        "default on": lambda d: d["variables"]["enable_run_terminal"].update(default="true"),
+        "wiring dropped": _drop_wiring,
+    }
+    for case, mutate in cases.items():
+        (root / "databricks.yml").write_text(original)
+        _rewrite_dab(root, mutate)
+        errors = audit_repo(root)
+        assert any("enable_run_terminal" in e or "CODAF_ENABLE_RUN_TERMINAL" in e
+                   for e in errors), (case, errors)
+    (root / "databricks.yml").write_text(original)
+    for env_name in ("CODAF_ENABLE_RUN_TERMINAL", "CODAF_ENABLE_LOCAL_TERMINAL"):
+        app = yaml.safe_load((REPO_ROOT / "app.yaml").read_text())
+        app["env"].append({"name": env_name, "value": "false"})
+        (root / "app.yaml").write_text(yaml.safe_dump(app, sort_keys=False))
+        errors = audit_repo(root)
+        assert any(env_name in e and "app.yaml" in e for e in errors), (env_name, errors)
 
 
 # --- #136 review fixes: no way to turn the flags back on that the audit cannot see ---

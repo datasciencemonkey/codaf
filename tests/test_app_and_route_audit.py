@@ -119,7 +119,8 @@ class _Sentinel:
 
 def _audited_app(install_owner: InstallOwnerBinding | None = None) -> FastAPI:
     app = create_main_app(
-        settings=_prod_settings(),
+        # Every route the app can mount: a flagged router (#348, MOUNTED_WHEN) too
+        settings=_prod_settings(CODAF_BUILD_VARIANT="dev", CODAF_ENABLE_RUN_TERMINAL="true"),
         broker=FakeCredentialBroker(),
         jwks_verifier=_fake_jwks,
         install_owner=install_owner,
@@ -225,6 +226,18 @@ async def test_health_and_me_return_the_owner_and_csrf_token() -> None:
         assert data["csrf_token"] == issue_csrf_token(settings.csrf_secret, OWNER)
 
 
+def test_a_flagged_router_is_mounted_only_while_its_flag_is_on() -> None:
+    """#348: with CODAF_ENABLE_RUN_TERMINAL off, Open terminal's route does not exist."""
+    route = ("/ws/runs/{run_id}/terminal", {"WEBSOCKET"})
+    off = create_main_app(settings=_prod_settings(), broker=FakeCredentialBroker())
+    on = create_main_app(
+        settings=_prod_settings(CODAF_BUILD_VARIANT="dev", CODAF_ENABLE_RUN_TERMINAL="true"),
+        broker=FakeCredentialBroker(),
+    )
+    assert route not in list(_iter_routes(off.routes))
+    assert route in list(_iter_routes(on.routes))
+
+
 def test_the_middleware_opens_exactly_the_pinned_claim_routes() -> None:
     assert CLAIM_PAGE_ROUTES == OPEN_CLAIM_PAGE
     assert CLAIM_API_ROUTES == OPEN_CLAIM_API
@@ -322,6 +335,7 @@ async def test_every_mutating_route_requires_owner_jwks_origin_and_csrf() -> Non
         ("POST", "/api/auth/secure-code/start"),
         ("POST", "/api/install/claim"),
         ("WEBSOCKET", "/ws/terminal/{session_id}"),
+        ("WEBSOCKET", "/ws/runs/{run_id}/terminal"),  # #348: foreign or missing Origin refused
         MCP_ROUTE,
     ):
         assert must in checked, must

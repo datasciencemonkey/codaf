@@ -20,6 +20,12 @@ variables:
   enable_terminal:
     description: "In-app browser PTY terminal; kept behind this flag and 'false' on every target (PartyFact §11)"
     default: "false"
+  enable_run_terminal:
+    description: "Open terminal on runs (#348): the app relays a run's worker pane, view-only, from Omnigent's attach. 'true' on dev (labs) only; 'false' on Marketplace, enforced by scripts/audit_marketplace_build.py and refused at boot there"
+    default: "false"
+  enable_local_terminal:
+    description: "The app-container terminal, parked behind its own flag (#348; it comes back labs-only later). 'false' on every target; the app refuses 'true' at boot"
+    default: "false"
   auto_install_ug:
     description: "Zero-click boot install of ug, Databricks CLI, Claude Code & Codex (rootless, checksum-verified) wired to system.ai for Browser Terminal ('true' for dev; 'false' in Marketplace, where the owner opts in via the Set up button; inert while enable_terminal is false)"
     default: "true"
@@ -88,6 +94,10 @@ resources:
             value: ${var.jwks_subject}
           - name: CODAF_ENABLE_TERMINAL
             value: ${var.enable_terminal}
+          - name: CODAF_ENABLE_RUN_TERMINAL
+            value: ${var.enable_run_terminal}
+          - name: CODAF_ENABLE_LOCAL_TERMINAL
+            value: ${var.enable_local_terminal}
           - name: CODAF_AUTO_INSTALL_UG
             value: ${var.auto_install_ug}
           - name: CODAF_WORKER_MODE
@@ -125,6 +135,9 @@ targets:
     mode: development
     variables:
       worker_mode: omni
+      # #348: Open terminal is on in labs; the app refuses it on a marketplace build variant
+      build_variant: dev
+      enable_run_terminal: "true"
     sync:
       include:
         - frontend/dist/**
@@ -145,6 +158,8 @@ targets:
     variables:
       app_name: codaf
       enable_terminal: "false"
+      enable_run_terminal: "false"
+      enable_local_terminal: "false"
       auto_install_ug: "false"
       build_variant: "marketplace"
       worker_mode: "headless"
