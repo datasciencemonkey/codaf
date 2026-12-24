@@ -41,6 +41,7 @@ from codaf.api.views import (
     ChatView,
     CloseRunReply,
     PullRequestLink,
+    Via,
     WorkerMessageView,
     WorkerReplyView,
 )
@@ -230,14 +231,17 @@ def _replay(sent: tuple[str, dict[str, Any]], text: str) -> WorkerMessageView:
 async def message_worker(
     run_id: str, body: WorkerMessageRequest, request: Request
 ) -> WorkerMessageView:
-    return await post_worker_message(request, run_id, body.text, extract_idempotency_key(request))
+    return await post_worker_message(
+        request, run_id, body.text, extract_idempotency_key(request), via="app")
 
 
 async def post_worker_message(
-    request: Request, run_id: str, raw_text: str, key: str | None = None
+    request: Request, run_id: str, raw_text: str, key: str | None = None, *,
+    via: Via, mcp_client: str | None = None,
 ) -> WorkerMessageView:
     """Message the worker (#314): the owner's run only, its own session only, recorded. Also
-    the MCP ``message_worker`` tool's path (#344). Raises ``HTTPException`` with the reason."""
+    the MCP ``message_worker`` tool's path (#344), recorded ``via`` mcp with the client's
+    self-reported name (#346). Raises ``HTTPException`` with the reason."""
     text = messaging.clean_text(raw_text)
     if text is None:
         raise HTTPException(status_code=422, detail=EMPTY_MESSAGE)
@@ -255,7 +259,8 @@ async def post_worker_message(
         reason = messaging.blocked_reason(target, has_omni=sessions is not None)
         if reason is not None:
             raise HTTPException(status_code=409, detail=reason)
-        message_id = await messaging.record(conn, target, _owner(request), text, key)
+        message_id = await messaging.record(conn, target, _owner(request), text, key,
+                                            via=via, mcp_client=mcp_client)
         if message_id is None:  # a repeat of this key raced the first
             sent = await messaging.message_by_key(conn, run_id, str(key))
             assert sent is not None

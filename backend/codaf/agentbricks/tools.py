@@ -18,7 +18,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 from agents import FunctionTool, RunContextWrapper
@@ -41,6 +41,9 @@ from codaf.github.public_repo import PublicRepo, lookup_public_repo, repo_slug
 from codaf.memory.conversation import load_genie_conversation, save_genie_conversation
 from codaf.skills.mcp import skills_tool_call
 from codaf.skills.partner import Track
+
+if TYPE_CHECKING:
+    from codaf.api.views import Via
 
 logger = logging.getLogger(__name__)
 
@@ -134,6 +137,8 @@ async def dispatch_run(
     intent: str,
     lookup: RepoLookup = lookup_public_repo,
     turn_id: str | None = None,
+    via: Via,
+    mcp_client: str | None = None,
 ) -> dict[str, Any]:
     """Propose one run of ``intent`` on a public GitHub repo. Never approves, launches or gates.
 
@@ -147,7 +152,9 @@ async def dispatch_run(
     The owner approves or dismisses it as a proposed run in Needs you (the Floor); approval queues
     the run and the 6-check Gate decides when it starts, exactly as for a GitHub issue.
     A new proposal records ``turn_id``, the agent turn that raised it (#220: the card and the run
-    chips under that turn); a reused one stays under the turn that first raised it.
+    chips under that turn); a reused one stays under the turn that first raised it. It also
+    records ``via`` (#346): the chat agent's ``app``, or ``mcp`` with the MCP client's
+    self-reported name for the ``/mcp`` ``start_run`` tool; a reused one keeps its first.
     """
     ask = " ".join((intent or "").split())
     if not ask:
@@ -277,6 +284,8 @@ async def dispatch_run(
             source=DISPATCH_SOURCE,
             body=_launch_body(number),
             turn_id=turn_id,
+            via=via,
+            mcp_client=mcp_client,
         )
     return _proposed(intake_id, found.slug, ask)
 
@@ -593,6 +602,7 @@ def build_new_tools(
             intent=str(args.get("intent") or ""),
             lookup=repo_lookup,
             turn_id=turn_id,
+            via="app",
         )
 
     async def _status(args: dict[str, Any]) -> dict[str, Any]:

@@ -36,6 +36,8 @@ from test_open_chat_routes_313 import PR, _chat, _update
 
 MCP_HEADERS = {"X-Forwarded-User": OWNER, "Content-Type": "application/json"}
 READ_TOOLS = {"list_runs", "get_run", "floor_stats", "list_needs_you"}
+# The client's self-reported name on a request (MCP 2026-07-28 `_meta`; #346)
+CLAUDE_CODE = {"io.modelcontextprotocol/clientInfo": {"name": "Claude Code", "version": "2.1"}}
 WRITE_TOOLS = {"start_run", "message_worker"}
 
 
@@ -58,16 +60,21 @@ async def _rpc(app: Any, method: str, params: Any = None, **headers: str) -> dic
     return reply
 
 
-async def _tool(app: Any, name: str, **arguments: Any) -> tuple[bool, dict[str, Any]]:
+async def _tool(
+    app: Any, name: str, _meta: dict[str, Any] | None = None, **arguments: Any
+) -> tuple[bool, dict[str, Any]]:
     """``(isError, structuredContent)``; the text content is the same JSON."""
-    result = (await _rpc(app, "tools/call", {"name": name, "arguments": arguments}))["result"]
+    params = {"name": name, "arguments": arguments, **({"_meta": _meta} if _meta else {})}
+    result = (await _rpc(app, "tools/call", params))["result"]
     [text] = result["content"]
     assert text["type"] == "text" and json.loads(text["text"]) == result["structuredContent"]
     return result["isError"], result["structuredContent"]
 
 
-async def _ok(app: Any, name: str, **arguments: Any) -> dict[str, Any]:
-    is_error, data = await _tool(app, name, **arguments)
+async def _ok(
+    app: Any, name: str, _meta: dict[str, Any] | None = None, **arguments: Any
+) -> dict[str, Any]:
+    is_error, data = await _tool(app, name, _meta, **arguments)
     assert not is_error, data
     return data
 
@@ -225,14 +232,15 @@ async def test_start_run_only_proposes_a_run_that_waits_in_needs_you(
     app = _app(db_conn)
     app.state.repo_lookup = lookup = _Lookup()
 
-    proposed = await _ok(app, "start_run", repo="acme/conn", intent="add a retry to the client")
+    proposed = await _ok(app, "start_run", CLAUDE_CODE, repo="acme/conn",
+                         intent="add a retry to the client")
 
     assert lookup.asked == ["acme/conn"]
     assert proposed["status"] == "pending_owner_approval"
     approval_id = proposed["approval_id"]
     assert approval_id.startswith("proposal:") and "PartyFact" in proposed["note"]
-    cur = await db_conn.execute("SELECT state, source FROM codaf.intake")
-    assert await cur.fetchall() == [("queued", "main_agent")]
+    cur = await db_conn.execute("SELECT state, source, via, mcp_client FROM codaf.intake")
+    assert await cur.fetchall() == [("queued", "main_agent", "mcp", "Claude Code")]
     cur = await db_conn.execute("SELECT approved_by, intent FROM codaf.tickets")
     assert await cur.fetchall() == [(None, "add a retry to the client")]
     cur = await db_conn.execute("SELECT count(*) FROM codaf.runs")
@@ -240,10 +248,12 @@ async def test_start_run_only_proposes_a_run_that_waits_in_needs_you(
     [card] = await _json(app, "/api/approvals")
     assert (card["approval_id"], card["kind"], card["status"]) == (
         approval_id, "run_proposal", "pending")
+    assert (card["proposal"]["via"], card["proposal"]["mcp_client"]) == ("mcp", "Claude Code")
     [item] = (await _ok(app, "list_needs_you"))["items"]
     assert (item["approval_id"], item["kind"], item["repo"]) == (
         approval_id, "run_proposal", "acme/conn")
     assert item["detail"]["runs"][0]["intent"] == _u("add a retry to the client")
+    assert (item["detail"]["via"], item["detail"]["mcp_client"]) == ("mcp", _u("Claude Code"))
     # An argument the schema does not name (an "approve" flag) is refused, not ignored
     refused, error = await _tool(app, "start_run", repo="acme/conn", intent="x", approve=True)
     assert refused and "approve" in error["error"]
@@ -263,12 +273,18 @@ async def test_message_worker_posts_to_the_runs_own_session_through_the_314_path
     api = _Omni()
     app = _messaging_app(db_conn, api)
 
-    sent = await _ok(app, "message_worker", run_id="run-a", text="Add a retry too")
+    sent = await _ok(app, "message_worker", CLAUDE_CODE, run_id="run-a", text="Add a retry too")
 
     assert (sent["run_id"], sent["state"], sent["reason"]) == ("run-a", "sent", None)
+    assert (sent["via"], sent["mcp_client"]) == ("mcp", "Claude Code")
     assert api.posts() == [(SESSION_A, HOST_A, message_event("Add a retry too"))]
-    cur = await db_conn.execute("SELECT sent_by, run_id, text FROM codaf.worker_messages")
-    assert await cur.fetchall() == [(OWNER, "run-a", "Add a retry too")]
+    cur = await db_conn.execute(
+        "SELECT sent_by, run_id, text, via, mcp_client FROM codaf.worker_messages")
+    assert await cur.fetchall() == [(OWNER, "run-a", "Add a retry too", "mcp", "Claude Code")]
+    cur = await db_conn.execute("SELECT data FROM codaf.events WHERE type = 'worker_message'")
+    assert await cur.fetchall() == [(sent,)]
+    latest = (await _ok(app, "get_run", run_id="run-a"))["chat"]["latest_message"]
+    assert (latest["via"], latest["mcp_client"]) == ("mcp", _u("Claude Code"))
     stopped, why = await _tool(app, "message_worker", run_id="run-b", text="Hello")
     assert stopped and why["error"] == "The worker has stopped, so it can't take messages."
     nobody, gone = await _tool(app, "message_worker", run_id="run-zzz", text="Hello")
@@ -318,7 +334,8 @@ async def test_every_mcp_call_and_refusal_is_audited_without_a_token(
     caplog.set_level(logging.INFO, logger="codaf.audit")
 
     await _rpc(app, "initialize", {"protocolVersion": "2025-06-18"}, **token)
-    await _rpc(app, "tools/call", {"name": "get_run", "arguments": {"run_id": "run-a"}}, **token)
+    await _rpc(app, "tools/call", {"name": "get_run", "arguments": {"run_id": "run-a"},
+                                   "_meta": CLAUDE_CODE}, **token)
     await _rpc(app, "tools/call", {"name": "start_run", "arguments": {
         "repo": "acme/conn", "intent": "add a retry"}}, **token)
     await _rpc(app, "tools/call", {"name": "approve_proposal", "arguments": {}}, **token)
@@ -334,6 +351,8 @@ async def test_every_mcp_call_and_refusal_is_audited_without_a_token(
         ("tools/call", "start_run", "ok"), ("tools/call", "approve_proposal", "refused")]
     assert {(c["actor"], c["details"]["principal"]) for c in calls} == {(OWNER, "owner_mcp")}
     assert calls[1]["details"]["run_id"] == "run-a"
+    assert (calls[1]["details"]["mcp_client"], "mcp_client" in calls[2]["details"]) == (
+        "Claude Code", False)
     assert calls[2]["details"]["approval_id"].startswith("proposal:")
     [refused] = [r for r in records if r.get("audit_event") == "mcp_refused"]
     assert (refused["details"]["status"], "Origin" in refused["details"]["reason"]) == (403, True)

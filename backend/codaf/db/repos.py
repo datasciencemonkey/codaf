@@ -227,15 +227,19 @@ class IntakeRepo:
         source: str,
         body: str,
         turn_id: str | None = None,
+        via: str | None = None,
+        mcp_client: str | None = None,
     ) -> int:
+        """``via`` (#346): where a proposal came in, ``app`` or ``mcp``, with the MCP client's
+        self-reported name."""
         cur = await self._conn.execute(
             """
             INSERT INTO codaf.intake
-              (team_id, launched_by, factory_id, source, body, state, turn_id)
-            VALUES (%s, %s, %s, %s, %s, 'queued', %s)
+              (team_id, launched_by, factory_id, source, body, state, turn_id, via, mcp_client)
+            VALUES (%s, %s, %s, %s, %s, 'queued', %s, %s, %s)
             RETURNING intake_id
             """,
-            (team_id, launched_by, factory_id, source, body, turn_id),
+            (team_id, launched_by, factory_id, source, body, turn_id, via, mcp_client),
         )
         row = await cur.fetchone()
         assert row is not None

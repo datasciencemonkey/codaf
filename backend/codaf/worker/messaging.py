@@ -42,6 +42,7 @@ from codaf.interfaces.sandbox import SandboxClientError, SandboxState
 from codaf.interfaces.worker import WORKER_USER
 
 if TYPE_CHECKING:
+    from codaf.api.views import Via
     from codaf.worker.loop import FactoryWorker
 
 logger = logging.getLogger(__name__)
@@ -476,13 +477,15 @@ async def deliver(sessions: omni.OmniSessions, target: MessageTarget, text: str)
 
 # --- the audit record ---------------------------------------------------------------------
 
-_VIEW_COLUMNS = "message_id, run_id, text, sent_at, state, reason"
+_VIEW_COLUMNS = "message_id, run_id, text, sent_at, state, reason, via, mcp_client"
+_AFTER_VIEW = _VIEW_COLUMNS.count(",") + 1  # the first column a query selects after the view's
 
 
 def message_view(row: Any) -> dict[str, Any]:
     """A ``WorkerMessageView`` from ``_VIEW_COLUMNS``."""
     return {"message_id": str(row[0]), "run_id": str(row[1]), "text": str(row[2]),
-            "sent_at": row[3].isoformat(), "state": str(row[4]), "reason": row[5]}
+            "sent_at": row[3].isoformat(), "state": str(row[4]), "reason": row[5],
+            "via": row[6], "mcp_client": row[7]}
 
 
 async def message_by_key(conn: Any, run_id: str, key: str) -> tuple[str, dict[str, Any]] | None:
@@ -497,22 +500,25 @@ async def message_by_key(conn: Any, run_id: str, key: str) -> tuple[str, dict[st
 
 
 async def record(
-    conn: Any, target: MessageTarget, sent_by: str, text: str, key: str | None
+    conn: Any, target: MessageTarget, sent_by: str, text: str, key: str | None, *,
+    via: Via, mcp_client: str | None = None,
 ) -> str | None:
     """The audit row, before anything is posted (``accepted`` NULL); its id, or None when this
-    Idempotency-Key already has one."""
+    Idempotency-Key already has one. ``via``: PartyFact itself or its ``/mcp`` (#346), with the
+    MCP client's self-reported name."""
     message_id = uuid.uuid4().hex
     cur = await conn.execute(
         """
         INSERT INTO codaf.worker_messages
           (message_id, run_id, team_id, launched_by, factory_id, sent_by, text, sandbox_id,
-           attempt_id, omni_session_id, idempotency_key)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+           attempt_id, omni_session_id, idempotency_key, via, mcp_client)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         ON CONFLICT (run_id, idempotency_key) DO NOTHING
         RETURNING message_id
         """,
         (message_id, target.run_id, target.team_id, target.launched_by, target.factory_id,
-         sent_by, text, target.sandbox_id, target.attempt_id, target.session_id, key),
+         sent_by, text, target.sandbox_id, target.attempt_id, target.session_id, key, via,
+         mcp_client),
     )
     return message_id if await cur.fetchone() is not None else None
 
@@ -550,7 +556,8 @@ async def settle_post(conn: Any, message_id: str, outcome: Delivery) -> dict[str
         if row is None:
             return None
         view = message_view(row)
-        await _event(conn, "human", "worker_message", (str(row[6]), str(row[7]), str(row[8]),
+        team_id, launched_by, factory_id = (str(v) for v in row[_AFTER_VIEW:])
+        await _event(conn, "human", "worker_message", (team_id, launched_by, factory_id,
                                                        view["run_id"]), view)
     return view
 
@@ -783,7 +790,7 @@ class MessageWatcher:
         async with acquire_connection(self._w._conn) as db:
             cur = await db.execute(sql, params)
             rows = await cur.fetchall()
-        out = [_Sent(message_view(r), r[6], float(r[7])) for r in rows]
+        out = [_Sent(message_view(r), r[_AFTER_VIEW], float(r[_AFTER_VIEW + 1])) for r in rows]
         return out if sql is _PENDING_SQL else out[::-1]
 
     async def _read(

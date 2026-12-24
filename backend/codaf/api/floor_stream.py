@@ -218,8 +218,11 @@ ChatFrame = PrUpdatedView | ChatClosedView | WorkerMessageView | WorkerReplyView
 def _chat_frame(run_id: str, row: TailRow) -> tuple[str, ChatFrame] | None:
     """The open-chat frame a row is (#313, #314), or None to send it as a ``run_event``."""
     if row.type == "worker_message" and row.source in {"human", "worker"}:
-        try:
-            message = WorkerMessageView.model_validate(row.data)
+        try:  # an event written before #346 names no source: it reads null
+            message = WorkerMessageView.model_validate(
+                {"via": None, "mcp_client": None, **row.data}
+                if isinstance(row.data, dict) else row.data
+            )
         except ValueError:
             return None
         return ("worker_message", message) if message.run_id == run_id else None

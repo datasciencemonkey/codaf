@@ -127,6 +127,7 @@ async def test_a_message_goes_to_the_runs_own_session_as_the_owner_and_is_record
     view = resp.json()
     assert (view["run_id"], view["text"], view["state"], view["reason"]) == (
         "run-a", "Add a retry too", "sent", None)
+    assert (view["via"], view["mcp_client"]) == ("app", None)  # #346: sent from PartyFact
     assert messaging.MESSAGE_ID_RE.fullmatch(view["message_id"])
     # Only run-a's own session, on its own host, in the wrapper's message shape
     assert api.posts() == [(SESSION_A, HOST_A, message_event("Add a retry too"))]

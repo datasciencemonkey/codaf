@@ -197,14 +197,14 @@ has it:
   Build JWT-shaped strings at runtime.
 
 ## Follow-ups (not built)
-- **Provenance** (security review). An MCP-sent message is recorded and posted exactly as the
-  owner's own (`sent_by` = owner, "Message from the owner: ..."), and an MCP proposal looks like
-  a chat proposal. Only the `mcp_call` audit line tells them apart. So a client model that read
-  injected text in one run could message another run's worker as the owner. The issue asked for
-  the #314 path, so this is accepted for now. Next: record the principal on
-  `codaf.worker_messages` and `codaf.intake`, label it in the bubble and on the card (contract
-  lane), and mark MCP-sent text to the worker. Changing the posted text needs care: the
-  transcript matcher compares it.
+- **Provenance** (security review). An MCP-sent message is posted exactly as the owner's own
+  (`sent_by` = owner, "Message from the owner: ..."). So a client model that read injected text
+  in one run could message another run's worker as the owner. The issue asked for the #314
+  path, so this is accepted for now. **Recorded since #346** ([`via-mcp-346.md`](via-mcp-346.md)):
+  `via` and `mcp_client` on `codaf.worker_messages`, `codaf.intake`, the views and the audit
+  events. Still to do: the badge in the bubble and on the card (an `fe-` PR), and marking
+  MCP-sent text to the worker. Changing the posted text needs care: the transcript matcher
+  compares it.
 - **Shared budgets.** The rate windows and the 50-pending-proposal cap are shared with the chat
   agent, so a runaway client can fill Needs you in about 5 minutes. An MCP-only pending cap needs
   the provenance above.

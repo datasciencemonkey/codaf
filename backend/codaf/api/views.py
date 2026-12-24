@@ -220,6 +220,22 @@ class WorkerReplyView(View):
     at: str = Field(description="When the worker finished it")
 
 
+# #346: the route an owner's message or run proposal came in on. Both carry the owner's identity
+# (an MCP client sends the owner's bearer), so this is a route, not proof of who acted: mcp is the
+# signal to show; app is not "verified owner" (a holder of the bearer can call the app's routes)
+Via = Literal["app", "mcp"]
+VIA = (
+    "The route it came in on (#346). app: PartyFact's own routes (Message the worker, the chat"
+    " agent). mcp: PartyFact's /mcp, from an MCP client calling as the owner (a coding agent,"
+    " Agent Bricks). A route, not proof of who acted: show mcp, never treat app as verified."
+    " Null: recorded before PartyFact kept this"
+)
+MCP_CLIENT = (
+    "Untrusted: the name the MCP client gave itself, self-reported and unverified; one line of"
+    " at most 64 characters, render as text. Null unless via is mcp and the client sent one"
+)
+
+
 class WorkerMessageView(View):
     """One message the owner sent the run's worker from PartyFact (#312; ``POST
     /api/runs/{run_id}/messages`` and live frame ``worker_message``).
@@ -242,6 +258,8 @@ class WorkerMessageView(View):
     reason: str | None = Field(
         description="Why it failed, in plain words; app-written. Null unless failed"
     )
+    via: Via | None = Field(description=VIA)
+    mcp_client: str | None = Field(description=MCP_CLIENT)
 
 
 class ChatView(View):
@@ -526,6 +544,8 @@ class ProposedRun(View):
 class ApprovalProposal(View):
     runs: list[ProposedRun]
     unknown_issues: list[int] = Field(description="Named tickets that no longer exist")
+    via: Via | None = Field(description=VIA)
+    mcp_client: str | None = Field(description=MCP_CLIENT)
 
 
 class ApprovalCommand(View):
