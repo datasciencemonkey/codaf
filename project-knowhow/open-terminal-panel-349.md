@@ -72,4 +72,5 @@ PR2 of the Open terminal design (`docs/superpowers/specs/2026-12-23-open-termina
   parked at `left: -9999em`): the terminal step drops only that entry.
 - Pre-existing, not this PR's: the S3 step's string `wait_for_function` (line ~927) hits the CSP's
   eval ban when it has to poll (flaky, passes on a re-run); in the full screenshot matrix
-  `_check_runs_surface_209` fails once the seeded run reads "quiet 1m".
+  `_check_runs_surface_209` failed once the seeded run read "quiet 1m" (fixed in #360: each pass
+  touches the run first, see `test-split-chrome-xdist.md`).
