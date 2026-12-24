@@ -298,7 +298,7 @@ export function RunTerminalSlot({ run, allowedHosts, onRetry }: { run: RunView; 
         Open terminal
       </button>
       {blocked && (
-        <span id={why} className="fp-term-size">
+        <span id={why} className="fp-muted">
           {blocked}
         </span>
       )}
