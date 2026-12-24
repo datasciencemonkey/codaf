@@ -158,15 +158,22 @@ export function WorkerBubble({
       )}
       {latest && (
         <div className="fp-bubble-sent" data-state={latest.state}>
-          <p className="fp-bubble-text">
+          {/* An MCP client wrote it on the owner's behalf (#346): behind the quotation rule, as
+              the worker's reply is, with any hidden character shown */}
+          <p className={latest.via === "mcp" ? "fp-bubble-text fp-bubble-clip" : "fp-bubble-text"}>
             <span className="fp-bubble-who">You</span>
-            {latest.text}
+            {latest.via === "mcp" ? <AgentText text={latest.text} /> : latest.text}
           </p>
           <p className="fp-bubble-state" role="status">
             <MessageMark state={latest.state} />
             {stateWords(latest, latest.state === "sent" && chat?.worker_busy === true)}
           </p>
-          <ViaBadge via={latest.via} mcp_client={latest.mcp_client} />
+          {latest.via === "mcp" && (
+            <p className="fp-bubble-foot">
+              <span className="fp-detail-tag">Agent-written text</span>
+              <ViaBadge via={latest.via} mcp_client={latest.mcp_client} />
+            </p>
+          )}
         </div>
       )}
       {reply && (

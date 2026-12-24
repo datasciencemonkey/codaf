@@ -13,14 +13,3 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-
-/* In the bubble, beside how far the message got */
-.fp-bubble-sent:has(> .fp-via) {
-  grid-template-columns: minmax(0, 1fr) auto;
-  column-gap: var(--space-3);
-  align-items: center;
-}
-
-.fp-bubble-sent:has(> .fp-via) > .fp-bubble-text {
-  grid-column: 1 / -1;
-}

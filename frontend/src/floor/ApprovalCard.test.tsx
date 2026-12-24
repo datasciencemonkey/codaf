@@ -38,8 +38,8 @@ describe("ApprovalCard", () => {
     expect(card().textContent).toContain("share/");
     expect(within(card()).getByRole("link", { name: /#11/ }).getAttribute("href")).toBe("https://github.com/acme/share/issues/11");
     expect(within(card()).getByText("Agent-written text")).toBeTruthy();
-    // It came in through /mcp: said outside the agent's words, as the app's own
-    expect(card().querySelector(".fp-card-body > .fp-via")?.textContent).toBe("via MCP · Agent Bricks");
+    // It came in through /mcp, from a client that named itself: behind the rule, under the tag
+    expect(card().querySelector(".fp-card-agent > .fp-via")?.textContent).toBe("via MCP · Agent Bricks");
 
     fireEvent.click(within(card()).getByRole("button", { name: "Start run" }));
     await waitFor(() => expect(onDecide).toHaveBeenCalledTimes(1));

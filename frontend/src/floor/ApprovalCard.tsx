@@ -169,9 +169,9 @@ function ProposalBody({ approval, allowedHosts }: { approval: ApprovalView; allo
             );
           })}
         </ul>
+        {/* Where it came in (#346): the client's own name, so behind the rule and under the tag */}
+        {approval.proposal && <ViaBadge via={approval.proposal.via} mcp_client={approval.proposal.mcp_client} />}
       </AgentBlock>
-      {/* Where the proposal came in (#346): the app's words, outside the agent's */}
-      {approval.proposal && <ViaBadge via={approval.proposal.via} mcp_client={approval.proposal.mcp_client} />}
       {unknown.length > 0 && (
         <p className="fp-card-never">
           {`${unknown.length === 1 ? "Issue" : "Issues"} ${unknown.map((n) => `#${n}`).join(", ")} no longer ${

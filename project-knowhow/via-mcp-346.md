@@ -72,12 +72,16 @@ as null before it validates.
   nothing on screen ever reads as "the owner, verified".
 - **Where.** The bubble's newest message (`latestMessage(...)`, so the view's
   `chat.latest_message`, the send's reply and the `worker_message` frame all carry it) and the
-  run proposal card (`ApprovalView.proposal`), outside the "Agent-written text" block: the route
-  is the app's words, not the agent's. The agent panel's copy of the card gets it too.
-- **The name is untrusted** even after `client_name()`: the frontend cleans it again
-  (`\p{C}` to spaces, whitespace folded), clips it to 24 code points with an ellipsis, renders
-  it as a text node in a `<bdi>`, and puts the whole cleaned name in the tooltip between FSI and
-  PDI (U+2068, U+2069) with "that name isn't verified".
+  run proposal card (`ApprovalView.proposal`). The agent panel's copy of the card gets it too.
+- **The name is the client's own words, so invariant 9 applies** (review). It sits behind the
+  quotation rule under the "Agent-written text" tag: inside the card's agent block, and in the
+  bubble an MCP-sent message takes the worker reply's treatment (rule on the text, which goes
+  through `AgentText`; a foot line with the tag and the badge). The name is whitespace-folded,
+  clipped to 24 code points with an ellipsis, and rendered through `AgentText` (hidden
+  characters shown as code points, as everywhere else) inside a `<bdi>`.
+- **Writing escapes from an agent.** The tool layer can turn a typed `\u202e` into the literal
+  character before it reaches the file. Write escapes from a script (`chr(92) + "u202e"`) and
+  check with `grep -nP '[^\x00-\x7F]'`: the source stays printable ASCII.
 - **Live frames.** `readChatFrame` reads a `via` it can't name, or none, as null: a frame never
   loses its message over its route, and never shows a badge it can't back.
 - **Fakes.** `api/fake/via.fake.ts` (`VIA_APP`, `viaMcp(name)`). `chatOpen`'s run 44 message is

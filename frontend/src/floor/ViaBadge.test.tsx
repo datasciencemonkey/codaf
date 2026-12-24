@@ -14,21 +14,20 @@ describe("ViaBadge (#346)", () => {
     expect(badge("app")).toBeNull();
     expect(badge("mcp")?.textContent).toBe("via MCP");
     const named = badge("mcp", "Claude Code");
-    expect(named?.textContent).toBe("via MCP · Claude Code");
+    expect(named?.textContent).toBe("via MCP \u00b7 Claude Code");
     expect(named?.querySelector("bdi")?.textContent).toBe("Claude Code");
-    expect(named?.title).toContain("isn't verified");
   });
 
-  it("shows the client's name as one clipped line of text, isolated from the words around it", () => {
-    const evil = badge("mcp", '<img src=x onerror="alert(1)">\u202e\nevil\u200b client with a very long name indeed');
+  it("shows the client's name as one clipped line of text, isolated, with hidden characters shown", () => {
+    const evil = badge("mcp", '<img src=x onerror="alert(1)"> and a very long name indeed');
     expect(evil?.querySelector("img")).toBeNull();
     const name = evil!.querySelector("bdi")!.textContent!;
-    // Controls and invisible formatting are spaces, folded; then clipped with an ellipsis
-    expect(name).toBe('<img src=x onerror="ale…');
+    expect(name).toBe('<img src=x onerror="ale\u2026');
     expect(Array.from(name)).toHaveLength(24);
-    // The tooltip has the whole cleaned name
-    expect(evil!.title).toContain('<img src=x onerror="alert(1)"> evil client with a very long name indeed');
-    // Nothing left after cleaning: no name
-    expect(badge("mcp", "\u200b\u202e ")?.textContent).toBe("via MCP");
+    // A line break folds to a space; a bidi override is shown as its code point
+    const hidden = badge("mcp", "Claude\u202eCode\nX");
+    expect(hidden?.querySelector("bdi")?.textContent).toBe("ClaudeU+202ECode X");
+    expect(hidden?.querySelector(".fp-hidden-char")?.textContent).toBe("U+202E");
+    expect(badge("mcp", " \n\t ")?.textContent).toBe("via MCP");
   });
 });

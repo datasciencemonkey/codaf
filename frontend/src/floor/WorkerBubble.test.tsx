@@ -37,8 +37,9 @@ describe("Message the worker (#317)", () => {
     const bubble = screen.getByRole("group", { name: "Message the worker, run 44" });
     // On a reload it shows the newest message and the worker's latest reply, from the view
     expect(within(bubble).getByText("Add a test for the 503 path too, and read the retry count from GENIE_RETRIES.")).toBeTruthy();
-    // That one came in through /mcp (#346); the owner's own from the bubble below says nothing
-    expect(bubble.querySelector(".fp-bubble-sent .fp-via")?.textContent).toBe("via MCP · Claude Code");
+    // That one came in through /mcp (#346): an MCP client's words, under the tag that says so;
+    // the owner's own from the bubble below says nothing
+    expect(bubble.querySelector(".fp-bubble-sent .fp-bubble-foot")?.textContent).toBe("Agent-written textvia MCP · Claude Code");
     expect(within(bubble).getByRole("link", { name: "More in Omni (opens in a new tab)" }).getAttribute("href")).toBe(
       "https://partner.cloud.databricks.com/omnigent/c/sess_44?o=7474"
     );

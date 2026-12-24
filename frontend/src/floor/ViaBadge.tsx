@@ -1,4 +1,5 @@
 import type { WorkerMessageView } from "../api/types";
+import { AgentText } from "./AgentText";
 import "./via.styles.css";
 
 /**
@@ -6,6 +7,9 @@ import "./via.styles.css";
  * from an MCP client calling as the owner, says so, with the name the client gave itself. A
  * route, not proof of who acted (`project-knowhow/via-mcp-346.md`): the app's own route, or a
  * row from before PartyFact kept it, shows nothing, and never reads as "verified".
+ *
+ * The name is the client's own words, so (AGENTS.md invariant 9) the caller puts the badge
+ * behind the quotation rule, under the "Agent-written text" tag.
  */
 
 type CameIn = Pick<WorkerMessageView, "via" | "mcp_client">;
@@ -13,31 +17,27 @@ type CameIn = Pick<WorkerMessageView, "via" | "mcp_client">;
 /** Shorter than the backend's 64 (`MCP_CLIENT_CHARS`): the badge stays one quiet line. */
 const CLIENT_CHARS = 24;
 
-/**
- * The client's self-reported name as one line of text: control and invisible formatting
- * characters (Unicode `C*`, as the backend cleans it) are spaces, whitespace is folded, and it
- * is clipped by code point. Null when nothing is left.
- */
-export function clientName(raw: string | null): { shown: string; whole: string } | null {
-  const whole = (raw ?? "").replace(/\p{C}/gu, " ").replace(/\s+/g, " ").trim();
-  if (!whole) return null;
-  const chars = Array.from(whole);
-  const shown = chars.length > CLIENT_CHARS ? `${chars.slice(0, CLIENT_CHARS - 1).join("").trimEnd()}…` : whole;
-  return { shown, whole };
+/** The client's self-reported name on one line, clipped by code point; null when blank. */
+export function clientName(raw: string | null): string | null {
+  const name = (raw ?? "").replace(/\s+/g, " ").trim();
+  if (!name) return null;
+  const chars = Array.from(name);
+  return chars.length > CLIENT_CHARS ? `${chars.slice(0, CLIENT_CHARS - 1).join("").trimEnd()}\u2026` : name;
 }
 
 export function ViaBadge({ via, mcp_client }: CameIn) {
   if (via !== "mcp") return null;
   const client = clientName(mcp_client);
-  // FSI and PDI isolate the name in the tooltip as the bdi does on the page
-  const named = client ? ` It calls itself ⁨${client.whole}⁩; that name isn't verified.` : "";
   return (
-    <span className="fp-via" title={`Came in through PartyFact's MCP server, from an MCP client acting as you.${named}`}>
+    <span className="fp-via">
       via MCP
       {client && (
         <>
-          {" · "}
-          <bdi>{client.shown}</bdi>
+          {" \u00b7 "}
+          {/* A text node with any hidden character shown, isolated from the words around it */}
+          <bdi>
+            <AgentText text={client} />
+          </bdi>
         </>
       )}
     </span>
