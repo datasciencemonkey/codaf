@@ -15,7 +15,8 @@ const sources = import.meta.glob(["./**/*.tsx", "!./**/*.test.tsx"], {
 }) as Record<string, string>;
 
 // Self-contained component stylesheets count as styled (#138). Name them `*.styles.css`:
-// vite.config css.include keeps only files matching /styles\.css/, so others read as empty.
+// vite.config css.include keeps real CSS only for ?raw reads matching /styles\.css/ (and floor.css),
+// so others read as empty.
 const componentCss = import.meta.glob(["./**/*.css", "!./styles.css"], {
   query: "?raw",
   import: "default",
@@ -273,5 +274,21 @@ describe("the palette (#161)", () => {
         .map((m) => `${file}: ${m[0]}`)
     );
     expect(found).toEqual([]);
+  });
+});
+
+// Every stylesheet under src/, imported the way a component imports it (not ?raw).
+const importedSheets = import.meta.glob("./**/*.css", { eager: true });
+
+describe("stylesheets in jsdom (#327)", () => {
+  it("gives jsdom no rules: a sheet a component imports stays blank in tests", () => {
+    // jsdom's selector engine (nwsapi) caches 1,000 compiled selectors. Past that, every
+    // getComputedStyle (each getByRole) recompiles them all: with src/'s ~1,200 injected, the
+    // Floor and Archive tests went from under 2 s each to about 20 s and timed out.
+    // vite.config.ts css.include keeps real CSS only for the ?raw reads above (and the @font-face
+    // files, which hold no selectors), so a new selector never slows a test down.
+    expect(Object.keys(importedSheets).length).toBeGreaterThan(10);
+    const rules = [...document.styleSheets].flatMap((sheet) => [...sheet.cssRules]);
+    expect(rules.length, "a component's stylesheet reached jsdom: see vite.config.ts css.include").toBe(0);
   });
 });

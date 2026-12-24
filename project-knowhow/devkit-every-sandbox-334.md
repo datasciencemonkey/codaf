@@ -56,6 +56,11 @@ only on the factory's track.
   skills its track needs". It should say that every run gets the Dev-Kit: a run with a track
   gets its track's bundle, and a run without one (a chat run) gets all 18. `npm run api:gen`
   picks up the new `BuiltinSkills.state` description.
+- **Done in #339.** The note now reads "Every run gets the Databricks skills and the Partner AI
+  Dev-Kit: a run with a track gets its track's Dev-Kit skills, and a run without one gets all of
+  them." It says "all of them", not "all 18": the Partner AI Dev-Kit header right under it
+  already shows the count from the view, and a number in the copy would go stale if the kit
+  grows. `SkillList.test.tsx` pins the words; `schema.ts` was regenerated.
 
 ## Not done
 - Giving chat runs a track (architecture-review recommendation #1) was not done. The owner chose

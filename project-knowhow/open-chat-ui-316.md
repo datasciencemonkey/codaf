@@ -68,6 +68,15 @@ on a live install until the `be-` PR fills the fields.
 - Fix: `test.css.include` keeps only the `?raw` reads (`/styles\.css\?raw$/`,
   `/floor\.css\?raw$/`), which the style guards need; a sheet a component imports stays blank.
   No test asserted a computed style. The whole suite went from 57 s to 35 s of test time.
+- **#327 re-measured (2026-12-24, 1,205 distinct selectors under `src/`).** Floor.test.tsx /
+  Archive.test.tsx test time, median of 3, load ~10 on 8 cores: pre-#329 include 18.6 s / 25.2 s
+  with 3-5 of the 13 tests timing out per run; main 1.5 s / 1.7 s; main plus 1,000 extra selectors
+  appended to `runs.styles.css` 1.5 s / 1.8 s. CSS growth no longer costs test time.
+- **Guard:** `styles.test.ts` "stylesheets in jsdom (#327)" eagerly imports every `src/**/*.css`
+  the way a component does and expects `document.styleSheets` to hold no rules (1,141 under the
+  old include). A test that needs real CSS reads the sheet `?raw`; don't widen `css.include`.
+- To measure a config without editing `vite.config.ts`: a copy in `frontend/.factory/` (ignored)
+  with `root` set to `frontend/`, run with `npx vitest --run --config .factory/<file>`.
 
 ## The CUJ (`_check_open_chat_316`, in the first-session CUJ before the archive step)
 - Live, the shipped run has no chat: no `.fp-chat-*`, no toggle, no chat link.
