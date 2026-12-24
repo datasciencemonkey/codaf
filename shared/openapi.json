@@ -3633,13 +3633,43 @@
             "type": "array",
             "title": "Unknown Issues",
             "description": "Named tickets that no longer exist"
+          },
+          "via": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "app",
+                  "mcp"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Via",
+            "description": "Where it came in (#346). app: PartyFact itself (Message the worker, the chat agent). mcp: an MCP client acting as the owner through PartyFact's /mcp (a coding agent, Agent Bricks). Null: recorded before PartyFact kept this"
+          },
+          "mcp_client": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mcp Client",
+            "description": "Untrusted: the name the MCP client gave itself, self-reported and unverified; one line of at most 64 characters, render as text. Null unless via is mcp and the client sent one"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "runs",
-          "unknown_issues"
+          "unknown_issues",
+          "via",
+          "mcp_client"
         ],
         "title": "ApprovalProposal"
       },
@@ -7855,6 +7885,34 @@
             ],
             "title": "Reason",
             "description": "Why it failed, in plain words; app-written. Null unless failed"
+          },
+          "via": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "app",
+                  "mcp"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Via",
+            "description": "Where it came in (#346). app: PartyFact itself (Message the worker, the chat agent). mcp: an MCP client acting as the owner through PartyFact's /mcp (a coding agent, Agent Bricks). Null: recorded before PartyFact kept this"
+          },
+          "mcp_client": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mcp Client",
+            "description": "Untrusted: the name the MCP client gave itself, self-reported and unverified; one line of at most 64 characters, render as text. Null unless via is mcp and the client sent one"
           }
         },
         "additionalProperties": false,
@@ -7865,7 +7923,9 @@
           "text",
           "sent_at",
           "state",
-          "reason"
+          "reason",
+          "via",
+          "mcp_client"
         ],
         "title": "WorkerMessageView",
         "description": "One message the owner sent the run's worker from PartyFact (#312; ``POST\n/api/runs/{run_id}/messages`` and live frame ``worker_message``).\n\nThe app posts it to that run's own Omni session as the owner, as it posts the task. Every\nmessage is recorded on the run (who, when, its text), never with a token."
