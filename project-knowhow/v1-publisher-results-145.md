@@ -130,7 +130,7 @@ record), `api/runs.py` (`results`), `frontend/src/runs/RunResults.tsx`.
 - A disconnected GitHub vault (in memory, gone after a restart) is only discovered at publish,
   after the agent ran. Check it at dispatch, or allow re-publishing the stored bundle.
 - Private repos (§8) need the origin mirror to fetch with the vault token in-process (dulwich).
-- `ssh_command` uses `sandbox_name` (`pf-run-<run_id>`), but `databricks sandbox ssh` takes the
-  `sandbox_id` (#139 made them differ).
+- Fixed in #359: `ssh_command` used `sandbox_name` (`pf-run-<run_id>`), but `databricks sandbox
+  ssh` takes the `sandbox_id` (#139 made them differ). See `open-terminal-348.md`.
 - The pf-judge bands changed after this PR (owner decision 2026-12-19: block `>= 0.9`, flag
   0.8–0.9). See `v1-worker-hardening-140.md`.

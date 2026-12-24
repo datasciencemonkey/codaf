@@ -611,16 +611,11 @@ async def test_the_run_view_says_whether_the_terminal_can_open(
     assert (await _json(off, "/api/floor/runs/run-a"))["terminal"] is None  # flag off: no button
 
 
-async def test_the_run_view_gives_the_live_sandboxs_id_for_ssh_and_null_once_it_ended(
+async def test_the_run_views_sandbox_id_is_null_once_the_attempt_ended(
     run_a: psycopg.AsyncConnection, omnigent: _Omnigent,
 ) -> None:
-    """``RunView.terminal.sandbox_id`` (#359): what ``databricks sandbox ssh`` takes (the id, not
-    the ``pf-run-*`` name), only while the run's newest attempt is live."""
-    app = _terminal_app(run_a, omnigent)
-
-    async def sandbox_id() -> Any:
-        return (await _json(app, "/api/floor/runs/run-a"))["terminal"]["sandbox_id"]
-
-    assert await sandbox_id() == "sbx-1"
+    """``RunView.terminal.sandbox_id`` (#359, the id ``databricks sandbox ssh`` takes): set while
+    the newest attempt is live (the test above), null once it ended."""
     await _end_attempt(run_a, _Owner())
-    assert await sandbox_id() is None
+    terminal = (await _json(_terminal_app(run_a, omnigent), "/api/floor/runs/run-a"))["terminal"]
+    assert terminal["sandbox_id"] is None
