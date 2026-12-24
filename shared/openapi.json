@@ -6440,6 +6440,63 @@
         ],
         "title": "RunOutcome"
       },
+      "RunTerminalView": {
+        "properties": {
+          "can_open": {
+            "type": "boolean",
+            "title": "Can Open"
+          },
+          "blocked_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocked Reason",
+            "description": "Why it cannot open, in plain words with one next step; null when it can"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "omni",
+                  "direct"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path",
+            "description": "How it opens: omni (Omnigent's attach, needs the secure-code sign-in); direct (the Sandbox path, #351) is not built yet; null when it cannot open"
+          },
+          "can_take_control": {
+            "type": "boolean",
+            "title": "Can Take Control",
+            "description": "False until Take control lands (PR3)"
+          },
+          "shared_sandbox": {
+            "type": "boolean",
+            "title": "Shared Sandbox",
+            "description": "Other runs' workers are live in this run's Sandbox and can see and type into its session: show the notice"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "can_open",
+          "blocked_reason",
+          "path",
+          "can_take_control",
+          "shared_sandbox"
+        ],
+        "title": "RunTerminalView",
+        "description": "Open terminal (#348): whether the owner can watch this run's worker pane now, composed as\n``WS /ws/runs/{run_id}/terminal`` checks it when it opens."
+      },
       "RunView": {
         "properties": {
           "run_id": {
@@ -6771,6 +6828,17 @@
             ],
             "title": "Updates",
             "description": "One summary per update to the PR, newest first (#312); null until the backend reports them"
+          },
+          "terminal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunTerminalView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Open terminal (#348); null while the app's run terminal is off (no button)"
           }
         },
         "additionalProperties": false,
@@ -6810,7 +6878,8 @@
           "parent_run_id",
           "waiting_for_sandbox",
           "chat",
-          "updates"
+          "updates",
+          "terminal"
         ],
         "title": "RunView",
         "description": "One run (a bay on the Floor).\n\nFloor section, first match wins: **Needs you** when ``needs_you`` is not null; **Working**\nwhen ``state`` is queued, dispatched, running, publishing, awaiting_input or paused_auth;\n**Shipped** when ``state`` is in_review or done and ``pr`` is not null; else **Stopped**.\nAn archived run (``archived_at`` set) is in no section: only the Archive page lists it."

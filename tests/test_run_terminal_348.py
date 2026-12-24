@@ -31,8 +31,8 @@ from codaf.execution import omni
 from codaf.interfaces.credentials import CredentialUnavailableError
 from codaf.interfaces.sandbox import SandboxState
 from codaf.protocols import FakeCredentialBroker
-from codaf.terminal.run_relay import FRAME_MAX, Timing
-from test_floorplan_views_198 import BASE_URL, OWNER, OWNER_SUB, _factory, _run
+from codaf.terminal.run_relay import CLOSES, FRAME_MAX, Timing
+from test_floorplan_views_198 import BASE_URL, OWNER, OWNER_SUB, _factory, _json, _run
 from test_message_worker_314 import HOST_A, SESSION_A, WSID, _attempt
 from test_open_chat_routes_313 import _chat
 
@@ -476,3 +476,35 @@ async def test_open_close_and_refusal_are_audited_without_a_token(
     cur = await run_a.execute("SELECT count(*) FROM codaf.events WHERE run_id = 'run-a'")
     assert (await cur.fetchone()) == (0,)
     assert TOKEN not in caplog.text and "Bearer" not in caplog.text
+
+
+async def test_the_run_view_says_whether_the_terminal_can_open(
+    run_a: psycopg.AsyncConnection, omnigent: _Omnigent,
+) -> None:
+    """``RunView.terminal``: the button's state, composed as the route checks it."""
+    owner = _Owner()
+    app = _terminal_app(run_a, omnigent, owner)
+
+    async def terminal(run_id: str = "run-a") -> Any:
+        return (await _json(app, f"/api/floor/runs/{run_id}"))["terminal"]
+
+    assert await terminal() == {"can_open": True, "blocked_reason": None, "path": "omni",
+                                "can_take_control": False, "shared_sandbox": False}
+    # Another run's live worker in the same Sandbox: the notice, on both
+    await run_a.execute("UPDATE codaf.sandbox_attempts SET reusable = TRUE")
+    await _run(run_a, "run-b", state="running", issue_number=8)
+    await run_a.execute(
+        "INSERT INTO codaf.sandbox_attempts (sandbox_id, sandbox_name, run_id, attempt_id,"
+        " team_id, launched_by, factory_id, state, launched_at, reusable)"
+        " VALUES ('sbx-1', 'pf-box', 'run-b', 'a2', 't1', %s, 'f1', 'launched', NOW(), TRUE)",
+        (OWNER,))
+    assert (await terminal())["shared_sandbox"] is True
+    assert (await terminal("run-b"))["shared_sandbox"] is True
+    owner.signed_in = False  # Omni's path needs the sign-in; the direct path (#351) is not built
+    assert await terminal() == {"can_open": False, "blocked_reason": CLOSES["signed_out"].reason,
+                                "path": None, "can_take_control": False, "shared_sandbox": True}
+    assert (await terminal("run-b"))["blocked_reason"] == CLOSES["no_terminal"].reason  # headless
+    off = _terminal_app(run_a, omnigent, owner)
+    off.state.settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": OWNER})
+    assert await _json(off, "/api/floor/runs/run-a") is not None
+    assert (await _json(off, "/api/floor/runs/run-a"))["terminal"] is None  # flag off: no button

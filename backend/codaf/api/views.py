@@ -363,6 +363,25 @@ class UpdateSummary(View):
     matters: list[UpdateMatter] = Field(description="Empty: nothing risky")
 
 
+class RunTerminalView(View):
+    """Open terminal (#348): whether the owner can watch this run's worker pane now, composed as
+    ``WS /ws/runs/{run_id}/terminal`` checks it when it opens."""
+
+    can_open: bool
+    blocked_reason: str | None = Field(
+        description="Why it cannot open, in plain words with one next step; null when it can"
+    )
+    path: Literal["omni", "direct"] | None = Field(
+        description="How it opens: omni (Omnigent's attach, needs the secure-code sign-in);"
+        " direct (the Sandbox path, #351) is not built yet; null when it cannot open"
+    )
+    can_take_control: bool = Field(description="False until Take control lands (PR3)")
+    shared_sandbox: bool = Field(
+        description="Other runs' workers are live in this run's Sandbox and can see and type into"
+        " its session: show the notice"
+    )
+
+
 class RunView(View):
     """One run (a bay on the Floor).
 
@@ -444,6 +463,9 @@ class RunView(View):
             "One summary per update to the PR, newest first (#312); null until the backend"
             " reports them"
         )
+    )
+    terminal: RunTerminalView | None = Field(
+        description="Open terminal (#348); null while the app's run terminal is off (no button)"
     )
 
 

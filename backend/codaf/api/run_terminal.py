@@ -30,6 +30,7 @@ from typing import Any
 
 from fastapi import APIRouter, WebSocket
 
+from codaf.api.views import RunTerminalView
 from codaf.db.pool import request_db_connection
 from codaf.execution import omni
 from codaf.execution.codaf_wrapper import _has_claude_terminal
@@ -66,6 +67,23 @@ def _resolver(app: Any) -> Any:
 def _sessions(app: Any) -> omni.OmniSessions | None:
     """The dispatcher's side of the runs' Omni sessions: the owner's secure-code credential."""
     return getattr(_resolver(app), "omni_sessions", None)
+
+
+def terminal_view(
+    target: messaging.MessageTarget, *, enabled: bool, has_omni: bool, signed_in: bool,
+) -> RunTerminalView | None:
+    """``RunView.terminal``: what the route would say if the owner opened it now (null while
+    the flag is off). The direct path (#351) is not built, so signed out it cannot open."""
+    if not enabled:
+        return None
+    why = refusal(target, has_omni=has_omni)
+    if why is None and not signed_in:
+        why = CLOSES["signed_out"]
+    return RunTerminalView(
+        can_open=why is None, blocked_reason=None if why is None else why.reason,
+        path="omni" if why is None else None, can_take_control=False,
+        shared_sandbox=target.sandbox_shared,
+    )
 
 
 def _slots(app: Any) -> TerminalSlots:
