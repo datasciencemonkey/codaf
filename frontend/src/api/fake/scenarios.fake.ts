@@ -524,6 +524,8 @@ function needsApproval(now: number): World {
     runs: [blocked, question, flagged, stopped],
     attention,
     agent: agentFixture("review", now),
+    // An Agent Bricks agent proposed the run through PartyFact's /mcp (#346)
+    proposalVia: { 3: viaMcp("Agent Bricks") },
     flagEvents: { [flagged.run_id]: 4204 },
     // Approved in another tab four minutes ago: after a reload it is still a receipt
     decisions: [decidedProposal(now, 2, 4 * MIN, SHARE, { issue_number: 10, title: "recipient token refresh" })],

@@ -28,7 +28,7 @@ function renderCard(approval: ApprovalView, decision: Decision = { ok: true, ver
 }
 
 describe("ApprovalCard", () => {
-  it("lists each proposed run and starts exactly that proposal; a gone run leaves only Deny", async () => {
+  it("lists each proposed run and starts exactly that proposal; a gone run leaves only Deny; says via MCP (#346)", async () => {
     const proposal = kind("run_proposal");
     const { card, onDecide, rerender } = renderCard(proposal, { ok: true, verb: "approved", launched: [] });
     // Start, as the agent asks it ("Ready to start…?", #272): the owner's press is the approval
@@ -38,17 +38,20 @@ describe("ApprovalCard", () => {
     expect(card().textContent).toContain("share/");
     expect(within(card()).getByRole("link", { name: /#11/ }).getAttribute("href")).toBe("https://github.com/acme/share/issues/11");
     expect(within(card()).getByText("Agent-written text")).toBeTruthy();
+    // It came in through /mcp: said outside the agent's words, as the app's own
+    expect(card().querySelector(".fp-card-body > .fp-via")?.textContent).toBe("via MCP · Agent Bricks");
 
     fireEvent.click(within(card()).getByRole("button", { name: "Start run" }));
     await waitFor(() => expect(onDecide).toHaveBeenCalledTimes(1));
     expect(onDecide.mock.calls[0][0]).toEqual({ type: "approve", approval: proposal });
     expect((onDecide.mock.calls[0][0] as { approval: ApprovalView }).approval).toBe(proposal);
 
-    const gone: ApprovalView = { ...proposal, actions: ["deny"], proposal: { ...proposal.proposal!, runs: [], unknown_issues: [12] } };
+    const gone: ApprovalView = { ...proposal, actions: ["deny"], proposal: { runs: [], unknown_issues: [12], via: "app", mcp_client: null } };
     rerender(<ApprovalCard approval={gone} now={NOW} allowedHosts={["github.com"]} onDecide={onDecide} onOpenRun={vi.fn()} />);
     expect(within(card()).queryByRole("button", { name: /Start|Approve/ })).toBeNull();
     expect(card().textContent).toContain("Issue #12 no longer exists, so this can only be denied.");
     expect(within(card()).getByRole("button", { name: "Deny" })).toBeTruthy();
+    expect(card().querySelector(".fp-via")).toBeNull();
   });
 
   it("shows a command whole, as the text it allows, and allows it with a hold or two presses", async () => {
