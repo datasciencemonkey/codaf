@@ -80,7 +80,9 @@ function Caution() {
 function TakeControlAsk({ n, shared, onTake, onCancel }: { n: string; shared: boolean; onTake(): void; onCancel(): void }) {
   const yes = useRef<HTMLButtonElement | null>(null);
   const title = useId();
-  useEffect(() => yes.current?.focus(), []);
+  useEffect(() => {
+    yes.current?.focus();
+  }, []);
   return (
     <div className="fp-term-ask" role="group" aria-labelledby={title}>
       <p id={title} className="fp-term-ask-title">{`Take control of run ${n}'s worker?`}</p>
@@ -146,8 +148,14 @@ function ControlBanner({ n, control, unguarded, onHandBack }: { n: string; contr
 /** Held while the worker is mid-turn: shown as typed (Enter as ⏎), sent when the turn ends. */
 function HeldInput({ control, onDiscard }: { control: TerminalControl; onDiscard(): void }) {
   const text = (control.heldPreview ?? "").replace(/\r\n?|\n/g, " ⏎ ").trim();
+  const box = useRef<HTMLDivElement | null>(null);
+  // Under the pane's composer, where the owner is typing: brought into view once, when it appears
+  // A block body: a scroll may return a promise, and an effect must return nothing but a cleanup
+  useEffect(() => {
+    box.current?.scrollIntoView?.({ block: "nearest" });
+  }, []);
   return (
-    <div className="fp-term-held" role="group" aria-label="Held input">
+    <div ref={box} className="fp-term-held" role="group" aria-label="Held input">
       <span className="fp-term-held-word">{CONTROL_COPY.held}</span>
       {text ? <code className="fp-term-held-text">{text}</code> : <span className="fp-term-held-text">{`${control.heldBytes} bytes`}</span>}
       <button type="button" className="fp-run-action" onClick={onDiscard}>
@@ -162,7 +170,9 @@ function InterruptConfirm({ message, onAnswer }: { message: string | null; onAns
   const no = useRef<HTMLButtonElement | null>(null);
   const title = useId();
   const body = useId();
-  useEffect(() => no.current?.focus(), []);
+  useEffect(() => {
+    no.current?.focus();
+  }, []);
   return (
     <div className="fp-term-confirm" role="alertdialog" aria-modal="false" aria-labelledby={title} aria-describedby={body}>
       <p id={title} className="fp-term-confirm-title">

@@ -3,6 +3,16 @@
    what just happened, and why it can't. Amber is the caution colour, always beside its glyph or
    its words, never colour alone; Lava stays the Next line's. One fade on --dur-2, none reduced. */
 
+/* Brought into view clear of the top bar, and of the composer docked at a phone's bottom */
+.fp-term {
+  scroll-margin-top: calc(var(--bar-h) + var(--space-4));
+}
+
+.fp-term-held,
+.fp-term-confirm .fp-run-action {
+  scroll-margin-bottom: var(--space-4);
+}
+
 /* In control: the panel's edge and its mark turn amber, the screen gets a ring: it takes keys */
 .fp-term[data-control] {
   border-color: var(--warn-border);
@@ -168,10 +178,15 @@
   font-weight: 500;
 }
 
+/* What waits, as typed: plain mono on the console, never the page's code chip */
 .fp-term-held-text {
   flex: 1 1 12ch;
   min-width: 0;
   overflow: hidden;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
   font-family: var(--font-mono);
   font-size: 12px;
   color: var(--console-muted);
@@ -220,6 +235,11 @@
 }
 
 @media (max-width: 640px) {
+  .fp-term-held,
+  .fp-term-confirm .fp-run-action {
+    scroll-margin-bottom: 128px;
+  }
+
   .fp-term-control {
     padding: var(--space-3);
     padding-left: calc(var(--space-3) + 3px);
@@ -227,6 +247,11 @@
 
   .fp-term-control .fp-run-action {
     width: 100%;
+  }
+
+  /* The words on their own line; what waits and Discard share the next */
+  .fp-term-held-word {
+    flex-basis: 100%;
   }
 
   .fp-term-said .fp-icon-btn {

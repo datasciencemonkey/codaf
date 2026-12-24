@@ -77,6 +77,10 @@ workstation, Home/Launch, secure-code and v1-loop CUJs into it (Floorplan spec Â
   ``terminal`` block handed to the page: hidden live (the flag is off), then view-only under
   the real CSP, deaf to the pane's hostile title, OSC 52 and queries and sending nothing, the
   shared-Sandbox notice, Copy SSH command on the Sandbox id, and 4410 said with a next step.
+  Then Take control (#350) on #362's frames: what it means first, the CSRF ticket POST naming
+  the socket, the ticket as the socket's first frame, the amber banner, keys as binary frames
+  and never a resize, held input, Ctrl-C asked first, the ``!`` warning and the shared-Sandbox
+  notice in control, Hand back, and control lost said in plain words.
 - Claiming the install (#189): the Apps API failing, someone else, the creator claiming, and
   "not your install" after the claim, on the backend's claim screen; the claimed install opens
   on the Floor.
@@ -614,18 +618,24 @@ _HOSTILE_SEED = (
 _SHARED_NOTICE = "Other runs' agents can see and type into this session. Never type secrets."
 
 
-def _with_terminal(route: Any) -> None:
-    """run-work's terminal can open, in a Sandbox other runs share. ``sandbox_id`` is #349's
-    backend ask (not in the contract yet): with it, Copy SSH command has the id ssh takes."""
-    resp = route.fetch()
-    body = resp.json()
-    for run in body.get("runs", [body]):
-        if run.get("run_id") == "run-work":
-            run["terminal"] = {
-                "can_open": True, "blocked_reason": None, "path": "omni",
-                "can_take_control": False, "shared_sandbox": True, "sandbox_id": _SANDBOX_ID,
-            }
-    route.fulfill(response=resp, json=body)
+def _terminal_view(shared: bool) -> Callable[[Any], None]:
+    """run-work's terminal can open (in a Sandbox other runs share, or its own), with the
+    ``sandbox_id`` (#359) Copy SSH command puts in the command ssh takes."""
+    def fulfill(route: Any) -> None:
+        resp = route.fetch()
+        body = resp.json()
+        for run in body.get("runs", [body]):
+            if run.get("run_id") == "run-work":
+                run["terminal"] = {
+                    "can_open": True, "blocked_reason": None, "path": "omni",
+                    "can_take_control": True, "control_blocked_reason": None,
+                    "shared_sandbox": shared, "sandbox_id": _SANDBOX_ID,
+                }
+        route.fulfill(response=resp, json=body)
+    return fulfill
+
+
+_with_terminal = _terminal_view(shared=True)
 
 
 def _check_run_terminal_349(open_page: Any, origin: str, shots: Path, pg_dsn: str) -> list[str]:
@@ -705,6 +715,176 @@ def _check_run_terminal_349(open_page: Any, origin: str, shots: Path, pg_dsn: st
             expect(close).to_be_visible()
             assert sent == [], sent
             page.screenshot(path=str(shots / f"349-terminal-gone-{name}-{theme}.png"))
+            csp.extend(page.evaluate("window.__csp"))
+            ctx.close()
+    csp.extend(_check_take_control_350(open_page, origin, shots))
+    return csp
+
+
+# Take control (#350) on #362's protocol, played by Playwright as #349's step plays the relay
+_SOCKET_ID = "cuj350-socket-0123456789"
+_TICKET = "cuj350-ticket-not-a-secret-0123456789"
+_IDLE_350 = ("Nothing was typed for a while, so control went back to view. Take control to"
+             " type again.")
+_NOTICE_350 = "Other runs' workers in this Sandbox could see this screen. Don't type secrets."
+_BANG_350 = "Commands you type here aren't checked by guardrails."
+
+
+def _control(**changes: Any) -> str:
+    """One ``terminal_control`` frame (``TerminalControlView``): a view socket, unless changed."""
+    data: dict[str, Any] = {
+        "socket_id": _SOCKET_ID, "mode": "view", "can_take_control": True,
+        "blocked_reason": None, "writer": None, "idle_drop_seconds": None,
+        "shared_sandbox": False, "turn": "unknown", "held_bytes": 0, "held_preview": None,
+        "pending_confirm": None, "reason": "opened", "message": None,
+    }
+    data.update(changes)
+    if data["mode"] == "control":
+        data.setdefault("writer", "this")
+    return json.dumps({"event": "terminal_control", "data": data})
+
+
+def _ticket_route(posts: list[Any]) -> Callable[[Any], None]:
+    """``POST /api/runs/run-work/terminal/control`` as #362 answers it: a ticket, ``no-store``;
+    what each POST sent (its body and CSRF header) lands in ``posts``."""
+    def fulfill(route: Any) -> None:
+        posts.append((route.request.post_data_json,
+                      route.request.headers.get("x-codaf-csrf", "")))
+        route.fulfill(json={"ticket": _TICKET, "expires_at": "2099-01-01T00:00:30Z"},
+                      headers={"Cache-Control": "no-store"})
+    return fulfill
+
+
+_IN_CONTROL = {"mode": "control", "can_take_control": False, "writer": "this",
+               "idle_drop_seconds": 300, "turn": "idle"}
+
+
+def _check_take_control_350(open_page: Any, origin: str, shots: Path) -> list[str]:
+    """Take control of run-work's worker pane (#350); returns the CSP violations it saw. The
+    button opens what it means; yes POSTs for a ticket naming the socket, with the CSRF header;
+    the ticket is the socket's first frame; then the amber banner, the screen takes keys as
+    binary frames (never a resize), held input shows with Discard, Ctrl-C asks first and sends
+    the confirm, a ``!`` line brings the guardrails warning, another run joining shows the
+    shared-Sandbox notice in control, Hand back sends its frame, and a dropped control says why.
+    """
+    from playwright.sync_api import expect
+
+    csp: list[str] = []
+    for theme in THEMES:
+        for name, size in views(VIEWS).items():
+            ctx, page = open_page(size, theme, "/#floor")
+            sent: list[Any] = []
+            relay: dict[str, Any] = {}
+            posts: list[Any] = []
+
+            def attach(ws: Any, sent: list[Any] = sent, relay: dict[str, Any] = relay) -> None:
+                relay["ws"] = ws
+
+                def heard(message: Any) -> None:
+                    sent.append(message)
+                    if isinstance(message, str) and '"take_control"' in message:
+                        ws.send(_control(**_IN_CONTROL, reason="granted"))
+                        ws.send(b"\x1b[H\x1b[2JPF-CUJ-350 in control\r\n> ")
+                ws.on_message(heard)
+                ws.send(json.dumps({"event": "terminal_open", "data": {
+                    "run_id": "run-work", "mode": "view", "source": "omni_attach",
+                    "closes_at": "2099-01-01T00:00:00Z", "shared_sandbox": False,
+                }}))
+                ws.send(_control())
+                ws.send(b"PF-CUJ-350 seed\r\n\x1b[32m> check the User-Agent\x1b[39m\r\n")
+
+            page.route_web_socket(_TERMINAL_WS, attach)
+            page.route(_FLOOR_READS, _terminal_view(shared=False))
+            page.route(re.compile(r"/api/runs/run-work/terminal/control$"), _ticket_route(posts))
+            page.goto(origin + "/#floor/run/run-work", wait_until="networkidle")
+            page.get_by_role("button", name="Open terminal: run 02, view-only").click()
+            panel = page.get_by_role("region", name="Terminal, run 02")
+            expect(panel.locator(".xterm-rows")).to_contain_text("PF-CUJ-350 seed")
+            panel.scroll_into_view_if_needed()
+            page.wait_for_timeout(400)
+            page.screenshot(path=str(shots / f"350-view-{name}-{theme}.png"))
+
+            # What it means first; yes asks for the ticket, which goes on the socket, not a URL
+            panel.get_by_role("button", name="Take control").click()
+            ask = panel.get_by_role("group", name="Take control of run 02's worker?")
+            expect(ask).to_contain_text("Esc interrupts it")
+            assert sent == [], sent
+            ask.get_by_role("button", name="Take control").click()
+            expect(panel.get_by_text("You're in control", exact=True)).to_be_visible()
+            assert posts[0][0] == {"socket_id": _SOCKET_ID}
+            assert posts[0][1], "the ticket POST carries the CSRF header"
+            assert json.loads(sent[0]) == {"type": "take_control", "ticket": _TICKET}, sent
+            expect(panel.locator(".xterm-rows")).to_contain_text("PF-CUJ-350 in control")
+            page.keyboard.type("ls")
+            page.wait_for_timeout(300)
+            assert sent[1:] == [b"l", b"s"], sent
+            spills = _FLOOR_VIOLATIONS_JS if size[0] > 640 else _BAY_VIOLATIONS_JS
+            violations = [
+                v for v in page.evaluate(spills) if not v.startswith("xterm-char-measure-element")
+            ]
+            assert violations == [], f"Take control overflow {name}: {violations[:5]}"
+            page.wait_for_timeout(400)
+            page.screenshot(path=str(shots / f"350-control-{name}-{theme}.png"))
+
+            # Mid-turn: what is typed is held, with Discard
+            ws = relay["ws"]
+            held = {**_IN_CONTROL, "turn": "busy", "held_bytes": 12,
+                    "held_preview": "fix the test"}
+            ws.send(_control(**held, reason="held"))
+            expect(panel.get_by_role("group", name="Held input")).to_contain_text("fix the test")
+            expect(panel.get_by_text("Worker mid-turn", exact=True)).to_be_visible()
+            page.wait_for_timeout(400)
+            page.screenshot(path=str(shots / f"350-held-{name}-{theme}.png"))
+
+            # Ctrl-C is the worker's only after the owner's OK
+            panel.locator(".fp-term-screen").click()
+            page.keyboard.press("Control+c")
+            page.wait_for_timeout(300)
+            assert sent[-1] == b"\x03", sent
+            ws.send(_control(**held, pending_confirm="interrupt", reason="confirm_interrupt",
+                             message="Ctrl-C interrupts the worker, and a second one exits"
+                             " Claude. Send it?"))
+            confirm = panel.get_by_role("alertdialog", name="Send Ctrl-C to the worker?")
+            expect(confirm).to_be_visible()
+            page.wait_for_timeout(400)
+            page.screenshot(path=str(shots / f"350-ctrl-c-{name}-{theme}.png"))
+            confirm.get_by_role("button", name="Send Ctrl-C").click()
+            page.wait_for_timeout(300)
+            assert json.loads(sent[-1]) == {"type": "confirm", "action": "interrupt"}
+            ws.send(_control(**_IN_CONTROL, reason="interrupt_sent"))
+            expect(confirm).to_have_count(0)
+
+            # A ! line and another run joining (the Omni path): the warning, then the notice
+            ws.send(_control(**_IN_CONTROL, reason="unguarded_command", message=_BANG_350))
+            ws.send(_control(**_IN_CONTROL, shared_sandbox=True, reason="shared_sandbox",
+                             message=_NOTICE_350))
+            expect(panel.get_by_role("note")).to_have_text(_NOTICE_350)
+            expect(panel.get_by_text(_BANG_350, exact=True)).to_be_visible()
+            panel.evaluate("el => el.scrollIntoView({block: 'start'})")
+            page.wait_for_timeout(400)
+            page.screenshot(path=str(shots / f"350-shared-{name}-{theme}.png"))
+
+            # Hand back, then control lost on its own: said, in plain words
+            panel.get_by_role("button", name="Hand back").click()
+            page.wait_for_timeout(300)
+            assert json.loads(sent[-1]) == {"type": "hand_back"}
+            ws.send(_control(reason="handed_back"))
+            expect(panel.get_by_test_id("term-said")).to_have_text(
+                "You handed back control. Watching, view-only.")
+            panel.get_by_role("button", name="Take control").click()
+            panel.get_by_role("group", name="Take control of run 02's worker?").get_by_role(
+                "button", name="Take control").click()
+            expect(panel.get_by_text("You're in control", exact=True)).to_be_visible()
+            ws.send(_control(reason="idle", message=_IDLE_350))
+            ws.send(b"\x1b[H\x1b[2JPF-CUJ-350 watching again\r\n")
+            expect(panel.get_by_test_id("term-said")).to_have_text(_IDLE_350)
+            expect(panel.get_by_text("You're in control", exact=True)).to_have_count(0)
+            # Text frames are JSON control only: never a resize, never the pane's keys
+            texts = [json.loads(m)["type"] for m in sent if isinstance(m, str)]
+            assert texts == ["take_control", "confirm", "hand_back", "take_control"], texts
+            panel.evaluate("el => el.scrollIntoView({block: 'start'})")
+            page.wait_for_timeout(400)
+            page.screenshot(path=str(shots / f"350-lost-{name}-{theme}.png"))
             csp.extend(page.evaluate("window.__csp"))
             ctx.close()
     return csp
