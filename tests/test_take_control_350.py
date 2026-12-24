@@ -255,6 +255,68 @@ async def test_input_is_held_while_the_worker_is_mid_turn_and_sent_when_the_turn
     browser.leave()
 
 
+async def test_hand_back_stops_a_held_send_midway(
+    run_a: psycopg.AsyncConnection, omni: _Omni, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    monkeypatch.setattr(control, "HELD_ENTER_SECONDS", 0.5)
+    app = _terminal_app(run_a, omni, timing=QUICK)
+    browser = _Browser(app)
+    omni.session["status"] = "running"
+    await _take(app, browser)
+    await _until_state(browser, turn="busy")
+    browser.type(bytes=b"one\rtwo\r")
+    await _until_state(browser, held_bytes=8)
+    omni.session["status"] = "idle"
+    await _eventually(lambda: omni.typed() == b"one")
+    browser.type(text=json.dumps({"type": "hand_back"}))
+    assert (await _until_state(browser, mode="view"))["message"] == "4 held bytes were dropped."
+    await asyncio.sleep(0.7)
+    assert omni.typed() == b"one"  # nothing more after the hand back
+    browser.leave()
+
+
+async def test_a_flood_of_refused_tickets_ends_the_socket(
+    run_a: psycopg.AsyncConnection, omni: _Omni,  # noqa: F811
+) -> None:
+    browser = _Browser(_terminal_app(run_a, omni, timing=QUICK))
+    await _until_state(browser)
+    for _ in range(control.REFUSALS_MAX + 1):
+        browser.type(text=json.dumps({"type": "take_control", "ticket": "z" * 43}))
+    assert (await browser.closed())[0] == 1011
+    assert len([f for f in browser.frames("terminal_control")
+                if f["data"]["reason"] == "refused"]) == control.REFUSALS_MAX
+
+
+async def test_control_frames_a_browser_never_reads_cannot_grow_the_queue() -> None:
+    from codaf.terminal.run_relay import CLOSES, QUEUE_MAX, TerminalRelay
+
+    class Stuck:  # a browser that never takes a frame, and a quiet pane
+        async def send_text(self, text: str) -> None:
+            await asyncio.Event().wait()
+
+        async def receive(self) -> dict[str, Any]:
+            await asyncio.Event().wait()
+            return {}
+
+    class Quiet:
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            await asyncio.Event().wait()
+            yield b""
+
+    class Session:
+        async def run(self) -> None:
+            await asyncio.Event().wait()
+
+    async def never() -> Any:
+        await asyncio.Event().wait()
+
+    relay = TerminalRelay(Stuck(), Quiet(), first="{}", deadline=1e12, recheck=never,
+                          diagnose=never, timing=QUICK, control=Session())
+    for _ in range(QUEUE_MAX // 1000 + 2):
+        relay.push_text("x" * 1000)
+    assert await asyncio.wait_for(relay.run(), 5) == CLOSES["lagging"]
+
+
 async def test_ctrl_c_asks_before_it_is_sent(
     run_a: psycopg.AsyncConnection, omni: _Omni,  # noqa: F811
 ) -> None:
@@ -274,6 +336,9 @@ async def test_ctrl_c_asks_before_it_is_sent(
     paste = b"\x1b[200~x\x03y\x1b[201~"  # in a bracketed paste a ^C is text: sent whole
     browser.type(bytes=paste)
     await _eventually(lambda: omni.typed() == b"ab\x03" + paste)
+    browser.type(bytes=paste + b"\x03")  # but not one after the paste ends
+    await _until_state(browser, pending_confirm="interrupt")
+    await _eventually(lambda: omni.typed() == b"ab\x03" + paste * 2)
     browser.leave()
 
 
@@ -410,6 +475,28 @@ async def test_direct_path_control_drops_to_view_when_another_run_joins(
     browser.leave()
 
 
+async def test_direct_path_control_granted_after_a_run_left_still_drops_when_one_joins(
+    run_a: psycopg.AsyncConnection, omni: _Omni,  # noqa: F811
+) -> None:
+    """The grant's own fresh read and the 15 s re-check share one reading of the Sandbox."""
+    await run_a.execute("UPDATE codaf.runs SET sandbox_id = 'sbx-1' WHERE run_id = 'run-a'")
+    timing = Timing(ping_seconds=30, recheck_seconds=0.3, lag_seconds=1,
+                    max_lifetime_seconds=60, turn_seconds=0.05, control_idle_seconds=30,
+                    confirm_seconds=5)
+    direct = _Direct()
+    app = _signed_out_app(run_a, omni, direct, timing)
+    browser = _Browser(app)
+    ticket = (await _ticket(app, browser)).json()["ticket"]  # minted while it was alone
+    await _activate_in_sbx1(run_a, "run-b")
+    await _until_state(browser, shared_sandbox=True)  # the re-check read run-b
+    await run_a.execute("UPDATE codaf.runs SET state = 'done' WHERE run_id = 'run-b'")
+    browser.type(text=json.dumps({"type": "take_control", "ticket": ticket}))
+    await _until_state(browser, mode="control")  # the grant's own read: alone again
+    await _activate_in_sbx1(run_a, "run-c", issue=9)
+    assert (await _until_state(browser, mode="view"))["reason"] == "shared_sandbox"
+    browser.leave()
+
+
 async def test_omni_path_control_in_a_shared_sandbox_carries_the_notice(
     run_a: psycopg.AsyncConnection, omni: _Omni,  # noqa: F811
 ) -> None:
@@ -480,8 +567,8 @@ async def test_the_run_view_says_whether_take_control_is_allowed_and_why_not(
     browser = _Browser(app)
     await _take(app, browser)
     view = await terminal()
-    assert view["can_take_control"] is False and "another tab" in (
-        view["control_blocked_reason"].lower())
+    assert (view["can_take_control"], view["control_blocked_reason"]) == (False,
+                                                                          control.CONTROLLED)
     browser.leave()
 
 

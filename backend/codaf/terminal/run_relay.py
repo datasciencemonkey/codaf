@@ -291,6 +291,7 @@ class TerminalRelay:
         self._pane: asyncio.Task[Any] | None = None
         self._retired: list[asyncio.Task[Any]] = []
         self._swapped = asyncio.Event()
+        self._overflow = asyncio.Event()
         self._put(first)
 
     @property
@@ -306,6 +307,7 @@ class TerminalRelay:
         ]
         if self._control is not None:
             tasks.append(asyncio.create_task(self._control.run()))
+            tasks.append(asyncio.create_task(self._overflowed()))
         self._pane = asyncio.create_task(self._from_omnigent(self._upstream))
         try:
             while True:
@@ -340,8 +342,17 @@ class TerminalRelay:
         return old
 
     def push_text(self, text: str) -> None:
-        """A control frame for the browser (``terminal_state``), in order with the pane."""
+        """A control frame for the browser (``terminal_state``, ``terminal_control``), in order
+        with the pane. A browser that sends but never reads cannot grow the queue past
+        ``QUEUE_MAX`` this way either: the relay closes (``lagging``)."""
+        if self._queued >= QUEUE_MAX:
+            self._overflow.set()
+            return
         self._put(text)
+
+    async def _overflowed(self) -> Close:
+        await self._overflow.wait()
+        return CLOSES["lagging"]
 
     def _put(self, item: bytes | str) -> None:
         self._queue.append(item)

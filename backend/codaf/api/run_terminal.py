@@ -97,7 +97,7 @@ def terminal_view(
         return None
     why = refusal(target)
     path = None if why is not None else ("omni" if signed_in else "direct")
-    blocked = (why.reason if why is not None else control.ELSEWHERE if controlled
+    blocked = (why.reason if why is not None else control.CONTROLLED if controlled
                else control.DIRECT_SHARED if path == "direct" and holds_other_runs else None)
     return RunTerminalView(
         can_open=why is None, blocked_reason=None if why is None else why.reason, path=path,
@@ -205,14 +205,14 @@ async def _recheck(websocket: WebSocket, owner: str, attached: _Attached,
         return CLOSES["starting"]  # a new attempt: reconnect to its pane
     if attached.source == "omni_attach" and not (sessions and await sessions.signed_in()):
         return CLOSES["signed_out"]  # Omnigent's socket outlives its token: reconnect direct
+    session = attached.control
     if shared != attached.shared and attached.relay is not None:
         attached.shared = shared
-        session = attached.control
         if session is None or session.mode == "view":
             attached.relay.push_text(frame("terminal_state", {
                 "mode": "view", "source": attached.source, "shared_sandbox": shared}))
-        if session is not None:
-            session.shared_changed(shared)  # direct control drops to view (#350)
+    if session is not None:  # every reading: a grant may have read it since (#350)
+        session.shared_changed(shared)  # the notice, or direct control back to view
     return None
 
 
@@ -231,7 +231,8 @@ async def _fresh(websocket: WebSocket, owner: str, attached: _Attached) -> tuple
             was.attempt_id, was.host_id, was.session_id
         ):
             return CLOSES["starting"], attached.shared
-        return None, await holds_other_runs(conn, target)
+        attached.shared = await holds_other_runs(conn, target)
+        return None, attached.shared
 
 
 async def _record(websocket: WebSocket, target: messaging.MessageTarget, kind: str,

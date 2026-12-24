@@ -40,7 +40,7 @@ from typing import Any
 
 from codaf.observability import emit_security_audit
 from codaf.terminal.backends import TerminalRefusedError, TerminalTarget
-from codaf.terminal.run_relay import Close, Timing, frame, refused_close
+from codaf.terminal.run_relay import CLOSES, Close, Timing, frame, refused_close
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +49,7 @@ TICKETS_MAX = 16  # outstanding tickets in the app; the oldest goes first
 HELD_MAX = 64 * 1024
 PREVIEW_CHARS = 500
 REFUSALS_RECORDED = 5  # per socket: a flood of bad tickets cannot fill the run's timeline
+REFUSALS_MAX = 20  # per socket: past it the socket ends (nor the security log)
 TURN_READ_SECONDS = 5.0
 HELD_ENTER_SECONDS = 0.5  # between held text and the Enter after it
 CTRL_C = b"\x03"
@@ -83,6 +84,10 @@ HELD = ("The worker is mid-turn: what you type is held and sent when the turn en
 HELD_FULL = "Held input is full (64 KiB). Wait for the turn to end, or discard it."
 HELD_SENT = "Sent what you typed while the worker was mid-turn."
 NO_SOCKET = "That terminal isn't open any more. Open it again."
+CONTROLLED = ("A tab has control of this worker's terminal. Hand back there first, or it drops"
+              " to view after 5 minutes without typing.")
+TOO_MANY = replace(CLOSES["error"], reason="Too many refused Take control tickets. Open the"
+                   " terminal again.")
 _SOURCES = {"omni_attach": "Omni", "sandbox_bridge": "the direct path"}
 
 
@@ -166,6 +171,21 @@ class ControlBoard:
             found.owner, found.run_id, found.socket_id) == (owner, run_id, socket_id)
 
 
+def _interrupt_at(data: bytes) -> int:
+    """Where the first Ctrl-C outside a bracketed paste is (a ^C inside one is text, and
+    cutting the paste there would leave it unterminated); -1 when there is none."""
+    pos = 0
+    while (at := data.find(CTRL_C, pos)) >= 0:
+        start = data.rfind(PASTE_START, 0, at)
+        end = data.find(PASTE_END, start) if start >= 0 else -1
+        if start < 0 or 0 <= end < at:
+            return at
+        if end < 0:
+            return -1
+        pos = end
+    return -1
+
+
 def _digest(ticket: str) -> str:
     return hashlib.sha256(ticket.encode("utf-8", errors="replace")).hexdigest()
 
@@ -195,6 +215,7 @@ class InputGate:
         self.pending_since: float | None = None
         self._line = 0  # characters in the composer's line, roughly (for the "!" flag)
         self.frames = self.bytes = self.bang_lines = self.interrupts = self.held_sends = 0
+        self.sending = False  # the held input is being sent: what is typed now waits behind it
 
     def feed(self, data: bytes, *, busy: bool) -> Fed:
         if _REPLY.fullmatch(data):
@@ -202,9 +223,8 @@ class InputGate:
         fed = Fed(typed=True)
         self.frames += 1
         self.bytes += len(data)
-        # The Ctrl-C guard: it waits for a confirm, and what follows it is dropped. Inside a
-        # bracketed paste a ^C is text, and cutting the paste would leave it unterminated
-        cut = -1 if data.startswith(PASTE_START) else data.find(CTRL_C)
+        # The Ctrl-C guard: it waits for a confirm, and what follows it is dropped
+        cut = _interrupt_at(data)
         if cut >= 0:
             data = data[:cut]
             fed.confirm = self.pending_since is None
@@ -213,7 +233,7 @@ class InputGate:
             return fed
         fed.bang = self._scan(data)
         self.bang_lines += fed.bang
-        if data != ESC and (busy or self.held):  # held keeps its order until it is sent
+        if data != ESC and (busy or self.held or self.sending):  # held keeps its order
             fed.held = True
             fed.full = len(self.held) + len(data) > HELD_MAX
             if not fed.full:
@@ -253,11 +273,15 @@ class InputGate:
         return (self.pending_since is not None
                 and self._clock() - self.pending_since > self._confirm_seconds)
 
-    def flush(self) -> bytes:
+    def next_part(self) -> tuple[bytes, bool]:
+        """The held input up to its first Enter (``\r``, not an ESC ``\r``: Alt+Enter is a
+        newline), taken out; and whether that Enter ends it."""
         data = bytes(self.held)
-        self.held.clear()
-        self.held_sends += bool(data)
-        return data
+        at = next((i for i, b in enumerate(data) if b == 0x0D and (i == 0 or data[i - 1] != 0x1B)),
+                  -1)
+        part = data if at < 0 else data[:at]
+        del self.held[:len(part) + (at >= 0)]
+        return part, at >= 0
 
     def discard(self) -> int:
         n = len(self.held)
@@ -329,6 +353,7 @@ class ControlSession:
         self._granted_at = self._last_input = self._next_turn = 0.0
         self._refusals = 0
         self._end: TerminalRefusedError | None = None  # the view could not be opened again
+        self._close: Close | None = None  # end the socket
         self._letting_go: set[asyncio.Task[None]] = set()
 
     # --- state ---------------------------------------------------------------------------
@@ -411,17 +436,27 @@ class ControlSession:
         if fed.confirm:
             self.push("confirm_interrupt", CONFIRM)
 
-    async def _send_held(self, data: bytes) -> None:
-        """Held input, sent as typed. Each Enter goes on its own, ``HELD_ENTER_SECONDS`` after
-        the text before it: Claude Code takes a burst of keys as a paste, and an Enter inside a
-        paste is a newline, not a submit (live, #350; Omnigent sends its Enter apart too)."""
-        parts = data.split(b"\r")
-        for i, part in enumerate(parts):
-            if part:
+    async def _send_held(self, gate: InputGate) -> None:
+        """Held input, sent as typed, for as long as this grant lasts (its own task: the
+        session's loop keeps its clocks). Each Enter goes on its own, ``HELD_ENTER_SECONDS``
+        after the text before it: Claude Code takes a burst of keys as a paste, where an Enter
+        is a newline, not a submit (live, #350; Omnigent sends its own Enter apart too). What
+        the owner types meanwhile waits behind it."""
+        gate.sending = True
+        gate.held_sends += 1
+        try:
+            while gate.held and self.gate is gate and self.mode == "control":
+                part, enter = gate.next_part()
                 await self._send(part)
-            if i < len(parts) - 1:
-                await asyncio.sleep(HELD_ENTER_SECONDS)
-                await self._send(b"\r")
+                if enter:
+                    await asyncio.sleep(HELD_ENTER_SECONDS)
+                    if self.gate is not gate or self.mode != "control":
+                        return  # handed back meanwhile: nothing more is typed
+                    await self._send(b"\r")
+            if self.gate is gate:
+                self.push("held_sent", HELD_SENT)
+        finally:
+            gate.sending = False
 
     async def _send(self, data: bytes) -> None:
         upstream = self.relay.upstream if self.relay is not None else None
@@ -484,9 +519,13 @@ class ControlSession:
             self._tell_peers("taken_elsewhere")
 
     async def _refuse(self, kind: str, message: str) -> None:
+        self._refusals += 1
+        if self._refusals > REFUSALS_MAX:
+            self._close = TOO_MANY
+            self._wake.set()
+            return
         self.push("refused", message)
         self._audit("run_terminal_control_refused", reason=kind)
-        self._refusals += 1
         if self._refusals > REFUSALS_RECORDED:
             return
         with contextlib.suppress(Exception):
@@ -587,6 +626,8 @@ class ControlSession:
             self._wake.clear()
             if self._end is not None:
                 return refused_close(self._end)
+            if self._close is not None:
+                return self._close
             if self._drop is not None:
                 (reason, message), self._drop = self._drop, None
                 await self.release(reason, message)
@@ -617,8 +658,9 @@ class ControlSession:
         gate = self.gate
         if self.mode != "control" or gate is None:
             return
-        if gate.held and "busy" not in (was, turn):  # ended, on two readings in a row
-            await self._send_held(gate.flush())
-            self.push("held_sent", HELD_SENT)
+        if gate.held and not gate.sending and "busy" not in (was, turn):  # ended, read twice
+            task = asyncio.create_task(self._send_held(gate))
+            self._letting_go.add(task)
+            task.add_done_callback(self._letting_go.discard)
         elif turn != was:
             self.push("turn")
