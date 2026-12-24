@@ -45,3 +45,6 @@ docs/design/home-launch/reference.html
 
 # Architecture review reports (the partyfact-arch-review skill); kept local, not committed
 docs/architecture-reviews/*.md
+# Local-only planning notes (the repo is public): roadmap, research notes, value proposition
+docs/roadmap/
+docs/value-proposition/
