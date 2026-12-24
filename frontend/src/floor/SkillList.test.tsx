@@ -29,6 +29,10 @@ describe("SkillList", () => {
 
     const builtin = group(/Built in/);
     expect(builtin.textContent).toContain(BUILTIN_NOTE);
+    // Every run gets the Dev-Kit (#334): a track's bundle, or the whole kit with no track (#339)
+    expect(BUILTIN_NOTE).toBe(
+      "The agent in chat and every run use these. Every run gets the Databricks skills and the Partner AI Dev-Kit: a run with a track gets its track's Dev-Kit skills, and a run without one gets all of them."
+    );
     expect(within(builtin).getByRole("list", { name: "Databricks" }).children).toHaveLength(3);
     fireEvent.click(within(builtin).getByRole("button", { name: "Show all 39" }));
     expect(within(builtin).getByRole("list", { name: "Databricks" }).children).toHaveLength(39);

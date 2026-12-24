@@ -28,12 +28,12 @@ export const groupOf = (s: SkillView): SkillGroupKey =>
   s.source === "builtin_databricks" || s.source === "builtin_partner" ? "builtin" : s.source;
 
 /**
- * The built-in pack, on (#264): the agent in chat reads every one from the app bundle, every run
- * gets the Databricks skills, and a run gets the Partner skills its track needs
- * (`skills/archive.py`).
+ * The built-in pack, on (#264): the agent in chat reads every one from the app bundle, and every
+ * run gets the Databricks skills and the Partner AI Dev-Kit: its track's bundle, or the whole kit
+ * with no track (#334, `skills/partner.py` `partner_skills`).
  */
 export const BUILTIN_NOTE =
-  "The agent in chat and every run use these: every run gets the Databricks skills, and a run gets the Partner AI Dev-Kit skills its track needs.";
+  "The agent in chat and every run use these. Every run gets the Databricks skills and the Partner AI Dev-Kit: a run with a track gets its track's Dev-Kit skills, and a run without one gets all of them.";
 
 /** The pack, off (#280): read at Sandbox prepare, so a run already going keeps its skills. */
 export const BUILTIN_OFF_NOTE = "Off: new runs and the agent in chat won't use built-in skills.";
