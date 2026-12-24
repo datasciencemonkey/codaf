@@ -396,7 +396,12 @@ export function RunTerminal({
     ? "Send Ctrl-C to the worker?"
     : inControl && control.heldBytes > 0
       ? CONTROL_COPY.held
-      : (t.said?.text ?? (inControl ? `${CONTROL_COPY.inControl} of run ${n}'s worker` : (copy.text ?? `${copy.word}, run ${n}`)));
+      : (t.said?.text ??
+        (inControl
+          ? t.unguarded
+            ? CONTROL_COPY.unguarded
+            : `${CONTROL_COPY.inControl} of run ${n}'s worker`
+          : (copy.text ?? `${copy.word}, run ${n}`)));
 
   return (
     <section

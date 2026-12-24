@@ -225,14 +225,16 @@ describe("Open terminal on a run (#349)", () => {
     const panel = await openTerminal("51");
     expect(await takeControl(panel, "51")).toContain(CONTROL_COPY.sharedInControl);
     expect(panel.getByRole("note").textContent).toBe(CONTROL_COPY.sharedInControl);
-    expect(panel.queryByText(CONTROL_COPY.unguarded)).toBeNull();
+    const bang = { selector: ".fp-term-bang" };
+    expect(panel.queryByText(CONTROL_COPY.unguarded, bang)).toBeNull();
     act(() => drawn[0].typing!("!git status\r"));
-    expect(panel.getByText(CONTROL_COPY.unguarded)).toBeTruthy();
+    expect(panel.getByText(CONTROL_COPY.unguarded, bang)).toBeTruthy();
+    expect(panel.getByRole("status").textContent).toBe(CONTROL_COPY.unguarded);
 
     act(() => api.fake.advance(5 * 60_000)); // five minutes without typing
     await waitFor(() => expect(said(panel)).toBe("Nothing was typed for a while, so control went back to view. Take control to type again."));
     expect(panel.queryByText(CONTROL_COPY.inControl)).toBeNull();
-    expect(panel.queryByText(CONTROL_COPY.unguarded)).toBeNull();
+    expect(panel.queryByText(CONTROL_COPY.unguarded, bang)).toBeNull();
     expect(panel.getByRole("note").textContent).toBe(SHARED_NOTICE);
   });
 
