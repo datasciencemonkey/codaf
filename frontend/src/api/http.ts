@@ -1,17 +1,33 @@
 /**
  * The one place the frontend talks HTTP (Floorplan spec §7.1, D8; #201).
  *
- * Every `fetch(` and `new EventSource(` in `src/` lives in this file; `boundary.test.ts` fails
- * on one anywhere else. Resource modules (`runs.ts`, `attention.ts`, …) build on `Http`, and
+ * Every `fetch(`, `new EventSource(` and `new WebSocket(` in `src/` lives in this file;
+ * `boundary.test.ts` fails on one anywhere else (the parked local terminal keeps its own). Resource modules (`runs.ts`, `attention.ts`, …) build on `Http`, and
  * the in-memory fake (`fake/`) swaps the `Transport` underneath them, so the client code the
  * Floor runs against the fakes is the same code it runs against the backend.
  */
+
+/** A WebSocket, narrowed to what the app uses: Open terminal's relay (#349). */
+export interface Socket {
+  readonly readyState: number;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  onopen: ((ev: Event) => void) | null;
+  onmessage: ((ev: MessageEvent) => void) | null;
+  onclose: ((ev: CloseEvent) => void) | null;
+  onerror: ((ev: Event) => void) | null;
+}
 
 /** The browser's network surface, narrowed to what the app uses. */
 export interface Transport {
   fetch(input: string, init?: RequestInit): Promise<Response>;
   /** An EventSource for `url`, or null where the browser has none (the caller falls back). */
   openStream(url: string): EventSource | null;
+  /**
+   * A WebSocket to this origin's `path`, binary frames as ArrayBuffers; null where the browser
+   * has none. Optional: a transport without it has no sockets.
+   */
+  openSocket?(path: string): Socket | null;
 }
 
 /**
@@ -21,6 +37,14 @@ export interface Transport {
 export const liveTransport: Transport = {
   fetch: (input, init) => fetch(input, init),
   openStream: (url) => (typeof EventSource === "undefined" ? null : new EventSource(url)),
+  openSocket(path) {
+    if (typeof WebSocket === "undefined") return null;
+    // The page's own host only: wss under https, which the CSP's connect-src allows
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${proto}//${window.location.host}${path}`);
+    ws.binaryType = "arraybuffer";
+    return ws;
+  },
 };
 
 /** A GET's outcome. `data` is the parsed, shape-checked body on a 2xx, else null. */
@@ -58,6 +82,8 @@ export interface Http {
     parse?: (body: unknown) => T
   ): Promise<Reply<T>>;
   stream(url: string): EventSource | null;
+  /** A WebSocket to this origin's `path` (`Transport.openSocket`), or null. */
+  socket(path: string): Socket | null;
   /**
    * True while the last write was refused even with a fresh token, or no fresh token could be
    * read: the page's session is from before a restart and only a reload helps (#336). A later
@@ -233,6 +259,7 @@ export function createHttp(transport: Transport = liveTransport): Http {
       };
     },
     stream: (url) => transport.openStream(url),
+    socket: (path) => transport.openSocket?.(path) ?? null,
     get restarted() {
       return restarted;
     },
