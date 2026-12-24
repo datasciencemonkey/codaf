@@ -133,6 +133,20 @@ export const toRelay = {
 /** What the owner typed (one xterm `onData`), as the binary frame the relay takes as input. */
 export const inputFrame = (data: string): Uint8Array => new TextEncoder().encode(data);
 
+/** The relay closes a socket (1009) whose frame is bigger than this (`run_relay.FRAME_MAX`). */
+export const INPUT_FRAME_MAX = 64 * 1024;
+
+// The answers a terminal sends to a program's queries, and its focus reports: #362's `_REPLY`
+// set, plus the DEC cursor report (`CSI ? r ; c R`) and focus in/out (`CSI I`, `CSI O`)
+const ANSWER =
+  /^(?:\x1b\[\??\d+;\d+R|\x1b\[[?>=][\d;]*c|\x1b\[\??\d+;\d+\$y|\x1b\[\d+n|\x1b\[\?\d+u|\x1b\[\d+(?:;\d+){1,2}t|\x1b\][\d;]*[^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\|\x1b\[[IO])+$/;
+
+/**
+ * Bytes xterm sent on its own, not the owner's typing: they never go to the pane (the relay
+ * drops them too, since tmux already answered), nor count as input for the idle lease.
+ */
+export const isTerminalAnswer = (data: string): boolean => ANSWER.test(data);
+
 /** The relay's close codes (`run_relay.CLOSES`); uvicorn's shutdown sends 1012. */
 export const CLOSE = {
   closed: 1000,

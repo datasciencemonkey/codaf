@@ -5,8 +5,9 @@ import type { ITerminalOptions } from "@xterm/xterm";
  * DOM renderer, with no addon at all, hardened for untrusted bytes. View-only takes no input and,
  * with `disableStdin`, sends none of the terminal's own answers (DA, CPR, OSC 10/11) either, so a
  * hostile query can't make the viewer type into the pane. The relay drops input as well. Only
- * Take control (#350) turns input on, for its grant: then the relay drops the terminal's answers
- * (tmux already gave them), and the owner's keys go to the pane.
+ * Take control (#350) turns input on, for its grant: then the owner's keys go to the pane, and
+ * the terminal's own answers are dropped before they are sent (`isTerminalAnswer`) and again by
+ * the relay (tmux already gave them). The keyboard is never trapped (`screenKey`).
  */
 export interface TerminalScreen {
   write(bytes: Uint8Array): void;
@@ -28,6 +29,19 @@ export interface ScreenSetup {
   rows: number;
   /** A link the owner clicked in the screen, already checked to be http(s). */
   onLink(url: URL): void;
+  /** In control, the owner pressed the key that leaves the screen (`screenKey`: F6). */
+  onLeave?(): void;
+}
+
+/**
+ * Who a key pressed in the screen is for (WCAG 2.1.2, no keyboard trap). Watching, Tab, Shift+Tab
+ * and Escape are the page's (move on, close the panel); in control they are the worker's (Claude's
+ * completion, its mode switch, the interrupt), so F6 is kept back to leave the screen: the panel
+ * moves the keyboard to Hand back. The rest goes to the terminal.
+ */
+export function screenKey(e: Pick<KeyboardEvent, "type" | "key" | "shiftKey">, typing: boolean): "page" | "leave" | "terminal" {
+  if (typing) return e.key === "F6" ? (e.type === "keydown" ? "leave" : "page") : "terminal";
+  return e.key === "Tab" || e.key === "Escape" ? "page" : "terminal";
 }
 
 export type ScreenFactory = (host: HTMLElement, setup: ScreenSetup) => Promise<TerminalScreen>;

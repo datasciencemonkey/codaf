@@ -133,15 +133,20 @@ export function sshCommandOf(run: RunView): string | null {
  */
 export const CONTROL_COPY = {
   inControl: "You're in control",
-  explain: "What you type goes to the worker's pane. Esc interrupts it.",
+  explain: "What you type goes to the worker's pane. Esc interrupts it; F6 leaves the screen.",
   held: "Will send when the worker finishes",
   /** Owner decision 2: `!` is allowed, with this one-line warning. */
   unguarded: "Commands you type here aren't checked by guardrails.",
   /** Owner decision 3: Take control in a shared Sandbox is allowed, with this notice. */
   sharedInControl: "Other runs' workers in this Sandbox could see this screen. Don't type secrets.",
   confirm: "Ctrl-C interrupts the worker, and a second one exits Claude. Send it?",
-  /** The socket itself dropped while the owner had control. */
+  /** The socket itself dropped while the owner had control, and comes back on its own. */
   connectionLost: "The connection dropped, so control ended. Take control again once the screen is back.",
+  /** The socket closed in control for good (the run closed, Claude exited, …). */
+  controlEnded: "Control ended with the terminal.",
+  /** Keys the owner can't see go anywhere: the way out of the screen. */
+  leave: "F6 leaves the screen.",
+  tooBig: "That paste is over 64 KiB, so it wasn't sent. Paste less at a time.",
 } as const;
 
 /** The worker's turn as the banner says it: Omnigent's reading, so never more than that. */
@@ -180,6 +185,10 @@ export function controlSaid(was: TerminalControl | null, now: TerminalControl): 
       default:
         return warn(now.message ?? "Control ended, so you're watching view-only again.");
     }
+  }
+  // Held, but it didn't grow: the held input is full and what was typed was dropped
+  if (now.reason === "held" && was !== null && was.mode === "control" && now.heldBytes > 0 && now.heldBytes === was.heldBytes) {
+    return warn(now.message ?? "Held input is full, so that wasn't kept. Wait for the turn to end, or discard it.");
   }
   switch (now.reason) {
     case "not_sent":

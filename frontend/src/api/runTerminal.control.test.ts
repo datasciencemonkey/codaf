@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import eventsText from "../../../shared/events.schema.json?raw";
 import { createHttp, type Transport } from "./http";
-import { CONTROL_REASONS, createRunTerminalApi, inputFrame, parseFrame, toRelay } from "./runTerminal";
+import { CONTROL_REASONS, createRunTerminalApi, inputFrame, isTerminalAnswer, parseFrame, toRelay } from "./runTerminal";
 
 // Take control's wire (#350, PR #362): the relay's `terminal_control` frame (`TerminalControlView`
 // in `shared/events.schema.json`, read here by hand as every live frame is), the browser's JSON
@@ -71,6 +71,11 @@ describe("Take control's frames", () => {
       { type: "discard_held" },
     ]);
     expect(new TextDecoder().decode(inputFrame("!ls\r"))).toBe("!ls\r");
+    // The terminal's own answers and focus reports are not the owner's keys; arrows and Esc are
+    for (const answer of ["\x1b[12;40R", "\x1b[?12;40R", "\x1b[?62;22c", "\x1b[0n", "\x1b]11;rgb:0b0b/2020/2626\x07", "\x1b[I", "\x1b[O\x1b[I"]) {
+      expect(isTerminalAnswer(answer), JSON.stringify(answer)).toBe(true);
+    }
+    for (const key of ["\x1b", "\x1b[A", "a", "\r", "\x1b[Iand text", "\x03"]) expect(isTerminalAnswer(key), JSON.stringify(key)).toBe(false);
   });
 
   it("asks for a ticket with the socket's id and the CSRF header, and reads its reply", async () => {

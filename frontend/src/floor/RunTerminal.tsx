@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { createContext, useContext, useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import type { TerminalControl } from "../api/runTerminal";
 import type { RunView } from "../api/types";
 import { CloseIcon, TerminalIcon } from "../components/Icons";
@@ -76,12 +76,12 @@ function Caution() {
   );
 }
 
-/** What Take control means, before the owner says yes (design "UX": the explainer). */
+/** What Take control means, before the owner says yes (design "UX": the explainer); Cancel first. */
 function TakeControlAsk({ n, shared, onTake, onCancel }: { n: string; shared: boolean; onTake(): void; onCancel(): void }) {
-  const yes = useRef<HTMLButtonElement | null>(null);
+  const no = useRef<HTMLButtonElement | null>(null);
   const title = useId();
   useEffect(() => {
-    yes.current?.focus();
+    no.current?.focus();
   }, []);
   return (
     <div className="fp-term-ask" role="group" aria-labelledby={title}>
@@ -101,10 +101,10 @@ function TakeControlAsk({ n, shared, onTake, onCancel }: { n: string; shared: bo
         )}
       </ul>
       <p className="fp-term-steps">
-        <button ref={yes} type="button" className="fp-run-action" data-lift="" onClick={onTake}>
+        <button type="button" className="fp-run-action" data-lift="" onClick={onTake}>
           Take control
         </button>
-        <button type="button" className="fp-run-action" onClick={onCancel}>
+        <button ref={no} type="button" className="fp-run-action" onClick={onCancel}>
           Cancel
         </button>
       </p>
@@ -113,7 +113,20 @@ function TakeControlAsk({ n, shared, onTake, onCancel }: { n: string; shared: bo
 }
 
 /** The amber banner while the owner types (design "UX"): what it means, the turn, Hand back. */
-function ControlBanner({ n, control, unguarded, onHandBack }: { n: string; control: TerminalControl; unguarded: boolean; onHandBack(): void }) {
+function ControlBanner({
+  n,
+  control,
+  unguarded,
+  onHandBack,
+  handBack,
+}: {
+  n: string;
+  control: TerminalControl;
+  unguarded: boolean;
+  onHandBack(): void;
+  /** Where F6 in the screen puts the keyboard. */
+  handBack: RefObject<HTMLButtonElement | null>;
+}) {
   const turn = TURN_WORD[control.turn];
   const minutes = control.idleDropSeconds ? Math.max(1, Math.round(control.idleDropSeconds / 60)) : null;
   return (
@@ -138,14 +151,17 @@ function ControlBanner({ n, control, unguarded, onHandBack }: { n: string; contr
           </p>
         )}
       </div>
-      <button type="button" className="fp-run-action" data-lift="" onClick={onHandBack}>
+      <button ref={handBack} type="button" className="fp-run-action" data-lift="" onClick={onHandBack}>
         Hand back
       </button>
     </div>
   );
 }
 
-/** Held while the worker is mid-turn: shown as typed (Enter as ⏎), sent when the turn ends. */
+/**
+ * Held while the worker is mid-turn: shown as typed (Enter as ⏎), the newest keys kept in view
+ * when it is long (cut at its start), sent when the turn ends.
+ */
 function HeldInput({ control, onDiscard }: { control: TerminalControl; onDiscard(): void }) {
   const text = (control.heldPreview ?? "").replace(/\r\n?|\n/g, " ⏎ ").trim();
   const box = useRef<HTMLDivElement | null>(null);
@@ -157,7 +173,13 @@ function HeldInput({ control, onDiscard }: { control: TerminalControl; onDiscard
   return (
     <div ref={box} className="fp-term-held" role="group" aria-label="Held input">
       <span className="fp-term-held-word">{CONTROL_COPY.held}</span>
-      {text ? <code className="fp-term-held-text">{text}</code> : <span className="fp-term-held-text">{`${control.heldBytes} bytes`}</span>}
+      {text ? (
+        <code className="fp-term-held-text">
+          <bdi dir="ltr">{text}</bdi>
+        </code>
+      ) : (
+        <span className="fp-term-held-text">{`${control.heldBytes} bytes`}</span>
+      )}
       <button type="button" className="fp-run-action" onClick={onDiscard}>
         Discard
       </button>
@@ -284,13 +306,21 @@ export function RunTerminal({
   const [ready, setReady] = useState(false);
   const [asking, setAsking] = useState(false);
   const takeButton = useRef<HTMLButtonElement | null>(null);
+  const handBack = useRef<HTMLButtonElement | null>(null);
+  const section = useRef<HTMLElement | null>(null);
+  // The keyboard moves on its own only while it is the panel's (or nobody's): never out of a
+  // field the owner is typing in elsewhere, so no keys go to the worker by surprise
+  const ours = () => {
+    const at = document.activeElement;
+    return !at || at === document.body || Boolean(section.current?.contains(at));
+  };
   const { attach } = t;
 
   // One screen for the panel's life; it gets the stream from the last attach on
   useEffect(() => {
     let gone = false;
     let detach = () => {};
-    loadXtermScreen(host.current!, { ...PANE, onLink: setLink }).then(
+    loadXtermScreen(host.current!, { ...PANE, onLink: setLink, onLeave: () => handBack.current?.focus() }).then(
       (s) => {
         if (gone) return s.dispose();
         screen.current = s;
@@ -328,24 +358,29 @@ export function RunTerminal({
     const s = screen.current;
     if (!s || !ready) return;
     s.input(inControl ? typeKeys : null);
-    if (inControl) s.focus();
+    if (inControl && ours()) s.focus();
   }, [ready, inControl, typeKeys]);
 
   // Back to typing once the Ctrl-C is answered
   const wasConfirming = useRef(false);
   useEffect(() => {
-    if (wasConfirming.current && !confirming && inControl) screen.current?.focus();
+    if (wasConfirming.current && !confirming && inControl && ours()) screen.current?.focus();
     wasConfirming.current = confirming;
   }, [confirming, inControl]);
 
+  // Control handed back, ended or refused: the keyboard goes back to Take control (or the panel)
+  const busy = inControl || t.taking;
+  const wasBusy = useRef(false);
   useEffect(() => {
-    if (inControl) setAsking(false);
-  }, [inControl]);
+    if (wasBusy.current && !busy && ours()) (takeButton.current ?? section.current)?.focus({ preventScroll: true });
+    wasBusy.current = busy;
+  }, [busy]);
 
   const copy = broken ? BROKEN : { ...PHASE_COPY[t.phase], text: t.reason ?? PHASE_COPY[t.phase].text };
   const omni = safeUrl(run.omni_session?.url, allowedHosts);
   const ssh = sshCommandOf(run);
-  const shared = offer.shared_sandbox || t.opened?.sharedSandbox === true;
+  // The socket's newest control frame has the Sandbox's sharing too (no terminal_state in control)
+  const shared = offer.shared_sandbox || t.opened?.sharedSandbox === true || t.control?.sharedSandbox === true;
   // Which path reached the pane: the frame once attached, the view's guess before
   const direct = t.opened ? t.opened.source === "sandbox_bridge" : offer.path === "direct";
   const available = new Set<NextStep>();
@@ -365,6 +400,10 @@ export function RunTerminal({
   const n = bayLabel(run.seq);
   // Take control: the socket's newest frame decides; before it is in, the run view's reason
   const canTake = !inControl && control?.mode === "view" && control.canTakeControl;
+  // The explainer is for this offer only: it never comes back on its own
+  useEffect(() => {
+    if (!canTake) setAsking(false);
+  }, [canTake]);
   const blockedWhy = watching && !inControl && !canTake ? (control ? control.blockedReason : offer.control_blocked_reason) : null;
 
   const take = () => {
@@ -405,6 +444,7 @@ export function RunTerminal({
 
   return (
     <section
+      ref={section}
       className="fp-term"
       aria-label={`Terminal, run ${n}`}
       data-phase={t.phase}
@@ -442,9 +482,9 @@ export function RunTerminal({
         </span>
       </div>
       {blockedWhy && <p className="fp-term-why">{blockedWhy}</p>}
-      {asking && canTake && <TakeControlAsk n={n} shared={shared || control.sharedSandbox} onTake={take} onCancel={cancelAsk} />}
-      {inControl && <ControlBanner n={n} control={control} unguarded={t.unguarded} onHandBack={t.handBack} />}
-      {(shared || (inControl && control.sharedSandbox)) && (
+      {asking && canTake && <TakeControlAsk n={n} shared={shared} onTake={take} onCancel={cancelAsk} />}
+      {inControl && <ControlBanner n={n} control={control} unguarded={t.unguarded} onHandBack={t.handBack} handBack={handBack} />}
+      {shared && (
         <p className="fp-term-notice" role="note">
           <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false">
             <path d="M6 1.5 11 10.5H1Z M6 5v2.5 M6 9v.01" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinejoin="round" />
@@ -460,7 +500,15 @@ export function RunTerminal({
           role="group"
           aria-label={inControl ? `Run ${n}'s worker screen, in control` : `Run ${n}'s worker screen, view-only`}
         />
-        {inControl && control.heldBytes > 0 && <HeldInput control={control} onDiscard={t.discardHeld} />}
+        {inControl && control.heldBytes > 0 && (
+          <HeldInput
+            control={control}
+            onDiscard={() => {
+              t.discardHeld();
+              screen.current?.focus();
+            }}
+          />
+        )}
         {confirming && <InterruptConfirm message={control.message} onAnswer={t.answerInterrupt} />}
         {copy.text && (
           <div className="fp-term-state">

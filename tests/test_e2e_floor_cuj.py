@@ -763,9 +763,10 @@ def _check_take_control_350(open_page: Any, origin: str, shots: Path) -> list[st
     """Take control of run-work's worker pane (#350); returns the CSP violations it saw. The
     button opens what it means; yes POSTs for a ticket naming the socket, with the CSRF header;
     the ticket is the socket's first frame; then the amber banner, the screen takes keys as
-    binary frames (never a resize), held input shows with Discard, Ctrl-C asks first and sends
-    the confirm, a ``!`` line brings the guardrails warning, another run joining shows the
-    shared-Sandbox notice in control, Hand back sends its frame, and a dropped control says why.
+    binary frames (never a resize), no key is trapped (Tab leaves the watching screen, F6 the
+    controlled one), held input shows with Discard, Ctrl-C asks first and sends the confirm, a
+    ``!`` line brings the guardrails warning, another run joining shows the shared-Sandbox
+    notice in control, Hand back sends its frame, and a dropped control says why.
     """
     from playwright.sync_api import expect
 
@@ -803,6 +804,10 @@ def _check_take_control_350(open_page: Any, origin: str, shots: Path) -> list[st
             panel.scroll_into_view_if_needed()
             page.wait_for_timeout(400)
             page.screenshot(path=str(shots / f"350-view-{name}-{theme}.png"))
+            # Watching, the real xterm traps no key: Tab moves on from the screen
+            panel.locator(".fp-term-screen").click()
+            page.keyboard.press("Tab")
+            assert page.evaluate("!document.activeElement.closest('.fp-term-screen')")
 
             # What it means first; yes asks for the ticket, which goes on the socket, not a URL
             panel.get_by_role("button", name="Take control").click()
@@ -825,6 +830,10 @@ def _check_take_control_350(open_page: Any, origin: str, shots: Path) -> list[st
             assert violations == [], f"Take control overflow {name}: {violations[:5]}"
             page.wait_for_timeout(400)
             page.screenshot(path=str(shots / f"350-control-{name}-{theme}.png"))
+            # In control Tab is the worker's; F6 leaves the screen for Hand back, sending nothing
+            page.keyboard.press("F6")
+            expect(panel.get_by_role("button", name="Hand back")).to_be_focused()
+            assert sent[1:] == [b"l", b"s"], sent
 
             # Mid-turn: what is typed is held, with Discard
             ws = relay["ws"]

@@ -102,6 +102,12 @@ describe("Open terminal's model", () => {
     expect(said(control, { reason: "held_sent", message: null })?.text).toBe("Sent what you typed while the worker was mid-turn.");
     expect(said(control, { reason: "interrupt_sent" })?.text).toBe("Sent Ctrl-C to the worker.");
     expect(said(control, { reason: "interrupt_cancelled", message: "Ctrl-C wasn't confirmed in time, so it wasn't sent." })?.tone).toBe("info");
+    // Held input that is full: what was typed didn't fit, so it is said, never "will send"
+    const holding: TerminalControl = { ...control, reason: "held", heldBytes: 65536, heldPreview: "x" };
+    expect(controlSaid(holding, { ...holding, message: "Held input is full (64 KiB). Wait for the turn to end, or discard it." })).toEqual({
+      tone: "warn",
+      text: "Held input is full (64 KiB). Wait for the turn to end, or discard it.",
+    });
     // Nothing to say: the banner, the held line, the confirm and the button say these themselves
     for (const reason of ["granted", "turn", "held", "confirm_interrupt", "unguarded_command", "shared_sandbox"] as const) {
       expect(said(control, { reason }), reason).toBeNull();

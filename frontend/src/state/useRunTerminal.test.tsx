@@ -181,6 +181,11 @@ describe("useRunTerminal", () => {
     act(() => hook.result.current.type("ls"));
     expect(socket.input).toEqual(["ls"]);
     expect(socket.sent).toHaveLength(1); // input is never a text frame
+    // xterm's own answers aren't typing; a paste past the relay's 64 KiB cap is said, not sent
+    act(() => hook.result.current.type("\x1b[?12;40R\x1b[I"));
+    act(() => hook.result.current.type("x".repeat(64 * 1024 + 1)));
+    expect(socket.input).toEqual(["ls"]);
+    expect(hook.result.current.said?.text).toBe("That paste is over 64 KiB, so it wasn't sent. Paste less at a time.");
 
     act(() => hook.result.current.handBack());
     expect(JSON.parse(socket.sent[1])).toEqual({ type: "hand_back" });
@@ -221,5 +226,36 @@ describe("useRunTerminal", () => {
     act(() => sockets(api)[0].end(1012));
     expect(hook.result.current.control).toBeNull();
     expect(hook.result.current.said).toEqual({ tone: "warn", text: "The connection dropped, so control ended. Take control again once the screen is back." });
+  });
+
+  it("sends a ticket only on the socket it was minted for, and never types before the grant", async () => {
+    const { api, hook } = mount();
+    run(api).terminal = undefined;
+    await flush();
+    // The relay mints the ticket, but its reply is held while the socket drops and a new one opens
+    const transport = api.fake.transport;
+    const fetch = transport.fetch.bind(transport);
+    let release = () => {};
+    const gate = new Promise<void>((done) => (release = done));
+    transport.fetch = (input, init) => {
+      const reply = fetch(input, init);
+      return input.endsWith("/terminal/control") ? gate.then(() => reply) : reply;
+    };
+    let taking!: Promise<void>;
+    act(() => void (taking = hook.result.current.takeControl("fake-csrf")));
+    expect(hook.result.current.taking).toBe(true);
+    act(() => hook.result.current.type("early"));
+    act(() => sockets(api)[0].end(1006));
+    await tick(1000);
+    await flush();
+    expect(sockets(api)).toHaveLength(2);
+    release();
+    await act(() => taking);
+    // Neither socket got it: the old one is gone, and the new one has its own id
+    expect(sockets(api).flatMap((sock) => sock.sent)).toEqual([]);
+    expect(sockets(api).flatMap((sock) => sock.input)).toEqual([]);
+    expect(hook.result.current.taking).toBe(false);
+    expect(hook.result.current.said?.text).toBe("The terminal reconnected before control was given. Take control again.");
+    expect(hook.result.current.control).toMatchObject({ mode: "view", canTakeControl: true });
   });
 });

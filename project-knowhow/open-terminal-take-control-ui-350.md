@@ -28,12 +28,20 @@ The frontend half of Take control on #362's protocol (`open-terminal-350.md`), o
 - **The frame decides, not the run view.** The button needs `socket_id`, which only the socket's
   own `terminal_control` has, so Take control shows only once that frame says
   `can_take_control`. Before it, the run view's `control_blocked_reason` is the words.
-- **Explainer first** (design "UX"): what you type goes to the pane, Esc interrupts, input waits
-  mid-turn, `!` isn't guarded, and in a shared Sandbox the control notice. One more click, and
-  the owner sees the consequences before the keys go live.
-- **Escape.** In control, Escape in the screen is the worker's (xterm stops it reaching the
-  panel; the panel also never closes on it); elsewhere in the panel it goes back to typing. It
-  answers no to the Ctrl-C question and closes the explainer. In view it closes the panel.
+- **Explainer first** (design "UX"): what you type goes to the pane, Esc interrupts, F6 leaves
+  the screen, input waits mid-turn, `!` isn't guarded, and in a shared Sandbox the control
+  notice. Cancel has focus (as every asked-in-place box), so a held Enter can't skip it. It goes
+  away whenever the offer does, and never comes back on its own.
+- **No keyboard trap (WCAG 2.1.2; the un-anchored review's blocker).** xterm swallows Tab,
+  Shift+Tab and Escape. `screenKey` (via `attachCustomKeyEventHandler`) hands them back to the
+  page while watching; in control they are the worker's (Claude's completion, mode switch,
+  interrupt), so F6 is kept back: it moves the keyboard to Hand back and sends nothing. The
+  CUJ presses Tab and F6 in the real xterm. Escape elsewhere in the panel in control goes back
+  to typing; it answers no to the Ctrl-C question and closes the explainer; in view it closes
+  the panel.
+- **Focus moves only while it is the panel's** (or `body`'s): a grant that lands, or the Ctrl-C
+  question timing out, never pulls the keyboard out of the agent composer mid-sentence and into
+  the worker's pane. Hand back, a drop or a refusal put it on Take control; Discard on the screen.
 - **Held input and the Ctrl-C question sit under the screen,** not over it: the pane's composer
   and spinner are its bottom lines, and nothing may cover state. The held line scrolls into
   view once, when it appears; focus brings the question into view. Both have a phone
@@ -41,7 +49,19 @@ The frontend half of Take control on #362's protocol (`open-terminal-350.md`), o
 - **The `!` warning** stays in the banner from the first `unguarded_command` frame until control
   ends (the frame itself is replaced by the next one).
 - **A socket that drops in control** reconnects view-only (as #349 does) and says "The connection
-  dropped, so control ended."
+  dropped, so control ended."; one that won't come back (4410, 4411, 1009, …) says "Control
+  ended with the terminal."
+- **What `type()` never sends:** xterm's own answers and focus reports (`isTerminalAnswer`: #362's
+  `_REPLY` plus `CSI ? r;c R` and `CSI I`/`CSI O`, which the backend misses), so a chatty pane
+  can't keep the lease alive or fill the held line; and a frame past 64 KiB (one paste is one
+  `onData`), which the relay would answer with 1009 and end control: it is said instead, never
+  split (splitting would break the backend's per-frame paste and Ctrl-C reading).
+- **Held input that is full** comes as another `held` frame whose `held_bytes` didn't grow:
+  `controlSaid` says the backend's "Held input is full" rather than "Will send".
+- **"Taking control…" never sticks:** 35 s after the ticket went (past its 30 s), no grant or
+  refusal says "Take control didn't answer. Try again."
+- **The shared notice reads the control frame too:** the relay sends no `terminal_state` while in
+  control, so `opened.sharedSandbox` can be stale after a hand back.
 - **Copy SSH command** reads the typed `RunView.terminal.sandbox_id` (#361); nothing shows while
   it is null.
 
@@ -59,3 +79,5 @@ The frontend half of Take control on #362's protocol (`open-terminal-350.md`), o
 - Playwright passes `(route, request)` to a `page.route` handler with a second parameter, even a
   defaulted one: bind loop state through a factory (`_ticket_route(posts)`), not a default arg.
 - `page.keyboard.press("Control+c")` in a focused xterm sends `\x03` as one binary frame.
+- The fake reads the turn as `unknown` right after a grant, as the backend does: a test of held
+  input `advance`s once before typing.

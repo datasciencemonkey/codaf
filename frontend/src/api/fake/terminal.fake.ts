@@ -15,8 +15,10 @@ import { runView } from "./views.fake";
  * `terminal_open` and on every change; `POST /api/runs/{id}/terminal/control` mints a 30 s ticket
  * for one open socket, redeemed once by its `take_control` frame; one writer per run (a second is
  * refused, never demoted); typed input echoes into the pane, is held while the worker is
- * mid-turn (`busyUntil`) and sent when the turn ends, a Ctrl-C waits 10 s for a confirm, a `!`
- * line is flagged, and five minutes without input hand control back.
+ * mid-turn (`busyUntil`, read from the first step after the grant, as Omnigent's turn is) and
+ * sent when the turn ends (64 KiB at most), a Ctrl-C waits 10 s for a confirm and drops what
+ * follows it in its frame, a `!` line is flagged, a frame past 64 KiB closes the socket (1009),
+ * and five minutes without input hand control back.
  */
 
 /** How a run's relay behaves; unset: it attaches the run's Omni pane. */
@@ -43,6 +45,9 @@ const BAD_TICKET = "That Take control ticket was used, expired or is for another
 const IDLE = "Nothing was typed for a while, so control went back to view. Take control to type again.";
 const HELD = "The worker is mid-turn: what you type is held and sent when the turn ends. Esc interrupts now.";
 const HELD_SENT = "Sent what you typed while the worker was mid-turn.";
+const HELD_FULL = "Held input is full (64 KiB). Wait for the turn to end, or discard it.";
+const HELD_MAX = 64 * 1024;
+const FRAME_MAX = 64 * 1024;
 const NO_SOCKET = "That terminal isn't open any more. Open it again.";
 const IDLE_SECONDS = 300;
 const CONFIRM_MS = 10_000;
@@ -124,6 +129,7 @@ export class FakeTerminalSocket implements Socket {
   end(code: number, reason = "") {
     if (this.readyState >= 2) return;
     this.readyState = 3;
+    this.left?.();
     this.onclose?.(new CloseEvent("close", { code, reason, wasClean: code !== 1006 }));
   }
 
@@ -319,7 +325,8 @@ export function fakeRelay(world: World, findRun: (runId: string) => FakeRun | un
     const blocked = blockedOf(socket, run);
     if (blocked) return tell(socket, run, "refused", blocked);
     run.terminal = { ...run.terminal, writer: socket.controlId };
-    Object.assign(c, { mode: "control", held: "", pending: null, lastInput: world.now, line: "", turn: turnOf(run) });
+    // The turn is not read yet: input goes through until the first reading (#362's "unknown")
+    Object.assign(c, { mode: "control", held: "", pending: null, lastInput: world.now, line: "", turn: "unknown" });
     tell(socket, run, "granted", run.box ? NOTICE : null);
     reseed(socket, run);
     for (const peer of peers(socket, run)) tell(peer, run, "taken_elsewhere");
@@ -354,8 +361,10 @@ export function fakeRelay(world: World, findRun: (runId: string) => FakeRun | un
       } else c.line = edited(c.line + ch);
     }
     if (text && text !== "\x1b" && c.turn === "busy") {
-      c.held = edited(c.held + text);
-      tell(socket, run, "held", HELD);
+      const next = edited(c.held + text);
+      const full = new TextEncoder().encode(next).length > HELD_MAX;
+      if (!full) c.held = next;
+      tell(socket, run, "held", full ? HELD_FULL : HELD);
     } else if (text) socket.bytes(echo(text));
     if (bang) tell(socket, run, "unguarded_command", BANG);
     if (at >= 0) {
@@ -379,6 +388,10 @@ export function fakeRelay(world: World, findRun: (runId: string) => FakeRun | un
   function received(socket: FakeTerminalSocket, data: string | Uint8Array) {
     const run = runOf(socket);
     if (!run || !socket.attached) return;
+    if (data.length > FRAME_MAX) {
+      socket.emit({ event: "terminal_closed", data: { kind: "too_big", code: 1009, reason: "That frame was too big. Open the terminal again." } });
+      return socket.end(1009);
+    }
     if (typeof data !== "string") return typed(socket, run, new TextDecoder().decode(data));
     let frame: Record<string, unknown>;
     try {

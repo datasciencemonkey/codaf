@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useApi } from "../api/context";
 import type { Socket } from "../api/http";
-import { inputFrame, parseFrame, toRelay, type ServerFrame, type TerminalControl } from "../api/runTerminal";
+import { INPUT_FRAME_MAX, inputFrame, isTerminalAnswer, parseFrame, toRelay, type ServerFrame, type TerminalControl } from "../api/runTerminal";
 import { afterClose, CONTROL_COPY, controlSaid, type ControlSaid, type TerminalPhase } from "../floor/terminalModel";
 import type { TerminalScreen } from "../floor/terminalScreen";
 
@@ -107,6 +107,9 @@ export interface RunTerminal {
 
 const warn = (text: string): ControlSaid => ({ text, tone: "warn" });
 
+/** A grant (or refusal) not heard this long after the ticket went: past the ticket's own 30 s. */
+export const TAKE_TIMEOUT_MS = 35_000;
+
 export function useRunTerminal(runId: string, enabled = true): RunTerminal {
   const api = useApi();
   const [feed] = useState(() => new Feed());
@@ -127,6 +130,7 @@ export function useRunTerminal(runId: string, enabled = true): RunTerminal {
   const [unguarded, setUnguarded] = useState(false);
   // The open socket and its newest control state, for the actions
   const live = useRef<{ socket: Socket; control: TerminalControl | null } | null>(null);
+  const takeTimer = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     if (paused || !enabled) return;
@@ -156,8 +160,12 @@ export function useRunTerminal(runId: string, enabled = true): RunTerminal {
       done = true;
       window.clearTimeout(silent);
       window.clearTimeout(healthy);
-      // The next socket opens in view: control ended with this one
-      if (here.control?.mode === "control") setSaid(warn(CONTROL_COPY.connectionLost));
+      // The next socket opens in view: control ended with this one, back or for good
+      if (here.control?.mode === "control") {
+        const back = afterClose(code).retry !== "no" || code === SIGNED_OUT || code === UNREACHABLE;
+        setSaid(warn(back ? CONTROL_COPY.connectionLost : CONTROL_COPY.controlEnded));
+      }
+      window.clearTimeout(takeTimer.current);
       here.control = null;
       setControl(null);
       setTaking(false);
@@ -227,7 +235,10 @@ export function useRunTerminal(runId: string, enabled = true): RunTerminal {
           const words = controlSaid(was, now);
           if (words) setSaid(words);
           else if (now.reason === "granted") setSaid(null);
-          if (now.reason === "granted" || now.reason === "refused" || now.mode === "control") setTaking(false);
+          if (now.reason === "granted" || now.reason === "refused" || now.mode === "control") {
+            window.clearTimeout(takeTimer.current);
+            setTaking(false);
+          }
           if (now.mode === "view") setUnguarded(false);
           else if (now.reason === "unguarded_command") setUnguarded(true);
           return;
@@ -246,6 +257,7 @@ export function useRunTerminal(runId: string, enabled = true): RunTerminal {
     return () => {
       done = true;
       if (live.current === here) live.current = null;
+      window.clearTimeout(takeTimer.current);
       window.clearTimeout(timer);
       window.clearTimeout(silent);
       window.clearTimeout(healthy);
@@ -315,6 +327,11 @@ export function useRunTerminal(runId: string, enabled = true): RunTerminal {
         // The ticket is for that socket only: one that reconnected meanwhile needs its own
         if (live.current !== cur || cur.socket.readyState !== 1) return failed("The terminal reconnected before control was given. Take control again.");
         cur.socket.send(toRelay.takeControl(reply.data.ticket));
+        // The relay always answers; a socket that went quiet on it says so, never "Taking…" forever
+        window.clearTimeout(takeTimer.current);
+        takeTimer.current = window.setTimeout(() => {
+          if (live.current === cur && cur.control?.mode !== "control") failed("Take control didn't answer. Try again.");
+        }, TAKE_TIMEOUT_MS);
       } catch {
         failed("PartyFact couldn't be reached to take control. Try again.");
       }
@@ -325,7 +342,20 @@ export function useRunTerminal(runId: string, enabled = true): RunTerminal {
   const handBack = useCallback(() => send(toRelay.handBack(), (c) => c.mode === "control"), [send]);
   const answerInterrupt = useCallback((yes: boolean) => send(toRelay.interrupt(yes), (c) => c.pendingConfirm === "interrupt"), [send]);
   const discardHeld = useCallback(() => send(toRelay.discardHeld(), (c) => c.heldBytes > 0), [send]);
-  const type = useCallback((data: string) => send(inputFrame(data), (c) => c.mode === "control"), [send]);
+  const type = useCallback(
+    (data: string) => {
+      // xterm's own answers never reach the pane (nor keep the lease alive)
+      if (isTerminalAnswer(data)) return;
+      const frame = inputFrame(data);
+      // One paste is one frame; past the relay's cap it would end the socket, and control with it
+      if (frame.byteLength > INPUT_FRAME_MAX) {
+        if (live.current?.control?.mode === "control") setSaid(warn(CONTROL_COPY.tooBig));
+        return;
+      }
+      send(frame, (c) => c.mode === "control");
+    },
+    [send]
+  );
   const dismissSaid = useCallback(() => setSaid(null), []);
 
   return {

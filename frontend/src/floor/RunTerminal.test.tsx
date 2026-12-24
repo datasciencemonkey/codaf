@@ -169,17 +169,19 @@ describe("Open terminal on a run (#349)", () => {
     expect(panel.getByRole("group", { name: "Run 54's worker screen, in control" })).toBeTruthy();
     act(() => rec.typing!("ls\r"));
     expect(api.fake.terminals[0].input).toEqual(["ls\r"]);
-    // Escape in the screen is the worker's (the interrupt), never the panel's close
+    // Escape in the screen is the worker's (the interrupt), never the panel's close; F6 leaves
     fireEvent.keyDown(panel.getByRole("group", { name: "Run 54's worker screen, in control" }), { key: "Escape" });
     expect(screen.getByRole("region", { name: "Terminal, run 54" })).toBeTruthy();
+    act(() => rec.setup.onLeave!());
+    expect(document.activeElement?.textContent).toBe("Hand back");
 
     fireEvent.click(panel.getByRole("button", { name: "Hand back" }));
     expect(last(api)).toEqual({ type: "hand_back" });
     await waitFor(() => expect(said(panel)).toBe("You handed back control. Watching, view-only."));
-    expect(rec.calls.at(-1)).not.toBe("input on");
     expect(rec.typing).toBeNull();
     expect(panel.queryByText(CONTROL_COPY.inControl)).toBeNull();
-    expect(panel.getByRole("button", { name: "Take control" })).toBeTruthy();
+    // The keyboard is back on Take control, not lost to the page
+    await waitFor(() => expect(document.activeElement).toBe(panel.getByRole("button", { name: "Take control" })));
   });
 
   it("holds what is typed mid-turn until the worker finishes, with Discard, and asks before a Ctrl-C", async () => {
@@ -187,6 +189,7 @@ describe("Open terminal on a run (#349)", () => {
     renderFloor(api, "run_50conn");
     const panel = await openTerminal("50");
     await takeControl(panel, "50");
+    act(() => api.fake.advance(1000)); // Omnigent's first reading of the turn
     expect(panel.getByText("Worker mid-turn")).toBeTruthy();
     const rec = drawn[0];
 

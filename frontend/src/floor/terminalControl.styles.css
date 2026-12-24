@@ -178,8 +178,11 @@
   font-weight: 500;
 }
 
-/* What waits, as typed: plain mono on the console, never the page's code chip */
+/* What waits, as typed: plain mono on the console, never the page's code chip. Cut at its
+   start (rtl around an ltr <bdi>), so the newest keys stay in view */
 .fp-term-held-text {
+  direction: rtl;
+  text-align: left;
   flex: 1 1 12ch;
   min-width: 0;
   overflow: hidden;

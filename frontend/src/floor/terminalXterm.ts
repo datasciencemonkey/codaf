@@ -1,6 +1,6 @@
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { screenOptions, type ScreenSetup, type TerminalScreen } from "./terminalScreen";
+import { screenKey, screenOptions, type ScreenSetup, type TerminalScreen } from "./terminalScreen";
 
 /**
  * The real screen (`terminalScreen.loadXtermScreen` imports this on first use): xterm 6 with the
@@ -19,6 +19,15 @@ export async function createXtermScreen(host: HTMLElement, setup: ScreenSetup): 
   term.open(host);
   const drawn = () => host.querySelector<HTMLElement>(".xterm-screen")?.getBoundingClientRect().width ?? 0;
   let typing: { dispose(): void } | null = null;
+  // false: xterm leaves the key alone, so the page acts on it (never a keyboard trap)
+  term.attachCustomKeyEventHandler((e) => {
+    const goes = screenKey(e, typing !== null);
+    if (goes === "leave") {
+      e.preventDefault();
+      setup.onLeave?.();
+    }
+    return goes === "terminal";
+  });
   return {
     write: (bytes) => term.write(bytes),
     reset: () => term.reset(),
