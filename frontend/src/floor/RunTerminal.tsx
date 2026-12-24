@@ -1,20 +1,27 @@
 import { createContext, useContext, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import type { TerminalControl } from "../api/runTerminal";
 import type { RunView } from "../api/types";
 import { CloseIcon, TerminalIcon } from "../components/Icons";
 import { PANE, useRunTerminal } from "../state/useRunTerminal";
 import { OutLink, safeUrl } from "./RunLinks";
 import { bayLabel } from "./runsModel";
-import { nextSteps, PHASE_COPY, sshCommandOf, type NextStep } from "./terminalModel";
+import { CONTROL_COPY, nextSteps, PHASE_COPY, sshCommandOf, TURN_WORD, type ControlSaid, type NextStep } from "./terminalModel";
 import { loadXtermScreen, type TerminalScreen } from "./terminalScreen";
 import "./terminal.styles.css";
+import "./terminalControl.styles.css";
 
 /**
  * Open terminal on a run (#349; design 2026-12-23 "UX"): the worker's own pane, view-only, at the
  * pane's size with the font scaled to fit. The bar says what it is watching and offers Open in
  * Omni and Copy SSH command; in a shared Sandbox it says who else can reach the session; every
  * other state names its cause and a next step over the screen. Offered only where the run view
- * offers it (`RunView.terminal`, null while the app's flag is off). Take control (PR3) is not
- * offered yet, whatever `can_take_control` says.
+ * offers it (`RunView.terminal`, null while the app's flag is off).
+ *
+ * Take control (#350; design "UX", owner decisions 2 and 3): offered only while the socket's
+ * newest `terminal_control` says a ticket would be granted, else its plain reason. It says what
+ * it means first (input waits mid-turn, Esc interrupts, `!` isn't guarded), then an amber banner
+ * "You're in control" with Hand back; held input with Discard; a Ctrl-C asks first; a `!` line
+ * brings the guardrails warning; a shared Sandbox keeps its notice; losing control says why.
  */
 
 type Offer = NonNullable<RunView["terminal"]>;
@@ -22,6 +29,8 @@ type Offer = NonNullable<RunView["terminal"]>;
 export interface RunTerminalHandlers {
   /** The Floor's own secure-code sign-in (the Next line's), for a sign-in that ended. */
   onSignIn?: () => void;
+  /** The session's CSRF token, for Take control's ticket POST (#350). */
+  csrfToken?: string;
 }
 
 /** Set once by the Floor; every focused bay reads it. */
@@ -41,12 +50,147 @@ const STEP_LABEL: Record<Exclude<NextStep, "auto" | "omni">, string> = {
   close: "Close the terminal",
 };
 
-function ModeMark({ live }: { live: boolean }) {
+function ModeMark({ live, control = false }: { live: boolean; control?: boolean }) {
+  // In control: a filled diamond (the owner's hands on it), never the watching ring
+  if (control) {
+    return (
+      <svg className="fp-term-mark" data-control="" viewBox="0 0 10 10" width="10" height="10" aria-hidden="true" focusable="false">
+        <path d="M5 0.75 9.25 5 5 9.25 0.75 5Z" fill="currentColor" />
+      </svg>
+    );
+  }
   return (
     <svg className="fp-term-mark" viewBox="0 0 10 10" width="10" height="10" aria-hidden="true" focusable="false">
       <circle cx="5" cy="5" r="4" fill="none" stroke="currentColor" strokeWidth="1.25" />
       {live && <circle cx="5" cy="5" r="2" fill="currentColor" />}
     </svg>
+  );
+}
+
+/** The caution triangle, beside the words it marks: never colour alone. */
+function Caution() {
+  return (
+    <svg className="fp-term-caution" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false">
+      <path d="M6 1.5 11 10.5H1Z M6 5v2.5 M6 9v.01" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+/** What Take control means, before the owner says yes (design "UX": the explainer). */
+function TakeControlAsk({ n, shared, onTake, onCancel }: { n: string; shared: boolean; onTake(): void; onCancel(): void }) {
+  const yes = useRef<HTMLButtonElement | null>(null);
+  const title = useId();
+  useEffect(() => yes.current?.focus(), []);
+  return (
+    <div className="fp-term-ask" role="group" aria-labelledby={title}>
+      <p id={title} className="fp-term-ask-title">{`Take control of run ${n}'s worker?`}</p>
+      <ul className="fp-term-ask-list">
+        <li>{CONTROL_COPY.explain}</li>
+        <li>If it's mid-turn, what you type waits and is sent when the worker finishes.</li>
+        <li>
+          <Caution />
+          {`Lines that start with ! run in its shell. ${CONTROL_COPY.unguarded}`}
+        </li>
+        {shared && (
+          <li>
+            <Caution />
+            {CONTROL_COPY.sharedInControl}
+          </li>
+        )}
+      </ul>
+      <p className="fp-term-steps">
+        <button ref={yes} type="button" className="fp-run-action" data-lift="" onClick={onTake}>
+          Take control
+        </button>
+        <button type="button" className="fp-run-action" onClick={onCancel}>
+          Cancel
+        </button>
+      </p>
+    </div>
+  );
+}
+
+/** The amber banner while the owner types (design "UX"): what it means, the turn, Hand back. */
+function ControlBanner({ n, control, unguarded, onHandBack }: { n: string; control: TerminalControl; unguarded: boolean; onHandBack(): void }) {
+  const turn = TURN_WORD[control.turn];
+  const minutes = control.idleDropSeconds ? Math.max(1, Math.round(control.idleDropSeconds / 60)) : null;
+  return (
+    <div className="fp-term-control" role="group" aria-label={`In control, run ${n}`}>
+      <div className="fp-term-control-text">
+        <p className="fp-term-control-head">
+          <strong>{CONTROL_COPY.inControl}</strong>
+          {turn && (
+            <span className="fp-term-turn" data-turn={control.turn}>
+              {turn}
+            </span>
+          )}
+        </p>
+        <p>
+          {CONTROL_COPY.explain}
+          {minutes !== null && ` It goes back to view after ${minutes} min without typing.`}
+        </p>
+        {unguarded && (
+          <p className="fp-term-bang">
+            <Caution />
+            {CONTROL_COPY.unguarded}
+          </p>
+        )}
+      </div>
+      <button type="button" className="fp-run-action" data-lift="" onClick={onHandBack}>
+        Hand back
+      </button>
+    </div>
+  );
+}
+
+/** Held while the worker is mid-turn: shown as typed (Enter as ⏎), sent when the turn ends. */
+function HeldInput({ control, onDiscard }: { control: TerminalControl; onDiscard(): void }) {
+  const text = (control.heldPreview ?? "").replace(/\r\n?|\n/g, " ⏎ ").trim();
+  return (
+    <div className="fp-term-held" role="group" aria-label="Held input">
+      <span className="fp-term-held-word">{CONTROL_COPY.held}</span>
+      {text ? <code className="fp-term-held-text">{text}</code> : <span className="fp-term-held-text">{`${control.heldBytes} bytes`}</span>}
+      <button type="button" className="fp-run-action" onClick={onDiscard}>
+        Discard
+      </button>
+    </div>
+  );
+}
+
+/** The Ctrl-C guard: asked first, the safe answer focused, Escape is no. */
+function InterruptConfirm({ message, onAnswer }: { message: string | null; onAnswer(send: boolean): void }) {
+  const no = useRef<HTMLButtonElement | null>(null);
+  const title = useId();
+  const body = useId();
+  useEffect(() => no.current?.focus(), []);
+  return (
+    <div className="fp-term-confirm" role="alertdialog" aria-modal="false" aria-labelledby={title} aria-describedby={body}>
+      <p id={title} className="fp-term-confirm-title">
+        Send Ctrl-C to the worker?
+      </p>
+      <p id={body}>{message ?? CONTROL_COPY.confirm}</p>
+      <p className="fp-term-steps">
+        <button type="button" className="fp-run-action" data-lift="" onClick={() => onAnswer(true)}>
+          Send Ctrl-C
+        </button>
+        <button ref={no} type="button" className="fp-run-action" onClick={() => onAnswer(false)}>
+          Don't send
+        </button>
+      </p>
+    </div>
+  );
+}
+
+/** What just happened to control, said once beside the screen until dismissed. */
+function ControlLine({ said, onDismiss }: { said: ControlSaid; onDismiss(): void }) {
+  return (
+    <p className="fp-term-said" data-tone={said.tone}>
+      {said.tone === "warn" && <Caution />}
+      <span data-testid="term-said">{said.text}</span>
+      <button type="button" className="fp-icon-btn" aria-label="Dismiss" onClick={onDismiss}>
+        <CloseIcon size={12} />
+      </button>
+    </p>
   );
 }
 
@@ -119,7 +263,7 @@ export function RunTerminal({
   /** Re-run it (the bay's Try again), when the run offers that. */
   onRetry?: () => void;
 }) {
-  const { onSignIn } = useContext(RunTerminalContext);
+  const { onSignIn, csrfToken = "" } = useContext(RunTerminalContext);
   // The screen's chunk didn't load (an old page after a redeploy): say so, never a blank screen,
   // and hold no relay slot meanwhile
   const [broken, setBroken] = useState(false);
@@ -127,6 +271,9 @@ export function RunTerminal({
   const host = useRef<HTMLDivElement | null>(null);
   const screen = useRef<TerminalScreen | null>(null);
   const [link, setLink] = useState<URL | null>(null);
+  const [ready, setReady] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const takeButton = useRef<HTMLButtonElement | null>(null);
   const { attach } = t;
 
   // One screen for the panel's life; it gets the stream from the last attach on
@@ -139,6 +286,7 @@ export function RunTerminal({
         screen.current = s;
         detach = attach(s);
         s.fit(host.current?.clientWidth ?? 0);
+        setReady(true);
       },
       () => setBroken(true)
     );
@@ -158,6 +306,31 @@ export function RunTerminal({
     watch.observe(el);
     return () => watch.disconnect();
   }, []);
+
+  const watching = t.phase === "watching" && !broken;
+  const control = watching ? t.control : null;
+  const inControl = control?.mode === "control";
+  const confirming = inControl && control.pendingConfirm === "interrupt";
+  const { type: typeKeys } = t;
+
+  // The owner's keys reach the pane only in control, and the screen has the keyboard then
+  useEffect(() => {
+    const s = screen.current;
+    if (!s || !ready) return;
+    s.input(inControl ? typeKeys : null);
+    if (inControl) s.focus();
+  }, [ready, inControl, typeKeys]);
+
+  // Back to typing once the Ctrl-C is answered
+  const wasConfirming = useRef(false);
+  useEffect(() => {
+    if (wasConfirming.current && !confirming && inControl) screen.current?.focus();
+    wasConfirming.current = confirming;
+  }, [confirming, inControl]);
+
+  useEffect(() => {
+    if (inControl) setAsking(false);
+  }, [inControl]);
 
   const copy = broken ? BROKEN : { ...PHASE_COPY[t.phase], text: t.reason ?? PHASE_COPY[t.phase].text };
   const omni = safeUrl(run.omni_session?.url, allowedHosts);
@@ -179,27 +352,72 @@ export function RunTerminal({
     reload: () => window.location.reload(),
     close: onClose,
   };
-  const watching = t.phase === "watching" && !broken;
   const n = bayLabel(run.seq);
+  // Take control: the socket's newest frame decides; before it is in, the run view's reason
+  const canTake = !inControl && control?.mode === "view" && control.canTakeControl;
+  const blockedWhy = watching && !inControl && !canTake ? (control ? control.blockedReason : offer.control_blocked_reason) : null;
 
-  // Escape closes the panel, not the bay around it
+  const take = () => {
+    setAsking(false);
+    void t.takeControl(csrfToken);
+  };
+  const cancelAsk = () => {
+    setAsking(false);
+    takeButton.current?.focus();
+  };
+
+  // Escape closes the panel, not the bay around it. In control it is the worker's (the
+  // interrupt) inside the screen, and elsewhere goes back to typing; it answers no to Ctrl-C
   const onKey = (e: KeyboardEvent<HTMLElement>) => {
     if (e.key !== "Escape") return;
     e.preventDefault();
     e.stopPropagation();
+    if (confirming) return t.answerInterrupt(false);
+    if (asking) return cancelAsk();
+    if (inControl) {
+      if (!host.current?.contains(e.target as Node)) screen.current?.focus();
+      return;
+    }
     onClose();
   };
 
+  // Said once in the panel's live region: the Ctrl-C question, held input, what just happened
+  const announce = confirming
+    ? "Send Ctrl-C to the worker?"
+    : inControl && control.heldBytes > 0
+      ? CONTROL_COPY.held
+      : (t.said?.text ?? (inControl ? `${CONTROL_COPY.inControl} of run ${n}'s worker` : (copy.text ?? `${copy.word}, run ${n}`)));
+
   return (
-    <section className="fp-term" aria-label={`Terminal, run ${n}`} data-phase={t.phase} tabIndex={-1} onKeyDown={onKey}>
+    <section
+      className="fp-term"
+      aria-label={`Terminal, run ${n}`}
+      data-phase={t.phase}
+      data-control={inControl || undefined}
+      tabIndex={-1}
+      onKeyDown={onKey}
+    >
       <div className="fp-term-bar">
         <span className="fp-term-mode">
-          <ModeMark live={watching} />
-          <span>{copy.word}</span>
+          <ModeMark live={watching} control={inControl} />
+          <span>{inControl ? "In control" : copy.word}</span>
           {watching && <span className="fp-term-size">{`${PANE.cols}×${PANE.rows}`}</span>}
           {direct && <span className="fp-term-size">Pane resolved inside the Sandbox</span>}
         </span>
         <span className="fp-term-tools">
+          {(canTake || t.taking) && !inControl && (
+            <button
+              ref={takeButton}
+              type="button"
+              className="fp-run-action"
+              data-lift=""
+              aria-expanded={asking}
+              disabled={t.taking}
+              onClick={() => setAsking((a) => !a)}
+            >
+              {t.taking ? "Taking control…" : "Take control"}
+            </button>
+          )}
           {/* Once: here, unless the state over the screen offers it as its next step */}
           {omni && !steps.includes("omni") && <OutLink href={omni}>Open in Omni</OutLink>}
           {ssh && <CopySsh command={ssh} />}
@@ -208,16 +426,27 @@ export function RunTerminal({
           </button>
         </span>
       </div>
-      {shared && (
+      {blockedWhy && <p className="fp-term-why">{blockedWhy}</p>}
+      {asking && canTake && <TakeControlAsk n={n} shared={shared || control.sharedSandbox} onTake={take} onCancel={cancelAsk} />}
+      {inControl && <ControlBanner n={n} control={control} unguarded={t.unguarded} onHandBack={t.handBack} />}
+      {(shared || (inControl && control.sharedSandbox)) && (
         <p className="fp-term-notice" role="note">
           <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false">
             <path d="M6 1.5 11 10.5H1Z M6 5v2.5 M6 9v.01" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinejoin="round" />
           </svg>
-          {SHARED_NOTICE}
+          {inControl ? CONTROL_COPY.sharedInControl : SHARED_NOTICE}
         </p>
       )}
+      {t.said && <ControlLine said={t.said} onDismiss={t.dismissSaid} />}
       <div className="fp-term-view" data-dim={!watching || undefined} data-blank={!t.opened || broken || undefined}>
-        <div className="fp-term-screen" ref={host} role="group" aria-label={`Run ${n}'s worker screen, view-only`} />
+        <div
+          className="fp-term-screen"
+          ref={host}
+          role="group"
+          aria-label={inControl ? `Run ${n}'s worker screen, in control` : `Run ${n}'s worker screen, view-only`}
+        />
+        {inControl && control.heldBytes > 0 && <HeldInput control={control} onDiscard={t.discardHeld} />}
+        {confirming && <InterruptConfirm message={control.message} onAnswer={t.answerInterrupt} />}
         {copy.text && (
           <div className="fp-term-state">
             <p>{copy.text}</p>
@@ -243,7 +472,7 @@ export function RunTerminal({
       </div>
       {link && <LinkPrompt url={link} onDone={() => setLink(null)} />}
       <p className="fp-visually-hidden" role="status">
-        {copy.text ?? `${copy.word}, run ${n}`}
+        {announce}
       </p>
     </section>
   );

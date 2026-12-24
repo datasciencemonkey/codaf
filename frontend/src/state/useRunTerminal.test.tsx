@@ -23,6 +23,8 @@ function recordingScreen() {
     reset: () => calls.push("reset"),
     resize: (c, r) => calls.push(`resize ${c}x${r}`),
     fit: () => {},
+    input: () => {},
+    focus: () => {},
     dispose: () => {},
   };
   return { screen, calls };
@@ -160,6 +162,7 @@ describe("useRunTerminal", () => {
 
   it("takes control with a ticket sent as the socket's first frame, types as binary, redraws on each mode change, and hands back", async () => {
     const { api, hook } = mount();
+    run(api).terminal = undefined; // its worker idle: what is typed goes straight through
     await flush();
     const { screen, calls } = recordingScreen();
     act(() => void hook.result.current.attach(screen));

@@ -89,8 +89,12 @@ export function Floor({ session, view, stats = null, repos: counts, working, shi
   const live = useRef<HTMLParagraphElement | null>(null);
   const repos = useMemo(() => orderRepos(counts), [counts]);
   const scale = useMemo(() => laneScale(stats), [stats]);
-  // Open terminal (#349): a secure-code sign-in that ended is signed in again as the Next line does
-  const terminal = useMemo(() => ({ onSignIn: onLift ? () => onLift("sign_in") : undefined }), [onLift]);
+  // Open terminal (#349): a secure-code sign-in that ended is signed in again as the Next line
+  // does; Take control's ticket POST (#350) carries the session's CSRF token
+  const terminal = useMemo(
+    () => ({ onSignIn: onLift ? () => onLift("sign_in") : undefined, csrfToken: session.csrfToken }),
+    [onLift, session.csrfToken]
+  );
   const bayOf = useMemo(() => {
     const seqs = new Map((view?.runs ?? []).map((r) => [r.run_id, r.seq]));
     return (runId: string) => seqs.get(runId) ?? null;

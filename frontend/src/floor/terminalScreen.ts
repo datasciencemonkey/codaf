@@ -4,7 +4,9 @@ import type { ITerminalOptions } from "@xterm/xterm";
  * The worker's screen in the browser (design 2026-12-23 must-have 11, R3 §5.7): xterm 6 on its
  * DOM renderer, with no addon at all, hardened for untrusted bytes. View-only takes no input and,
  * with `disableStdin`, sends none of the terminal's own answers (DA, CPR, OSC 10/11) either, so a
- * hostile query can't make the viewer type into the pane. The relay drops input as well.
+ * hostile query can't make the viewer type into the pane. The relay drops input as well. Only
+ * Take control (#350) turns input on, for its grant: then the relay drops the terminal's answers
+ * (tmux already gave them), and the owner's keys go to the pane.
  */
 export interface TerminalScreen {
   write(bytes: Uint8Array): void;
@@ -14,6 +16,10 @@ export interface TerminalScreen {
   resize(cols: number, rows: number): void;
   /** Scale the font so the pane's columns fill `width` px (the phone's scaled view). */
   fit(width: number): void;
+  /** Take control (#350): the owner's keys, one call per xterm `onData`; null: view-only again. */
+  input(onData: ((data: string) => void) | null): void;
+  /** Put the keyboard on the screen. */
+  focus(): void;
   dispose(): void;
 }
 
