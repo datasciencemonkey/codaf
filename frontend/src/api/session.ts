@@ -13,6 +13,7 @@ export function parseMe(body: unknown): Me {
     devMode: Boolean(b.dev_mode),
     ownerUser: b.owner_user ? String(b.owner_user) : null,
     appHost: b.app_host ? String(b.app_host) : null,
+    runTerminal: b.run_terminal === true,
   };
 }
 

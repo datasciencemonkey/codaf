@@ -200,6 +200,8 @@ export interface Me {
   devMode: boolean;
   ownerUser: string | null;
   appHost: string | null;
+  /** `run_terminal` (#349): Open terminal on runs is on for this app (labs only); false when absent. */
+  runTerminal: boolean;
 }
 
 /** `GET /api/auth/status`. */
