@@ -603,6 +603,8 @@ async def test_approvals_unify_every_pending_kind(db_conn: psycopg.AsyncConnecti
                   "paths": [], "depends_on": [], "est_usd": 5.0,
                   "issue_url": "https://github.com/acme/conn/issues/3"}],
         "unknown_issues": [],
+        "via": None,  # a row with no source recorded (before #346)
+        "mcp_client": None,
     }
     cmd = items[f"command:{request_id}"]
     assert (cmd["run_id"], cmd["repo"], cmd["requires_hold"]) == ("run-cmd", "acme/conn", True)
@@ -647,7 +649,8 @@ async def test_approvals_offer_only_the_actions_a_route_accepts(
     items = {a["kind"]: a for a in await _json(_app(db_conn), "/api/approvals")}
 
     assert items["run_proposal"]["actions"] == ["deny"]
-    assert items["run_proposal"]["proposal"] == {"runs": [], "unknown_issues": [99]}
+    assert items["run_proposal"]["proposal"] == {
+        "runs": [], "unknown_issues": [99], "via": None, "mcp_client": None}
     assert items["command"]["approval_id"] == f"command:{request_id}"
     assert (items["command"]["actions"], items["command"]["requires_hold"]) == (["deny"], False)
     assert items["command"]["command"]["not_approvable_reason"] == "Writes outside the repo"

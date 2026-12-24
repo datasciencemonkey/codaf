@@ -221,7 +221,7 @@ async def _chat_rig(
 async def _send(db: psycopg.AsyncConnection, text: str, minutes_ago: int = 0) -> str:
     target = await messaging.load_target(db, "run_s1", OWNER)
     assert target is not None and messaging.blocked_reason(target) is None
-    message_id = await messaging.record(db, target, OWNER, text, None)
+    message_id = await messaging.record(db, target, OWNER, text, None, via="app")
     assert message_id is not None
     await messaging.settle_post(db, message_id, messaging.Delivery(True))
     await db.execute(

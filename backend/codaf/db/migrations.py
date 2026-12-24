@@ -985,12 +985,16 @@ MIGRATION_V195_SQL: tuple[str, ...] = (
     "ALTER TABLE codaf.worker_messages ADD COLUMN IF NOT EXISTS via TEXT"
     " CHECK (via IN ('app', 'mcp'))",
     "ALTER TABLE codaf.worker_messages ADD COLUMN IF NOT EXISTS mcp_client TEXT",
+    # Re-runnable, as every migration here (the v4 upgrade path applies them again)
+    "ALTER TABLE codaf.worker_messages DROP CONSTRAINT IF EXISTS worker_messages_mcp_client",
     """
     ALTER TABLE codaf.worker_messages ADD CONSTRAINT worker_messages_mcp_client
     CHECK (mcp_client IS NULL OR (via = 'mcp' AND char_length(mcp_client) BETWEEN 1 AND 64))
     """,
     "ALTER TABLE codaf.intake ADD COLUMN IF NOT EXISTS via TEXT CHECK (via IN ('app', 'mcp'))",
     "ALTER TABLE codaf.intake ADD COLUMN IF NOT EXISTS mcp_client TEXT",
+    # Re-runnable, as every migration here (the v4 upgrade path applies them again)
+    "ALTER TABLE codaf.intake DROP CONSTRAINT IF EXISTS intake_mcp_client",
     """
     ALTER TABLE codaf.intake ADD CONSTRAINT intake_mcp_client
     CHECK (mcp_client IS NULL OR (via = 'mcp' AND char_length(mcp_client) BETWEEN 1 AND 64))
