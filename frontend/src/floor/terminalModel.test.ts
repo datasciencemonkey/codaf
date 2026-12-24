@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { fakeRunView } from "../api/fake/runView.fake";
 import { CLOSE } from "../api/runTerminal";
 import type { RunView } from "../api/types";
-import { afterClose, nextSteps, PHASE_COPY, sshCommand, sshCommandOf, type TerminalPhase } from "./terminalModel";
+import type { TerminalControl } from "../api/runTerminal";
+import { afterClose, controlSaid, nextSteps, PHASE_COPY, sshCommand, sshCommandOf, type TerminalPhase } from "./terminalModel";
 
 // Open terminal (design 2026-12-23 "Edge cases", "UX"): what each of the relay's closes (#348)
 // means, the words and next step for every state, and the SSH command.
@@ -64,5 +65,49 @@ describe("Open terminal's model", () => {
     for (const bad of [null, "", "pf-run-08; rm -rf ~", "PF-RUN", "-pf", "pf-", `p${"a".repeat(63)}`]) {
       expect(sshCommand(bad), String(bad)).toBeNull();
     }
+  });
+
+  it("says once, in plain words, why control ended or was refused, and what a held send or Ctrl-C did", () => {
+    const view: TerminalControl = {
+      socketId: "sock",
+      mode: "view",
+      canTakeControl: true,
+      blockedReason: null,
+      writer: null,
+      idleDropSeconds: null,
+      sharedSandbox: false,
+      turn: "unknown",
+      heldBytes: 0,
+      heldPreview: null,
+      pendingConfirm: null,
+      reason: "opened",
+      message: null,
+    };
+    const control: TerminalControl = { ...view, mode: "control", writer: "this", reason: "granted" };
+    const said = (was: TerminalControl | null, now: Partial<TerminalControl>) => controlSaid(was, { ...(was ?? view), ...now });
+    const dropped = (reason: TerminalControl["reason"], message: string | null = null) => said(control, { mode: "view", writer: null, reason, message });
+
+    // Losing control: the relay's own words when it has them, else ours; never silent
+    expect(dropped("idle", "Nothing was typed for a while, so control went back to view.")).toEqual({
+      tone: "warn",
+      text: "Nothing was typed for a while, so control went back to view.",
+    });
+    expect(dropped("shared_sandbox")?.text).toBe("Another run joined this Sandbox, so control went back to view. Sign in with secure code to take control.");
+    expect(dropped(null)?.text).toBe("Control ended, so you're watching view-only again.");
+    expect(dropped("handed_back")).toEqual({ tone: "info", text: "You handed back control. Watching, view-only." });
+    expect(dropped("handed_back", "6 held bytes were dropped.")?.text).toBe("You handed back control. 6 held bytes were dropped.");
+    // A refusal, input that didn't arrive, a held send, a Ctrl-C sent or not confirmed in time
+    expect(said(view, { reason: "refused", message: "That Take control ticket was used." })).toEqual({ tone: "warn", text: "That Take control ticket was used." });
+    expect(said(control, { reason: "not_sent", message: null })?.tone).toBe("warn");
+    expect(said(control, { reason: "held_sent", message: null })?.text).toBe("Sent what you typed while the worker was mid-turn.");
+    expect(said(control, { reason: "interrupt_sent" })?.text).toBe("Sent Ctrl-C to the worker.");
+    expect(said(control, { reason: "interrupt_cancelled", message: "Ctrl-C wasn't confirmed in time, so it wasn't sent." })?.tone).toBe("info");
+    // Nothing to say: the banner, the held line, the confirm and the button say these themselves
+    for (const reason of ["granted", "turn", "held", "confirm_interrupt", "unguarded_command", "shared_sandbox"] as const) {
+      expect(said(control, { reason }), reason).toBeNull();
+    }
+    expect(said(control, { reason: "interrupt_cancelled", message: null })).toBeNull();
+    expect(said(view, { reason: "taken_elsewhere", writer: "other", canTakeControl: false })).toBeNull();
+    expect(controlSaid(null, view)).toBeNull();
   });
 });

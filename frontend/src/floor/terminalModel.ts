@@ -1,4 +1,4 @@
-import { CLOSE } from "../api/runTerminal";
+import { CLOSE, type TerminalControl, type WorkerTurn } from "../api/runTerminal";
 import type { RunView } from "../api/types";
 
 /**
@@ -125,4 +125,74 @@ export function sshCommand(sandboxId: string | null | undefined): string | null 
 /** The run's SSH command, from `RunView.terminal.sandbox_id` (#359); null while it has none. */
 export function sshCommandOf(run: RunView): string | null {
   return sshCommand(run.terminal?.sandbox_id);
+}
+
+/**
+ * Take control (#350; design 2026-12-23 "UX", owner decisions 2 and 3): the banner's words, the
+ * held input's, the `!` warning and the shared-Sandbox notice while the owner types.
+ */
+export const CONTROL_COPY = {
+  inControl: "You're in control",
+  explain: "What you type goes to the worker's pane. Esc interrupts it.",
+  held: "Will send when the worker finishes",
+  /** Owner decision 2: `!` is allowed, with this one-line warning. */
+  unguarded: "Commands you type here aren't checked by guardrails.",
+  /** Owner decision 3: Take control in a shared Sandbox is allowed, with this notice. */
+  sharedInControl: "Other runs' workers in this Sandbox could see this screen. Don't type secrets.",
+  confirm: "Ctrl-C interrupts the worker, and a second one exits Claude. Send it?",
+  /** The socket itself dropped while the owner had control. */
+  connectionLost: "The connection dropped, so control ended. Take control again once the screen is back.",
+} as const;
+
+/** The worker's turn as the banner says it: Omnigent's reading, so never more than that. */
+export const TURN_WORD: Record<WorkerTurn, string | null> = {
+  busy: "Worker mid-turn",
+  idle: "Worker idle",
+  asking: "Worker is asking you",
+  unknown: null,
+};
+
+export interface ControlSaid {
+  text: string;
+  /** `warn`: control ended or didn't happen without the owner asking; `info`: what they did. */
+  tone: "info" | "warn";
+}
+
+const warn = (text: string): ControlSaid => ({ text, tone: "warn" });
+const info = (text: string): ControlSaid => ({ text, tone: "info" });
+
+/**
+ * What a new `terminal_control` frame says once, beside the screen: why control ended (idle,
+ * another run joining on the direct path, the owner's own hand back), a refusal, input that
+ * didn't arrive, a held send, a Ctrl-C sent or not. The relay's own words when it has them.
+ * Null where the banner, the held line, the confirm or the button already say it.
+ */
+export function controlSaid(was: TerminalControl | null, now: TerminalControl): ControlSaid | null {
+  if (now.reason === "refused") return warn(now.message ?? "Take control wasn't allowed. Try again.");
+  if (was?.mode === "control" && now.mode === "view") {
+    switch (now.reason) {
+      case "handed_back":
+        return info(`You handed back control. ${now.message ?? "Watching, view-only."}`);
+      case "idle":
+        return warn(now.message ?? "Nothing was typed for a while, so control went back to view. Take control to type again.");
+      case "shared_sandbox":
+        return warn(now.message ?? "Another run joined this Sandbox, so control went back to view. Sign in with secure code to take control.");
+      default:
+        return warn(now.message ?? "Control ended, so you're watching view-only again.");
+    }
+  }
+  switch (now.reason) {
+    case "not_sent":
+      return warn(now.message ?? "What you typed didn't reach the worker.");
+    case "held_sent":
+      return info(now.message ?? "Sent what you typed while the worker was mid-turn.");
+    case "held_dropped":
+      return info("Discarded what you typed while the worker was mid-turn.");
+    case "interrupt_sent":
+      return info("Sent Ctrl-C to the worker.");
+    case "interrupt_cancelled":
+      return now.message ? info(now.message) : null;
+    default:
+      return null;
+  }
 }
