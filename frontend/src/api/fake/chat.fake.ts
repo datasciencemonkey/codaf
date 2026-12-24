@@ -1,5 +1,6 @@
 import type { ChatView, PullRequestLink, UpdateSummary, WorkerMessageView } from "../types";
 import type { FakeRun, World } from "./scenarios.fake";
+import { VIA_APP } from "./via.fake";
 
 /**
  * Open worker chats, Message the worker and the update summaries (#312, design
@@ -157,6 +158,8 @@ export function chatRoutes(world: World, send: ChatSend): ChatRoute[] {
           sent_at: iso(world.now),
           state: "sent",
           reason: null,
+          // The app's own route (#346): an MCP client's message comes in through /mcp
+          ...VIA_APP,
         };
         c.messages.push(message);
         emit(run, "worker_message", message);

@@ -30,13 +30,16 @@ describe("Message the worker (#317)", () => {
     window.localStorage.clear();
   });
 
-  it("sends from the open bay: sent, then delivered, then the worker's reply with More in Omni and the push it made", async () => {
+  it("sends from the open bay: sent, then delivered, then the worker's reply with More in Omni and the push it made; an MCP-sent message says so (#346)", async () => {
     const api = createFakeApi("chatOpen", { now: NOW });
     renderFloor(api, "#floor/run/run_44conn");
     await settled();
     const bubble = screen.getByRole("group", { name: "Message the worker, run 44" });
     // On a reload it shows the newest message and the worker's latest reply, from the view
     expect(within(bubble).getByText("Add a test for the 503 path too, and read the retry count from GENIE_RETRIES.")).toBeTruthy();
+    // That one came in through /mcp (#346): an MCP client's words, under the tag that says so;
+    // the owner's own from the bubble below says nothing
+    expect(bubble.querySelector(".fp-bubble-sent .fp-bubble-foot")?.textContent).toBe("Agent-written textvia MCP · Claude Code");
     expect(within(bubble).getByRole("link", { name: "More in Omni (opens in a new tab)" }).getAttribute("href")).toBe(
       "https://partner.cloud.databricks.com/omnigent/c/sess_44?o=7474"
     );
@@ -49,6 +52,7 @@ describe("Message the worker (#317)", () => {
     const at = clockTime(new Date(NOW).toISOString());
     expect(within(bubble).getByText("Also log each retry.")).toBeTruthy();
     expect(within(bubble).getByRole("status").textContent).toBe(`Sent ${at}`);
+    expect(bubble.querySelector(".fp-via")).toBeNull();
 
     // The worker takes it (the run stream's worker_message), then replies and pushes
     await act(async () => api.fake.advance(2_000));

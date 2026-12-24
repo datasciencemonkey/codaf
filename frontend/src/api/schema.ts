@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:8e6fc2a15b2e8b2d848a1369aaeccef2a816448f61d139eed9303131216e3528
+// shared/openapi.json sha256:f1bb4ba46243ace2464559816afddcaaaa59c385328b4a066a1864098a138820
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -4120,6 +4120,16 @@ export interface components {
              * @description Named tickets that no longer exist
              */
             unknown_issues: number[];
+            /**
+             * Via
+             * @description The route it came in on (#346). app: PartyFact's own routes (Message the worker, the chat agent). mcp: PartyFact's /mcp, from an MCP client calling as the owner (a coding agent, Agent Bricks). A route, not proof of who acted: show mcp, never treat app as verified. Null: recorded before PartyFact kept this
+             */
+            via: ("app" | "mcp") | null;
+            /**
+             * Mcp Client
+             * @description Untrusted: the name the MCP client gave itself, self-reported and unverified; one line of at most 64 characters, render as text. Null unless via is mcp and the client sent one
+             */
+            mcp_client: string | null;
         };
         /** ApprovalQuestion */
         ApprovalQuestion: {
@@ -5827,6 +5837,16 @@ export interface components {
              * @description Why it failed, in plain words; app-written. Null unless failed
              */
             reason: string | null;
+            /**
+             * Via
+             * @description The route it came in on (#346). app: PartyFact's own routes (Message the worker, the chat agent). mcp: PartyFact's /mcp, from an MCP client calling as the owner (a coding agent, Agent Bricks). A route, not proof of who acted: show mcp, never treat app as verified. Null: recorded before PartyFact kept this
+             */
+            via: ("app" | "mcp") | null;
+            /**
+             * Mcp Client
+             * @description Untrusted: the name the MCP client gave itself, self-reported and unverified; one line of at most 64 characters, render as text. Null unless via is mcp and the client sent one
+             */
+            mcp_client: string | null;
         };
         /**
          * WorkerReplyView

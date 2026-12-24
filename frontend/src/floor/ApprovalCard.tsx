@@ -17,6 +17,7 @@ import { askRow, stoppedAskRow, type RowModel } from "./rowModel";
 import { guardrailsHashFor } from "./floorRoute";
 import { HoldButton } from "./HoldButton";
 import { AgentText } from "./AgentText";
+import { ViaBadge } from "./ViaBadge";
 
 export { AgentText };
 
@@ -168,6 +169,8 @@ function ProposalBody({ approval, allowedHosts }: { approval: ApprovalView; allo
             );
           })}
         </ul>
+        {/* Where it came in (#346): the client's own name, so behind the rule and under the tag */}
+        {approval.proposal && <ViaBadge via={approval.proposal.via} mcp_client={approval.proposal.mcp_client} />}
       </AgentBlock>
       {unknown.length > 0 && (
         <p className="fp-card-never">

@@ -92,7 +92,20 @@ export function readChatFrame(event: string, payload: string): ChatFrame | null 
       return str(d.at) && str(d.reason) ? { kind: "chat_closed", at: d.at, reason: d.reason } : null;
     case "worker_message":
       return str(d.message_id) && str(d.run_id) && str(d.text) && str(d.sent_at) && MESSAGE_STATES.has(String(d.state)) && strOrNull(d.reason)
-        ? { kind: "worker_message", message: { message_id: d.message_id, run_id: d.run_id, text: d.text, sent_at: d.sent_at, state: d.state as WorkerMessageView["state"], reason: d.reason } }
+        ? {
+            kind: "worker_message",
+            message: {
+              message_id: d.message_id,
+              run_id: d.run_id,
+              text: d.text,
+              sent_at: d.sent_at,
+              state: d.state as WorkerMessageView["state"],
+              reason: d.reason,
+              // Where it came in (#346): a route this build can't name, or none, is no route
+              via: d.via === "app" || d.via === "mcp" ? d.via : null,
+              mcp_client: str(d.mcp_client) ? d.mcp_client : null,
+            },
+          }
         : null;
     case "worker_reply":
       return str(d.run_id) && str(d.text) && str(d.at) ? { kind: "worker_reply", reply: { run_id: d.run_id, text: d.text, at: d.at } } : null;

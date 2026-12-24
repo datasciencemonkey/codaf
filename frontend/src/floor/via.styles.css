@@ -1,0 +1,15 @@
+/*
+ * "via MCP" (#346, ViaBadge.tsx): where a worker message or run proposal came in. A quiet mono
+ * word in Ink Muted, never outlined (the outlined Tag is Dev mode's and the verdicts'), never Lava.
+ */
+
+.fp-via {
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

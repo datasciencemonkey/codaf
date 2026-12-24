@@ -66,12 +66,30 @@ as null before it validates.
   those columns at `_AFTER_VIEW`. Use `_AFTER_VIEW` when you add a view column; never hard-code
   an index.
 
+## The badge (frontend, fe PR for #346)
+- **`ViaBadge`** (`frontend/src/floor/ViaBadge.tsx`) renders only for `via === "mcp"`: "via
+  MCP", then " · " and the client's name when there is one. `app` and null render nothing, so
+  nothing on screen ever reads as "the owner, verified".
+- **Where.** The bubble's newest message (`latestMessage(...)`, so the view's
+  `chat.latest_message`, the send's reply and the `worker_message` frame all carry it) and the
+  run proposal card (`ApprovalView.proposal`). The agent panel's copy of the card gets it too.
+- **The name is the client's own words, so invariant 9 applies** (review). It sits behind the
+  quotation rule under the "Agent-written text" tag: inside the card's agent block, and in the
+  bubble an MCP-sent message takes the worker reply's treatment (rule on the text, which goes
+  through `AgentText`; a foot line with the tag and the badge). The name is whitespace-folded,
+  clipped to 24 code points with an ellipsis, and rendered through `AgentText` (hidden
+  characters shown as code points, as everywhere else) inside a `<bdi>`.
+- **Writing escapes from an agent.** The tool layer can turn a typed `\u202e` into the literal
+  character before it reaches the file. Write escapes from a script (`chr(92) + "u202e"`) and
+  check with `grep -nP '[^\x00-\x7F]'`: the source stays printable ASCII.
+- **Live frames.** `readChatFrame` reads a `via` it can't name, or none, as null: a frame never
+  loses its message over its route, and never shows a badge it can't back.
+- **Fakes.** `api/fake/via.fake.ts` (`VIA_APP`, `viaMcp(name)`). `chatOpen`'s run 44 message is
+  MCP-sent ("Claude Code"); `needsApproval`'s proposal is too ("Agent Bricks", through
+  `World.proposalVia` by intake id, since the legacy attention item has no route). The app's own
+  `POST /api/runs/{id}/messages` records `app`.
+
 ## Not done (follow-ups)
-- **The "via MCP" badge (frontend).** It goes in a separate `fe-` PR after this merges: on
-  the bubble's latest message (`ChatView.latest_message.via`) and on the proposal card
-  (`ApprovalView.proposal.via`). Show `mcp_client` as plain text inside a bidi isolate
-  (`<bdi>` or `dir="auto"`): `client_name()` drops bidi overrides, but right-to-left letters
-  can still reorder the text next to them.
 - **The text posted to the worker is unchanged.** An MCP-sent message still reaches Claude as
   the owner's own words. Marking it in the posted text needs care: the transcript matcher
   compares that text (#314).

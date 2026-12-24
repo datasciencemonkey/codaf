@@ -1072,10 +1072,12 @@ def _seed_needs_you(pg_dsn: str) -> None:
             " '{src/}')",
             (OWNER,),
         )
+        # Proposed through PartyFact's /mcp by a client that named itself (#346)
         db.execute(
-            "INSERT INTO codaf.intake (team_id, launched_by, factory_id, source, body, created_at)"
+            "INSERT INTO codaf.intake (team_id, launched_by, factory_id, source, body, created_at,"
+            " via, mcp_client)"
             " VALUES ('t1', %s, 'f212', 'main_agent', '{\"action\": \"launch\", \"issues\": [3]}',"
-            " NOW() - interval '3 minutes')",
+            " NOW() - interval '3 minutes', 'mcp', 'Claude Code')",
             (OWNER,),
         )
         for run_id, issue, summary, state in (
@@ -1238,7 +1240,7 @@ def _at_rest(page: Any) -> None:
 def test_floor_needs_you_decisions_in_real_chrome(
     pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import expect, sync_playwright
 
     shots = _shots(tmp_path)
     with _live_floor(pg_dsn, tmp_path, monkeypatch) as origin:
@@ -1273,10 +1275,11 @@ def test_floor_needs_you_decisions_in_real_chrome(
                 row.wait_for()
                 return row.inner_text()
 
-            # Approve a run: every ticket at the hash, paths and dependencies on the card
-            needs.get_by_role("article", name="Start this run?").get_by_role(
-                "button", name="Start run"
-            ).click()
+            # Approve a run: every ticket at the hash, paths and dependencies on the card. It came
+            # in through /mcp, and the card says so (#346)
+            proposal = needs.get_by_role("article", name="Start this run?")
+            expect(proposal.locator(".fp-via")).to_have_text("via MCP · Claude Code")
+            proposal.get_by_role("button", name="Start run").click()
             assert "check the OAuth scopes" in receipt("Approved")
             # The card's frame closed on its receipt; the run it launched arrives as a bay
             bay = page.locator("li.fp-run-bay", has_text="check the OAuth scopes")
