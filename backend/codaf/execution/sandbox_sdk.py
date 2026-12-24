@@ -514,6 +514,31 @@ class SdkSandboxClient:
             # Client side only: the command keeps running in the Sandbox.
             await asyncio.to_thread(proc.close)
 
+    async def open_pty(
+        self, sandbox_id: str, argv: Sequence[str], *, cols: int, rows: int
+    ) -> Any:
+        """Start ``argv`` in a pseudo-terminal of ``cols`` x ``rows`` over streaming exec and
+        return the SDK's ``CommandProcess`` (bytes; #351's terminal bridge).
+
+        Only a RUNNING Sandbox: an exec on a stopped one would start it. Never ``envs``: every
+        same-uid process can read an exec's env (R3, live). The caller owns the handle, and its
+        ``close()`` leaves the command running in the Sandbox (live, R1).
+        """
+        from databricks.sdk.mixins.sandbox import PtySize
+
+        items = validate_argv(argv)
+        if not (1 <= cols <= 500 and 1 <= rows <= 500):  # the size a start accepts (SDK)
+            raise ValueError("a PTY starts at 1-500 columns and rows")
+        await self._require_running(sandbox_id)
+        name = _resource(sandbox_id)
+        return await self._call(
+            "exec_pty",
+            lambda api: api.execute_command(
+                name, items[0], args=list(items[1:]), text=False, pty=PtySize(cols, rows)
+            ),
+            on_not_found=lambda: SandboxNotFoundError(f"sandbox {sandbox_id!r} not found"),
+        )
+
     async def upload(
         self, sandbox_id: str, remote_path: str, data: bytes, *, mode: int = 0o644
     ) -> None:

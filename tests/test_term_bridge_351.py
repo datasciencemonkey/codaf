@@ -45,7 +45,9 @@ RUNNER = (
     "sys.exit(m.main(sys.argv[3:], m.Config(**json.loads(sys.argv[2]))))\n"
 )
 
-pytestmark = pytest.mark.skipif(not shutil.which("tmux"), reason="needs tmux (CI installs it)")
+# CI installs tmux, so there a missing one fails instead of skipping
+pytestmark = pytest.mark.skipif(not shutil.which("tmux") and not os.environ.get("CI"),
+                                reason="needs tmux")
 
 
 class Box:
