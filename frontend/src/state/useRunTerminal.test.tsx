@@ -157,4 +157,66 @@ describe("useRunTerminal", () => {
     expect(hook.result.current.phase).toBe("watching");
     expect(run(api, STARTING).state).toBe("running");
   });
+
+  it("takes control with a ticket sent as the socket's first frame, types as binary, redraws on each mode change, and hands back", async () => {
+    const { api, hook } = mount();
+    await flush();
+    const { screen, calls } = recordingScreen();
+    act(() => void hook.result.current.attach(screen));
+    expect(hook.result.current.control).toMatchObject({ mode: "view", canTakeControl: true, writer: null });
+
+    await act(() => hook.result.current.takeControl("fake-csrf"));
+    const socket = sockets(api)[0];
+    // The ticket the POST minted for this socket is the first frame it sent: never in the URL
+    expect(api.fake.requests).toContain(`POST /api/runs/${RUN}/terminal/control`);
+    expect(socket.path).toBe(`/ws/runs/${RUN}/terminal`);
+    expect(JSON.parse(socket.sent[0])).toMatchObject({ type: "take_control", ticket: expect.any(String) });
+    expect(hook.result.current.control).toMatchObject({ mode: "control", writer: "this", reason: "granted" });
+    // A fresh seed follows the grant, onto a cleared screen
+    expect(calls.slice(-2)).toEqual(["reset", "write true"]);
+
+    act(() => hook.result.current.type("ls"));
+    expect(socket.input).toEqual(["ls"]);
+    expect(socket.sent).toHaveLength(1); // input is never a text frame
+
+    act(() => hook.result.current.handBack());
+    expect(JSON.parse(socket.sent[1])).toEqual({ type: "hand_back" });
+    expect(hook.result.current.control?.mode).toBe("view");
+    expect(hook.result.current.said?.text).toBe("You handed back control. Watching, view-only.");
+    // Watching again: what is typed goes nowhere
+    act(() => hook.result.current.type("x"));
+    expect(socket.input).toEqual(["ls"]);
+  });
+
+  it("says why it couldn't take control, and that control ended when the socket dropped", async () => {
+    const { api, hook } = mount();
+    await flush();
+    // Another tab of this run holds control: this one says so, until that one closes
+    const other = api.runTerminal.open(RUN)!;
+    await flush();
+    const otherId = api.fake.terminals[1].controlId;
+    await act(async () => {
+      const reply = await api.runTerminal.takeControl(RUN, otherId, "fake-csrf");
+      if (reply.ok && reply.data) other.send(JSON.stringify({ type: "take_control", ticket: reply.data.ticket }));
+    });
+    expect(hook.result.current.control).toMatchObject({ canTakeControl: false, writer: "other" });
+    expect(hook.result.current.control?.blockedReason).toMatch(/^Another tab has control/);
+    other.close();
+    await flush();
+    expect(hook.result.current.control).toMatchObject({ canTakeControl: true, writer: null });
+
+    // The POST refused anyway (a race with another tab): the backend's words, no frame sent
+    const post = `POST /api/runs/${RUN}/terminal/control`;
+    api.fake.world.failures[post] = { status: 409, body: { detail: "This tab already has control." } };
+    await act(() => hook.result.current.takeControl("fake-csrf"));
+    expect(hook.result.current.said).toEqual({ tone: "warn", text: "This tab already has control." });
+    expect(sockets(api)[0].sent).toEqual([]);
+    delete api.fake.world.failures[post];
+
+    await act(() => hook.result.current.takeControl("fake-csrf"));
+    expect(hook.result.current.control?.mode).toBe("control");
+    act(() => sockets(api)[0].end(1012));
+    expect(hook.result.current.control).toBeNull();
+    expect(hook.result.current.said).toEqual({ tone: "warn", text: "The connection dropped, so control ended. Take control again once the screen is back." });
+  });
 });

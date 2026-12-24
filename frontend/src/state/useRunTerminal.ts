@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useApi } from "../api/context";
-import { parseFrame, type ServerFrame } from "../api/runTerminal";
-import { afterClose, type TerminalPhase } from "../floor/terminalModel";
+import type { Socket } from "../api/http";
+import { inputFrame, parseFrame, toRelay, type ServerFrame, type TerminalControl } from "../api/runTerminal";
+import { afterClose, CONTROL_COPY, controlSaid, type ControlSaid, type TerminalPhase } from "../floor/terminalModel";
 import type { TerminalScreen } from "../floor/terminalScreen";
 
 /**
@@ -14,6 +15,13 @@ import type { TerminalScreen } from "../floor/terminalScreen";
  * can take the direct path (owner decision 1). Every other close is the relay's refusal, said once.
  * The budgets refill only once a socket has proven itself (a ping, or 30 s up), so a relay that
  * opens and closes at once never loops.
+ *
+ * Take control (#350, #362's protocol): the socket's newest `terminal_control` is its control
+ * state. `takeControl` asks the CSRF-checked POST for a ticket for this socket and sends it as
+ * the socket's first frame; in control, what the owner types goes as binary frames, one per
+ * xterm `onData`, and Hand back, the Ctrl-C confirm and Discard as JSON control frames. Every
+ * mode change clears the screen for the fresh seed that follows. Nothing is ever resized. A
+ * socket that drops in control reconnects view-only, and says control ended.
  */
 
 export type Opened = Extract<ServerFrame, { type: "open" }>;
@@ -79,7 +87,25 @@ export interface RunTerminal {
   attach(screen: TerminalScreen): () => void;
   /** Try again, or watch again after a pause. */
   retry(): void;
+  /** The socket's Take control state (its newest `terminal_control`); null before it is in. */
+  control: TerminalControl | null;
+  /** What just happened to control, to say once beside the screen; null: nothing. */
+  said: ControlSaid | null;
+  /** A ticket is being asked for, or its grant is awaited. */
+  taking: boolean;
+  /** A `!` line went through in this grant (owner decision 2: the warning shows). */
+  unguarded: boolean;
+  takeControl(csrf: string): Promise<void>;
+  handBack(): void;
+  /** The Ctrl-C guard's answer. */
+  answerInterrupt(send: boolean): void;
+  discardHeld(): void;
+  /** What the owner typed (one xterm `onData`): sent only in control. */
+  type(data: string): void;
+  dismissSaid(): void;
 }
+
+const warn = (text: string): ControlSaid => ({ text, tone: "warn" });
 
 export function useRunTerminal(runId: string, enabled = true): RunTerminal {
   const api = useApi();
@@ -95,6 +121,12 @@ export function useRunTerminal(runId: string, enabled = true): RunTerminal {
   const expired = useRef(false);
   // An Omni socket already reconnected once for the direct path, and not yet healthy since
   const triedDirect = useRef(false);
+  const [control, setControl] = useState<TerminalControl | null>(null);
+  const [said, setSaid] = useState<ControlSaid | null>(null);
+  const [taking, setTaking] = useState(false);
+  const [unguarded, setUnguarded] = useState(false);
+  // The open socket and its newest control state, for the actions
+  const live = useRef<{ socket: Socket; control: TerminalControl | null } | null>(null);
 
   useEffect(() => {
     if (paused || !enabled) return;
@@ -109,6 +141,8 @@ export function useRunTerminal(runId: string, enabled = true): RunTerminal {
     let healthy: number | undefined;
     let said: string | null = null;
     let source: Opened["source"] | null = null;
+    const here = { socket, control: null as TerminalControl | null };
+    live.current = here;
     const proven = () => {
       window.clearTimeout(healthy);
       failures.current = 0;
@@ -122,6 +156,12 @@ export function useRunTerminal(runId: string, enabled = true): RunTerminal {
       done = true;
       window.clearTimeout(silent);
       window.clearTimeout(healthy);
+      // The next socket opens in view: control ended with this one
+      if (here.control?.mode === "control") setSaid(warn(CONTROL_COPY.connectionLost));
+      here.control = null;
+      setControl(null);
+      setTaking(false);
+      setUnguarded(false);
       // The Omni socket lost its sign-in or Omni: once, the relay may take the direct path
       if ((code === SIGNED_OUT || code === UNREACHABLE) && source === "omni_attach" && !triedDirect.current) {
         triedDirect.current = true;
@@ -177,6 +217,21 @@ export function useRunTerminal(runId: string, enabled = true): RunTerminal {
           setOpened(frame);
           setReason(null);
           return setPhase("watching");
+        case "control": {
+          const was = here.control;
+          const now = frame.control;
+          // A fresh seed of the pane follows every mode change
+          if (was && was.mode !== now.mode) feed.reset();
+          here.control = now;
+          setControl(now);
+          const words = controlSaid(was, now);
+          if (words) setSaid(words);
+          else if (now.reason === "granted") setSaid(null);
+          if (now.reason === "granted" || now.reason === "refused" || now.mode === "control") setTaking(false);
+          if (now.mode === "view") setUnguarded(false);
+          else if (now.reason === "unguarded_command") setUnguarded(true);
+          return;
+        }
         case "state":
           source = frame.source;
           return setOpened((o) => (o ? { ...o, source: frame.source, sharedSandbox: frame.sharedSandbox } : o));
@@ -190,6 +245,7 @@ export function useRunTerminal(runId: string, enabled = true): RunTerminal {
     socket.onclose = (ev) => closed(ev.code);
     return () => {
       done = true;
+      if (live.current === here) live.current = null;
       window.clearTimeout(timer);
       window.clearTimeout(silent);
       window.clearTimeout(healthy);
@@ -234,5 +290,59 @@ export function useRunTerminal(runId: string, enabled = true): RunTerminal {
   }, []);
 
   const attach = useCallback((screen: TerminalScreen) => feed.attach(screen), [feed]);
-  return { phase, opened, reason, attach, retry };
+
+  /** A control frame on the open socket, only in the state it belongs to. */
+  const send = useCallback((data: string | Uint8Array, when: (c: TerminalControl) => boolean) => {
+    const cur = live.current;
+    if (cur?.control && cur.socket.readyState === 1 && when(cur.control)) cur.socket.send(data);
+  }, []);
+
+  const takeControl = useCallback(
+    async (csrf: string) => {
+      const cur = live.current;
+      const c = cur?.control;
+      if (!cur || !c || c.mode !== "view" || !c.canTakeControl) return;
+      setTaking(true);
+      setSaid(null);
+      const failed = (text: string) => {
+        setSaid(warn(text));
+        setTaking(false);
+      };
+      try {
+        const reply = await api.runTerminal.takeControl(runId, c.socketId, csrf);
+        if (!reply.ok) return failed(reply.error);
+        if (!reply.data) return failed("Take control didn't get a ticket. Try again.");
+        // The ticket is for that socket only: one that reconnected meanwhile needs its own
+        if (live.current !== cur || cur.socket.readyState !== 1) return failed("The terminal reconnected before control was given. Take control again.");
+        cur.socket.send(toRelay.takeControl(reply.data.ticket));
+      } catch {
+        failed("PartyFact couldn't be reached to take control. Try again.");
+      }
+    },
+    [api, runId]
+  );
+
+  const handBack = useCallback(() => send(toRelay.handBack(), (c) => c.mode === "control"), [send]);
+  const answerInterrupt = useCallback((yes: boolean) => send(toRelay.interrupt(yes), (c) => c.pendingConfirm === "interrupt"), [send]);
+  const discardHeld = useCallback(() => send(toRelay.discardHeld(), (c) => c.heldBytes > 0), [send]);
+  const type = useCallback((data: string) => send(inputFrame(data), (c) => c.mode === "control"), [send]);
+  const dismissSaid = useCallback(() => setSaid(null), []);
+
+  return {
+    phase,
+    opened,
+    reason,
+    attach,
+    retry,
+    control,
+    said,
+    taking,
+    unguarded,
+    takeControl,
+    handBack,
+    answerInterrupt,
+    discardHeld,
+    type,
+    dismissSaid,
+  };
 }

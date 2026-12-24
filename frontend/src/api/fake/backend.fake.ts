@@ -467,6 +467,8 @@ export function createFakeBackend(
     ...sandboxRoutes(world),
     // Close a worker chat and message the worker (#312)
     ...chatRoutes(world, sendChat),
+    // Take control's ticket (#350)
+    ...relay.routes,
   ];
 
   function answer(method: string, path: string, query: URLSearchParams, headers: Headers, body: Body): Answer {
