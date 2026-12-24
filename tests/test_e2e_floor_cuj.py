@@ -374,7 +374,9 @@ def _touch_running(pg_dsn: str, run_id: str) -> None:
 
 
 def _check_runs_surface_209(open_page: Any, origin: str, shots: Path, pg_dsn: str) -> list[str]:
-    """The #209 runs surface on the live API; returns the CSP violations it saw."""
+    """The #209 runs surface on the live API; returns the CSP violations it saw. Each pass
+    touches run-work in ``pg_dsn`` first, so it reads "Working · 2 events" however long the
+    steps before it took (#360)."""
     csp: list[str] = []
     for theme in THEMES:
         for name, size in views(VIEWS).items():
@@ -626,14 +628,15 @@ def _with_terminal(route: Any) -> None:
     route.fulfill(response=resp, json=body)
 
 
-def _check_run_terminal_349(open_page: Any, origin: str, shots: Path) -> list[str]:
+def _check_run_terminal_349(open_page: Any, origin: str, shots: Path, pg_dsn: str) -> list[str]:
     """Open terminal on run-work's focused bay (#349); returns the CSP violations it saw. Live,
     the flag is off and the view's terminal is null, so there is no button. Handed one, it opens
     view-only on the relay's frames: the seed draws under the real CSP, the pane's title never
     reaches the page, its OSC 52 never reaches the clipboard, the terminal answers none of the
     pane's queries and nothing typed is sent (the browser sends the relay nothing at all), the
     shared-Sandbox notice is the design's, and Copy SSH command copies the Sandbox id's command.
-    The relay closing 4410 says why, with a next step."""
+    The relay closing 4410 says why, with a next step. Each pass touches run-work first, so the
+    matrix shoots the same live bay every time rather than one that has gone quiet (#360)."""
     from playwright.sync_api import expect
 
     csp: list[str] = []
@@ -645,6 +648,7 @@ def _check_run_terminal_349(open_page: Any, origin: str, shots: Path) -> list[st
 
     for theme in THEMES:
         for name, size in views(VIEWS).items():
+            _touch_running(pg_dsn, "run-work")
             ctx, page = open_page(size, theme, "/#floor")
             ctx.grant_permissions(["clipboard-read", "clipboard-write"], origin=origin)
             sent: list[Any] = []
@@ -996,7 +1000,7 @@ def test_floor_preview_shell_in_real_chrome(
 
                 csp.extend(_check_runs_surface_209(_open, origin, shots, pg_dsn))
                 csp.extend(_check_cell_227(_open, origin, shots, pg_dsn))
-                csp.extend(_check_run_terminal_349(_open, origin, shots))
+                csp.extend(_check_run_terminal_349(_open, origin, shots, pg_dsn))
                 browser.close()
         finally:
             srv = holder.get("srv")
