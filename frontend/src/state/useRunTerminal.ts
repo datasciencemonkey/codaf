@@ -6,9 +6,10 @@ import type { TerminalScreen } from "../floor/terminalScreen";
 
 /**
  * Open terminal's socket for one run (#349; design 2026-12-23 "Edge cases", must-have 9). It
- * watches the run's worker pane, view-only, while the run view says there is one: the OBO
- * token's expiry (4401) reconnects at once and silently, a restart (1012) or a drop reconnects
- * with backoff and then says so, and a tab hidden for 15 minutes stops until it is back.
+ * watches the run's worker pane, view-only, while the run view says there is or soon will be
+ * one (a starting worker: the relay attaches as soon as it is up, before the next view read).
+ * The OBO token's expiry (4401) reconnects at once and silently, a restart (1012) or a drop
+ * reconnects with backoff and then says so, and a tab hidden for 15 minutes stops until it is back.
  */
 
 export type Hello = Extract<ServerFrame, { type: "hello" }>;
@@ -81,7 +82,7 @@ export function useRunTerminal(runId: string, source: TerminalSource): RunTermin
   const failures = useRef(0);
   // A 4401 since the last attach: a second one before the pane is back is a sign-in that ended
   const expired = useRef(false);
-  const live = source === "ready" && !paused;
+  const live = (source === "ready" || source === "waiting") && !paused;
 
   useEffect(() => {
     if (!live) return;
@@ -148,7 +149,7 @@ export function useRunTerminal(runId: string, source: TerminalSource): RunTermin
 
   // Stream only while it is seen: a tab hidden for 15 minutes stops, and starts again on return
   useEffect(() => {
-    if (source !== "ready") return;
+    if (source !== "ready" && source !== "waiting") return;
     let timer: number | undefined;
     const onChange = () => {
       window.clearTimeout(timer);
@@ -181,7 +182,8 @@ export function useRunTerminal(runId: string, source: TerminalSource): RunTermin
 
   const attach = useCallback((screen: TerminalScreen) => feed.attach(screen), [feed]);
 
+  // While the view says the worker is starting, the socket's own word wins once it has one
   const phase: TerminalPhase =
-    source === "ready" ? socketPhase : source === "waiting" ? "waiting" : source === "gone" ? "gone" : "closed";
+    source === "ready" ? socketPhase : source === "waiting" ? (socketPhase === "connecting" ? "waiting" : socketPhase) : source === "gone" ? "gone" : "closed";
   return { phase, hello, cols: size.cols, rows: size.rows, attach, retry };
 }

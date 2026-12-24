@@ -1,0 +1,166 @@
+/* Open terminal on a run (#349): the bar, the shared-Sandbox notice, the worker's screen on the
+   console tokens (the same Navy in both themes), the state over it and a link to confirm. Kept
+   lean: jsdom slows down past ~1,000 selectors (#327). */
+
+.fp-term-open {
+  margin: 0 0 var(--space-3);
+}
+
+.fp-term {
+  margin: 0 0 var(--space-4);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  overflow: hidden;
+  animation: fp-fade var(--dur-2) var(--ease-out) 1;
+}
+
+.fp-term:focus-visible {
+  outline: none;
+}
+
+.fp-term-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+}
+
+.fp-term-mode,
+.fp-term-tools,
+.fp-term-ssh {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.fp-term-mode {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.fp-term-mark {
+  flex: none;
+}
+
+.fp-term-size {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+/* Amber for a caution, with its glyph: never colour alone */
+.fp-term-notice {
+  display: flex;
+  gap: var(--space-2);
+  align-items: baseline;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--warn-border);
+  background: var(--warn-tint);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.fp-term-notice svg {
+  flex: none;
+  color: var(--warn);
+  transform: translateY(1px);
+}
+
+.fp-term-view {
+  position: relative;
+  min-height: 200px;
+  padding: var(--space-2);
+  background: var(--console-bg);
+  color: var(--console-ink);
+  --fp-btn-ink: var(--console-ink);
+  --fp-btn-border: var(--console-border);
+  --fp-btn-bg-hover: var(--console-bar);
+  --fp-btn-border-hover: var(--console-muted);
+}
+
+.fp-term-view :focus-visible {
+  outline-color: var(--console-ink);
+}
+
+/* The pane draws at its own size; wider than a phone it scrolls rather than reflow */
+.fp-term-screen {
+  overflow-x: auto;
+}
+
+.fp-term-view[data-dim] .fp-term-screen {
+  opacity: 0.25;
+}
+
+.fp-term-state {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-5);
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.fp-term-state p,
+.fp-term-link p {
+  margin: 0;
+  max-width: 52ch;
+}
+
+.fp-term-steps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.fp-term-view .fp-run-link {
+  color: var(--console-ink);
+}
+
+.fp-term-link {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--rule);
+  font-size: 13px;
+}
+
+.fp-term-cmd {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+@media (max-width: 640px) {
+  .fp-term-view {
+    min-height: 160px;
+  }
+
+  .fp-term-state {
+    padding: var(--space-4);
+  }
+
+  .fp-term .fp-run-action {
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fp-term {
+    animation: none;
+  }
+}

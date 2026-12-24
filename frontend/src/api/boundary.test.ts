@@ -20,10 +20,12 @@ function offenders(pattern: RegExp, where: (path: string) => boolean): string[] 
 }
 
 describe("the api boundary", () => {
-  it("keeps every fetch( and new EventSource( inside src/api", () => {
+  it("keeps every fetch(, new EventSource( and new WebSocket( inside src/api", () => {
     expect(Object.keys(SOURCES).length).toBeGreaterThan(50);
     // A bare global call; `transport.fetch(` is the seam and is allowed
     expect(offenders(/(?<![\w.$])fetch\(|new EventSource\(/, (p) => !inApi(p))).toEqual([]);
+    // Open terminal's socket too (#349); the parked local terminal keeps its own until it returns
+    expect(offenders(/new WebSocket\(/, (p) => !inApi(p) && p !== "../terminal/TerminalView.tsx")).toEqual([]);
   });
 
   it("sends every request through Http, so every write gets the CSRF recovery (#336)", () => {

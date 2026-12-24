@@ -14,6 +14,7 @@ import { useRunTerminal } from "./useRunTerminal";
 // decides when there is a pane at all.
 
 const RUN = "run_50conn";
+const STARTING = "run_53shar";
 const flush = () => act(async () => {});
 
 function recordingScreen() {
@@ -28,10 +29,10 @@ function recordingScreen() {
   return { screen, calls };
 }
 
-function mount(source: TerminalSource = "ready") {
+function mount(source: TerminalSource = "ready", runId = RUN) {
   const api = createFakeApi("openTerminal");
   const wrapper = ({ children }: { children: ReactNode }) => <ApiProvider api={api}>{children}</ApiProvider>;
-  const hook = renderHook(({ s }: { s: TerminalSource }) => useRunTerminal(RUN, s), { wrapper, initialProps: { s: source } });
+  const hook = renderHook(({ s }: { s: TerminalSource }) => useRunTerminal(runId, s), { wrapper, initialProps: { s: source } });
   return { api, hook };
 }
 
@@ -124,13 +125,12 @@ describe("useRunTerminal", () => {
     expect(hook.result.current.phase).toBe("watching");
   });
 
-  it("waits while the worker starts, attaches on its own once it is up, and stops when the Sandbox is gone", async () => {
-    const { api, hook } = mount("waiting");
+  it("waits while the worker starts, attaches the moment the relay has it, and stops when the Sandbox is gone", async () => {
+    const { api, hook } = mount("waiting", STARTING);
     await flush();
-    expect(sockets(api)).toHaveLength(0);
     expect(hook.result.current.phase).toBe("waiting");
-    hook.rerender({ s: "ready" });
-    await flush();
+    // The worker comes up: the relay attaches before the Floor's next read of the run
+    act(() => api.fake.advance(6000));
     expect(hook.result.current.phase).toBe("watching");
     hook.rerender({ s: "gone" });
     expect(sockets(api)[0].closedWith).toBe(1000);

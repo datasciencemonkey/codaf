@@ -10,6 +10,7 @@ import { RepoBar } from "./RepoBar";
 import { RepoLane } from "./RepoLane";
 import { RunBay, type HoldLift } from "./RunBay";
 import { RunBayLookup } from "./RunFeed";
+import { RunTerminalContext } from "./RunTerminal";
 import { ShippedList, StoppedList, WorkingBays, type ListContext } from "./RunLists";
 import { bayLabel, lanesOf, orderRepos, type GitHubState, type RepoCounts } from "./runsModel";
 import { Section } from "./Section";
@@ -88,6 +89,11 @@ export function Floor({ session, view, stats = null, repos: counts, working, shi
   const live = useRef<HTMLParagraphElement | null>(null);
   const repos = useMemo(() => orderRepos(counts), [counts]);
   const scale = useMemo(() => laneScale(stats), [stats]);
+  // Open terminal (#349): on only where the app says so; a sign-in that ended is the Next line's
+  const terminal = useMemo(
+    () => ({ enabled: session.runTerminal, onSignIn: onLift ? () => onLift("sign_in") : undefined }),
+    [session.runTerminal, onLift]
+  );
   const bayOf = useMemo(() => {
     const seqs = new Map((view?.runs ?? []).map((r) => [r.run_id, r.seq]));
     return (runId: string) => seqs.get(runId) ?? null;
@@ -162,6 +168,7 @@ export function Floor({ session, view, stats = null, repos: counts, working, shi
 
   return (
     <RunBayLookup.Provider value={bayOf}>
+    <RunTerminalContext.Provider value={terminal}>
       {/* A filter always keeps its bar, so a repo that has gone can still be cleared with All */}
       {(repos.length >= 2 || repoFilter) && (
         <RepoBar
@@ -255,6 +262,7 @@ export function Floor({ session, view, stats = null, repos: counts, working, shi
       </p>
       {/* Plays what each commit changed on the column, Needs you included (§4.2) */}
       <FloorMotion anchor={live} view={`${focusedRunId ?? ""}|${repoFilter ?? ""}|${group}`} />
+    </RunTerminalContext.Provider>
     </RunBayLookup.Provider>
   );
 }
