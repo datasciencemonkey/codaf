@@ -6477,7 +6477,7 @@
           "can_take_control": {
             "type": "boolean",
             "title": "Can Take Control",
-            "description": "False until Take control lands (PR3)"
+            "description": "Take control (#350) would be granted now: on the omni path always (a shared Sandbox only adds the notice); on the direct path only while the Sandbox holds just this run; never while another tab holds control"
           },
           "shared_sandbox": {
             "type": "boolean",
@@ -6495,6 +6495,18 @@
             ],
             "title": "Sandbox Id",
             "description": "The run's live Sandbox id (#359), what `databricks sandbox ssh` takes (RunView.sandbox.name is the pf-run-* display name); null when its newest attempt has no Sandbox or has ended"
+          },
+          "control_blocked_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Control Blocked Reason",
+            "description": "Why Take control is not offered, in plain words with one next step; null when it is (#350)"
           }
         },
         "additionalProperties": false,
@@ -6505,7 +6517,8 @@
           "path",
           "can_take_control",
           "shared_sandbox",
-          "sandbox_id"
+          "sandbox_id",
+          "control_blocked_reason"
         ],
         "title": "RunTerminalView",
         "description": "Open terminal (#348): whether the owner can watch this run's worker pane now, composed as\n``WS /ws/runs/{run_id}/terminal`` checks it when it opens."
