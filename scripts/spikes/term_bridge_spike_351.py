@@ -15,7 +15,7 @@ so two Omni workers A and B share it as in #315. The app side is the production
 5. Dead man: a stream dropped without ``bye`` (as when the app dies) leaves a bridge that exits
    within its 15 s timer, on the Sandbox's tmux.
 6. With B stopped (A alone), control types literally into A's Claude prompt and C-b c / C-b :
-   open no window; Ctrl-U clears what was typed.
+   open no window; Ctrl-U clears what was typed; the bridge's 5 s re-check keeps it open.
 
 Run (about 8 minutes):
     uv run --no-sync python scripts/spikes/term_bridge_spike_351.py --out .factory/term-bridge-351
@@ -266,13 +266,16 @@ class TermSpike(ocs.Spike):
         await asyncio.sleep(1.0)
         cleared = not await self.on_screen(a, MARK)
         during = await self.pane(a)
+        await asyncio.sleep(7)  # past the bridge's 5 s re-check of "this run alone"
+        still_open = bool((await self.pane(a)).get("clients")) and stream.ended is None
         await stream.close()
-        evidence.update(typed_on_screen=typed, windows_before=before.get("windows"),
+        evidence.update(still_open_after_recheck=still_open,
+                        typed_on_screen=typed, windows_before=before.get("windows"),
                         windows_after_prefix_keys=windows, cleared_by_ctrl_u=cleared,
                         size_before=before.get("size"), size_during=during.get("size"))
         self.report["control"] = evidence
         self.gate("6: control types literally into the run's pane in a single-run Sandbox",
-                  typed and windows == before.get("windows") == 1 and cleared
+                  typed and windows == before.get("windows") == 1 and cleared and still_open
                   and before.get("size") == during.get("size"), evidence)
 
     async def drive(self) -> int:

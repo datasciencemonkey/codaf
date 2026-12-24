@@ -290,3 +290,35 @@ def test_the_launcher_refuses_a_bridge_that_is_not_partyfacts(tmp_path: Path, ma
                           "view", RUN, SESSION], capture_output=True, text=True, timeout=10)
     assert res.returncode == 3
     assert res.stdout == 'evt {"event": "refused", "kind": "outdated"}\n'
+
+
+async def test_a_stalled_stream_refuses_input_and_closes_without_hanging() -> None:
+    from codaf.terminal.sandbox_bridge import BridgeStream
+
+    class _Stalled:
+        """The SDK handle of a stream that stopped taking input: every write blocks."""
+
+        def __init__(self) -> None:
+            self.stdout = self
+            self.stdin = self
+            self.gate = threading.Event()
+
+        def read1(self, size: int = -1) -> bytes:
+            self.gate.wait()
+            return b""
+
+        def write(self, data: bytes) -> None:
+            self.gate.wait()
+
+        def wait(self, timeout: float | None = None) -> int:
+            raise TimeoutError("still running")
+
+        def close(self) -> None:
+            self.gate.set()
+
+    stream = BridgeStream(_Stalled(), "control", ping_seconds=60)
+    with pytest.raises(TerminalRefusedError) as refused:
+        for _ in range(100):
+            await stream.send_input(b"k")
+    assert refused.value.kind == "unreachable"
+    await asyncio.wait_for(stream.close(), 10)

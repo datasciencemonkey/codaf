@@ -40,7 +40,10 @@ class TerminalTarget:
     ``host_id``/``session_id``: the newest attempt's ``omni_host_id``/``omni_session_id``.
     ``holds_other_runs``: another run is active in the same Sandbox, from the app's records
     (``bool(await reusable.active_run_ids(conn, sandbox_id) - {run_id})``). Nothing inside the
-    Sandbox can tell runs apart for certain, so this is what keeps control off a shared one.
+    Sandbox can tell runs apart for certain, so this is what keeps control off a shared one. It
+    is read once, at open: a reusable Sandbox can take another run later, so the relay reads it
+    again on its re-check and drops control (a control bridge also ends by itself within 5 s
+    when it sees another run or terminal, ``BridgeStream.ended``).
     """
 
     run_id: str

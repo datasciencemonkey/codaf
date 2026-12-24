@@ -335,19 +335,86 @@ def _headless_run(box: Box) -> None:
     box.sleeper(box.repo("run-b"))  # a run with no pane: its processes work in its own dir
 
 
-@pytest.mark.parametrize("other", [_second_omni_run, _headless_run])
+def _another_tmux(box: Box) -> None:
+    sock = box.root / "tmux-1" / "default"  # e.g. a dev server the agent runs in tmux
+    sock.parent.mkdir(mode=0o700)
+    box.tmux(sock, "-f", "/dev/null", "new-session", "-d", "-s", "dev", "sleep 60")
+    box.sockets.append(sock)
+
+
+@pytest.mark.parametrize(("other", "kind"), [
+    (_second_omni_run, "shared_sandbox"), (_headless_run, "shared_sandbox"),
+    (_another_tmux, "other_terminal"),
+])
 def test_control_is_refused_while_another_run_is_active_and_view_still_works(
-    box: Box, bridges: Callable[..., Bridge], other: Callable[[Box], None],
+    box: Box, bridges: Callable[..., Bridge], other: Callable[[Box], None], kind: str,
 ) -> None:
     sock = box.omni_terminal()
     other(box)
     refused = bridges(box, "control")
     assert refused.wait() == 3
     refused.pump(lambda: refused.event("refused") is not None)
-    assert refused.event("refused")["kind"] == "shared_sandbox"  # type: ignore[index]
+    assert refused.event("refused")["kind"] == kind  # type: ignore[index]
     assert box.clients(sock) == []
     viewer = bridges(box, "view")
     assert viewer.ready()["mode"] == "view"
+
+
+def test_a_control_bridge_ends_once_another_run_joins_the_sandbox(
+    box: Box, bridges: Callable[..., Bridge],
+) -> None:
+    box.omni_terminal()
+    bridge = bridges(box, "control", recheck_seconds=0.3)
+    bridge.ready()
+    bridge.send(b"ping\n")
+    box.sleeper(box.repo("run-b"))  # a reusable Sandbox took another run
+    assert bridge.wait() == 3
+    bridge.pump(lambda: bridge.event("ended") is not None)
+    assert bridge.event("ended") == {"event": "ended", "reason": "shared_sandbox"}
+
+
+def test_a_live_pane_detached_from_the_bridge_is_a_cut_not_an_exit(
+    box: Box, bridges: Callable[..., Bridge],
+) -> None:
+    sock = box.omni_terminal()
+    bridge = bridges(box, "view")
+    bridge.ready()
+    box.until(lambda: len(box.clients(sock)) == 1)
+    box.tmux(sock, "detach-client", "-s", "main")
+    assert bridge.wait() == 0
+    bridge.pump(lambda: bridge.event("ended") is not None)
+    assert bridge.event("ended") == {"event": "ended", "reason": "detached"}
+
+
+def test_falling_behind_keeps_the_line_being_written_and_repaints(tmp_path: Path) -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("pf_term_bridge_unit", BRIDGE_SRC)
+    assert spec is not None and spec.loader is not None
+    bridge = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = bridge
+    spec.loader.exec_module(bridge)
+    read, write = os.pipe()
+    out = bridge.Out(write)
+    out.pane(b"x" * 200_000)  # 5 lines of up to 64 KiB of base64
+    out.write_some()  # fills the pipe: the first line is half written
+    out.drop_backlog()
+    out.pane(b"REPAINT")
+    got = bytearray()
+
+    def drain_pipe() -> None:
+        while chunk := os.read(read, 65536):
+            got.extend(chunk)
+
+    reader = threading.Thread(target=drain_pipe, daemon=True)
+    reader.start()
+    out.drain(5)
+    os.close(write)
+    reader.join(5)
+    lines = bytes(got).split(b"\n")
+    assert lines[-1] == b""
+    assert [base64.b64decode(line[4:], validate=True)[-7:] for line in lines[:-1]] == [
+        b"x" * 7, b"REPAINT"]
 
 
 def test_the_pane_ending_ends_the_bridge(box: Box, bridges: Callable[..., Bridge]) -> None:

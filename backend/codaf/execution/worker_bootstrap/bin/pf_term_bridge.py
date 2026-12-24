@@ -18,8 +18,11 @@ may match, or the bridge refuses (``no_pane``, ``ambiguous``). Any process in th
 all three, so ``control`` asks more (owner decision 1, 2026-12-23): the Sandbox holds that run
 and nothing else, meaning one live tmux server with one pane, and no process of another run (one
 working in another run's dir, or carrying another run's ``PF_RUN_ID`` whose dir exists).
-Otherwise it refuses with ``shared_sandbox``. The app refuses control in a shared Sandbox before
-it ever starts the bridge; this is the same rule read from inside.
+Otherwise it refuses with ``shared_sandbox`` (another run's process) or ``other_terminal`` (another
+tmux server or pane). The app refuses control in a shared Sandbox before it ever starts the
+bridge; this is the same rule read from inside, and a control bridge reads it again every
+``recheck_seconds`` (5 s), because a reusable Sandbox can take a new run at any time: it then
+ends with that refusal's kind as its reason.
 
 **tmux.** One control-mode client (``tmux -C attach-session -f ignore-size,pause-after=5``) on
 pipes, so it has no terminal and never sends a size: tmux leaves the pane at its own size (a
@@ -37,11 +40,17 @@ terminal is raw anyway, with no echo):
   ``evt {"event": "ready", "mode", "cols", "rows"}``, ``evt {"event": "refused", "kind"}`` and
   ``evt {"event": "ended", "reason"}``.
 
-**Dead man.** The bridge exits when its stdin closes, on ``bye``, on SIGHUP/SIGTERM, when the
-pane's server ends (``pane_exited``), and when no line arrived for ``ping_timeout`` (15 s; the
-app pings every 5 s). An SDK ``close()`` leaves the command running (live, R1), so this timer is
-what ends a bridge whose app went away. Its tmux client reads its stdin from the bridge and gets
-SIGTERM when the bridge dies, so no client is left behind.
+**Dead man.** The bridge exits when its stdin closes, on ``bye``, on SIGHUP/SIGTERM, when its
+tmux client ends (``pane_exited`` when the pane is dead or its server gone, as when Claude exits
+and Omnigent's ``pane-died`` hook detaches every client; ``detached`` while the pane lives), and
+when no line arrived for ``ping_timeout`` (15 s; the app pings every 5 s). An SDK ``close()``
+leaves the command running (live, R1), so this timer is what ends a bridge whose app went away.
+Its tmux client reads its stdin from the bridge and gets SIGTERM when the bridge dies, so no
+client is left behind.
+
+Both directions are buffered and non-blocking: a stalled app or a slow tmux never stops the
+loop, and past ``OUT_BUFFER_MAX`` the pane output is dropped (keeping the line already being
+written) and repainted.
 
 Exit codes: 0 ended, 2 bad arguments, 3 refused, 4 dead-man, 5 tmux or stream failure.
 """
@@ -73,6 +82,8 @@ EXIT_OK, EXIT_USAGE, EXIT_REFUSED, EXIT_DEAD_MAN, EXIT_FAILED = 0, 2, 3, 4, 5
 PAUSE_AFTER_SECONDS = 5
 OUT_CHUNK = 48 * 1024  # 64 KiB of base64 per line
 OUT_BUFFER_MAX = 1 << 20  # behind by this much: drop it and reseed
+CMD_BUFFER_MAX = 1 << 20  # tmux this far behind on our commands: it is stuck
+TMUX_LINE_MAX = 8 << 20
 LINE_MAX = 64 * 1024
 KEYS_PER_COMMAND = 256
 SIZE_MARK = "PF-TERM-SIZE"
@@ -82,7 +93,8 @@ class Config:
     """Where things are. The defaults are the Sandbox's; tests point them at a temp box."""
 
     def __init__(self, tmux="/usr/bin/tmux", socket_globs=None,
-                 work_root="/home/sandbox-agent/.partyfact", ping_timeout=15.0):
+                 work_root="/home/sandbox-agent/.partyfact", ping_timeout=15.0,
+                 recheck_seconds=5.0):
         self.tmux = tmux
         self.socket_globs = tuple(socket_globs or (
             "/tmp/omnigent-terminal-*/tmux.sock",  # noqa: S108 - paths inside the Sandbox
@@ -90,6 +102,7 @@ class Config:
         ))
         self.work_root = os.path.normpath(work_root)
         self.ping_timeout = float(ping_timeout)
+        self.recheck_seconds = float(recheck_seconds)
 
 
 class Refused(Exception):
@@ -99,7 +112,7 @@ class Refused(Exception):
 
 
 class Out:
-    """Non-blocking line writer to stdout. It never waits on the app for long."""
+    """Non-blocking line writer (stdout, or the tmux client's stdin). It never waits long."""
 
     def __init__(self, fd=1):
         self.fd = fd
@@ -123,6 +136,11 @@ class Out:
         except BlockingIOError:
             return
         del self.buf[:sent]
+
+    def drop_backlog(self):
+        """Drop every queued line but the first: it may be half written already."""
+        end = self.buf.find(b"\n")
+        del self.buf[end + 1:]
 
     def drain(self, seconds):
         deadline = time.monotonic() + seconds
@@ -258,11 +276,18 @@ def lookup(cfg, mode, run_id, session_id):
     if len(matches) > 1:
         raise Refused("ambiguous")
     sock, row = matches[0]
-    if mode == "control" and (
-        servers != [sock] or len(panes(cfg, sock)) != 1 or other_runs(cfg, run_id)
-    ):
-        raise Refused("shared_sandbox")
+    if mode == "control":
+        alone(cfg, run_id, sock, servers)
     return sock, row
+
+
+def alone(cfg, run_id, sock, servers=None):
+    """Control's rule: ``Refused`` unless the Sandbox holds only this run's one pane."""
+    if other_runs(cfg, run_id):
+        raise Refused("shared_sandbox")
+    if (live_servers(cfg) if servers is None else servers) != [sock] or len(
+            panes(cfg, sock)) != 1:
+        raise Refused("other_terminal")
 
 
 def unescape(text):
@@ -295,8 +320,10 @@ def _die_with_parent():
 
 
 class Bridge:
-    def __init__(self, cfg, mode, sock, row, out):
-        self.cfg, self.mode, self.sock, self.row, self.out = cfg, mode, sock, row, out
+    def __init__(self, cfg, mode, run_id, sock, row, out):
+        self.cfg, self.mode, self.run_id = cfg, mode, run_id
+        self.sock, self.row, self.out = sock, row, out
+        self.cmds = None  # an Out on the tmux client's stdin
         self.pane = row["pane"]
         self.want = []  # the seed's command blocks still to come: "size", "capture"
         self.block = None
@@ -306,6 +333,7 @@ class Bridge:
         self.tbuf = b""
         self.stop = None
         self.last = time.monotonic()
+        self.checked = time.monotonic()
         self.client = None
 
     def end(self, reason, code=EXIT_OK):
@@ -313,12 +341,23 @@ class Bridge:
             self.stop = (reason, code)
 
     def command(self, text):
-        try:
-            os.write(self.client.stdin.fileno(), text.encode("ascii") + b"\n")
-        except BlockingIOError:
+        self.cmds.line(text.encode("ascii"))
+        if len(self.cmds.buf) > CMD_BUFFER_MAX:
             self.end("tmux_stuck", EXIT_FAILED)
-        except OSError:
-            self.end("pane_exited")
+
+    def client_ended(self):
+        """The tmux client went: Claude's pane ended, or something detached a live pane."""
+        dead = tmux(self.cfg, self.sock, "display-message", "-p", "-t", self.pane,
+                    "#{pane_dead}")
+        self.end("detached" if dead is not None and dead.strip() == "0" else "pane_exited")
+
+    def recheck(self):
+        """Control only: the Sandbox still holds just this run (a reusable one can take more)."""
+        self.checked = time.monotonic()
+        try:
+            alone(self.cfg, self.run_id, self.sock)
+        except Refused as refusal:
+            self.end(refusal.kind, EXIT_REFUSED)
 
     def seed(self):
         self.seeded = False
@@ -375,7 +414,7 @@ class Bridge:
             self.command(f"refresh-client -A '{self.pane}:continue'")
             self.seed()
         elif line.startswith("%exit"):
-            self.end("pane_exited")
+            self.client_ended()
 
     def on_app_line(self, line):
         if line == b"ping":
@@ -417,12 +456,14 @@ class Bridge:
         except OSError:
             data = b""
         if not data:
-            self.end("pane_exited")
+            self.client_ended()
             return
         self.tbuf += data
         while b"\n" in self.tbuf:
             line, self.tbuf = self.tbuf.split(b"\n", 1)
             self.on_tmux_line(line.decode("utf-8", "surrogateescape"))
+        if len(self.tbuf) > TMUX_LINE_MAX:
+            self.end("tmux_error", EXIT_FAILED)
 
     def run(self):
         self.client = subprocess.Popen(  # noqa: S603 - fixed argv, absolute binary
@@ -431,7 +472,7 @@ class Bridge:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             env=TMUX_ENV, close_fds=True, preexec_fn=_die_with_parent,
         )
-        os.set_blocking(self.client.stdin.fileno(), False)
+        self.cmds = Out(self.client.stdin.fileno())
         os.set_blocking(self.client.stdout.fileno(), False)
         self.out.event("ready", mode=self.mode, cols=self.row["cols"], rows=self.row["rows"])
         self.seed()
@@ -440,10 +481,14 @@ class Bridge:
                 if SIGNALLED:
                     self.end("signal")
                     break
-                if time.monotonic() - self.last > self.cfg.ping_timeout:
+                now = time.monotonic()
+                if now - self.last > self.cfg.ping_timeout:
                     self.end("no_ping", EXIT_DEAD_MAN)
                     break
-                wlist = [self.out.fd] if self.out.buf else []
+                if self.mode == "control" and now - self.checked > self.cfg.recheck_seconds:
+                    self.recheck()
+                    continue
+                wlist = [w.fd for w in (self.out, self.cmds) if w.buf]
                 try:
                     readable, writable, _ = select.select(
                         [0, self.client.stdout.fileno()], wlist, [], 0.25)
@@ -453,13 +498,18 @@ class Bridge:
                     self.read_app()
                 if self.client.stdout.fileno() in readable:
                     self.read_tmux()
-                if writable:
+                for writer, failed in ((self.out, "stdout_closed"), (self.cmds, None)):
+                    if writer.fd not in writable:
+                        continue
                     try:
-                        self.out.write_some()
+                        writer.write_some()
                     except OSError:
-                        self.end("stdout_closed", EXIT_FAILED)
+                        if failed:
+                            self.end(failed, EXIT_FAILED)
+                        else:
+                            self.client_ended()
                 if len(self.out.buf) > OUT_BUFFER_MAX:  # the app fell behind: repaint instead
-                    self.out.buf.clear()
+                    self.out.drop_backlog()
                     self.seed()
         finally:
             self.close_client()
@@ -470,6 +520,7 @@ class Bridge:
 
     def close_client(self):
         with contextlib.suppress(OSError):
+            self.cmds.drain(0.5)  # the owner's last keys, when tmux takes them
             self.client.stdin.close()  # a control client exits at stdin's end
         try:
             self.client.wait(2)
@@ -501,7 +552,7 @@ def main(argv, cfg=None):
             out.event("refused", kind=refusal.kind)
             out.drain(2.0)
             return EXIT_REFUSED
-        return Bridge(cfg, mode, sock, row, out).run()
+        return Bridge(cfg, mode, run_id, sock, row, out).run()
     finally:
         if saved is not None:
             with contextlib.suppress(termios.error):

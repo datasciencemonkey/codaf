@@ -31,6 +31,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import queue
 import re
 import threading
 import time
@@ -68,6 +69,7 @@ PTY_COLS, PTY_ROWS = 80, 24
 INPUT_CHUNK = 4096  # owner bytes per "in" line (8 KiB of hex)
 LINE_MAX = 256 * 1024
 BACKLOG_MAX = 4 * 1024 * 1024  # pane bytes the relay has not taken yet; past it the stream ends
+WRITES_MAX = 64  # lines waiting for the SDK's stdin; past it input is refused, pings skipped
 _RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$")
 _REASON_RE = re.compile(r"^[a-z_]{1,32}$")
 
@@ -90,6 +92,8 @@ _REFUSALS: dict[str, tuple[str, str]] = {
                                  "so PartyFact shows neither."),
     "shared_sandbox": ("view_only", "Other runs are active in this Sandbox, so the direct "
                                     "terminal is view-only here."),
+    "other_terminal": ("view_only", "Another terminal is running in this Sandbox, so the direct "
+                                    "terminal is view-only here."),
     "outdated": ("no_terminal", "This Sandbox's terminal bridge is missing or from another "
                                 "PartyFact version."),
 }
@@ -100,6 +104,7 @@ _SILENT = ("unreachable", "The Sandbox's terminal bridge didn't answer.")
 _SIGNED_OUT = ("signed_out", "Your browser sign-in expired. Reconnect to keep watching.")
 _GONE = ("gone", "The run's Sandbox isn't running.")
 _VIEW_ONLY = ("view_only", "This terminal is view-only.")
+_STALLED = ("unreachable", "The Sandbox isn't taking input right now. Try again in a moment.")
 CLOSE_CODES = {"pane_exited": 4404, "bye": 1000}  # anything else: cut, so the relay looks
 
 
@@ -168,7 +173,12 @@ class BridgeStream:
         self._stop = threading.Event()
         self._ping_seconds = ping_seconds
         self._pinger: asyncio.Task[None] | None = None
+        # The SDK's stdin.write can block for good on a stalled stream: one daemon thread of the
+        # stream's own does every write, so nothing else waits on it
+        self._writes: queue.Queue[bytes | None] = queue.Queue(maxsize=WRITES_MAX)
+        self._write_failed = False
         threading.Thread(target=self._read, name="pf-term-bridge-read", daemon=True).start()
+        threading.Thread(target=self._writer, name="pf-term-bridge-write", daemon=True).start()
 
     # --- the reader thread ---------------------------------------------------------------
 
@@ -250,21 +260,44 @@ class BridgeStream:
                 self.close_code = CLOSE_CODES.get(self.ended or "")
                 return
 
-    async def _write(self, data: bytes) -> None:
-        await asyncio.to_thread(self._process.stdin.write, data)
+    def _writer(self) -> None:
+        while True:
+            data = self._writes.get()
+            if data is None:
+                return
+            try:
+                self._process.stdin.write(data)
+            except Exception as exc:  # noqa: BLE001 - the stream is gone; the reader reports it
+                logger.info("pf-term-bridge input ended: %s", type(exc).__name__)
+                self._write_failed = True
+                return
+
+    def _write(self, data: bytes) -> bool:
+        """Queue one line for the bridge; False when the stream is not taking input."""
+        if self._write_failed:
+            return False
+        try:
+            self._writes.put_nowait(data)
+        except queue.Full:
+            return False
+        return True
 
     async def _ping(self) -> None:
-        with contextlib.suppress(Exception):  # a failed write: the bridge's timer ends it
-            while True:
-                await asyncio.sleep(self._ping_seconds)
-                await self._write(b"ping\n")
+        while True:  # a ping that cannot go: the bridge's dead-man timer ends it
+            await asyncio.sleep(self._ping_seconds)
+            self._write(b"ping\n")
 
     async def send_input(self, data: bytes) -> None:
         """Take control (PR3): the owner's bytes, literally, to the run's pane only."""
         if self.mode != "control":
             raise TerminalRefusedError(*_VIEW_ONLY)
-        for i in range(0, len(data), INPUT_CHUNK):
-            await self._write(b"in " + data[i:i + INPUT_CHUNK].hex().encode("ascii") + b"\n")
+        lines = [b"in " + data[i:i + INPUT_CHUNK].hex().encode("ascii") + b"\n"
+                 for i in range(0, len(data), INPUT_CHUNK)]
+        if self._writes.maxsize - self._writes.qsize() < len(lines):
+            raise TerminalRefusedError(*_STALLED)
+        for line in lines:
+            if not self._write(line):
+                raise TerminalRefusedError(*_STALLED)
 
     async def close(self) -> None:
         if self._closed:
@@ -274,11 +307,13 @@ class BridgeStream:
             self._pinger.cancel()
             with contextlib.suppress(BaseException):
                 await self._pinger
-        with contextlib.suppress(Exception):
-            await asyncio.wait_for(self._write(b"bye\n"), CLOSE_WAIT_SECONDS)
-            await asyncio.to_thread(self._process.wait, CLOSE_WAIT_SECONDS)
-            if self.close_code is None and self.ended is None:
-                self.close_code = 1000
+        if self._write(b"bye\n"):
+            with contextlib.suppress(Exception):  # bounded: the SDK's wait takes a timeout
+                await asyncio.to_thread(self._process.wait, CLOSE_WAIT_SECONDS)
+                if self.close_code is None and self.ended is None:
+                    self.close_code = 1000
+        with contextlib.suppress(queue.Full):
+            self._writes.put_nowait(None)
         self._stop.set()
         with contextlib.suppress(Exception):
             await asyncio.to_thread(self._process.close)
