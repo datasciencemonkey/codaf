@@ -24,7 +24,12 @@ import pytest
 import pytest_asyncio
 from websockets.asyncio.server import ServerConnection, serve
 
-from codaf.api.views import TerminalClosedFrame, TerminalOpenFrame, TerminalPingFrame
+from codaf.api.views import (
+    TerminalClosedFrame,
+    TerminalOpenFrame,
+    TerminalPingFrame,
+    TerminalStateFrame,
+)
 from codaf.app import create_main_app
 from codaf.config import load_settings
 from codaf.execution import omni
@@ -129,8 +134,47 @@ def _obo(exp: float) -> str:
     return f"{part({'alg': 'none'})}.{part({'sub': OWNER_SUB, 'exp': int(exp)})}.sig"
 
 
+class _BridgeStream:
+    """The direct path's open pane (#351's ``BridgeStream`` shape)."""
+
+    mode = "view"
+    close_code: int | None = None
+
+    def __init__(self) -> None:
+        self.closed = asyncio.Event()
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield b"bridge-seed"
+        await self.closed.wait()
+
+    async def send_input(self, data: bytes) -> None:
+        raise AssertionError("view-only: nothing is typed")
+
+    async def close(self) -> None:
+        self.closed.set()
+
+
+class _Bridge:
+    """``SandboxBridgeBackend`` for one socket: records what it was asked to open, and on what."""
+
+    source = "sandbox_bridge"
+
+    def __init__(self) -> None:
+        self.opened: list[tuple[Any, str, str]] = []
+        self._credential: Any = None
+
+    def factory(self, credential: Any) -> _Bridge:
+        self._credential = credential
+        return self
+
+    async def open(self, target: Any, mode: str) -> _BridgeStream:
+        self.opened.append((target, mode, await self._credential.access_token()))
+        return _BridgeStream()
+
+
 def _terminal_app(db: psycopg.AsyncConnection, fake: _Omnigent, owner: _Owner | None = None,
-                  *, sandbox: Any = "running", timing: Timing = FAST) -> Any:
+                  *, sandbox: Any = "running", timing: Timing = FAST,
+                  bridge: _Bridge | None = None) -> Any:
     settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": OWNER,
                               "CODAF_BUILD_VARIANT": "dev", "CODAF_ENABLE_RUN_TERMINAL": "true"})
     app = create_main_app(settings=settings, broker=FakeCredentialBroker())
@@ -144,6 +188,7 @@ def _terminal_app(db: psycopg.AsyncConnection, fake: _Omnigent, owner: _Owner | 
     app.state.worker = SimpleNamespace(_target_resolver=SimpleNamespace(
         omni_sessions=sessions, client=SimpleNamespace(get=get)), wake=lambda: None)
     app.state.run_terminal_timing = timing
+    app.state.run_terminal_bridge = (bridge or _Bridge()).factory
     return app
 
 
@@ -404,8 +449,7 @@ async def _omnigent_answers_otherwise(db: psycopg.AsyncConnection, fake: _Omnige
 
 @pytest.mark.parametrize(("setup", "code", "kind"), [
     (_not_owners, 4404, "not_found"), (_headless, 4409, "no_terminal"),
-    (_queued, 4425, "starting"), (_chat_closed, 4410, "gone"), (_signed_out, 4403, "signed_out"),
-    (_omnigent_refuses, 4403, "signed_out"), (_omnigent_down, 4502, "unreachable"),
+    (_queued, 4425, "starting"), (_chat_closed, 4410, "gone"),
     (_omnigent_redirects, 1011, "error"), (_omnigent_answers_otherwise, 1011, "error"),
 ])
 async def test_refusals_come_after_accept_with_their_close_code(
@@ -420,6 +464,61 @@ async def test_refusals_come_after_accept_with_their_close_code(
     assert (closed, view["kind"], view["code"]) == ((code, view["reason"]), kind, code)
     assert view["reason"] and len(view["reason"].encode()) <= 123
     assert len(omnigent.requests) <= 1  # one attach at most: a redirect is not followed
+
+
+@pytest.mark.parametrize(("setup", "source"), [
+    (None, "omni_attach"), (_signed_out, "sandbox_bridge"),
+    (_omnigent_refuses, "sandbox_bridge"), (_omnigent_down, "sandbox_bridge"),
+])
+async def test_the_direct_path_serves_when_omni_cannot(
+    run_a: psycopg.AsyncConnection, omnigent: _Omnigent, setup: Any, source: str,
+) -> None:
+    """Omni's attach first; signed out of secure code, or Omnigent refusing or down: #351's
+    direct path, view-only, on this socket's own OBO token, at the same recorded pane."""
+    owner, bridge = _Owner(), _Bridge()
+    if setup is not None:
+        await setup(run_a, omnigent, owner)
+    token = _obo(time.time() + 3600)
+    browser = _Browser(_terminal_app(run_a, omnigent, owner, bridge=bridge), token=token)
+    await browser.until(lambda: browser.pane)
+    [opened] = browser.frames("terminal_open")
+    assert opened["data"]["source"] == source
+    if source == "omni_attach":
+        assert (browser.pane, bridge.opened) == (b"\x1b[2Jseed", [])
+    else:
+        [(target, mode, used)] = bridge.opened
+        assert (target.run_id, target.sandbox_id, target.session_id, target.holds_other_runs,
+                mode, used) == ("run-a", "sbx-1", SESSION_A, False, "view", token)
+        assert browser.pane == b"bridge-seed"
+    browser.leave()
+
+
+async def _activate_in_sbx1(db: psycopg.AsyncConnection, run_id: str, state: str = "running",
+                            issue: int = 8) -> None:
+    await _run(db, run_id, state=state, issue_number=issue)
+    await db.execute("UPDATE codaf.runs SET sandbox_id = 'sbx-1' WHERE run_id = %s", (run_id,))
+
+
+async def test_the_shared_sandbox_notice_follows_the_runs_active_in_it(
+    run_a: psycopg.AsyncConnection, omnigent: _Omnigent,
+) -> None:
+    """``holds_other_runs`` is the app's own record (``active_run_ids``), read at open and at
+    every re-check; a change is a ``terminal_state`` frame."""
+    await run_a.execute("UPDATE codaf.runs SET sandbox_id = 'sbx-1' WHERE run_id = 'run-a'")
+    await _activate_in_sbx1(run_a, "run-b")
+    owner, bridge = _Owner(), _Bridge()
+    owner.signed_in = False
+    timing = Timing(ping_seconds=30, recheck_seconds=0.05, lag_seconds=1,
+                    max_lifetime_seconds=30)
+    browser = _Browser(_terminal_app(run_a, omnigent, owner, bridge=bridge, timing=timing))
+    await browser.until(lambda: browser.pane)
+    assert bridge.opened[0][0].holds_other_runs is True
+    assert browser.frames("terminal_open")[0]["data"]["shared_sandbox"] is True
+    await run_a.execute("UPDATE codaf.runs SET state = 'done' WHERE run_id = 'run-b'")
+    await browser.until(lambda: browser.frames("terminal_state"))
+    state = TerminalStateFrame.model_validate(browser.frames("terminal_state")[0]).data
+    assert (state.mode, state.source, state.shared_sandbox) == ("view", "sandbox_bridge", False)
+    browser.leave()
 
 
 async def test_a_fourth_viewer_of_a_run_is_refused(
@@ -490,19 +589,19 @@ async def test_the_run_view_says_whether_the_terminal_can_open(
 
     assert await terminal() == {"can_open": True, "blocked_reason": None, "path": "omni",
                                 "can_take_control": False, "shared_sandbox": False}
-    # Another run's live worker in the same Sandbox: the notice, on both
-    await run_a.execute("UPDATE codaf.sandbox_attempts SET reusable = TRUE")
-    await _run(run_a, "run-b", state="running", issue_number=8)
-    await run_a.execute(
+    # Another run active in the same Sandbox (the app's records): the notice, on both
+    await run_a.execute("UPDATE codaf.runs SET sandbox_id = 'sbx-1' WHERE run_id = 'run-a'")
+    await _activate_in_sbx1(run_a, "run-b")
+    await run_a.execute(  # a headless worker joined the same (reusable) Sandbox
         "INSERT INTO codaf.sandbox_attempts (sandbox_id, sandbox_name, run_id, attempt_id,"
         " team_id, launched_by, factory_id, state, launched_at, reusable)"
         " VALUES ('sbx-1', 'pf-box', 'run-b', 'a2', 't1', %s, 'f1', 'launched', NOW(), TRUE)",
         (OWNER,))
     assert (await terminal())["shared_sandbox"] is True
     assert (await terminal("run-b"))["shared_sandbox"] is True
-    owner.signed_in = False  # Omni's path needs the sign-in; the direct path (#351) is not built
-    assert await terminal() == {"can_open": False, "blocked_reason": CLOSES["signed_out"].reason,
-                                "path": None, "can_take_control": False, "shared_sandbox": True}
+    owner.signed_in = False  # Omni's path needs the sign-in; the direct path (#351) does not
+    assert await terminal() == {"can_open": True, "blocked_reason": None, "path": "direct",
+                                "can_take_control": False, "shared_sandbox": True}
     assert (await terminal("run-b"))["blocked_reason"] == CLOSES["no_terminal"].reason  # headless
     off = _terminal_app(run_a, omnigent, owner)
     off.state.settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": OWNER})

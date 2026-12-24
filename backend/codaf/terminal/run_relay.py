@@ -28,7 +28,7 @@ import contextlib
 import json
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
@@ -37,6 +37,12 @@ from starlette.websockets import WebSocketDisconnect
 from websockets.exceptions import ConnectionClosed
 
 from codaf.execution import omni
+from codaf.terminal.backends import (
+    TerminalMode,
+    TerminalRefusedError,
+    TerminalSource,
+    TerminalTarget,
+)
 from codaf.worker.messaging import MessageTarget
 
 FRAME_MAX = 64 * 1024
@@ -81,9 +87,6 @@ CLOSES: dict[str, Close] = {c.kind: c for c in (
 UNKNOWN_SESSION = replace(
     CLOSES["no_terminal"], reason="PartyFact can't tell which Omni session is this worker's."
 )
-NO_OMNI = replace(
-    CLOSES["no_terminal"], reason="This app doesn't run its workers in Omni: there's no terminal."
-)
 APP_BUSY = replace(
     CLOSES["busy"], reason="PartyFact already has 8 terminals open. Close one first."
 )
@@ -96,9 +99,10 @@ _LIVE_ATTEMPT = frozenset({"launched", "result_ready"})
 _DIAGNOSED_CLOSES = frozenset({None, 1000, 1001, 1006, 1011, 1012, 1013, 4405, 4500})
 
 
-def refusal(target: MessageTarget | None, *, has_omni: bool) -> Close | None:
-    """Why this run's pane cannot be watched now; None when it can. Only the session this install
-    recorded for the run's newest attempt, never one another run also has."""
+def refusal(target: MessageTarget | None) -> Close | None:
+    """Why this run's pane cannot be watched now, by either path; None when it can. Only the
+    session this install recorded for the run's newest attempt, never one another run also has
+    (both paths find the pane by it)."""
     if target is None:
         return CLOSES["not_found"]
     if target.attempt_ended or target.chat_state == "closed":
@@ -120,7 +124,7 @@ def refusal(target: MessageTarget | None, *, has_omni: bool) -> Close | None:
         or not omni.SESSION_ID_RE.fullmatch(target.session_id)
     ):
         return UNKNOWN_SESSION
-    return None if has_omni else NO_OMNI
+    return None
 
 
 def call_close(exc: omni.OmniCallError) -> Close | None:
@@ -134,6 +138,64 @@ def call_close(exc: omni.OmniCallError) -> Close | None:
     if exc.kind == "gone":
         return None  # 404: no terminal yet, or no worker any more
     return CLOSES["error"]  # any other answer, a redirect included
+
+
+def refused_close(exc: TerminalRefusedError) -> Close:
+    """A backend's refusal at open: its relay close, with the backend's own plain words."""
+    if exc.kind == "view_only":
+        return replace(CLOSES["error"], reason=exc.reason[:120])
+    close = CLOSES.get(exc.kind, CLOSES["error"])
+    fits = exc.reason and len(exc.reason.encode()) <= 123
+    return replace(close, reason=exc.reason) if fits else close
+
+
+class OmniUpstream:
+    """Omnigent's attach as a ``TerminalUpstream``: view-only, its own close codes."""
+
+    mode: TerminalMode = "view"
+
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+
+    @property
+    def close_code(self) -> int | None:
+        return getattr(self._conn, "close_code", None)
+
+    def __aiter__(self) -> AsyncIterator[bytes | str]:
+        return self._conn.__aiter__()
+
+    async def send_input(self, data: bytes) -> None:
+        raise TerminalRefusedError("view_only", "This terminal is view-only.")
+
+    async def close(self) -> None:
+        await self._conn.close()
+
+
+class OmniAttachBackend:
+    """``TerminalBackend`` ``omni_attach`` (#348, the default): Omnigent's own attach for the
+    run's session, read-only, on the owner's secure-code credential (``OmniSessions``).
+
+    A refusal is ``TerminalRefusedError`` with the relay's kind; ``unknown`` (an attach answered
+    404) means only the worker's state can say why (no terminal yet, or no worker any more)."""
+
+    source: TerminalSource = "omni_attach"
+
+    def __init__(self, sessions: Any) -> None:
+        self._sessions = sessions
+
+    async def open(self, target: TerminalTarget, mode: TerminalMode) -> OmniUpstream:
+        if mode != "view":
+            raise TerminalRefusedError("view_only", "Take control isn't available yet.")
+        if target.host_id is None or target.session_id is None:
+            raise TerminalRefusedError("no_terminal", CLOSES["no_terminal"].reason)
+        try:
+            conn = await self._sessions.attach_terminal(target.host_id, target.session_id)
+        except omni.OmniCallError as exc:
+            close = call_close(exc)
+            if close is None:
+                raise TerminalRefusedError("unknown", "") from None
+            raise TerminalRefusedError(close.kind, close.reason) from None
+        return OmniUpstream(conn)
 
 
 def upstream_close(code: int | None) -> Close | None:
@@ -223,6 +285,10 @@ class TerminalRelay:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+
+    def push_text(self, text: str) -> None:
+        """A control frame for the browser (``terminal_state``), in order with the pane."""
+        self._put(text)
 
     def _put(self, item: bytes | str) -> None:
         self._queue.append(item)

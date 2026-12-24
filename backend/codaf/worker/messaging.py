@@ -310,7 +310,6 @@ class MessageTarget:
     chat_is_this_attempt: bool = True
     session_shared: bool = False
     worker_busy: bool | None = None  # the open chat's (ChatView.worker_busy)
-    sandbox_shared: bool = False  # #348: other runs' live attempts are in the same Sandbox
 
     @property
     def working(self) -> bool:
@@ -335,11 +334,6 @@ _TARGET_SQL = """
            EXISTS (
                SELECT 1 FROM codaf.worker_messages m
                WHERE m.run_id = r.run_id AND m.state = 'sent'
-           ),
-           EXISTS (
-               SELECT 1 FROM codaf.sandbox_attempts o
-               WHERE o.sandbox_id = a.sandbox_id AND o.run_id <> r.run_id
-                 AND o.ended_at IS NULL AND o.deleted_at IS NULL
            )
     FROM codaf.runs r
     LEFT JOIN LATERAL (
@@ -358,7 +352,7 @@ def _target(row: Any) -> MessageTarget:
         launched_by=str(row[3]), factory_id=str(row[4]), chat_state=row[5],
         attempt_state=row[6], attempt_ended=bool(row[7]), sandbox_id=row[8], attempt_id=row[9],
         host_id=row[10], session_id=row[11], chat_is_this_attempt=bool(row[12]),
-        session_shared=bool(row[13]), worker_busy=row[14], sandbox_shared=bool(row[16]),
+        session_shared=bool(row[13]), worker_busy=row[14],
     )
 
 
@@ -616,7 +610,7 @@ _REACH_REASONS = frozenset({
     WORKER_PROMPTED,
 })
 
-# Its column 15 (row[15]): the run has a message still waiting
+# Its last column: the run has a message still waiting
 _WATCH_SQL = _TARGET_SQL + """
     WHERE r.run_id IN (
         SELECT run_id FROM codaf.runs WHERE state IN ('running', 'publishing')

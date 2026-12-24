@@ -1,7 +1,11 @@
 """Auto-registered owner route for Open terminal on runs (#348): ``WS /ws/runs/{run_id}/terminal``.
 
-The owner watches the run's own worker pane, view-only, relayed in-process from Omnigent's attach
-(``codaf.terminal.run_relay``). Mounted only while ``CODAF_ENABLE_RUN_TERMINAL`` is on
+The owner watches the run's own worker pane, view-only, relayed in-process
+(``codaf.terminal.run_relay``) from one ``TerminalBackend`` (``codaf.terminal.backends``):
+Omnigent's attach (``omni_attach``) while the owner is signed in with secure code, else, or when
+Omnigent is down or refuses the token, #351's direct path (``sandbox_bridge``: the root-owned
+bridge over SDK PTY exec, on this socket's own OBO token). Take control is PR3: both open
+``view``. Mounted only while ``CODAF_ENABLE_RUN_TERMINAL`` is on
 (``MOUNTED_WHEN``: on in labs, off for Marketplace, enforced by the build audit and refused at
 boot on a Marketplace build); with it off the route does not exist.
 
@@ -10,7 +14,9 @@ boot on a Marketplace build); with it off the route does not exist.
 * Every refusal of this route's own comes **after** ``accept()``: a ``terminal_closed`` frame,
   then the close code and reason (``run_relay.CLOSES``), so the browser can say why and what to do.
 * The target is resolved here, from the run's newest attempt as this install recorded it
-  (``omni_host_id``/``omni_session_id``); the browser sends only the run id.
+  (``omni_host_id``/``omni_session_id``); the browser sends only the run id. Whether other runs
+  are active in its Sandbox (``holds_other_runs``, the notice) is the app's own record
+  (``active_run_ids``), read at open and at every re-check; a change is a ``terminal_state``.
 * The socket closes at the browser token's ``exp`` (read from the token the middleware verified)
   or after an hour, whichever is first.
 * Open, close and refusal are audited (``emit_security_audit``: who, run, attempt, session,
@@ -34,12 +40,15 @@ from codaf.api.views import RunTerminalView
 from codaf.db.pool import request_db_connection
 from codaf.execution import omni
 from codaf.execution.codaf_wrapper import _has_claude_terminal
+from codaf.execution.reusable import active_run_ids
 from codaf.interfaces.sandbox import SandboxState
 from codaf.observability import emit_security_audit
+from codaf.terminal.backends import TerminalBackend, TerminalRefusedError, TerminalTarget
 from codaf.terminal.bearer_source import jwt_expiry
 from codaf.terminal.run_relay import (
     CLOSES,
     Close,
+    OmniAttachBackend,
     TerminalRelay,
     TerminalSlots,
     Timing,
@@ -47,7 +56,9 @@ from codaf.terminal.run_relay import (
     frame,
     iso,
     refusal,
+    refused_close,
 )
+from codaf.terminal.sandbox_bridge import OboTokenCredential, SandboxBridgeBackend
 from codaf.worker import messaging
 
 logger = logging.getLogger(__name__)
@@ -70,20 +81,35 @@ def _sessions(app: Any) -> omni.OmniSessions | None:
 
 
 def terminal_view(
-    target: messaging.MessageTarget, *, enabled: bool, has_omni: bool, signed_in: bool,
+    target: messaging.MessageTarget, *, enabled: bool, signed_in: bool, holds_other_runs: bool,
 ) -> RunTerminalView | None:
-    """``RunView.terminal``: what the route would say if the owner opened it now (null while
-    the flag is off). The direct path (#351) is not built, so signed out it cannot open."""
+    """``RunView.terminal``: what the route would do if the owner opened it now (null while the
+    flag is off). ``signed_in``: the secure-code sign-in, so Omnigent's attach; without it, the
+    direct path on the browser's own sign-in. View-only until PR3."""
     if not enabled:
         return None
-    why = refusal(target, has_omni=has_omni)
-    if why is None and not signed_in:
-        why = CLOSES["signed_out"]
+    why = refusal(target)
     return RunTerminalView(
         can_open=why is None, blocked_reason=None if why is None else why.reason,
-        path="omni" if why is None else None, can_take_control=False,
-        shared_sandbox=target.sandbox_shared,
+        path=None if why is not None else ("omni" if signed_in else "direct"),
+        can_take_control=False, shared_sandbox=holds_other_runs,
     )
+
+
+async def holds_other_runs(conn: Any, target: messaging.MessageTarget) -> bool:
+    """Another run is active in this run's Sandbox, from the app's records (#315)."""
+    if not target.sandbox_id:
+        return False
+    return bool(await active_run_ids(conn, target.sandbox_id) - {target.run_id})
+
+
+def _bridge(app: Any, credential: OboTokenCredential) -> TerminalBackend:
+    """#351's direct path for one socket, on its OBO credential."""
+    factory = getattr(app.state, "run_terminal_bridge", None)  # tests stand one in
+    if factory is not None:
+        return factory(credential)  # type: ignore[no-any-return]
+    host = getattr(_resolver(app), "workspace_host", "") or ""
+    return SandboxBridgeBackend(host, credential)
 
 
 def _slots(app: Any) -> TerminalSlots:
@@ -93,23 +119,19 @@ def _slots(app: Any) -> TerminalSlots:
     return slots
 
 
-async def _load(websocket: WebSocket, run_id: str, owner: str) -> messaging.MessageTarget | None:
-    async with request_db_connection(websocket) as conn:  # type: ignore[arg-type]
-        return await messaging.load_target(conn, run_id, owner)
-
-
-async def _diagnose(app: Any, target: messaging.MessageTarget) -> Close:
-    """Omnigent ended the attach (or refused one) without saying why: read the worker's state,
-    within ``_DIAGNOSE_SECONDS`` (else ``unreachable``)."""
+async def _diagnose(app: Any, target: messaging.MessageTarget, *, via_omni: bool) -> Close:
+    """The backend ended (or refused) without saying why: read the worker's state, within
+    ``_DIAGNOSE_SECONDS`` (else ``unreachable``)."""
     try:
-        return await asyncio.wait_for(_worker_state(app, target), _DIAGNOSE_SECONDS)
+        return await asyncio.wait_for(_worker_state(app, target, via_omni), _DIAGNOSE_SECONDS)
     except TimeoutError:
         return CLOSES["unreachable"]
 
 
-async def _worker_state(app: Any, target: messaging.MessageTarget) -> Close:
+async def _worker_state(app: Any, target: messaging.MessageTarget, via_omni: bool) -> Close:
     """A Sandbox that is gone or stopped is final; a runner offline is relaunching; a runner
-    online with no claude pane means Claude exited."""
+    online with no claude pane means Claude exited. Off Omni's path only the Sandbox is read
+    (the reconnect's own open says the rest)."""
     client = getattr(_resolver(app), "client", None)
     if client is not None and target.sandbox_id:
         try:
@@ -119,6 +141,8 @@ async def _worker_state(app: Any, target: messaging.MessageTarget) -> Close:
         else:
             if info is None or info.state in _NOT_RUNNING:
                 return CLOSES["gone"]
+    if not via_omni:
+        return CLOSES["starting"]
     sessions = _sessions(app)
     if sessions is None or target.host_id is None or target.session_id is None:
         return CLOSES["gone"]
@@ -131,19 +155,39 @@ async def _worker_state(app: Any, target: messaging.MessageTarget) -> Close:
     return CLOSES["starting"] if _has_claude_terminal(snapshot) else CLOSES["exited"]
 
 
-async def _recheck(websocket: WebSocket, owner: str, attached: messaging.MessageTarget,
-                   sessions: omni.OmniSessions) -> Close | None:
-    """The run, its newest attempt and the owner's sign-in, read again."""
-    target = await _load(websocket, attached.run_id, owner)
-    why = refusal(target, has_omni=True)
-    if why is not None:
-        return why
-    assert target is not None
+class _Attached:
+    """What a socket opened on, for its re-checks."""
+
+    def __init__(self, target: messaging.MessageTarget, source: str, shared: bool) -> None:
+        self.target = target
+        self.source = source
+        self.shared = shared
+        self.relay: TerminalRelay | None = None
+
+
+async def _recheck(websocket: WebSocket, owner: str, attached: _Attached,
+                   sessions: omni.OmniSessions | None) -> Close | None:
+    """The run, its newest attempt, the sign-in Omnigent's path rides on, and the runs active
+    in the Sandbox, read again."""
+    was = attached.target
+    async with request_db_connection(websocket) as conn:  # type: ignore[arg-type]
+        target = await messaging.load_target(conn, was.run_id, owner)
+        why = refusal(target)
+        if why is not None:
+            return why
+        assert target is not None
+        shared = await holds_other_runs(conn, target)
     if (target.attempt_id, target.host_id, target.session_id) != (
-        attached.attempt_id, attached.host_id, attached.session_id
+        was.attempt_id, was.host_id, was.session_id
     ):
         return CLOSES["starting"]  # a new attempt: reconnect to its pane
-    return None if await sessions.signed_in() else CLOSES["signed_out"]
+    if attached.source == "omni_attach" and not (sessions and await sessions.signed_in()):
+        return CLOSES["signed_out"]  # Omnigent's socket outlives its token: reconnect direct
+    if shared != attached.shared and attached.relay is not None:
+        attached.shared = shared
+        attached.relay.push_text(frame("terminal_state", {
+            "mode": "view", "source": attached.source, "shared_sandbox": shared}))
+    return None
 
 
 def _deadline(websocket: WebSocket, timing: Timing, now: float) -> float:
@@ -188,39 +232,62 @@ async def run_terminal(websocket: WebSocket, run_id: str) -> None:
         if not _RUN_ID_RE.fullmatch(run_id):
             close = CLOSES["not_found"]
             return
-        target = await _load(websocket, run_id, owner)
-        why = refusal(target, has_omni=sessions is not None)
-        if why is not None:
-            close = why
-            return
-        assert target is not None and sessions is not None
-        assert target.host_id is not None and target.session_id is not None
-        if not await sessions.signed_in():
-            close = CLOSES["signed_out"]
-            return
+        async with request_db_connection(websocket) as conn:  # type: ignore[arg-type]
+            target = await messaging.load_target(conn, run_id, owner)
+            why = refusal(target)
+            if why is not None:
+                close = why
+                return
+            assert target is not None
+            shared = await holds_other_runs(conn, target)
         busy = slots.take(run_id)
         if busy is not None:
             close = busy
             return
         holds_slot = True
         deadline = _deadline(websocket, timing, started)
-        try:
-            upstream = await sessions.attach_terminal(target.host_id, target.session_id)
-        except omni.OmniCallError as exc:
-            close = call_close(exc) or await _diagnose(app, target)
+        pane = TerminalTarget(run_id=run_id, sandbox_id=str(target.sandbox_id),
+                              host_id=target.host_id, session_id=target.session_id,
+                              holds_other_runs=shared)
+        backends: list[TerminalBackend] = []
+        if sessions is not None and await sessions.signed_in():
+            backends.append(OmniAttachBackend(sessions))
+        obo = websocket.headers.get("x-forwarded-access-token", "").strip()
+        if obo:  # the direct path, on this socket's own OBO token (until its exp)
+            backends.append(_bridge(app, OboTokenCredential(obo, expires_at=deadline)))
+        close = CLOSES["signed_out"]
+        source = ""
+        for i, backend in enumerate(backends):
+            try:
+                upstream = await backend.open(pane, "view")
+            except TerminalRefusedError as exc:
+                via_omni = backend.source == "omni_attach"
+                close = (await _diagnose(app, target, via_omni=via_omni)
+                         if exc.kind == "unknown" else refused_close(exc))
+                # Omnigent refusing the sign-in or down: the direct path, when there is one
+                if via_omni and close.kind in {"signed_out", "unreachable"} and i + 1 < len(
+                    backends
+                ):
+                    continue
+                return
+            source = backend.source
+            break
+        if upstream is None:
             return
         opened = True
+        attached = _Attached(target, source, shared)
         audit.update(sandbox_id=target.sandbox_id, attempt_id=target.attempt_id,
-                     omni_session_id=target.session_id, mode="view", source="omni_attach")
+                     omni_session_id=target.session_id, mode="view", source=source,
+                     shared_sandbox=shared)
         emit_security_audit("run_terminal_opened", actor=owner, details=dict(audit))
-        relay = TerminalRelay(
+        relay = attached.relay = TerminalRelay(
             websocket, upstream, deadline=deadline, timing=timing,
             first=frame("terminal_open", {
-                "run_id": run_id, "mode": "view", "source": "omni_attach",
-                "closes_at": iso(deadline), "shared_sandbox": target.sandbox_shared,
+                "run_id": run_id, "mode": "view", "source": source,
+                "closes_at": iso(deadline), "shared_sandbox": shared,
             }),
-            recheck=lambda: _recheck(websocket, owner, target, sessions),
-            diagnose=lambda: _diagnose(app, target),
+            recheck=lambda: _recheck(websocket, owner, attached, sessions),
+            diagnose=lambda: _diagnose(app, target, via_omni=source == "omni_attach"),
         )
         close = await relay.run()
     except Exception as exc:  # noqa: BLE001 - the browser gets 1011 and a reason, never details

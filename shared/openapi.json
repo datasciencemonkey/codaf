@@ -6472,7 +6472,7 @@
               }
             ],
             "title": "Path",
-            "description": "How it opens: omni (Omnigent's attach, needs the secure-code sign-in); direct (the Sandbox path, #351) is not built yet; null when it cannot open"
+            "description": "How it opens: omni (Omnigent's attach, with the secure-code sign-in); direct (the Sandbox path, #351, on the browser's sign-in) when that is missing, or when Omni turns out to be down at open; null when it cannot open"
           },
           "can_take_control": {
             "type": "boolean",
@@ -6482,7 +6482,7 @@
           "shared_sandbox": {
             "type": "boolean",
             "title": "Shared Sandbox",
-            "description": "Other runs' workers are live in this run's Sandbox and can see and type into its session: show the notice"
+            "description": "Other runs are active in this run's Sandbox (the app's records); their workers can see and type into its session: show the notice"
           }
         },
         "additionalProperties": false,

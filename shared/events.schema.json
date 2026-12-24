@@ -874,8 +874,11 @@
           "type": "string"
         },
         "source": {
-          "const": "omni_attach",
-          "description": "Omnigent's own attach for the session",
+          "description": "omni_attach: Omnigent's own attach for the session; sandbox_bridge: the direct path in the Sandbox (#351), when Omni is down or the secure-code sign-in is missing (label it: pane resolved inside the Sandbox)",
+          "enum": [
+            "omni_attach",
+            "sandbox_bridge"
+          ],
           "title": "Source",
           "type": "string"
         },
@@ -932,6 +935,55 @@
         "at"
       ],
       "title": "TerminalPingView",
+      "type": "object"
+    },
+    "TerminalStateFrame": {
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "const": "terminal_state",
+          "title": "Event",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/TerminalStateView"
+        }
+      },
+      "required": [
+        "event",
+        "data"
+      ],
+      "title": "TerminalStateFrame",
+      "type": "object"
+    },
+    "TerminalStateView": {
+      "additionalProperties": false,
+      "description": "Sent when what ``terminal_open`` said changes mid-stream (the re-check every 15 s): for\nnow, other runs became active in the Sandbox, or stopped being.",
+      "properties": {
+        "mode": {
+          "const": "view",
+          "title": "Mode",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "omni_attach",
+            "sandbox_bridge"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "shared_sandbox": {
+          "title": "Shared Sandbox",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "mode",
+        "source",
+        "shared_sandbox"
+      ],
+      "title": "TerminalStateView",
       "type": "object"
     },
     "TurnFrame": {
@@ -1313,6 +1365,7 @@
       "terminal_closed": "#/$defs/TerminalClosedFrame",
       "terminal_open": "#/$defs/TerminalOpenFrame",
       "terminal_ping": "#/$defs/TerminalPingFrame",
+      "terminal_state": "#/$defs/TerminalStateFrame",
       "turn": "#/$defs/TurnFrame",
       "worker_message": "#/$defs/WorkerMessageFrame",
       "worker_reply": "#/$defs/WorkerReplyFrame"
@@ -1352,6 +1405,9 @@
     },
     {
       "$ref": "#/$defs/TerminalClosedFrame"
+    },
+    {
+      "$ref": "#/$defs/TerminalStateFrame"
     }
   ]
 }

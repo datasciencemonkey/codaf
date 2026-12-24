@@ -251,7 +251,8 @@ class Rig(s311.Spike):
 
         self.app.state.worker = SimpleNamespace(
             _target_resolver=SimpleNamespace(
-                omni_sessions=OmniSessions(self.host, self.wsid, self.owner), client=self.client),
+                omni_sessions=OmniSessions(self.host, self.wsid, self.owner), client=self.client,
+                workspace_host=self.host),
             wake=lambda: None)
         await self.serve()
 
@@ -279,8 +280,37 @@ class Rig(s311.Spike):
             self.pg.cleanup()
         shutil.rmtree(getattr(self, "pg_dir", ""), ignore_errors=True)
 
-    async def view(self, *, exp_in: float = 3600, origin: str | None = "app") -> Viewer:
-        return await Viewer.open(self, exp_in=exp_in, origin=origin)
+    async def view(self, *, exp_in: float = 3600, origin: str | None = "app",
+                   token: str | None = None) -> Viewer:
+        return await Viewer.open(self, exp_in=exp_in, origin=origin, token=token)
+
+    async def fallback_check(self) -> None:
+        """#355's direct path behind the same route: signed out of secure code, the route picks
+        the bridge, on the socket's own token (here the U2M token stands in for OBO: dev mode
+        verifies no JWKS, and the SDK exec needs a real one; it goes only into headers)."""
+        await self.backend_up()
+        try:
+            token = await self.creds.access_token()
+            on = await self.view(token=token)
+            await asyncio.sleep(3)
+            omni_source, omni_bytes = (on.open_frame or {}).get("source"), on.bytes
+            await on.close()
+            self.owner.signed_in = False
+            v = await self.view(token=token)
+            await asyncio.sleep(4)
+            res = {"signed_in": {"source": omni_source, "bytes": omni_bytes},
+                   "signed_out": {"source": (v.open_frame or {}).get("source"),
+                                  "bytes": v.bytes, "close": v.close_code,
+                                  "kind": v.closed_kind, "size": (await self.pane()).get("size")}}
+            await v.close()
+            self.owner.signed_in = True
+        finally:
+            await self.backend_down()
+        self.report["fallback_check"] = res
+        self.gate("selection: Omni's attach signed in; the direct bridge signed out",
+                  omni_source == "omni_attach" and omni_bytes > 0
+                  and res["signed_out"]["source"] == "sandbox_bridge"
+                  and res["signed_out"]["bytes"] > 0, res)
 
     # -- the gates -------------------------------------------------------------------------
 
@@ -508,6 +538,8 @@ class Rig(s311.Spike):
             await self.stand_up()
             if self.args.gate1:
                 await self.gate1()
+            elif self.args.fallback_check:
+                await self.fallback_check()
             elif self.args.render_check:
                 # gate 2's render check, then 5c on a Sandbox that is still running (the full
                 # run's 5c followed gate 4, whose idle stop had already begun)
@@ -574,12 +606,13 @@ class Viewer:
         self.done = asyncio.Event()
 
     @classmethod
-    async def open(cls, rig: Rig, *, exp_in: float, origin: str | None) -> Viewer:
+    async def open(cls, rig: Rig, *, exp_in: float, origin: str | None,
+                   token: str | None = None) -> Viewer:
         import websockets
 
         v = cls()
         headers = {"X-Forwarded-User": OWNER,
-                   "X-Forwarded-Access-Token": obo_stand_in(time.time() + exp_in)}
+                   "X-Forwarded-Access-Token": token or obo_stand_in(time.time() + exp_in)}
         url = f"ws://127.0.0.1:{rig.port}/ws/runs/{rig.a.run_id}/terminal"
         allowed = f"http://127.0.0.1:{rig.port}"
         t = time.monotonic()
@@ -644,6 +677,8 @@ def main() -> int:
     parser.add_argument("--idle-timeout", type=int, default=1800)
     parser.add_argument("--attach-seconds", type=float, default=10.0)
     parser.add_argument("--gate1", action="store_true", help="only gate 1, before the relay")
+    parser.add_argument("--fallback-check", action="store_true",
+                        help="only the backend selection: Omni signed in, the bridge signed out")
     parser.add_argument("--render-check", action="store_true",
                         help="only gate 2's render check (needs --pyte-path)")
     parser.add_argument("--pyte-path", default="", help="site-packages holding pyte")

@@ -67,6 +67,39 @@ browser ⇄ WS /ws/runs/{run_id}/terminal ⇄ TerminalRelay (app process)
   attach passes a logger that never emits DEBUG (`omni._NoDebug`); a test runs the whole open with
   logging at DEBUG and finds no token.
 
+## Two paths behind one seam (with #351)
+- The route builds `TerminalBackend`s (`codaf.terminal.backends`) in order:
+  - `OmniAttachBackend` (`run_relay.py`), while `OmniSessions.signed_in()`;
+  - then #351's `SandboxBridgeBackend`, on this socket's own OBO token (`OboTokenCredential`,
+    until the deadline), when the upgrade carries one.
+  
+  If Omni's open is refused as `signed_out` or `unreachable` (Omnigent refusing the token, or
+  down), the route falls through to the bridge. Any other refusal ends the open. Both open
+  `view`; Take control is PR3.
+- The `terminal_open` frame's `source` says which path served: `omni_attach` or `sandbox_bridge`
+  (label the second "pane resolved inside the Sandbox").
+- `TerminalTarget.holds_other_runs` comes from `reusable.active_run_ids(conn, sandbox_id) - {run_id}`
+  (the app's records). It is read at open and at every 15 s re-check; a change is a
+  `terminal_state` frame (`mode`, `source`, `shared_sandbox`).
+- On the bridge path the re-check does not need the secure-code sign-in. A bridge stream that
+  ends without saying why reads only the Sandbox (`gone` when it is stopped or deleted, else
+  `starting`); the reconnect's own open says the rest.
+- **`RunView.terminal`** (`RunTerminalView`, null while the flag is off) is the button's state,
+  composed like the route:
+
+  | Field | Value |
+  |---|---|
+  | `can_open` / `blocked_reason` | `refusal(target)` |
+  | `path` | `omni` when signed in, else `direct` |
+  | `can_take_control` | false until PR3 |
+  | `shared_sandbox` | `holds_other_runs` |
+
+  It costs one sign-in read per Floor page.
+- **Live (9cefok, `--fallback-check`):** signed in, the route served Omni's attach (1,235 B).
+  Signed out of secure code, it served the real bridge in the Sandbox (1,524 B). The pane stayed
+  80×24. The U2M token stood in for the browser's OBO token, because the SDK exec needs a real
+  one.
+
 ## Flags
 - `CODAF_ENABLE_RUN_TERMINAL`: `databricks.yml` variable `enable_run_terminal`, default `"false"`,
   `"true"` on the dev (labs) target, `"false"` on the marketplace target, wired once. The route is

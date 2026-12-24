@@ -372,13 +372,14 @@ class RunTerminalView(View):
         description="Why it cannot open, in plain words with one next step; null when it can"
     )
     path: Literal["omni", "direct"] | None = Field(
-        description="How it opens: omni (Omnigent's attach, needs the secure-code sign-in);"
-        " direct (the Sandbox path, #351) is not built yet; null when it cannot open"
+        description="How it opens: omni (Omnigent's attach, with the secure-code sign-in);"
+        " direct (the Sandbox path, #351, on the browser's sign-in) when that is missing, or"
+        " when Omni turns out to be down at open; null when it cannot open"
     )
     can_take_control: bool = Field(description="False until Take control lands (PR3)")
     shared_sandbox: bool = Field(
-        description="Other runs' workers are live in this run's Sandbox and can see and type into"
-        " its session: show the notice"
+        description="Other runs are active in this run's Sandbox (the app's records); their"
+        " workers can see and type into its session: show the notice"
     )
 
 
@@ -1149,13 +1150,20 @@ TerminalCloseKind = Literal[
 ]
 
 
+TerminalSourceName = Literal["omni_attach", "sandbox_bridge"]
+
+
 class TerminalOpenView(View):
     """The relay is attached (#348): the pane's screen follows as binary frames, then its live
     output. View-only: nothing the browser sends reaches the pane, and it never resizes it."""
 
     run_id: str
     mode: Literal["view"]
-    source: Literal["omni_attach"] = Field(description="Omnigent's own attach for the session")
+    source: TerminalSourceName = Field(
+        description="omni_attach: Omnigent's own attach for the session; sandbox_bridge: the"
+        " direct path in the Sandbox (#351), when Omni is down or the secure-code sign-in is"
+        " missing (label it: pane resolved inside the Sandbox)"
+    )
     closes_at: str = Field(
         description="ISO 8601: the socket closes then (4401, expired) unless closed before"
     )
@@ -1179,6 +1187,15 @@ class TerminalClosedView(View):
     reason: str = Field(description="Plain words with one next step; also the close reason")
 
 
+class TerminalStateView(View):
+    """Sent when what ``terminal_open`` said changes mid-stream (the re-check every 15 s): for
+    now, other runs became active in the Sandbox, or stopped being."""
+
+    mode: Literal["view"]
+    source: TerminalSourceName
+    shared_sandbox: bool
+
+
 class TerminalOpenFrame(View):
     event: Literal["terminal_open"]
     data: TerminalOpenView
@@ -1192,6 +1209,11 @@ class TerminalPingFrame(View):
 class TerminalClosedFrame(View):
     event: Literal["terminal_closed"]
     data: TerminalClosedView
+
+
+class TerminalStateFrame(View):
+    event: Literal["terminal_state"]
+    data: TerminalStateView
 
 
 class RunEventFrame(View):
@@ -1249,7 +1271,8 @@ EventFrame = Annotated[
     | WorkerReplyFrame
     | TerminalOpenFrame
     | TerminalPingFrame
-    | TerminalClosedFrame,
+    | TerminalClosedFrame
+    | TerminalStateFrame,
     Field(discriminator="event"),
 ]
 
