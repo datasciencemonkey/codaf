@@ -248,6 +248,8 @@ async def test_input_is_held_while_the_worker_is_mid_turn_and_sent_when_the_turn
     sent = await _until_state(browser, reason="held_sent")
     assert (sent["held_bytes"], sent["turn"]) == (0, "idle")
     assert omni.typed() == b"\x1bnext step\r"
+    [attach] = [a for a in omni.attaches if a["path"] == ATTACH + "false"]
+    assert attach["received"][-2:] == [b"next step", b"\r"]  # Enter apart: not in a "paste"
     browser.type(bytes=b"x")  # idle: straight through
     await _eventually(lambda: omni.typed().endswith(b"x"))
     browser.leave()

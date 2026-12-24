@@ -50,6 +50,7 @@ HELD_MAX = 64 * 1024
 PREVIEW_CHARS = 500
 REFUSALS_RECORDED = 5  # per socket: a flood of bad tickets cannot fill the run's timeline
 TURN_READ_SECONDS = 5.0
+HELD_ENTER_SECONDS = 0.5  # between held text and the Enter after it
 CTRL_C = b"\x03"
 ESC = b"\x1b"
 PASTE_START, PASTE_END = b"\x1b[200~", b"\x1b[201~"
@@ -410,6 +411,18 @@ class ControlSession:
         if fed.confirm:
             self.push("confirm_interrupt", CONFIRM)
 
+    async def _send_held(self, data: bytes) -> None:
+        """Held input, sent as typed. Each Enter goes on its own, ``HELD_ENTER_SECONDS`` after
+        the text before it: Claude Code takes a burst of keys as a paste, and an Enter inside a
+        paste is a newline, not a submit (live, #350; Omnigent sends its Enter apart too)."""
+        parts = data.split(b"\r")
+        for i, part in enumerate(parts):
+            if part:
+                await self._send(part)
+            if i < len(parts) - 1:
+                await asyncio.sleep(HELD_ENTER_SECONDS)
+                await self._send(b"\r")
+
     async def _send(self, data: bytes) -> None:
         upstream = self.relay.upstream if self.relay is not None else None
         if upstream is None or not data:
@@ -605,7 +618,7 @@ class ControlSession:
         if self.mode != "control" or gate is None:
             return
         if gate.held and "busy" not in (was, turn):  # ended, on two readings in a row
-            await self._send(gate.flush())
+            await self._send_held(gate.flush())
             self.push("held_sent", HELD_SENT)
         elif turn != was:
             self.push("turn")
