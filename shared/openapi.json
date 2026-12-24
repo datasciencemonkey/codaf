@@ -2438,6 +2438,56 @@
         }
       }
     },
+    "/api/runs/{run_id}/terminal/control": {
+      "post": {
+        "tags": [
+          "runs"
+        ],
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TakeControlRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TerminalTicketReply"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/runs": {
       "get": {
         "tags": [
@@ -7582,6 +7632,46 @@
           "raw_signal"
         ],
         "title": "SuggestPreferenceRequest"
+      },
+      "TakeControlRequest": {
+        "properties": {
+          "socket_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 16,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "title": "Socket Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "socket_id"
+        ],
+        "title": "TakeControlRequest",
+        "description": "Take control of one open terminal socket (its ``terminal_control.socket_id``)."
+      },
+      "TerminalTicketReply": {
+        "properties": {
+          "ticket": {
+            "type": "string",
+            "title": "Ticket",
+            "description": "Secret: never put it in a URL, never log it"
+          },
+          "expires_at": {
+            "type": "string",
+            "title": "Expires At",
+            "description": "ISO 8601: unused, it is refused after this (30 s)"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ticket",
+          "expires_at"
+        ],
+        "title": "TerminalTicketReply",
+        "description": "Take control (#350): a ticket for one terminal socket. Send it on that socket as\n``{\"type\": \"take_control\", \"ticket\": ...}``; it works once, for that socket only."
       },
       "Track": {
         "type": "string",
