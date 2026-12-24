@@ -67,8 +67,12 @@ describe("readChatFrame", () => {
     const pr = { url: "https://github.com/acme/connector/pull/44", number: 44, state: "open" };
     expect(readChatFrame("pr_updated", JSON.stringify({ run_id: "r1", at: update.at, pr, update }))).toEqual({ kind: "pr_updated", at: update.at, pr: 44, update });
     expect(readChatFrame("chat_closed", JSON.stringify({ run_id: "r1", at: update.at, reason: "You closed the chat." }))).toEqual({ kind: "chat_closed", at: update.at, reason: "You closed the chat." });
-    const message = { message_id: "m1", run_id: "r1", text: "<b>hi</b>", sent_at: update.at, state: "delivered", reason: null };
+    const message = { message_id: "m1", run_id: "r1", text: "<b>hi</b>", sent_at: update.at, state: "delivered", reason: null, via: "mcp", mcp_client: "Claude Code" };
     expect(readChatFrame("worker_message", JSON.stringify(message))).toEqual({ kind: "worker_message", message });
+    // #346: no route (a frame from before it was kept) or one this build can't name is no route
+    const { via: _via, mcp_client: _client, ...before } = message;
+    expect(readChatFrame("worker_message", JSON.stringify(before))).toEqual({ kind: "worker_message", message: { ...before, via: null, mcp_client: null } });
+    expect(readChatFrame("worker_message", JSON.stringify({ ...message, via: "fax" }))).toMatchObject({ message: { via: null } });
     expect(readChatFrame("worker_reply", JSON.stringify({ run_id: "r1", text: "Done.", at: update.at }))).toEqual({ kind: "worker_reply", reply: { run_id: "r1", text: "Done.", at: update.at } });
     // A matter this build cannot name, a state it does not know, or not JSON: not a frame
     const odd = { ...update, matters: [{ kind: "teleport", text: "x" }] };

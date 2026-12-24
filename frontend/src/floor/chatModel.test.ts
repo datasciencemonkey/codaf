@@ -58,7 +58,7 @@ describe("bubbleOf", () => {
 
 describe("latestMessage", () => {
   it("keeps the newest message, at the furthest state it reached, from the view, the reply and the stream", () => {
-    const m = (id: string, at: string, state: WorkerMessageView["state"]): WorkerMessageView => ({ message_id: id, run_id: "run_44", text: id, sent_at: at, state, reason: null });
+    const m = (id: string, at: string, state: WorkerMessageView["state"]): WorkerMessageView => ({ message_id: id, run_id: "run_44", text: id, sent_at: at, state, reason: null, via: "app", mcp_client: null });
     const sent = m("msg_1", "2026-12-21T13:59:00Z", "sent");
     const delivered = { ...sent, state: "delivered" as const };
     expect(latestMessage(delivered, sent)).toBe(delivered);

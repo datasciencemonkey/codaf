@@ -11,6 +11,7 @@ import type {
 import { FAKE_CODES, type FakeRun, type World } from "./scenarios.fake";
 import { reusableLink } from "./sandboxes.fake";
 import { chatLive, chatView, updatesOf } from "./chat.fake";
+import { VIA_APP } from "./via.fake";
 
 /**
  * The Floorplan views (#198) composed from the fake's world, the way `backend/codaf/api/
@@ -381,6 +382,7 @@ function pendingApprovals(world: World): ApprovalView[] {
                 issue_url: t.issue_url ?? null,
               })),
               unknown_issues: item.unknown_issues ?? [],
+              ...((item.intake_id !== undefined && world.proposalVia?.[item.intake_id]) || VIA_APP),
             },
           }),
         ];

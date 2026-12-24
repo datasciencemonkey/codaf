@@ -44,7 +44,7 @@ describe("ApprovalCard", () => {
     expect(onDecide.mock.calls[0][0]).toEqual({ type: "approve", approval: proposal });
     expect((onDecide.mock.calls[0][0] as { approval: ApprovalView }).approval).toBe(proposal);
 
-    const gone: ApprovalView = { ...proposal, actions: ["deny"], proposal: { runs: [], unknown_issues: [12] } };
+    const gone: ApprovalView = { ...proposal, actions: ["deny"], proposal: { ...proposal.proposal!, runs: [], unknown_issues: [12] } };
     rerender(<ApprovalCard approval={gone} now={NOW} allowedHosts={["github.com"]} onDecide={onDecide} onOpenRun={vi.fn()} />);
     expect(within(card()).queryByRole("button", { name: /Start|Approve/ })).toBeNull();
     expect(card().textContent).toContain("Issue #12 no longer exists, so this can only be denied.");

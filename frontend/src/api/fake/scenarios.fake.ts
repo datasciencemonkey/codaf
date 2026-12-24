@@ -15,6 +15,7 @@ import { emptyConversation, type FakeConversation } from "./conversation.fake";
 import type { FakeSandboxes } from "./sandboxes.fake";
 import type { FakeEarlier } from "./earlier.fake";
 import { seedChat, withHistory, type FakeChat } from "./chat.fake";
+import { VIA_APP, type CameIn } from "./via.fake";
 
 /**
  * The Floorplan scenarios (spec §7.3; the GitHub-held two since #260, `archive` for #266, `everySection` for #293), as today's route payloads. Every payload is typed
@@ -124,6 +125,8 @@ export interface World {
   earlier?: FakeEarlier[];
   /** Worker chats and update summaries by run id (#312, `chat.fake.ts`); unset: `chat: null`. */
   chats?: Record<string, FakeChat>;
+  /** Where each pending run proposal came in, by intake id (#346, `via.fake.ts`); unset: the app. */
+  proposalVia?: Record<number, CameIn>;
   seq: number;
   /** Runs queued here follow the first session's script (the `firstRun` scenario, S6). */
   firstSession?: boolean;
@@ -564,6 +567,7 @@ export function decidedProposal(
         },
       ],
       unknown_issues: [],
+      ...VIA_APP,
     },
     command: null,
     tool_write: null,
@@ -903,13 +907,14 @@ function chatOpen(now: number): World {
     ...seedRun(now, { n: 42, factory: MCP, state: "in_review", title: "OAuth instead of PATs", ago: 5 * HOUR, pr: 39, pr_state: "open", results: shippedResults("Opened PR #39 with the evidence pack") }),
     omni_session: omni(42, "ended", 3 * HOUR),
   };
-  const message = (run: FakeRun, n: number, text: string, ago: number, state: "sent" | "delivered") => ({
+  const message = (run: FakeRun, n: number, text: string, ago: number, state: "sent" | "delivered", came: CameIn = VIA_APP) => ({
     message_id: `msg_${n}`,
     run_id: run.run_id,
     text,
     sent_at: at(ago),
     state,
     reason: null,
+    ...came,
   });
   const runs = [starting, working, noChanges, shippedOpen, merged, closed];
   const chats: Record<string, FakeChat> = {
