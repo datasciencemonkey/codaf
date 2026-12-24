@@ -137,7 +137,7 @@ async def dispatch_run(
     intent: str,
     lookup: RepoLookup = lookup_public_repo,
     turn_id: str | None = None,
-    via: Via = "app",
+    via: Via,
     mcp_client: str | None = None,
 ) -> dict[str, Any]:
     """Propose one run of ``intent`` on a public GitHub repo. Never approves, launches or gates.
@@ -602,6 +602,7 @@ def build_new_tools(
             intent=str(args.get("intent") or ""),
             lookup=repo_lookup,
             turn_id=turn_id,
+            via="app",
         )
 
     async def _status(args: dict[str, Any]) -> dict[str, Any]:

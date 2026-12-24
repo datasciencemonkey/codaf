@@ -127,11 +127,11 @@ async def test_dispatch_run_proposes_one_unapproved_chat_ticket_on_the_repos_own
 ) -> None:
     # Whitespace (newlines too) collapses: the approval card shows the whole ask on one line
     first = await dispatch_run(
-        db_conn, owner_user=OWNER, repo=f"https://github.com/{REPO}",
+        db_conn, via="app", owner_user=OWNER, repo=f"https://github.com/{REPO}",
         intent=INTENT.replace(" with", "\n\n   with"), lookup=_Lookup(),
     )
     again = await dispatch_run(
-        db_conn, owner_user=OWNER, repo=REPO, intent=INTENT, lookup=_Lookup()
+        db_conn, via="app", owner_user=OWNER, repo=REPO, intent=INTENT, lookup=_Lookup()
     )
 
     assert first["status"] == "pending_owner_approval" and first["repo"] == REPO
@@ -174,7 +174,9 @@ async def test_dispatch_run_reuses_the_owners_factory_for_that_repo_unchanged(
         factory_id="mine", team_id="default", launched_by=OWNER, owner=OWNER, name="Mine",
         config=FactoryConfig(intent="Ship", repo=REPO.upper(), allowed_paths=["src/**"]),
     )
-    res = await dispatch_run(db_conn, owner_user=OWNER, repo=REPO, intent=INTENT, lookup=_Lookup())
+    res = await dispatch_run(
+        db_conn, via="app", owner_user=OWNER, repo=REPO, intent=INTENT, lookup=_Lookup()
+    )
     assert res["status"] == "pending_owner_approval"
     assert await _rows(
         db_conn, "SELECT factory_id, config_version FROM codaf.factories ORDER BY factory_id"
@@ -195,7 +197,9 @@ async def test_dispatch_run_never_rewrites_a_factory_it_did_not_find_for_the_rep
         factory_id=repo_factory_id(REPO), team_id="default", launched_by="someone-else",
         owner="someone-else", name="Theirs", config=other,
     )
-    res = await dispatch_run(db_conn, owner_user=OWNER, repo=REPO, intent=INTENT, lookup=_Lookup())
+    res = await dispatch_run(
+        db_conn, via="app", owner_user=OWNER, repo=REPO, intent=INTENT, lookup=_Lookup()
+    )
     assert res["status"] == "factory_conflict"
     assert await _rows(db_conn, "SELECT config, config_version FROM codaf.factories") == [
         (other.model_dump(), 1)
@@ -214,14 +218,18 @@ async def test_dispatch_run_never_rewrites_a_factory_it_did_not_find_for_the_rep
 async def test_dispatch_run_refuses_a_repo_it_cannot_find_and_records_nothing(
     db_conn: psycopg.AsyncConnection, repo: str, lookup: _Lookup, status: str
 ) -> None:
-    res = await dispatch_run(db_conn, owner_user=OWNER, repo=repo, intent=INTENT, lookup=lookup)
+    res = await dispatch_run(
+        db_conn, via="app", owner_user=OWNER, repo=repo, intent=INTENT, lookup=lookup
+    )
     assert res["status"] == status
     assert lookup.asked == ([] if status == "invalid_repo" else [REPO])
     with pytest.raises(ValueError, match="intent"):
-        await dispatch_run(db_conn, owner_user=OWNER, repo=REPO, intent="  ", lookup=_Lookup())
+        await dispatch_run(
+            db_conn, via="app", owner_user=OWNER, repo=REPO, intent="  ", lookup=_Lookup()
+        )
     # Longer than the approval card shows in full: refused, not cut
     long_ask = await dispatch_run(
-        db_conn, owner_user=OWNER, repo=REPO, intent="x" * 201, lookup=_Lookup()
+        db_conn, via="app", owner_user=OWNER, repo=REPO, intent="x" * 201, lookup=_Lookup()
     )
     assert long_ask["status"] == "intent_too_long"
     for table in ("factories", "tickets", "intake"):
@@ -237,7 +245,8 @@ async def test_an_approved_chat_proposal_runs_its_own_intent_through_the_gate_to
     rig = _Rig(tmp_path)
     rig.agent = _committing_agent(rig)
     res = await dispatch_run(
-        db_conn, owner_user=PUB_OWNER, repo=PUB_REPO, intent=INTENT, lookup=_Lookup("found", "main")
+        db_conn, via="app",
+        owner_user=PUB_OWNER, repo=PUB_REPO, intent=INTENT, lookup=_Lookup("found", "main")
     )
     app = _app(db_conn)
 

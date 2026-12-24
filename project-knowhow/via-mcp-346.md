@@ -2,7 +2,12 @@
 
 Follow-up to #344 ([`mcp-server-344.md`](mcp-server-344.md)). A worker message (#314) or a run
 proposal (`dispatch_run`) sent through `/mcp` used to be recorded exactly like the owner's own,
-because the MCP client sends the owner's bearer. Now each one records where it came in.
+because the MCP client sends the owner's bearer. Now each one records the route it came in on.
+
+**A route, not proof of who acted** (review). `app` means "PartyFact's own routes", not "the
+owner, verified": a holder of the owner's bearer can also call those (it can read `/api/me`'s
+CSRF token and set the app's `Origin`; AGENTS.md §2.2). So `mcp` is the signal to show, and the
+UI never presents `app` or null as owner-verified.
 
 ## What is recorded
 - **Migration 195** (`message_and_proposal_via`, in the open-chat block after 194). It adds
@@ -13,10 +18,11 @@ because the MCP client sends the owner's bearer. Now each one records where it c
   proposal with a `turn_id` must have come from the chat agent, but it stays NULL too: filling
   in only the rows we can infer would make NULL mean two things.
 - **Who sets it.** The app paths pass `via="app"`: the `POST /api/runs/{id}/messages` route and
-  `dispatch_run`'s default, which the chat agent uses. The MCP tools pass `via="mcp"` with the
-  client's name: `start_run` calls `dispatch_run(via="mcp", mcp_client=…)` and `message_worker`
-  calls `post_worker_message(via="mcp", …)`. `post_worker_message` and `messaging.record` take
-  `via` as a required keyword, so a new caller has to say which one it is.
+  the chat agent's `dispatch_run` call. The MCP tools pass `via="mcp"` with the client's name:
+  `start_run` calls `dispatch_run(via="mcp", mcp_client=…)` and `message_worker` calls
+  `post_worker_message(via="mcp", …)`. `dispatch_run`, `post_worker_message` and
+  `messaging.record` all take `via` as a required keyword with no default, so a new caller has
+  to say which one it is.
 - **A reused proposal keeps its first source.** `dispatch_run` hands back an identical queued
   proposal instead of filing a second one, so if the owner proposed it in the app first, an MCP
   client asking for the same run reads `app`.
@@ -63,7 +69,9 @@ as null before it validates.
 ## Not done (follow-ups)
 - **The "via MCP" badge (frontend).** It goes in a separate `fe-` PR after this merges: on
   the bubble's latest message (`ChatView.latest_message.via`) and on the proposal card
-  (`ApprovalView.proposal.via`). Show `mcp_client` as plain text only.
+  (`ApprovalView.proposal.via`). Show `mcp_client` as plain text inside a bidi isolate
+  (`<bdi>` or `dir="auto"`): `client_name()` drops bidi overrides, but right-to-left letters
+  can still reorder the text next to them.
 - **The text posted to the worker is unchanged.** An MCP-sent message still reaches Claude as
   the owner's own words. Marking it in the posted text needs care: the transcript matcher
   compares that text (#314).

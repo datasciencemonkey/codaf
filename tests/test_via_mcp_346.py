@@ -39,7 +39,7 @@ async def test_a_proposals_decision_events_say_where_it_came_from(
     by_mcp = await dispatch_run(db_conn, owner_user=OWNER, repo="acme/conn", intent="add a retry",
                                 lookup=_Lookup(), via="mcp", mcp_client="Claude Code")
     in_app = await dispatch_run(db_conn, owner_user=OWNER, repo="acme/conn", intent="add a test",
-                                lookup=_Lookup())
+                                lookup=_Lookup(), via="app")
     app = _app(db_conn)
     cards = {a["approval_id"]: a for a in await _json(app, "/api/approvals")}
     mcp_card, app_card = (cards[f"proposal:{r['intake_id']}"] for r in (by_mcp, in_app))

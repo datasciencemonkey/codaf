@@ -240,7 +240,8 @@ async def test_dispatch_run_stops_filing_once_the_queue_holds_every_card_it_can_
     assert tools.MAX_PENDING_PROPOSALS == PROPOSAL_LIMIT
     monkeypatch.setattr(tools, "MAX_PENDING_PROPOSALS", 1)
     res = await dispatch_run(
-        db_conn, owner_user=OWNER, repo="datasciencemonkey/codaf", intent="x", lookup=_found
+        db_conn, via="app", owner_user=OWNER, repo="datasciencemonkey/codaf", intent="x",
+        lookup=_found,
     )
     assert res["status"] == "too_many_pending_proposals"
     cur = await db_conn.execute("SELECT count(*) FROM codaf.intake")

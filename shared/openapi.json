@@ -3648,7 +3648,7 @@
               }
             ],
             "title": "Via",
-            "description": "Where it came in (#346). app: PartyFact itself (Message the worker, the chat agent). mcp: an MCP client acting as the owner through PartyFact's /mcp (a coding agent, Agent Bricks). Null: recorded before PartyFact kept this"
+            "description": "The route it came in on (#346). app: PartyFact's own routes (Message the worker, the chat agent). mcp: PartyFact's /mcp, from an MCP client calling as the owner (a coding agent, Agent Bricks). A route, not proof of who acted: show mcp, never treat app as verified. Null: recorded before PartyFact kept this"
           },
           "mcp_client": {
             "anyOf": [
@@ -7900,7 +7900,7 @@
               }
             ],
             "title": "Via",
-            "description": "Where it came in (#346). app: PartyFact itself (Message the worker, the chat agent). mcp: an MCP client acting as the owner through PartyFact's /mcp (a coding agent, Agent Bricks). Null: recorded before PartyFact kept this"
+            "description": "The route it came in on (#346). app: PartyFact's own routes (Message the worker, the chat agent). mcp: PartyFact's /mcp, from an MCP client calling as the owner (a coding agent, Agent Bricks). A route, not proof of who acted: show mcp, never treat app as verified. Null: recorded before PartyFact kept this"
           },
           "mcp_client": {
             "anyOf": [

@@ -220,13 +220,14 @@ class WorkerReplyView(View):
     at: str = Field(description="When the worker finished it")
 
 
-# #346: where the owner's message or run proposal came in. The MCP client acts as the owner (its
-# bearer is the owner's), so this tells what the owner did in PartyFact from what an MCP client
-# did on their behalf
+# #346: the route an owner's message or run proposal came in on. Both carry the owner's identity
+# (an MCP client sends the owner's bearer), so this is a route, not proof of who acted: mcp is the
+# signal to show; app is not "verified owner" (a holder of the bearer can call the app's routes)
 Via = Literal["app", "mcp"]
 VIA = (
-    "Where it came in (#346). app: PartyFact itself (Message the worker, the chat agent). mcp:"
-    " an MCP client acting as the owner through PartyFact's /mcp (a coding agent, Agent Bricks)."
+    "The route it came in on (#346). app: PartyFact's own routes (Message the worker, the chat"
+    " agent). mcp: PartyFact's /mcp, from an MCP client calling as the owner (a coding agent,"
+    " Agent Bricks). A route, not proof of who acted: show mcp, never treat app as verified."
     " Null: recorded before PartyFact kept this"
 )
 MCP_CLIENT = (
