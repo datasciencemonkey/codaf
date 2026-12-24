@@ -62,7 +62,9 @@ async def test_a_proposals_decision_events_say_where_it_came_from(
     assert decided[mcp_card["approval_id"]]["proposal"]["via"] == "mcp"  # its receipt keeps it
 
 
-async def test_what_was_recorded_before_346_reads_via_null(db_conn: psycopg.AsyncConnection) -> None:
+async def test_what_was_recorded_before_346_reads_via_null(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
     await _factory(db_conn)
     await _run(db_conn, "run-a", state="running")
     legacy = ("message_id, run_id, team_id, launched_by, factory_id, sent_by, text, sandbox_id,"
