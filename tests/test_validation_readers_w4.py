@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -190,6 +191,21 @@ async def test_a_reply_over_the_limit_is_not_read_to_the_end() -> None:
     with pytest.raises(gateway.UnusableAnswer, match="reply_too_large"):
         await ask(FakeGateway(httpx.Response(200, content=too_long())))
     assert chunks_read == enough
+
+
+async def test_a_reply_that_trickles_in_is_cut_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Each byte is in time for a per-read timeout, so only a limit on the whole call stops this.
+    monkeypatch.setattr(gateway, "CALL_SECONDS", 0.05)
+
+    async def trickle() -> AsyncIterator[bytes]:
+        for _ in range(50):
+            yield b" "
+            await asyncio.sleep(0.01)
+
+    fake = FakeGateway(httpx.Response(200, content=trickle()))
+    with pytest.raises(gateway.TemporaryFailure, match="timeout"):
+        await ask(fake)
+    assert len(fake.requests) == 1
 
 
 @pytest.mark.parametrize(

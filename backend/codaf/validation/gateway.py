@@ -13,6 +13,7 @@ here may take more than linear time on it. A slow match would stop every other r
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -30,7 +31,8 @@ EVIDENCE_MODEL = "system.ai.gemini-4-argon"
 # Over this the gateway cuts the connection instead of answering, so it is checked before sending.
 MAX_REQUEST_BYTES = 32 * 1024 * 1024
 MAX_REPLY_BYTES = 256 * 1024
-TIMEOUT_SECONDS = 180.0
+TIMEOUT_SECONDS = 180.0  # for each read or write
+CALL_SECONDS = 300.0  # for one whole call, so a reply that trickles in cannot hold a worker
 # Text costs at most one token a byte. The least seen live was one per 31 bytes (8000 spaces).
 MAX_TEXT_BYTES_PER_TOKEN = 40
 
@@ -192,6 +194,7 @@ async def _post(
     received = bytearray()
     try:
         async with (
+            asyncio.timeout(CALL_SECONDS),
             httpx.AsyncClient(transport=transport, timeout=TIMEOUT_SECONDS) as client,
             client.stream(
                 "POST",
@@ -209,7 +212,7 @@ async def _post(
                     received += chunk
                     if len(received) > MAX_REPLY_BYTES:
                         break
-    except httpx.TimeoutException:
+    except (TimeoutError, httpx.TimeoutException):
         raise TemporaryFailure("timeout") from None
     except httpx.TransportError:
         raise TemporaryFailure("connection") from None
