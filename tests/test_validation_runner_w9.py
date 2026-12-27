@@ -522,6 +522,7 @@ class Stubborn:
     async def __call__(self, work: Work, token: str, store: Store) -> None:
         if self.inside.is_set():
             return  # a later try works
+        self.store = store
         try:
             if self.how == "finally hangs":
                 try:
@@ -579,6 +580,7 @@ async def test_a_handler_that_will_not_stop_does_not_hold_up_shutdown(
     assert time.monotonic() - began < runner.STOP_SECONDS < 5  # what runtime gives a stop
     row = await rig.row()
     assert (row["state"], row["attempt"]) == ("ready", 0)
+    assert handler.store._closed
     assert caplog.text.count("was left behind") == 1 and "did not stop in time" not in caplog.text
     # The lease is free, and its next holder may run the same row while the old handler lives
     lease = PostgresLeaderLease(rig.dsn, table="validation_leader")
@@ -593,14 +595,33 @@ async def test_a_handler_that_will_not_stop_at_the_time_limit_is_left_behind(
     rig: Rig, how: str, during: str, monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    monkeypatch.setattr(runner, "HANDLER_SECONDS", 0.05)
+    monkeypatch.setattr(runner, "HANDLER_SECONDS", 0.3)
     monkeypatch.setattr(runner, "LIMIT_GRACE_SECONDS", 0.05)
     await rig.validation()
     await rig.work()
     handler = Stubborn(how)
-    # Even with the flag gone, the row and the epoch refuse it
+    # Even with the flag gone, the database refuses it: first by the row's state, while this pass
+    # still leads, then by the epoch
     monkeypatch.setattr(Store, "close", lambda self: None)
-    await rig.make(handler).start()
+    other_done = asyncio.Event()
+
+    async def first(work: Work, token: str, store: Store) -> None:
+        monkeypatch.setattr(runner, "HANDLER_SECONDS", 30)  # its own limit is already running
+        if during == "the same pass":
+            await rig.work("w2", "read_demo")
+        await handler(work, token, store)
+
+    async def other(work: Work, token: str, store: Store) -> None:
+        await other_done.wait()
+
+    await rig.make(log_check=first, read_demo=other).start()
+    if during == "the same pass":
+        async with asyncio.timeout(10):
+            while (await rig.row())["state"] != "waiting" or (
+                await rig.row("w2"))["state"] != "running":
+                await asyncio.sleep(0.01)
+        await left_nothing(rig, handler)
+        other_done.set()
     await rig.settled(1)
     row = await rig.row()
     assert (row["state"], row["error_code"]) == ("waiting", "timeout")
@@ -610,7 +631,7 @@ async def test_a_handler_that_will_not_stop_at_the_time_limit_is_left_behind(
         rig.clock.advance(60)
         await rig.settled(2)
         assert (await rig.row())["state"] == "done"
-    await left_nothing(rig, handler)
+        await left_nothing(rig, handler)
 
 
 async def test_a_store_that_was_closed_midway_rolls_back(rig: Rig) -> None:
