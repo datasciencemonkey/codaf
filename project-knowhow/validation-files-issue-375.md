@@ -15,7 +15,7 @@ Code: `backend/codaf/validation/{volumes,file_checks}.py`. Tests: `tests/test_va
 - **Run `record.check_volume_roles` before every upload.** `upload` refuses paths outside the volume it is given, but only the record knows which volume is the private one.
 - **Give every upload a new file id.** After any failure except 409, the path is deleted.
 - **State the range `read_range` really returned.** It stops at 2 MiB, so `Content-Range` comes from the length of the answer. A player asks for the rest by itself. Turn a suffix range (`bytes=-500`) into numbers with the recorded size.
-- **Call `check_file` in a thread.** The slowest of the 24 MB hostile files tried took about 3.5 s of CPU, and the hungriest about 430 MB. A paper of 7 MB took 1.4 s.
+- **Call `check_file` in a thread.** About 55 kinds of hostile pdf up to 24 MB were tried: the slowest took 14 to 15 s of CPU on a busy machine, and the hungriest about 480 MB. A deck of 80 screenshots in 4K took about 5 s, and 11 s in the slowest flat colour (`#2f4546`), a paper of 7 MB 1.5 s.
 - **Pass `has_sound` to `mark_file_checked`,** and read it with `record.clip_has_sound`.
 
 ## Files that look fine and are refused
@@ -26,6 +26,17 @@ Code: `backend/codaf/validation/{volumes,file_checks}.py`. Tests: `tests/test_va
 
 ## Accepted limit (ruling of 2026-12-27)
 The checks stop code from leaving **by accident**. Something hidden on purpose can get through: an archive or code in the private metadata of a picture or video, or an attachment in a pdf built by hand to fool this parser. That is like code pasted into prose: the partner chooses and approves the exact files. Do not build more for it. An ordinary pdf with an attachment, from any tool, must always be refused.
+
+## Limits for a pdf
+- **Unpacked data: 2 GiB** (`pdf_too_detailed`). One 4K picture is 25 MB unpacked, so this is about 85 of them. It is streamed, so it costs time, not memory: about 2.5 to 3 s a GiB. The advice is JPEG pictures, which are not unpacked, or two files; printing the pdf again would not help.
+- **Reading dictionaries: `MAX_PDF_WORK`.** One unit is about 10 ns. Every step that takes longer than its bytes suggest is charged for it: each object, each delimiter, each word, each `#`. A 22 MB tagged pdf with nothing packed uses 190 M of the 300 M.
+- **Searching what was unpacked: `MAX_PDF_SEARCH`.** Each byte is looked at once for free; every further pass, and every place where the pattern runs, is charged.
+- **A flat colour repeats three bytes millions of times, and Chrome stores pictures without a predictor.** Navy `#1b2f45` spells `/E` in every pixel, `#2f4546` spells `/EF`, and `#2f2f2f` is nothing but `/`. So in pictures only whole plain names, and `/EF` with a byte that may follow it, count as a find. The full pattern runs only over object streams, which are text. Try a new search on such colours, not only on noise.
+
+Corners that are left on purpose:
+- **A name with letters written as codes** (`/Embedded#46ile`) is found in the file itself and in object streams, but not in a stream that is not recognised as one. No known tool writes it; it takes a pdf built by hand.
+- **A flat colour of four bytes a pixel** (CMYK, no predictor) that spells `/EF` and then a space, a digit or `<` is refused as `pdf_too_detailed`. That is 17 colours in 4 billion, and JPEG pictures avoid it.
+- **The slowest file takes about 15 s.** It fills every limit at once. This is accepted; `check_file` runs in a thread.
 
 ## Traps
 - **`/Type /EmbeddedFile` is optional in a pdf**, names can be written with `#` escapes, and the list of attachments can sit inside a compressed object stream. A search of the raw bytes misses all three.
