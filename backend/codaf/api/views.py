@@ -1128,6 +1128,9 @@ EvidenceAnswer = Literal["supports", "contradicts", "not_found"]
 class ValidationErrorDetail(View):
     code: str = Field(description="Stable; switch on this")
     message: str = Field(description="What went wrong and what to do next, in plain words")
+    stops: list[ValidationStop] = Field(
+        default=[], description="Only with cannot_send: everything that keeps can_send false"
+    )
 
 
 class ValidationErrorView(View):
@@ -1243,6 +1246,9 @@ class EvidenceView(View):
     citations: list[CitationView] = Field(description="repo")
     not_read: list[str] = Field(description="repo: paths the review could not read")
     moments: list[MomentView] = Field(description="demo: open the video at start_s")
+    sound_read: bool | None = Field(
+        description="demo: whether the sound was read too; null: it has none, or not known"
+    )
     labels: list[str] = Field(description="diagram, document: the words it was found by")
     page: int | None = Field(description="diagram, document")
     log_window: str | None = Field(description="log: <from>/<to>, ISO dates")

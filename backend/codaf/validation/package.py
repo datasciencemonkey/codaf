@@ -267,7 +267,7 @@ def is_approved(now: Snapshot, outbox: str | None) -> bool:
 
 
 async def approve(
-    db: AsyncConnectionPool,
+    db: record.DbTarget,
     validation_id: str,
     manifest_sha256: str,
     *,

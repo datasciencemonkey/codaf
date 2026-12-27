@@ -614,6 +614,40 @@ async def add_claim(
 # --- Files and integration points -------------------------------------------------------------
 
 
+async def before_upload(
+    db: DbTarget,
+    validation_id: str,
+    *,
+    name: str,
+    private_override: str | None = None,
+    outbox_override: str | None = None,
+    owner: str,
+) -> tuple[str, str]:
+    """Refuse an upload that could not be kept, before it is read. Returns the private volume in
+    use and the validation's id as stored. ``receive_file`` looks at all of it again."""
+    _text("file_name", name, 255)
+    async with _tx(db) as conn:
+        validation, _ = await _lock_open(conn, validation_id, owner)
+        private, _ = await volumes_in_use(conn, private_override, outbox_override)
+        return private, str(validation["validation_id"])
+
+
+async def get_file(db: DbTarget, validation_id: str, file_id: str, *, owner: str) -> Row:
+    """One file of the owner's validation, from any of its cycles."""
+    async with acquire_connection(db) as conn:
+        row = await _one(
+            conn,
+            "SELECT f.* FROM codaf.validation_files f"
+            " JOIN codaf.validation_cycles c ON c.cycle_id = f.cycle_id"
+            " JOIN codaf.validations v ON v.validation_id = c.validation_id"
+            " WHERE f.file_id = %s AND v.validation_id = %s AND v.launched_by = %s",
+            file_id, validation_id, owner,
+        )
+    if row is None:
+        raise RecordError("not_found")
+    return row
+
+
 async def receive_file(
     db: DbTarget,
     validation_id: str,
@@ -978,6 +1012,20 @@ async def own_connection(pool: AsyncConnectionPool) -> AsyncIterator[psycopg.Asy
         yield conn
     finally:
         await conn.close()
+
+
+async def get_manifest(db: DbTarget, package_id: str, *, owner: str) -> dict[str, Any]:
+    """The manifest as it was approved. Once a package is sent, this is what was sent."""
+    async with acquire_connection(db) as conn:
+        row = await _one(
+            conn,
+            "SELECT manifest FROM codaf.validation_packages"
+            " WHERE package_id = %s AND launched_by = %s",
+            package_id, owner,
+        )
+    if row is None:
+        raise RecordError("not_found")
+    return dict(row["manifest"])
 
 
 async def approve_package(

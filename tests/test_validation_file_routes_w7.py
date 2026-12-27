@@ -1,0 +1,644 @@
+"""The file and package routes (#375): from an upload to the package in the outbox.
+
+Real Postgres and the whole app, over a fake Files API that holds both volumes. A partner's file
+lands in the private volume, is checked, and leaves only inside the package the owner approved.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import io
+import json
+import re
+import zipfile
+from collections.abc import AsyncIterator, Awaitable, Callable
+from pathlib import Path
+from typing import Any
+
+import httpx
+import psycopg
+import pytest
+from psycopg_pool import AsyncConnectionPool
+
+from codaf.api import _validation_signals as signals
+from codaf.api import validations
+from codaf.app import create_main_app
+from codaf.auth.middleware import issue_csrf_token
+from codaf.config import load_settings
+from codaf.protocols import FakeCredentialBroker
+from codaf.validation import file_checks, package, record, volumes
+from test_validation_file_checks_w7 import git, mp4, pdf, png
+
+BASE_URL, OWNER, TOKEN = "http://localhost:8000", "dev-owner", "owner-token-value"
+PRIVATE, OUTBOX = "/Volumes/main/pf/private", "/Volumes/main/pf/outbox"
+ROOT = "/api/validations"
+FILES_API = "/api/2.0/fs/files"
+CSP = "content-security-policy"
+
+
+class FilesApi(httpx.AsyncBaseTransport):
+    """Both volumes, by path. ``answer`` replaces the reply to everything but a DELETE."""
+
+    def __init__(self) -> None:
+        self.files: dict[str, bytes] = {}
+        self.answer: int | None = None
+        self.on_put: Callable[[], Awaitable[Any]] | None = None
+        self.calls: list[tuple[str, str]] = []
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        assert request.headers["authorization"] == f"Bearer {TOKEN}"
+        assert request.url.host == "workspace.example.com"
+        path = request.url.path.removeprefix(FILES_API)
+        self.calls.append((request.method, path))
+        if request.method == "DELETE":
+            return httpx.Response(204 if self.files.pop(path, None) is not None else 404)
+        if self.answer is not None:
+            return httpx.Response(self.answer, text=f"secret {path}")
+        if request.method == "PUT":
+            if path in self.files and request.url.params["overwrite"] != "true":
+                return httpx.Response(409)
+            self.files[path] = b""  # there before its body is complete
+            async for part in request.stream:
+                self.files[path] += part
+            if self.on_put is not None:
+                await self.on_put()
+            return httpx.Response(204)
+        if path not in self.files:
+            return httpx.Response(404)
+        content = self.files[path]
+        if "range" not in request.headers:
+            return httpx.Response(200, content=content)
+        start, end = map(int, request.headers["range"].removeprefix("bytes=").split("-"))
+        part = content[start : end + 1]
+        return httpx.Response(206, content=part, headers={
+            "Content-Range": f"bytes {start}-{start + len(part) - 1}/{len(content)}",
+        })
+
+    def within(self, volume: str) -> dict[str, bytes]:
+        return {p: c for p, c in self.files.items() if p.startswith(volume + "/")}
+
+
+@pytest.fixture
+def files_api(monkeypatch: pytest.MonkeyPatch) -> FilesApi:
+    fake, client = FilesApi(), volumes._client
+    monkeypatch.setattr(volumes, "_client", lambda token, transport: client(token, fake))
+    monkeypatch.setenv("DATABRICKS_HOST", "workspace.example.com")  # as the Apps runtime sets it
+    return fake
+
+
+@pytest.fixture
+async def pool(
+    db_conn: psycopg.AsyncConnection, pg_dsn: str
+) -> AsyncIterator[AsyncConnectionPool]:
+    async with AsyncConnectionPool(
+        pg_dsn, min_size=1, max_size=4, open=False, kwargs={"autocommit": True}
+    ) as opened:
+        yield opened
+
+
+def _app(pool: AsyncConnectionPool, **env: str) -> Any:
+    settings = load_settings({"CODAF_DEV_MODE": "true", **env})
+    app = create_main_app(settings=settings, broker=FakeCredentialBroker())
+    app.state.db_pool = pool
+    return app
+
+
+def _headers(app: Any) -> dict[str, str]:
+    return {
+        "X-Forwarded-User": OWNER, "X-Forwarded-Access-Token": TOKEN, "Origin": BASE_URL,
+        "X-CoDAF-CSRF": issue_csrf_token(app.state.settings.csrf_secret, OWNER),
+    }
+
+
+class Owner:
+    """The owner's browser, on one validation."""
+
+    def __init__(self, app: Any, pool: AsyncConnectionPool, files_api: FilesApi) -> None:
+        self.app, self.pool, self.files_api, self.vid = app, pool, files_api, ""
+        self.client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+            base_url=BASE_URL, headers=_headers(app),
+        )
+
+    async def call(self, method: str, path: str, **given: Any) -> httpx.Response:
+        return await self.client.request(method, f"{ROOT}/{self.vid}{path}", **given)
+
+    async def ok(self, method: str, path: str, body: Any = None) -> Any:
+        reply = await self.call(method, path, json=body)
+        assert reply.is_success, (method, path, reply.text)
+        return reply.json()
+
+    async def refused(self, method: str, path: str, **given: Any) -> tuple[int, str]:
+        reply = await self.call(method, path, **given)
+        detail = reply.json()["detail"]
+        assert set(detail) == {"code", "message"} | (
+            {"stops"} if detail["code"] == "cannot_send" else set()
+        )
+        for private in (TOKEN, "/Volumes/main", "secret"):
+            assert private not in detail["message"]
+        return reply.status_code, detail["code"]
+
+    async def upload(
+        self, kind: str, name: str, content: Any, **headers: str
+    ) -> httpx.Response:
+        return await self.call(
+            "POST", "/files", params={"kind": kind, "name": name}, content=content, headers=headers
+        )
+
+    async def rows(self) -> list[dict[str, Any]]:
+        return (await record.get_validation(self.pool, self.vid, owner=OWNER)).files
+
+    async def check(self) -> None:
+        """What the background runner does with each uploaded file."""
+        for f in await self.rows():
+            if f["state"] == "received":
+                found = file_checks.check_file(
+                    f["kind"], f["name"], self.files_api.files[f["volume_path"]],
+                    size=f["size_bytes"], sha256=f["sha256"],
+                )
+                await record.mark_file_checked(
+                    self.pool, f["file_id"], media_type=found.media_type,
+                    duration_s=found.duration_s, has_sound=found.has_sound,
+                )
+
+    async def checked(self, kind: str, name: str, content: bytes) -> str:
+        assert (await self.upload(kind, name, content)).status_code == 201
+        await self.check()
+        return str((await self.rows())[-1]["file_id"])
+
+    async def prove(self) -> None:
+        """What the readers answer: every must-pass item is supported by the files."""
+        ids = {f["kind"]: f["file_id"] for f in await self.rows() if f["state"] == "checked"}
+        subjects = {"demo": ids["demo"], "diagram": ids["diagram"], "document": ids["other"],
+                    "log": "2026-12-01/2026-12-14"}
+        now = await record.get_validation(self.pool, self.vid, owner=OWNER)
+        assert now.checklist is not None
+        for item in now.checklist.items:
+            for group in item.proof if item.must_pass else ():
+                source = next(s for s in subjects if s in group)
+                await record.add_observation(
+                    self.pool, cycle_id=now.cycle["cycle_id"], work_id="reader", item_id=item.id,
+                    source=source, subject=subjects[source], observation="supports",
+                    evidence={"user_agent": "Acme_Sync", "sound_read": True, "moments": [
+                        {"start_s": 1, "end_s": None, "what": "A table", "on_screen": 5},
+                        {"start_s": 2, "end_s": 3, "what": None},
+                        {"start_s": 3, "end_s": 2, "what": "Backwards"},
+                        {"start_s": "4", "end_s": 5, "what": "Text"},
+                        {"start_s": True, "end_s": 5, "what": "Boolean"},
+                    ]},
+                )
+        await self.done()
+
+    async def done(self) -> None:
+        """No reader has anything left to do."""
+        await self.pool_run("UPDATE codaf.validation_work SET state = 'done'"
+                            " WHERE state = 'ready'")
+
+    async def pool_run(self, query: str, *args: Any) -> None:
+        async with self.pool.connection() as conn:
+            await conn.execute(query, args)  # type: ignore[arg-type]
+
+    async def ready(self) -> dict[str, bytes]:
+        """Everything the package needs, uploaded through the routes and checked."""
+        sent = {"demo.mp4": mp4(), "diagram.png": png(), "notes.md": b"# How it works\n"}
+        await self.ok("PUT", "/expectations", {"text": "It copies tables."})
+        await self.ok("PUT", "/user-agent", {"product": "Acme_Sync/1.2"})
+        await self.ok("PUT", "/track", {"track": "connected_isv"})
+        for kind, name in (("demo", "demo.mp4"), ("diagram", "diagram.png"),
+                           ("other", "notes.md")):
+            await self.checked(kind, name, sent[name])
+        await self.prove()
+        return sent
+
+
+async def _start(
+    app: Any, pool: AsyncConnectionPool, files_api: FilesApi, product: str = "Sync"
+) -> Owner:
+    owner = Owner(app, pool, files_api)
+    new = await owner.client.post(ROOT, json={"partner_name": "Acme", "product_name": product})
+    owner.vid = new.json()["validation_id"]
+    return owner
+
+
+@pytest.fixture
+async def owner(pool: AsyncConnectionPool, files_api: FilesApi) -> AsyncIterator[Owner]:
+    one = await _start(_app(pool), pool, files_api)
+    saved = await one.client.put(f"{ROOT}/settings", json={
+        "private_volume": PRIVATE, "outbox_volume": OUTBOX, "warehouse_id": None,
+    })
+    assert saved.is_success
+    yield one
+    await one.client.aclose()
+
+
+# --- The whole path ---------------------------------------------------------------------------
+
+
+async def test_a_file_leaves_only_in_the_package_the_owner_approved(
+    owner: Owner, tmp_path: Path
+) -> None:
+    api, sent = owner.files_api, await owner.ready()
+    git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "client.py").write_text("print('SOURCE')")
+    git(tmp_path, "add", ".")
+    git(tmp_path, "commit", "-q", "-m", "1")
+    git(tmp_path, "bundle", "create", "repo.bundle", "HEAD", "--all")
+    await owner.checked("repo_bundle", "repo.bundle", (tmp_path / "repo.bundle").read_bytes())
+    await owner.ok("PUT", "/source", {"file_id": (await owner.rows())[-1]["file_id"]})
+    await owner.done()
+
+    # Each upload is one object under the private volume, named by ids only
+    assert len(api.within(PRIVATE)) == 4 and api.within(OUTBOX) == {}
+    for path in api.files:
+        assert re.fullmatch(rf"{PRIVATE}/validations/{owner.vid}/[0-9a-f]{{32}}", path)
+
+    draft = await owner.ok("GET", "/package")
+    assert (draft["state"], draft["can_send"], draft["stops"], draft["approved_at"]) == (
+        "draft", True, [], None,
+    )
+    assert await owner.refused("POST", "/package/send") == (409, "not_approved")
+    assert (await owner.ok("GET", ""))["next_step"]["code"] == "review_package"
+    with signals.listen(owner.vid) as changed:
+        approved = await owner.ok(
+            "POST", "/package/approve", {"manifest_sha256": draft["manifest_sha256"]}
+        )
+        assert changed.is_set()
+    assert (approved["state"], approved["manifest"]) == ("approved", draft["manifest"])
+    assert approved["approved_at"] and api.within(OUTBOX) == {}
+    (card,) = (await owner.client.get(ROOT)).json()["validations"]
+    for view in (await owner.ok("GET", ""), card):
+        assert (view["stage"], view["next_step"]["code"]) == ("send", "send_package")
+
+    with signals.listen(owner.vid) as changed:
+        written = await owner.ok("POST", "/package/send")
+        assert changed.is_set()
+    assert (written["state"], written["manifest"]) == ("written", draft["manifest"])
+    assert written["written_at"] and written["stops"] == ["already_sent"]
+    assert not written["can_send"]
+    ((path, body),) = api.within(OUTBOX).items()
+    cycle = (await owner.ok("GET", ""))["cycle"]["cycle_id"]
+    assert path == f"{OUTBOX}/{cycle}.zip"
+    with zipfile.ZipFile(io.BytesIO(body)) as archive:
+        manifest = archive.read("manifest.json")
+        inside = {n.partition("-")[2]: archive.read(n) for n in archive.namelist()[1:]}
+    assert hashlib.sha256(manifest).hexdigest() == draft["manifest_sha256"]
+    assert inside == sent and b"SOURCE" not in body and b"client.py" not in body
+    listed = {f["name"]: f["sha256"] for f in json.loads(manifest)["files"]}
+    assert listed == {n: hashlib.sha256(c).hexdigest() for n, c in sent.items()}
+    # Sending twice changes nothing, and what is shown stays what was sent
+    assert await owner.ok("POST", "/package/send") == written == await owner.ok("GET", "/package")
+    assert (await owner.ok("GET", ""))["next_step"]["code"] == "wait_for_databricks"
+    assert sum(method == "PUT" and p == path for method, p in api.calls) == 1
+
+
+async def test_the_package_shown_is_the_one_that_is_sent(owner: Owner) -> None:
+    await owner.ready()
+    gone = await owner.checked("demo", "old.mp4", mp4(end=b"\0\0\0\x08free"))
+    now = await record.get_validation(owner.pool, owner.vid, owner=OWNER)
+    await record.add_observation(
+        owner.pool, cycle_id=now.cycle["cycle_id"], work_id="w", item_id="connected.demo",
+        source="demo", subject=gone, observation="contradicts", evidence={},
+    )
+    await owner.ok("DELETE", f"/files/{gone}")
+    await owner.ok("POST", "/items/connected.docs/claim", {"words": "We do"})
+    await owner.ok("PUT", "/facts/uses_jdbc", {"value": False, "reason": "Python only"})
+    await owner.ok("POST", "/points", {"title": "Reads a table", "start_s": 2.5})
+
+    shown = (await owner.ok("GET", "/package"))["manifest"]
+    manifest, _ = package.build_manifest(
+        await record.get_validation(owner.pool, owner.vid, owner=OWNER)
+    )
+    assert [f["name"] for f in shown["files"]] == ["demo.mp4", "diagram.png", "notes.md"]
+    assert [(f["file_id"], f["name"]) for f in shown["removed_files"]] == [(gone, "old.mp4")]
+    assert shown["facts"] == [{"fact_id": "uses_jdbc", "value": False, "reason": "Python only"}]
+    assert [p["title"] for p in shown["points"]] == ["Reads a table"]
+    items = {i["item_id"]: i for i in shown["items"]}
+    assert items["connected.docs"]["claim"] == "We do"
+    assert {i: r["status"] for i, r in items.items()} == {
+        i["id"]: i["status"] for i in manifest["items"]
+    }
+    # The review screen lists the very moments that are sent
+    moments = [{"start_s": 1.0, "end_s": None}, {"start_s": 2.0, "end_s": 3.0}]
+    assert items["connected.demo"]["evidence"][0]["moments"] == moments
+    view = await owner.ok("GET", "")
+    evidence = next(i for i in view["items"] if i["item_id"] == "connected.demo")["evidence"][0]
+    assert [{k: m[k] for k in ("start_s", "end_s")} for m in evidence["moments"]] == moments
+    assert [(m["what"], m["on_screen"]) for m in evidence["moments"]] == [
+        ("A table", None), ("", None),
+    ]
+    assert evidence["sound_read"] is True
+
+
+async def test_an_approval_ends_when_anything_changes(owner: Owner) -> None:
+    # Not ready yet: the answer says what is missing
+    reply = await owner.call("GET", "/package")
+    assert reply.status_code == 409
+    assert set(reply.json()["detail"]["stops"]) >= {"track_not_confirmed", "no_demo"}
+    await owner.ready()
+    first = (await owner.ok("GET", "/package"))["manifest_sha256"]
+    await owner.ok("POST", "/package/approve", {"manifest_sha256": first})
+    await owner.ok("POST", "/items/connected.docs/claim", {"words": "One more thing"})
+    now = await owner.ok("GET", "/package")
+    assert (now["state"], now["approved_at"]) == ("draft", None)
+    assert (await owner.ok("GET", ""))["next_step"]["code"] == "review_package"
+    old = {"json": {"manifest_sha256": first}}
+    for path, given in (("/package/approve", old), ("/package/send", {})):
+        assert await owner.refused("POST", path, **given) == (409, "package_changed")
+
+    # Approved, then no longer sendable: both refusals name the reason
+    await owner.ok("POST", "/package/approve", {"manifest_sha256": now["manifest_sha256"]})
+    demo = next(f for f in await owner.rows() if f["kind"] == "demo")
+    await owner.ok("DELETE", f"/files/{demo['file_id']}")
+    for path, given in (("/package/approve", old), ("/package/send", {})):
+        detail = (await owner.call("POST", path, **given)).json()["detail"]
+        assert detail["code"] == "cannot_send" and "no_demo" in detail["stops"]
+    assert owner.files_api.within(OUTBOX) == {}
+
+
+async def test_an_approval_for_another_outbox_does_not_read_as_approved(owner: Owner) -> None:
+    """A failed try may have left a zip in the first one, so sending asks for a new approval."""
+    await owner.ready()
+    sha256 = (await owner.ok("GET", "/package"))["manifest_sha256"]
+    await owner.ok("POST", "/package/approve", {"manifest_sha256": sha256})
+
+    async def fail() -> None:
+        owner.files_api.on_put = None
+        raise httpx.ReadError("cut")
+
+    owner.files_api.on_put = fail
+    assert await owner.refused("POST", "/package/send") == (503, "storage_unavailable")
+    assert (await owner.ok("GET", "/package"))["state"] == "approved"
+    settings = {"private_volume": PRIVATE, "outbox_volume": OUTBOX + "2", "warehouse_id": None}
+    assert (await owner.client.put(f"{ROOT}/settings", json=settings)).is_success
+    assert await owner.refused("POST", "/package/send") == (409, "outbox_changed")
+    assert (await owner.ok("GET", "/package"))["state"] == "draft"
+    assert (await owner.ok("GET", ""))["next_step"]["code"] == "review_package"
+
+
+async def test_a_file_changed_in_the_volume_after_approval_is_not_sent(owner: Owner) -> None:
+    await owner.ready()
+    sha256 = (await owner.ok("GET", "/package"))["manifest_sha256"]
+    await owner.ok("POST", "/package/approve", {"manifest_sha256": sha256})
+    stored = next(iter(owner.files_api.within(PRIVATE)))
+    for content in (b"print('code')", b"x" * (package.MAX_FILE_BYTES + 1)):
+        owner.files_api.files[stored] = content
+        assert await owner.refused("POST", "/package/send") == (409, "file_changed")
+    del owner.files_api.files[stored]
+    assert await owner.refused("POST", "/package/send") == (409, "storage_not_found")
+    assert owner.files_api.within(OUTBOX) == {}
+
+
+# --- Uploading --------------------------------------------------------------------------------
+
+
+async def test_two_files_sent_with_one_idempotency_key_are_two_files(owner: Owner) -> None:
+    for name, content in (("a.png", png()), ("b.pdf", pdf())):
+        reply = await owner.upload("diagram", name, content, **{"Idempotency-Key": "same"})
+        assert reply.status_code == 201
+        assert reply.headers["x-content-type-options"] == "nosniff"
+        assert "default-src 'self'" in reply.headers[CSP]
+    first, second = await owner.rows()
+    assert (first["state"], first["size_bytes"], first["sha256"]) == (
+        "received", len(png()), hashlib.sha256(png()).hexdigest(),
+    )
+    assert second["sha256"] == hashlib.sha256(pdf()).hexdigest()
+    view = await owner.ok("GET", "")
+    assert [w["kind"] for w in view["work"]] == ["check_file", "check_file"]
+    assert view["files"][0]["media_type"] is None  # nothing has looked inside yet
+
+
+async def test_an_upload_that_cannot_be_kept_is_refused_before_it_is_read(
+    owner: Owner, pool: AsyncConnectionPool
+) -> None:
+    reads = 0
+
+    async def body() -> AsyncIterator[bytes]:
+        nonlocal reads
+        reads += 1
+        yield b"x"
+
+    too_big = {"content-length": "24000001"}
+    assert await _code(owner.upload("demo", "a.mp4", body(), **too_big)) == (422, "demo_too_large")
+    assert await _code(owner.upload("demo", " ", body())) == (422, "file_name_empty")
+    assert await _code(owner.upload("demo", "a" * 256, body())) == (422, "file_name_too_long")
+    assert await _code(owner.upload("code", "a.py", body())) == (422, "invalid_request")
+    await owner.pool_run("UPDATE codaf.validation_settings SET outbox_volume = NULL")
+    assert await _code(owner.upload("demo", "a.mp4", body())) == (409, "volumes_not_set")
+    # Written behind the settings route's back, as a deploy's overrides could be
+    await owner.pool_run("UPDATE codaf.validation_settings SET outbox_volume = %s", OUTBOX)
+    assert (await owner.upload("demo", "a.mp4", b"x")).status_code == 201
+    kept = dict(owner.files_api.files)
+    await owner.pool_run("UPDATE codaf.validation_settings SET private_volume = %s,"
+                         " outbox_volume = %s", OUTBOX, PRIVATE)
+    assert await _code(owner.upload("demo", "b.mp4", body())) == (409, "volume_role_conflict")
+    await owner.pool_run("UPDATE codaf.validation_settings SET private_volume = %s,"
+                         " outbox_volume = %s", PRIVATE, OUTBOX)
+    await owner.pool_run("UPDATE codaf.validation_cycles SET closed_at = NOW()")
+    assert await _code(owner.upload("demo", "b.mp4", body())) == (409, "no_open_cycle")
+    assert (reads, owner.files_api.files) == (0, kept)
+
+
+async def _code(reply: Awaitable[httpx.Response]) -> tuple[int, str]:
+    got = await reply
+    return got.status_code, got.json()["detail"]["code"]
+
+
+async def test_the_bytes_that_arrive_are_what_is_counted(
+    owner: Owner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(file_checks.MAX_BYTES, "diagram", 10)
+
+    async def body(size: int) -> AsyncIterator[bytes]:
+        for _ in range(size):
+            yield b"x"
+
+    assert await _code(owner.upload("diagram", "a.png", body(11))) == (422, "diagram_too_large")
+    assert (owner.files_api.files, await owner.rows()) == ({}, [])
+    assert (await owner.upload("diagram", "a.png", body(10))).status_code == 201
+
+
+async def test_the_limits_in_the_answers_are_the_ones_in_force() -> None:
+    for kind, cap in file_checks.MAX_BYTES.items():
+        assert f"{cap // 1_000_000} MB" in validations.ANSWERS[f"{kind}_too_large"][1]
+
+
+async def test_a_browser_that_leaves_mid_upload_leaves_no_object_and_no_row(owner: Owner) -> None:
+    messages = iter([
+        {"type": "http.request", "body": b"half a video", "more_body": True},
+        {"type": "http.disconnect"},
+    ])
+    path = f"{ROOT}/{owner.vid}/files"
+    await owner.app({
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+        "scheme": "http", "path": path, "raw_path": path.encode(),
+        "query_string": b"kind=demo&name=a.mp4",
+        "headers": [(k.lower().encode(), v.encode()) for k, v in _headers(owner.app).items()],
+        "client": ("127.0.0.1", 44444), "server": ("localhost", 8000),
+    }, lambda: _next(messages), _ignore)
+    assert [method for method, _ in owner.files_api.calls] == ["PUT", "DELETE"]
+    assert (owner.files_api.files, await owner.rows()) == ({}, [])
+
+
+async def _next(messages: Any) -> Any:
+    return next(messages)
+
+
+async def _ignore(_message: Any) -> None:
+    return None
+
+
+async def test_an_upload_that_gets_no_row_leaves_no_object(owner: Owner) -> None:
+    assert (await owner.upload("diagram", "a.png", png())).status_code == 201
+    kept = dict(owner.files_api.files)
+    assert await _code(owner.upload("other", "same.png", png())) == (409, "duplicate_file")
+    owner.files_api.on_put = lambda: owner.pool_run(
+        "UPDATE codaf.validation_cycles SET closed_at = NOW()"
+    )
+    assert await _code(owner.upload("diagram", "b.pdf", pdf())) == (409, "no_open_cycle")
+    assert owner.files_api.files == kept and len(await owner.rows()) == 1
+
+
+async def test_an_object_is_kept_when_its_row_may_be_there(
+    owner: Owner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A connection lost at the commit does not say whether the row was stored."""
+    receive = record.receive_file
+
+    async def lost(*args: Any, **given: Any) -> None:
+        await receive(*args, **given)
+        raise psycopg.OperationalError("server closed the connection")
+
+    monkeypatch.setattr(record, "receive_file", lost)
+    assert await _code(owner.upload("diagram", "a.png", png())) == (503, "database_unavailable")
+    (row,) = await owner.rows()
+    assert list(owner.files_api.files) == [row["volume_path"]]
+
+
+async def test_a_refusal_by_the_workspace_says_what_to_do(owner: Owner) -> None:
+    shown = await owner.checked("diagram", "a.png", png())
+    for status, expected in (
+        (401, (409, "sign_in_expired")), (403, (409, "storage_no_access")),
+        (404, (409, "storage_not_found")), (429, (503, "storage_unavailable")),
+        (503, (503, "storage_unavailable")), (400, (500, "storage_refused")),
+    ):
+        owner.files_api.answer = status
+        assert await owner.refused(
+            "POST", "/files", params={"kind": "other", "name": "b.pdf"}, content=pdf()
+        ) == expected
+        for headers in ({}, {"Range": "bytes=0-1"}):
+            assert await owner.refused(
+                "GET", f"/files/{shown}/content", headers=headers
+            ) == expected
+    del owner.client.headers["X-Forwarded-Access-Token"]
+    assert await owner.refused("GET", f"/files/{shown}/content") == (409, "sign_in_expired")
+
+
+# --- Playing back -----------------------------------------------------------------------------
+
+
+async def test_a_video_can_be_seeked(owner: Owner, monkeypatch: pytest.MonkeyPatch) -> None:
+    clip = mp4()
+    size = len(clip)
+    at = f"/files/{await owner.checked('demo', 'demo.mp4', clip)}/content"
+    whole = await owner.call("GET", at)
+    assert (whole.status_code, whole.content) == (200, clip)
+    assert whole.headers["content-length"] == str(size)
+    assert whole.headers["accept-ranges"] == "bytes"
+    for asked, start, end in (
+        ("bytes=0-", 0, size), ("bytes=0-0", 0, 1), ("bytes=5-9", 5, 10),
+        ("bytes=-4", size - 4, size),
+        (f"bytes=3-{size * 9}", 3, size), (f"bytes=-{size * 9}", 0, size),
+    ):
+        part = await owner.call("GET", at, headers={"Range": asked})
+        assert (part.status_code, part.content) == (206, clip[start:end]), asked
+        assert part.headers["content-range"] == f"bytes {start}-{end - 1}/{size}", asked
+        assert part.headers["content-type"] == "video/mp4"
+    # Anything else that is not one range is answered with the whole file, as the standard allows
+    for asked in ("bytes=0-1,3-4", "bytes=9-5", "bytes=-", "items=0-1", "bytes=a-b", "junk"):
+        assert (await owner.call("GET", at, headers={"Range": asked})).status_code == 200, asked
+    for asked in (f"bytes={size}-", "bytes=-0", "bytes=" + "9" * 5000 + "-"):
+        reply = await owner.call("GET", at, headers={"Range": asked})
+        assert (reply.status_code, reply.json()["detail"]["code"]) == (416, "bad_range")
+        assert reply.headers["content-range"] == f"bytes */{size}"
+    # A long part comes shortened, and says so
+    monkeypatch.setattr(volumes, "MAX_RANGE_BYTES", 10)
+    part = await owner.call("GET", at, headers={"Range": "bytes=2-"})
+    assert (part.content, part.headers["content-range"]) == (clip[2:12], f"bytes 2-11/{size}")
+
+
+async def test_only_a_picture_or_a_video_opens_in_the_page(owner: Owner) -> None:
+    for kind, name, content, media_type, shown in (
+        ("demo", "d\u00e9mo \"1\"\r\n.mp4", mp4(), "video/mp4", "inline"),
+        ("diagram", "a.png", png(), "image/png", "inline"),
+        ("diagram", "a.pdf", pdf(), "application/pdf", "attachment"),
+        ("other", "a.md", b"<script>alert(1)</script>", "text/markdown; charset=utf-8",
+         "attachment"),
+    ):
+        reply = await owner.call(
+            "GET", f"/files/{await owner.checked(kind, name, content)}/content"
+        )
+        assert (reply.status_code, reply.content) == (200, content)
+        assert reply.headers["content-type"] == media_type
+        assert reply.headers["content-disposition"].partition(";")[0] == shown
+        assert reply.headers["x-content-type-options"] == "nosniff"
+        assert reply.headers["cache-control"] == "private, no-store"
+        assert "script-src 'self'" in reply.headers[CSP]
+    assert "filename*=UTF-8''a.md" in reply.headers["content-disposition"]
+
+
+async def test_a_file_nothing_has_checked_is_not_served(owner: Owner) -> None:
+    assert (await owner.upload("diagram", "a.png", png())).status_code == 201
+    (row,) = await owner.rows()
+    at = f"/files/{row['file_id']}/content"
+    assert await owner.refused("GET", at) == (409, "file_not_checked")
+    await owner.check()
+    assert (await owner.call("GET", at)).status_code == 200
+    await owner.ok("DELETE", f"/files/{row['file_id']}")
+    assert await owner.refused("GET", at) == (409, "file_not_checked")
+    assert await owner.refused("GET", "/files/other/content") == (404, "not_found")
+    # A file of this owner, but asked for through another validation
+    mine, other = owner.vid, await _start(owner.app, owner.pool, owner.files_api, "Other")
+    assert other.vid != mine and await other.refused("GET", at) == (404, "not_found")
+
+
+# --- Settings and the User-Agent --------------------------------------------------------------
+
+
+async def test_volumes_set_by_the_deployment_win_and_cannot_be_changed(
+    pool: AsyncConnectionPool, files_api: FilesApi
+) -> None:
+    deploy = "/Volumes/main/deploy/outbox"
+    app = _app(pool, CODAF_VALIDATION_OUTBOX_VOLUME="/Volumes/Main/Deploy/Outbox")
+    owner = await _start(app, pool, files_api)
+    async with contextlib.aclosing(owner.client) as client:
+        empty = (await client.get(f"{ROOT}/settings")).json()
+        assert (empty["outbox_volume"], empty["set_by_deploy"], empty["ready"]) == (
+            deploy, ["outbox_volume"], False,
+        )
+        body = {"private_volume": PRIVATE, "outbox_volume": OUTBOX, "warehouse_id": None}
+        assert await _code(client.put(f"{ROOT}/settings", json=body)) == (409, "set_by_deploy")
+        body["outbox_volume"] = "/Volumes/MAIN/deploy/outbox"
+        saved = (await client.put(f"{ROOT}/settings", json=body)).json()
+        assert (saved["private_volume"], saved["ready"]) == (PRIVATE, True)
+        await owner.pool_run("UPDATE codaf.validation_settings SET outbox_volume = %s", OUTBOX)
+        await owner.ready()
+        sha256 = (await owner.ok("GET", "/package"))["manifest_sha256"]
+        await owner.ok("POST", "/package/approve", {"manifest_sha256": sha256})
+        await owner.ok("POST", "/package/send")
+    assert len(files_api.within(deploy)) == 1 and files_api.within(OUTBOX) == {}
+
+
+async def test_the_user_agent_is_pasted_as_sent_and_the_product_is_shown(owner: Owner) -> None:
+    pasted = "User-Agent:PyDatabricksSqlConnector/3.1.0 (Acme_Sync/1.2)"
+    view = await owner.ok("PUT", "/user-agent", {"product": pasted})
+    assert view["user_agent_product"] == "Acme_Sync"
+    for bad, code in (("", "needs_user_agent"), ("python-requests/2.32", "generic_user_agent"),
+                      ("AcmeSync/1.2", "user_agent_not_partner_product"),
+                      ("Acme_Sync/1.2 " + "x" * 5000, "user_agent_not_partner_product"),
+                      ("Acme_Sync/1 Acme_Load/2", "user_agent_several_products")):
+        reply = await owner.call("PUT", "/user-agent", json={"product": bad})
+        assert (reply.status_code, reply.json()["detail"]) == (
+            422, {"code": code, "message": validations.USER_AGENT_HELP[code]},
+        )
+    assert (await owner.ok("GET", ""))["user_agent_product"] == "Acme_Sync"

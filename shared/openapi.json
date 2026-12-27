@@ -4679,6 +4679,16 @@
                 }
               }
             }
+          },
+          "416": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Requested Range Not Satisfiable"
           }
         }
       }
@@ -7393,6 +7403,18 @@
             "title": "Moments",
             "description": "demo: open the video at start_s"
           },
+          "sound_read": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sound Read",
+            "description": "demo: whether the sound was read too; null: it has none, or not known"
+          },
           "labels": {
             "items": {
               "type": "string"
@@ -7451,6 +7473,7 @@
           "citations",
           "not_read",
           "moments",
+          "sound_read",
           "labels",
           "page",
           "log_window",
@@ -11424,7 +11447,7 @@
           "product": {
             "type": "string",
             "title": "Product",
-            "description": "The User-Agent's product name, without a version"
+            "description": "The User-Agent as it is sent, such as Acme_Sync/1.2"
           }
         },
         "additionalProperties": false,
@@ -11615,6 +11638,25 @@
             "type": "string",
             "title": "Message",
             "description": "What went wrong and what to do next, in plain words"
+          },
+          "stops": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "track_not_confirmed",
+                "expectations_not_confirmed",
+                "no_demo",
+                "no_diagram",
+                "must_pass_failed",
+                "must_pass_conflict",
+                "score_too_low",
+                "already_sent"
+              ]
+            },
+            "type": "array",
+            "title": "Stops",
+            "description": "Only with cannot_send: everything that keeps can_send false",
+            "default": []
           }
         },
         "additionalProperties": false,

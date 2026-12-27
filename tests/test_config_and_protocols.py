@@ -114,6 +114,22 @@ def test_developer_mode_is_refused_on_a_marketplace_build() -> None:
     assert load_settings({**env, "CODAF_DEV_MODE": "true"}).developer_mode is True
 
 
+def test_a_deploys_validation_volumes_are_checked_at_boot() -> None:
+    names = ("CODAF_VALIDATION_PRIVATE_VOLUME", "CODAF_VALIDATION_OUTBOX_VOLUME")
+    empty = load_settings({"CODAF_DEV_MODE": "true", names[0]: " "})
+    assert (empty.validation_private_volume, empty.validation_outbox_volume) == (None, None)
+    cfg = load_settings({"CODAF_DEV_MODE": "true", names[0]: "/Volumes/Main/pf/Private"})
+    assert (cfg.validation_private_volume, cfg.validation_outbox_volume) == (
+        "/Volumes/main/pf/private", None,
+    )
+    for private, outbox in (
+        ("/Volumes/main/pf", ""), ("/Volumes/main/pf/a/..", ""), ("", "main.pf.outbox"),
+        ("/Volumes/main/pf/one", "/Volumes/Main/PF/One"),
+    ):
+        with pytest.raises(ConfigurationError, match="CODAF_VALIDATION"):
+            load_settings({"CODAF_DEV_MODE": "true", names[0]: private, names[1]: outbox})
+
+
 def test_the_run_terminal_is_refused_on_a_marketplace_build() -> None:
     """#348: on in labs (the dev build), refused at boot on a Marketplace build."""
     env = {
