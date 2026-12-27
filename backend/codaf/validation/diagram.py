@@ -104,7 +104,7 @@ async def read_diagram(
             spent = await file_tokens(
                 reply, MIN_FILE_TOKENS, host=host, token=token, transport=transport
             )
-            if spent < MIN_FILE_TOKENS:
+            if spent.count < MIN_FILE_TOKENS:
                 return unusable
     except UnusableAnswer:
         return unusable
