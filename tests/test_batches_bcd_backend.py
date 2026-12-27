@@ -10,10 +10,10 @@ from typing import Any
 import httpx
 import psycopg
 
-from codaf.agentbricks.prompt import MAIN_AGENT_SYSTEM_PROMPT
 from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
+from codaf.developer.agent.prompt import MAIN_AGENT_SYSTEM_PROMPT
 from codaf.genie.client import GenieOneClient, build_genie_a2ui_blocks
 from codaf.github.vault import GitHubTokenVault
 from codaf.protocols import FakeCredentialBroker

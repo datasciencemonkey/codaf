@@ -16,7 +16,6 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from codaf.github.public_repo import DEFAULT_GITHUB_HOST
 from codaf.interfaces.components import SLOT_MAIN_AGENT, ComponentContext, ComponentRegistry
 
 
@@ -25,29 +24,22 @@ def build_main_agent(ctx: ComponentContext) -> Any:
     if ctx.ticket_drafter is None or ctx.a2ui_engine is None:
         raise ValueError("main_agent needs ComponentContext.ticket_drafter and .a2ui_engine")
     from codaf.agentbricks.agent import AgentBricksMainAgent
-    from codaf.agentbricks.routing import AiDecideRouter
     from codaf.agentbricks.store import build_engine
+    from codaf.editions import load_parts
 
     pool = ctx.pool
     return AgentBricksMainAgent(
         conn=pool,
-        ticket_drafter=ctx.ticket_drafter,
         a2ui_engine=ctx.a2ui_engine,
         workspace_host=ctx.workspace_host,
+        parts=[part.agent(ctx) for part in load_parts(ctx.settings)],
         broker=ctx.broker,
         genie=ctx.genie,
-        github_host=getattr(ctx.github_vault, "host", None) or DEFAULT_GITHUB_HOST,
         # The same conninfo source as the codaf pool (app-SP OAuth refresher in production).
         engine=build_engine(pool.conninfo),
         model=ctx.ticket_drafter.model,
         # #257: optional; a refused turn reruns on this model (unset: it ends refused)
         refusal_fallback_model=os.environ.get("CODAF_REFUSAL_FALLBACK_MODEL"),
-        # #272: the route tie-breaker uses the workers' ai_decide warehouse (else discovery)
-        router=AiDecideRouter(
-            workspace_host=ctx.workspace_host,
-            warehouse_id=os.environ.get("CODAF_JUDGE_WAREHOUSE_ID") or None,
-        ),
-        developer_mode=ctx.settings.developer_mode,
     )
 
 

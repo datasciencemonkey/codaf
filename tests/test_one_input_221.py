@@ -14,11 +14,11 @@ import httpx
 import psycopg
 import pytest
 
-from codaf.agentbricks.tools import dispatch_run
 from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
 from codaf.db.repos import FactoryConfig, FactoryRepo, is_chat_issue
+from codaf.developer.agent.tools import dispatch_run
 from codaf.github.parser import compute_ticket_hash
 from codaf.github.public_repo import PublicRepo, lookup_public_repo, repo_slug
 from codaf.protocols import FakeCredentialBroker
@@ -191,7 +191,7 @@ async def test_dispatch_run_never_rewrites_a_factory_it_did_not_find_for_the_rep
     db_conn: psycopg.AsyncConnection,
 ) -> None:
     """Review: the repo's factory id may already name another owner's or another repo's row."""
-    from codaf.agentbricks.tools import repo_factory_id
+    from codaf.developer.agent.tools import repo_factory_id
 
     other = FactoryConfig(intent="Theirs", repo="acme/other", allowed_paths=["docs/**"])
     await FactoryRepo(db_conn).upsert_factory(

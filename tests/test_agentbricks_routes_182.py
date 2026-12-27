@@ -8,7 +8,7 @@ from typing import Any
 
 import httpx
 import psycopg
-from tests.agentbricks_support import MODEL, FakeGateway, text, tool_call
+from tests.agentbricks_support import MODEL, FakeGateway, main_agent, text, tool_call
 
 from codaf.a2ui.engine import A2UIEngine
 from codaf.agentbricks.agent import AgentBricksMainAgent
@@ -42,8 +42,7 @@ async def _main_agent_app(
         settings=settings, broker=FakeCredentialBroker()
     )
     engine = A2UIEngine(workspace_host="localhost:8000", db=db_conn)
-    agent = AgentBricksMainAgent(
-        developer_mode=True,
+    agent = main_agent(
         conn=db_conn,
         ticket_drafter=TicketDrafter(conn=db_conn, workspace_host=WS),
         a2ui_engine=engine,

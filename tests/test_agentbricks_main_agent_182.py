@@ -16,6 +16,7 @@ import pytest_asyncio
 from tests.agentbricks_support import (
     MODEL,
     FakeGateway,
+    main_agent,
     refusal,
     text,
     thought_then_text,
@@ -27,7 +28,6 @@ from codaf.agentbricks.agent import AgentBricksMainAgent
 from codaf.agentbricks.asgi import asgi_request
 from codaf.agentbricks.memory import DEFAULT_SUMMARY_MODEL, MemoryPolicy
 from codaf.agentbricks.prompt import GENIE_PREAMBLE
-from codaf.agentbricks.routing import RouteDecision
 from codaf.agentbricks.store import (
     AGENTBRICKS_SCHEMA,
     build_engine,
@@ -35,6 +35,7 @@ from codaf.agentbricks.store import (
     owner_session_id,
 )
 from codaf.db.repos import FactoryConfig, FactoryRepo
+from codaf.developer.agent.routing import RouteDecision
 from codaf.interfaces.main_agent import (
     MAIN_AGENT_TOOLS,
     MainAgent,
@@ -78,8 +79,7 @@ async def seeded(db_conn: psycopg.AsyncConnection) -> psycopg.AsyncConnection:
 
 def _agent(conn: Any, ab_engine: Any, gateway: FakeGateway, *, genie: Any = None, **kw: Any):
     a2ui = A2UIEngine(workspace_host="127.0.0.1:8000", db=conn)
-    return AgentBricksMainAgent(
-        developer_mode=True,
+    return main_agent(
         conn=conn,
         ticket_drafter=TicketDrafter(conn=conn, workspace_host=WS),
         genie=genie,
