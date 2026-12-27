@@ -28,7 +28,6 @@ from codaf.llm.client import MockLLMClient
 from codaf.memory.preferences import PreferenceStore
 from codaf.worker.launch import wake_worker
 
-MOUNTED_WHEN = "developer_mode"  # #373: these routes do not exist in the validation app
 router = APIRouter(tags=["github"])
 
 

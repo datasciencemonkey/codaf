@@ -17,7 +17,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from codaf.auth.secure_code import SecureCodeError, SecureCodeSignIn, sign_in_for
 from codaf.worker.launch import wake_worker
 
-MOUNTED_WHEN = "developer_mode"  # #373: these routes do not exist in the validation app
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 

@@ -1314,7 +1314,9 @@ def _live_floor(
                 holder.update(loop=asyncio.get_running_loop(), srv=srv)
                 stop = asyncio.Event()
                 loop_task = (
-                    asyncio.create_task(rt.run_worker_loop(stop, tick_interval_seconds=0.25))
+                    asyncio.create_task(
+                        rt.parts["developer"].run_worker_loop(stop, tick_interval_seconds=0.25)
+                    )
                     if worker
                     else None
                 )
@@ -3345,7 +3347,7 @@ def test_floor_first_session_in_real_chrome(
 
     import codaf.api.floor_views as floor_views
     import codaf.api.floorplan as floorplan
-    import codaf.runtime as runtime
+    import codaf.developer.runtime as developer_runtime
 
     # The install's required tools are this test's to set, not the host's: CI runners have no
     # `databricks` CLI, so the real probe would say "This install is missing databricks"
@@ -3366,9 +3368,9 @@ def test_floor_first_session_in_real_chrome(
         lambda url: WS if url.startswith("http://127.0.0.1:") else hostname(url),
     )
     # One GitHub vault for the owner's device flow (the Floor) and the publisher (the worker)
-    vault_class = runtime.GitHubTokenVault
+    vault_class = developer_runtime.GitHubTokenVault
     monkeypatch.setattr(
-        runtime,
+        developer_runtime,
         "GitHubTokenVault",
         lambda client_id: vault_class(client_id=client_id, transport=httpx.MockTransport(_github)),
     )

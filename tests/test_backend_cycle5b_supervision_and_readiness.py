@@ -33,37 +33,38 @@ async def test_worker_supervision_recovers_lost_lease_bumps_epoch_and_survives_s
     # Hold the worker advisory lock from an external competing lease -> worker starts in standby
     competing_lease = PostgresLeaderLease(pg_dsn)
     async with bootstrap_runtime(settings, dsn=pg_dsn, cred_key="v1:test-key") as rt:
+        dev = rt.parts["developer"]
         ep1 = await competing_lease.acquire(WORKER_ADVISORY_LOCK_KEY, holder="other-pod")
         assert ep1 >= 1
 
         stop = asyncio.Event()
         worker_task = asyncio.create_task(
-            rt.run_worker_loop(stop, tick_interval_seconds=0.05, retry_backoff_seconds=0.05)
+            dev.run_worker_loop(stop, tick_interval_seconds=0.05, retry_backoff_seconds=0.05)
         )
         try:
             await asyncio.sleep(0.15)
             # Worker MUST stay alive in standby without crashing!
             assert not worker_task.done()
-            assert rt.worker.is_leader is False
+            assert dev.worker.is_leader is False
 
             # Release competing lock -> worker automatically acquires leader and bumps epoch!
             await competing_lease.release()
             for _ in range(40):
-                if rt.worker.is_leader:
+                if dev.worker.is_leader:
                     break
                 await asyncio.sleep(0.05)
-            assert rt.worker.is_leader is True
-            ep2 = rt.worker.fencing_epoch
+            assert dev.worker.is_leader is True
+            ep2 = dev.worker.fencing_epoch
             assert ep2 > ep1
 
             # Simulate lost advisory lease connection -> worker detects lease_lost & re-acquires!
-            await rt.worker._lease.release()
+            await dev.worker._lease.release()
             for _ in range(40):
-                if rt.worker.is_leader and rt.worker.fencing_epoch > ep2:
+                if dev.worker.is_leader and dev.worker.fencing_epoch > ep2:
                     break
                 await asyncio.sleep(0.05)
-            assert rt.worker.is_leader is True
-            assert rt.worker.fencing_epoch > ep2
+            assert dev.worker.is_leader is True
+            assert dev.worker.fencing_epoch > ep2
         finally:
             stop.set()
             await asyncio.wait_for(worker_task, timeout=3.0)
@@ -187,7 +188,7 @@ async def test_dual_listener_sets_8s_graceful_shutdown_and_worker_crash_does_not
     srv = DualListenerServer(
         settings=settings,
         broker=FakeCredentialBroker(),
-        worker_coro=flaky_worker,
+        background={"codaf-worker": flaky_worker},
     )
     assert srv._tcp_server.config.timeout_graceful_shutdown == 8
     assert srv._uds_server.config.timeout_graceful_shutdown == 8
