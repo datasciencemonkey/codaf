@@ -10,6 +10,7 @@ import os
 import signal
 import socket
 import sys
+import threading
 import time
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from pathlib import Path
@@ -27,6 +28,8 @@ from codaf.protocols import CredentialBroker
 logger = logging.getLogger(__name__)
 
 PR_SET_DUMPABLE = 4
+# Databricks Apps kills the app 15 s after it asks it to stop
+EXIT_SECONDS = 14.0
 BackgroundCoroutine = Callable[[asyncio.Event], Awaitable[None]]
 
 
@@ -232,7 +235,8 @@ class DualListenerServer:
             if omni_sup is not None:
                 rem = max(0.1, deadline - time.monotonic())
                 with contextlib.suppress(Exception):
-                    async with asyncio.timeout(min(2.0, rem)):
+                    # More than the 2 s it waits itself before it force-kills the host
+                    async with asyncio.timeout(min(3.0, rem)):
                         await omni_sup.stop()
             a2ui_tasks = getattr(self.main_app.state, "a2ui_turn_tasks", None)
             if a2ui_tasks:
@@ -307,6 +311,25 @@ async def serve_app(
         await _serve(server)
 
 
+def _leave_by(deadline: float, code: int) -> None:
+    """End the process at ``deadline`` (monotonic) if it has not ended by itself.
+
+    ``asyncio.run`` and the interpreter wait without a limit for tasks that ignore a cancel and
+    for threads (a file check, a slow SDK call). Everything the app owns is closed by now, so
+    nothing is waited for longer than the platform would have allowed.
+    """
+
+    def _leave() -> None:
+        left = sorted(t.name for t in threading.enumerate() if t is not threading.current_thread())
+        logger.error("Did not end by itself; leaving now. Threads left: %s", ", ".join(left))
+        logging.shutdown()
+        os._exit(code)
+
+    timer = threading.Timer(max(1.0, deadline - time.monotonic()), _leave)
+    timer.daemon = True
+    timer.start()
+
+
 def main() -> None:
     """Entrypoint for `python -m codaf.server` with automatic Postgres runtime bootstrap."""
     logging.basicConfig(
@@ -317,14 +340,30 @@ def main() -> None:
 
     settings = load_settings()
     dsn = resolve_pg_dsn()
+    asked_at: list[float] = []
+
+    def _stop(server: DualListenerServer) -> None:
+        asked_at.append(time.monotonic())
+        server.request_shutdown()
 
     def _install_signals(server: DualListenerServer) -> None:
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGINT, signal.SIGTERM):
             with contextlib.suppress(NotImplementedError):
-                loop.add_signal_handler(sig, server.request_shutdown)
+                loop.add_signal_handler(sig, _stop, server)
 
-    asyncio.run(serve_app(settings, dsn, on_server=_install_signals))
+    async def _serve() -> None:
+        code = 1
+        try:
+            await serve_app(settings, dsn, on_server=_install_signals)
+            code = 0
+        except Exception:
+            logger.exception("The app stopped on an error")  # said even if the process then hangs
+            raise
+        finally:
+            _leave_by((asked_at or [time.monotonic()])[0] + EXIT_SECONDS, code)
+
+    asyncio.run(_serve())
 
 
 if __name__ == "__main__":

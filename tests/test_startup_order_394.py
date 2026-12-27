@@ -9,6 +9,9 @@ from __future__ import annotations
 import asyncio
 import functools
 import inspect
+import os
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -286,6 +289,37 @@ async def test_a_part_starts_and_stops_its_own_work_beside_the_web_server(
         "main listener serves", "part runs", "part ends", "main agent closes", "part stops",
         "database closes",
     ]
+
+
+@pytest.mark.parametrize(("ending", "code"), [("pass", 0), ("raise OSError('no port')", 1)])
+def test_the_process_ends_even_if_work_is_left_that_will_not(ending: str, code: int) -> None:
+    """A thread and a task that ignore every cancel, as a stuck file check or handler would."""
+    script = f"""
+import asyncio, sys, time
+import codaf.server as server
+
+async def stubborn():
+    while True:
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            pass
+
+async def serve_app(*args, **kwargs):
+    asyncio.get_running_loop().run_in_executor(None, time.sleep, 60)
+    serve_app.task = asyncio.create_task(stubborn())
+    await asyncio.sleep(0.1)
+    {ending}
+
+server.serve_app, server.EXIT_SECONDS = serve_app, 0.5
+server.main()
+"""
+    done = subprocess.run(  # noqa: S603 - this test's own code
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=40,
+        cwd=Path(server.__file__).parents[1], env={**os.environ, "CODAF_DEV_MODE": "true"},
+    )
+    assert done.returncode == code, done.stderr
+    assert "leaving now" in done.stderr and ("no port" in done.stderr) == (code == 1)
 
 
 async def test_a_worker_crash_marks_the_worker_degraded_and_reaches_the_server(
