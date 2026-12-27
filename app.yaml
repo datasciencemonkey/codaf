@@ -12,6 +12,8 @@ env:
     value: backend
   - name: CODAF_BUILD_VARIANT
     value: marketplace
+  - name: CODAF_DEVELOPER_MODE
+    value: "false"
   - name: CODAF_PEER_POLICY
     value: allow_cidrs
   - name: CODAF_ALLOWED_PEER_CIDRS

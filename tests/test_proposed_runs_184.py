@@ -73,7 +73,8 @@ async def proposal(db_conn: psycopg.AsyncConnection) -> int:
 
 
 def _app(db_conn: psycopg.AsyncConnection) -> tuple[Any, dict[str, str]]:
-    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": OWNER})
+    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+                              "CODAF_OWNER_USER": OWNER})
     app = create_main_app(
         settings=settings,
         broker=FakeCredentialBroker(),

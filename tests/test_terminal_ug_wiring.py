@@ -278,7 +278,8 @@ async def test_terminal_ug_api_routes_status_and_setup(tmp_path: Path) -> None:
         agent_fallbacks=_offline_agents(tmp_path),
     )
     settings = load_settings(
-        {"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42", "CODAF_ENABLE_TERMINAL": "true"}
+        {"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+         "CODAF_OWNER_USER": "owner-42", "CODAF_ENABLE_TERMINAL": "true"}
     )
     app = create_main_app(
         settings=settings,

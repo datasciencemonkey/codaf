@@ -140,6 +140,7 @@ async def _planner_turn(
         transport=httpx2.MockTransport(_drafter_reply(TICKETS if drafts is None else drafts)),
     )
     agent = AgentBricksMainAgent(
+        developer_mode=True,
         conn=db_conn,
         ticket_drafter=drafter,
         a2ui_engine=a2ui,

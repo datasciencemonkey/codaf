@@ -95,6 +95,7 @@ async def test_marketplace_defaults_disable_pty_and_omnigent_and_gate_on_prctl()
     dev_mp_disabled = load_settings(
         {
             "CODAF_DEV_MODE": "true",
+            "CODAF_DEVELOPER_MODE": "true",
             "CODAF_BUILD_VARIANT": "marketplace",
             "CODAF_OWNER_USER": "owner-42",
             "CODAF_ENABLE_TERMINAL": "false",
@@ -123,6 +124,7 @@ async def test_marketplace_defaults_disable_pty_and_omnigent_and_gate_on_prctl()
     opted_in = load_settings(
         {
             "CODAF_DEV_MODE": "true",
+            "CODAF_DEVELOPER_MODE": "true",
             "CODAF_BUILD_VARIANT": "marketplace",
             "CODAF_OWNER_USER": "owner-42",
             "CODAF_ENABLE_TERMINAL": "true",

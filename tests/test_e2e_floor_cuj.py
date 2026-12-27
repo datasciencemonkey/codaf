@@ -115,7 +115,7 @@ from codaf.protocols import FakeCredentialBroker
 from codaf.runtime import bootstrap_runtime
 from codaf.server import DualListenerServer
 from codaf.worker import messaging
-from cuj_matrix import FULL_MATRIX, THEMES, views
+from cuj_matrix import FULL_MATRIX, THEMES, developer_view, views
 from secure_code_idp import SecureCodeIdP, serve_http
 
 pytestmark = pytest.mark.chrome
@@ -995,6 +995,7 @@ def test_floor_preview_shell_in_real_chrome(
             settings = load_settings(
                 {
                     "CODAF_DEV_MODE": "true",
+                    "CODAF_DEVELOPER_MODE": "true",
                     "CODAF_OWNER_USER": "owner-201",
                     "CODAF_APP_HOST": f"127.0.0.1:{port}",
                     "CODAF_ALLOWED_ORIGINS": origin,
@@ -1039,6 +1040,7 @@ def test_floor_preview_shell_in_real_chrome(
 
                 def _open(size: tuple[int, int], theme: str, path: str) -> Any:
                     ctx = browser.new_context(viewport={"width": size[0], "height": size[1]})
+                    developer_view(ctx)
                     ctx.add_init_script(f"window.localStorage.setItem('codaf-theme', '{theme}')")
                     ctx.add_init_script(_CSP_PROBE)
                     page = ctx.new_page()
@@ -1215,6 +1217,7 @@ def _main_agent_slot(gateway: Any, repo_lookup: Any = None) -> Callable[[Any], A
 
         extra = {"repo_lookup": repo_lookup} if repo_lookup is not None else {}
         return AgentBricksMainAgent(
+            developer_mode=True,
             conn=ctx.pool,
             ticket_drafter=ctx.ticket_drafter,
             a2ui_engine=ctx.a2ui_engine,
@@ -1271,6 +1274,7 @@ def _live_floor(
             settings = load_settings(
                 {
                     "CODAF_DEV_MODE": "true",
+                    "CODAF_DEVELOPER_MODE": "true",
                     "CODAF_OWNER_USER": "owner-201",
                     "CODAF_APP_HOST": f"127.0.0.1:{port}",
                     "CODAF_ALLOWED_ORIGINS": origin,
@@ -1350,6 +1354,7 @@ def _open_page(
     init: str | None = None,
 ) -> tuple[Any, Any]:
     ctx = browser.new_context(viewport={"width": size[0], "height": size[1]})
+    developer_view(ctx)
     ctx.add_init_script(f"window.localStorage.setItem('codaf-theme', '{theme}')")
     ctx.add_init_script(_CSP_PROBE)
     if init:
@@ -3017,6 +3022,7 @@ def test_floor_first_session_in_real_chrome(
     one switch (#269). Each step is shot at 2 viewports x 2 themes."""
     from playwright.sync_api import expect, sync_playwright
 
+    import codaf.api.floor_views as floor_views
     import codaf.api.floorplan as floorplan
     import codaf.runtime as runtime
 
@@ -3031,7 +3037,7 @@ def test_floor_first_session_in_real_chrome(
     # The secure-code IdP stands in for the workspace on loopback http. The Omni link needs the
     # workspace's https address and `?o=` id, as a real install's sign-in and settings give them:
     # the links are built on that address, and the Floor may open its host
-    monkeypatch.setattr(floorplan, "_workspace", lambda _r: (f"https://{WS}", OMNI_WORKSPACE_ID))
+    monkeypatch.setattr(floor_views, "_workspace", lambda _r: (f"https://{WS}", OMNI_WORKSPACE_ID))
     hostname = floorplan._hostname
     monkeypatch.setattr(
         floorplan,
@@ -3466,6 +3472,8 @@ class _InstallServer:
             settings = load_settings(
                 {
                     "CODAF_DEV_MODE": "false",
+                    "CODAF_BUILD_VARIANT": "dev",
+                    "CODAF_DEVELOPER_MODE": "true",
                     "CODAF_APP_HOST": f"127.0.0.1:{self.port}",
                     "CODAF_ALLOWED_ORIGINS": f"http://127.0.0.1:{self.port}",
                     "CODAF_PORT": str(self.port),
@@ -3549,6 +3557,7 @@ def test_install_claim_states_in_real_chrome(
                     "X-Forwarded-Access-Token": f"fake-jwt:{sub}",
                 },
             )
+            developer_view(ctx)
             ctx.add_init_script(f"window.localStorage.setItem('codaf-theme', '{theme}')")
             ctx.add_init_script(_CSP_JS)
             page = ctx.new_page()

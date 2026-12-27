@@ -46,7 +46,8 @@ BASE_URL = "http://localhost:8000"
 
 def _app(db: psycopg.AsyncConnection, broker: Any = None) -> Any:
     settings = load_settings(
-        {"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": OWNER, "CODAF_JWKS_SUBJECT": OWNER_SUB}
+        {"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+         "CODAF_OWNER_USER": OWNER, "CODAF_JWKS_SUBJECT": OWNER_SUB}
     )
     app = create_main_app(settings=settings, broker=broker or FakeCredentialBroker())
     app.state.db_conn = db
@@ -516,7 +517,7 @@ async def test_floor_carries_guardrails_and_evidence_from_the_results(
 async def test_floor_pages_shipped_runs_with_a_cursor(
     db_conn: psycopg.AsyncConnection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("codaf.api.floorplan.SHIPPED_PAGE", 2)
+    monkeypatch.setattr("codaf.api.floor_views.SHIPPED_PAGE", 2)
     await _factory(db_conn)
     for n in range(3):
         await _run(db_conn, f"run-{n}", state="in_review", issue_number=n + 1,
@@ -701,7 +702,7 @@ async def test_approvals_list_the_owners_recent_decisions_with_their_receipts(
 async def test_approvals_list_only_the_newest_decisions(
     db_conn: psycopg.AsyncConnection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("codaf.api.floorplan.DECIDED_LIMIT", 1)
+    monkeypatch.setattr("codaf.api.floor_views.DECIDED_LIMIT", 1)
     await _factory(db_conn)
     for issue, hours_ago in ((1, 2), (2, 1)):
         await _run(db_conn, f"run-{issue}", state="awaiting_input", issue_number=issue)

@@ -28,7 +28,8 @@ def _free_port() -> int:
 async def test_worker_supervision_recovers_lost_lease_bumps_epoch_and_survives_standby(
     pg_dsn: str,
 ) -> None:
-    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
+    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+                              "CODAF_OWNER_USER": "owner-42"})
     # Hold the worker advisory lock from an external competing lease -> worker starts in standby
     competing_lease = PostgresLeaderLease(pg_dsn)
     async with bootstrap_runtime(settings, dsn=pg_dsn, cred_key="v1:test-key") as rt:
@@ -115,6 +116,8 @@ async def test_health_ready_returns_503_when_degraded_and_attention_flags_stale_
     settings = load_settings(
         {
             "CODAF_DEV_MODE": "false",
+            "CODAF_BUILD_VARIANT": "dev",
+            "CODAF_DEVELOPER_MODE": "true",
             "CODAF_OWNER_USER": "owner-42",
             "CODAF_APP_HOST": "codaf.cloud.databricksapps.com",
             "CODAF_PEER_POLICY": "reject_local",
@@ -165,6 +168,7 @@ async def test_dual_listener_sets_8s_graceful_shutdown_and_worker_crash_does_not
     settings = load_settings(
         {
             "CODAF_DEV_MODE": "true",
+            "CODAF_DEVELOPER_MODE": "true",
             "CODAF_OWNER_USER": "owner-42",
             "CODAF_PORT": str(port),
             "CODAF_PATH_A_SOCKET": str(sock_path),

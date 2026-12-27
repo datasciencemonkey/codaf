@@ -315,9 +315,12 @@ def test_the_run_terminal_boots_on_in_dev_and_off_in_marketplace() -> None:
         "DATABRICKS_HOST": "https://ws.cloud.databricks.com",
         "DATABRICKS_WORKSPACE_ID": "1234567890123456",
     }
-    booted = {t: load_settings({**_target_app_env(dab, t), **runtime}).enable_run_terminal
-              for t in dab["targets"]}
-    assert booted == {"dev": True, "marketplace": False}
+    booted = {t: load_settings({**_target_app_env(dab, t), **runtime}) for t in dab["targets"]}
+    assert {t: s.enable_run_terminal for t, s in booted.items()} == {
+        "dev": True, "marketplace": False
+    }
+    # #373: the edition: everything on dev, the validation app on Marketplace
+    assert {t: s.developer_mode for t, s in booted.items()} == {"dev": True, "marketplace": False}
 
 
 def _rewrite_dab(root: Path, mutate) -> None:
@@ -421,6 +424,47 @@ def test_audit_keeps_the_run_terminal_off_on_marketplace(tmp_path: Path) -> None
         (root / "app.yaml").write_text(yaml.safe_dump(app, sort_keys=False))
         errors = audit_repo(root)
         assert any(env_name in e and "app.yaml" in e for e in errors), (env_name, errors)
+
+
+def test_audit_keeps_developer_mode_off_everywhere_but_dev(tmp_path: Path) -> None:
+    """#373: default false, on only for the dev target, wired once, and "false" in app.yaml."""
+    import yaml
+
+    root = _copy_minimal_repo(tmp_path)
+    original = (root / "databricks.yml").read_text()
+    flag = "CODAF_DEVELOPER_MODE"
+
+    def _app_env(d: dict) -> list:
+        return d["resources"]["apps"]["codaf_app"]["config"]["env"]
+
+    def _drop_wiring(d: dict) -> None:
+        _app_env(d)[:] = [e for e in _app_env(d) if e["name"] != flag]
+
+    for case, mutate in {
+        "marketplace on": lambda d: d["targets"]["marketplace"]["variables"].update(
+            developer_mode="true"),
+        "marketplace unset": lambda d: d["targets"]["marketplace"]["variables"].pop(
+            "developer_mode"),
+        "another target on": lambda d: d["targets"].update(
+            staging={"variables": {"developer_mode": "true"}}),
+        "default on": lambda d: d["variables"]["developer_mode"].update(default="true"),
+        "wiring dropped": _drop_wiring,
+    }.items():
+        (root / "databricks.yml").write_text(original)
+        _rewrite_dab(root, mutate)
+        errors = audit_repo(root)
+        assert any("developer_mode" in e or flag in e for e in errors), (case, errors)
+    (root / "databricks.yml").write_text(original)
+
+    others = [
+        e for e in yaml.safe_load((REPO_ROOT / "app.yaml").read_text())["env"] if e["name"] != flag
+    ]
+    for entries in ([], ["true"], ["false", "false"]):
+        app = yaml.safe_load((REPO_ROOT / "app.yaml").read_text())
+        app["env"] = others + [{"name": flag, "value": v} for v in entries]
+        (root / "app.yaml").write_text(yaml.safe_dump(app, sort_keys=False))
+        errors = audit_repo(root)
+        assert any(flag in e and "app.yaml" in e for e in errors), (entries, errors)
 
 
 # --- #136 review fixes: no way to turn the flags back on that the audit cannot see ---

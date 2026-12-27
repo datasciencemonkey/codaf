@@ -32,7 +32,8 @@ async def test_github_status_reports_unconfigured_and_start_fails_closed_503() -
     assert st["configured"] is False
     assert st["authenticated"] is False
 
-    cfg = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
+    cfg = load_settings({"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+                         "CODAF_OWNER_USER": "owner-42"})
     app = create_main_app(
         settings=cfg,
         broker=FakeCredentialBroker(),
@@ -128,7 +129,8 @@ async def test_genie_turn_persists_conversation_history_maps_genie_id_and_uses_i
         workspace_host="https://ws.cloud.databricks.com",
         transport=httpx.MockTransport(handler),
     )
-    cfg = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
+    cfg = load_settings({"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+                         "CODAF_OWNER_USER": "owner-42"})
     app = create_main_app(
         settings=cfg,
         broker=FakeCredentialBroker(),

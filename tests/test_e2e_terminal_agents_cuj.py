@@ -22,7 +22,7 @@ from codaf.server import DualListenerServer
 from codaf.terminal.bearer_sidecar import OboTokenCache
 from codaf.terminal.manager import PtySessionManager
 from codaf.terminal.ug_wiring import UgTerminalProvisioner
-from cuj_matrix import THEMES, views
+from cuj_matrix import THEMES, developer_view, views
 from test_e2e_floor_cuj import (
     CHROME_PATH,
     FRONTEND_DIST,
@@ -134,6 +134,7 @@ def test_terminal_agents_bar_provisioning_ready_error_in_real_chrome(
             settings = load_settings(
                 {
                     "CODAF_DEV_MODE": "true",
+                    "CODAF_DEVELOPER_MODE": "true",
                     "CODAF_OWNER_USER": "owner-42",
                     "CODAF_APP_HOST": f"127.0.0.1:{port}",
                     "CODAF_ALLOWED_ORIGINS": f"http://127.0.0.1:{port}",
@@ -187,6 +188,7 @@ def test_terminal_agents_bar_provisioning_ready_error_in_real_chrome(
                 for view, viewport in views(VIEWS):
                     for theme in THEMES:
                         ctx = browser.new_context(viewport=viewport, device_scale_factor=2)
+                        developer_view(ctx)
                         ctx.add_init_script(
                             f"window.localStorage.setItem('codaf-theme', '{theme}')"
                         )

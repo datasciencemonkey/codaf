@@ -178,7 +178,8 @@ def test_the_launcher_runs_the_wrapper_with_omni_after_an_empty_wip(tmp_path: Pa
 def test_codaf_worker_mode_defaults_to_headless_and_refuses_unknown_modes() -> None:
     from codaf.config import ConfigurationError, load_settings
 
-    base = {"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"}
+    base = {"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+            "CODAF_OWNER_USER": "owner-42"}
     assert load_settings(base).worker_mode == "headless"
     assert load_settings({**base, "CODAF_WORKER_MODE": " Omni "}).worker_mode == "omni"
     with pytest.raises(ConfigurationError, match="CODAF_WORKER_MODE"):
