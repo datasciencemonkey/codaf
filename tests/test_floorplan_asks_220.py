@@ -15,7 +15,7 @@ from typing import Any
 import httpx
 import psycopg
 import pytest
-from tests.agentbricks_support import MODEL, FakeGateway, refusal, text, tool_call
+from tests.agentbricks_support import MODEL, FakeGateway, main_agent, refusal, text, tool_call
 
 from codaf.a2ui.engine import A2UIEngine
 from codaf.agentbricks.agent import AgentBricksMainAgent
@@ -143,8 +143,7 @@ async def _agent_app(
     await db.execute(f"DROP SCHEMA IF EXISTS {AGENTBRICKS_SCHEMA} CASCADE")
     app = _app(db)
     engine = A2UIEngine(workspace_host="localhost:8000", db=db)
-    agent = AgentBricksMainAgent(
-        developer_mode=True,
+    agent = main_agent(
         conn=db, ticket_drafter=TicketDrafter(conn=db, workspace_host=WS), a2ui_engine=engine,
         workspace_host=WS,
         engine=build_engine(pg_dsn), model=MODEL, transport=gateway.transport,

@@ -57,7 +57,8 @@ def create_main_app(
     # 1. SecurityHeadersAndRequestIdMiddleware (outermost — headers + X-Request-ID even on 403)
     # 2. PeerPolicyMiddleware (rejects local peers before reading headers/body)
     # 3. TrustBoundaryMiddleware (innermost — closed until claimed; owner, JWKS, Origin, CSRF,
-    #    raw body hash <= 1MB, CSP). This is the whole request boundary (PartyFact §12).
+    #    raw body hash <= 1MB but for the one upload route (#375), CSP). This is the whole
+    #    request boundary (PartyFact §12).
     app.add_middleware(
         TrustBoundaryMiddleware,
         settings=cfg,

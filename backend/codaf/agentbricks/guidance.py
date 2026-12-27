@@ -20,7 +20,7 @@ from urllib.parse import urljoin
 
 import httpx
 
-from codaf.validation.gateway import clip, quote_untrusted, visible
+from codaf.security.untrusted_text import clip, quote_untrusted, visible
 
 MAX_PAGE_BYTES = 200_000
 TIMEOUT_SECONDS = 20.0  # for one whole lookup, redirects and conversion included

@@ -27,3 +27,11 @@ Code: `backend/codaf/validation/runner.py`. Tests: `tests/test_validation_runner
 - **A date that cannot be handled is tried again after 15 minutes, then twice as long each time, up to a day.** Its date has passed, so arming the timer from it would try every second.
 - **A `CancelledError` from inside a handler is not a shutdown.** Check `current_task().cancelling()`, or one library's cancelled call ends the runner silently.
 - **To prove "no statements", count `psycopg.AsyncConnection.wait` and `connect`.** Every query, `BEGIN` and `COMMIT` goes through `wait`, whichever cursor sent it.
+- **Ask again who holds a connection after every wait.** Between "cancel the statement" and "close it", its user can let go and the pool can hand it to someone else.
+- **A clean-up after a timed wait belongs in a `finally`.** The app can stop during that wait.
+
+## Alerts in a renewal
+- After the rows of each pass, every open renewal is compared with the item statuses in the manifest of the last written package, not with statuses worked out again.
+- `no_longer_compliant`: the item is `failed` or `conflict` now and was neither then. An item the manifest does not have is new, so it raises nothing.
+- `needs_new_evidence`: the item was `verified`, no longer is, nothing is running, and a source that could prove it was read and answered `not_found`. No answer yet, or only an unusable one, raises nothing, or one uploaded diagram would ask for everything else at once. A reader that waits or failed before it got to the item holds the alert back.
+- The alert says what kind it is and which item. It holds no date and no schedule, and no text for the partner should add one.
