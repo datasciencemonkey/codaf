@@ -8,23 +8,61 @@ Source code never leaves.
   and no background handler may import it; ``tests/test_validation_package_w7.py`` asserts that.
 * Nothing the caller says about the contents is believed. ``approve`` and ``send`` each work out
   the files, ``can_send`` and the manifest again from the record.
+
+**A crash can neither lose a package nor send it twice.** A cycle has one path in the outbox, and
+the same approval always gives the same bytes. The path is committed before the write; "written"
+and "sent" are recorded together, after it. So if the app dies in between, the cycle is still
+open, and sending again puts the same zip in the same place and records it. If the evidence changed
+meanwhile, the owner approves again and the new zip replaces the old one.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import hashlib
 import json
 import math
 import re
-from typing import Any
+import tempfile
+import zipfile
+from collections.abc import AsyncGenerator, Awaitable
+from typing import Any, BinaryIO, Protocol
+
+from psycopg_pool import AsyncConnectionPool
 
 from codaf import __version__
-from codaf.validation.record import Row, Snapshot
+from codaf.validation import record
+from codaf.validation.record import HeldForPackage, RecordError, Row, Snapshot
 from codaf.validation.status import FILE_SOURCES, Observation, _is_current
 
 # A repo bundle is not here, and never may be
 SHAREABLE_KINDS = frozenset({"demo", "diagram", "other"})
 MAX_NAME = 80
+MAX_FILE_BYTES = 24_000_000  # the largest upload of a shareable kind
+MAX_PACKAGE_BYTES = 250_000_000  # of files; the zip is built on the app's disk
+WRITE_SECONDS = 300.0  # the write to the outbox holds the validation's row
+_FILE_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+class PrivateReader(Protocol):
+    """Reads one file of the private volume, in chunks, and stops with an error over ``cap``."""
+
+    def __call__(self, path: str, *, cap: int) -> AsyncGenerator[bytes, None]: ...
+
+
+class OutboxWriter(Protocol):
+    """Writes ``size`` bytes to ``path``, in place of what is there. All of it, or an error."""
+
+    def __call__(self, path: str, content: BinaryIO, *, size: int) -> Awaitable[None]: ...
+
+
+class CannotSend(RecordError):
+    """``can_send`` is false; ``stops`` says why."""
+
+    def __init__(self, stops: list[str]) -> None:
+        super().__init__("cannot_send")
+        self.stops = stops
 
 
 # --- The manifest -----------------------------------------------------------------------------
@@ -166,3 +204,176 @@ def build_manifest(
         "withdrawn_files": _withdrawn(snapshot),
     }
     return manifest, hashlib.sha256(canonical_json(manifest)).hexdigest()
+
+
+# --- Approving and sending --------------------------------------------------------------------
+
+
+def _check(now: Snapshot, approved_sha256: str) -> dict[str, Any]:
+    """The manifest, if it is the approved one and may leave. ``approve`` and ``send`` both ask."""
+    if not now.is_open:
+        raise RecordError("no_open_cycle")
+    if not now.can_send:
+        raise CannotSend(now.stops)
+    files = shareable_files(now)
+    if any(_FILE_ID_RE.fullmatch(f["file_id"]) is None for f in files):
+        raise RecordError("bad_file_id")
+    if sum(f["size_bytes"] for f in files) > MAX_PACKAGE_BYTES:
+        raise RecordError("package_too_large")
+    manifest, sha256 = build_manifest(now)
+    if sha256 != approved_sha256:
+        raise RecordError("package_changed")
+    return manifest
+
+
+async def approve(
+    db: AsyncConnectionPool,
+    validation_id: str,
+    manifest_sha256: str,
+    *,
+    owner: str,
+    private_override: str | None = None,
+    outbox_override: str | None = None,
+) -> str:
+    """The owner approves the exact manifest they were shown. Returns the package's id."""
+    async with record.hold_for_package(
+        db, validation_id, owner=owner, private_override=private_override,
+        outbox_override=outbox_override,
+    ) as held:
+        manifest = _check(held.now, manifest_sha256)
+        last = held.now.package
+        if (
+            last is not None
+            and last["manifest_sha256"] == manifest_sha256
+            and last["outbox_path"] in (None, _outbox_path(held))
+        ):
+            return str(last["package_id"])
+        return await record.approve_package(held, manifest, manifest_sha256)
+
+
+async def send(
+    db: AsyncConnectionPool,
+    validation_id: str,
+    *,
+    read_private: PrivateReader,
+    write_outbox: OutboxWriter,
+    owner: str,
+    private_override: str | None = None,
+    outbox_override: str | None = None,
+) -> str:
+    """Write the approved package to the outbox and record that it was sent. Returns its id.
+
+    Everything is checked three times: before any file is read, again once the zip is built, and
+    again with the validation locked while the zip is written. So nothing the owner or the runner
+    changes in between can be missed. Sending a package that was already sent changes nothing.
+    ``db`` is the pool, never a connection: the first two checks must commit before the write.
+    """
+
+    def hold() -> contextlib.AbstractAsyncContextManager[HeldForPackage]:
+        return record.hold_for_package(
+            db, validation_id, owner=owner, private_override=private_override,
+            outbox_override=outbox_override,
+        )
+
+    async with hold() as held:
+        package = held.now.package
+        if package is None:
+            raise RecordError("not_approved")
+        package_id = str(package["package_id"])
+        if package["state"] == "written":
+            return package_id
+        manifest = _ready_to_send(held, package_id)
+        files = shareable_files(held.now)
+
+    # Has no name on disk, so it is gone when it is closed, even if the app is killed
+    with tempfile.TemporaryFile() as content:
+        await _build_zip(content, manifest, files, read_private)
+        size = content.tell()
+        content.seek(0)
+        zip_sha256 = (await asyncio.to_thread(hashlib.file_digest, content, "sha256")).hexdigest()
+
+        async with hold() as held:
+            if _was_sent(held, package_id):
+                return package_id
+            _ready_to_send(held, package_id)
+            path = _outbox_path(held)
+            await record.set_package_path(held, path, zip_sha256)
+
+        async with hold() as held:
+            if _was_sent(held, package_id):
+                return package_id
+            _ready_to_send(held, package_id)
+            check_outbox_path(path, held.outbox)
+            content.seek(0)
+            try:
+                async with asyncio.timeout(WRITE_SECONDS):
+                    await write_outbox(path, content, size=size)
+            except TimeoutError:
+                raise RecordError("outbox_timeout") from None
+            await record.mark_package_written(held)
+    return package_id
+
+
+def _was_sent(held: HeldForPackage, package_id: str) -> bool:
+    """Another request for the same package got there first."""
+    package = held.now.package
+    return (
+        package is not None
+        and package["package_id"] == package_id
+        and package["state"] == "written"
+    )
+
+
+def _ready_to_send(held: HeldForPackage, package_id: str) -> dict[str, Any]:
+    package = held.now.package
+    if package is None or package["package_id"] != package_id:
+        raise RecordError("package_changed")
+    manifest = _check(held.now, package["manifest_sha256"])
+    if package["outbox_path"] not in (None, _outbox_path(held)):
+        # An earlier try may have left a zip in the other outbox, and this row remembers it
+        raise RecordError("outbox_changed")
+    return manifest
+
+
+def _outbox_path(held: HeldForPackage) -> str:
+    """One path per cycle, so a cycle can never have two packages in the outbox."""
+    return f"{held.outbox}/{held.now.cycle['cycle_id']}.zip"
+
+
+def check_outbox_path(path: str, outbox: str) -> None:
+    """The last look before the write: a file directly in the outbox, and nowhere else."""
+    folder, _, name = path.rpartition("/")
+    if folder != outbox or re.fullmatch(r"[A-Za-z0-9_-]+\.zip", name) is None:
+        raise RecordError("outside_outbox")
+
+
+async def _build_zip(
+    content: BinaryIO, manifest: dict[str, Any], files: list[Row], read_private: PrivateReader
+) -> None:
+    """The manifest and the files, each read again from the private volume and compared with its
+    hash. Stored, not compressed, and with no dates, so the same manifest gives the same bytes."""
+    with zipfile.ZipFile(content, "w", zipfile.ZIP_STORED) as archive:
+        archive.writestr(_entry("manifest.json"), canonical_json(manifest))
+        for file in files:
+            entry = _entry(entry_name(file["file_id"], file["name"]))
+            entry.file_size = file["size_bytes"]
+            size, digest = 0, hashlib.sha256()
+            with archive.open(entry, "w") as out:
+                async with contextlib.aclosing(
+                    read_private(file["volume_path"], cap=MAX_FILE_BYTES)
+                ) as chunks:
+                    async for chunk in chunks:
+                        size += len(chunk)
+                        if size > file["size_bytes"]:
+                            raise RecordError("file_changed")
+                        digest.update(chunk)
+                        out.write(chunk)
+            if size != file["size_bytes"] or digest.hexdigest() != file["sha256"]:
+                raise RecordError("file_changed")
+
+
+def _entry(name: str) -> zipfile.ZipInfo:
+    entry = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+    entry.create_system = 3  # the same bytes on every system
+    entry.external_attr = 0o600 << 16
+    return entry

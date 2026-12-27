@@ -2,12 +2,23 @@
 
 from __future__ import annotations
 
+import ast
+import asyncio
+import contextlib
 import hashlib
-from collections.abc import Sequence
-from typing import Any
+import io
+import json
+import tempfile
+import zipfile
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from pathlib import Path
+from typing import Any, BinaryIO
 
 import psycopg
+import pytest
+from psycopg_pool import AsyncConnectionPool
 
+import codaf
 from codaf.validation import package, record
 
 OWNER = "owner@example.com"
@@ -206,3 +217,410 @@ def test_a_file_name_cannot_choose_where_it_is_unpacked() -> None:
         "trailing/": "_",
     }.items():
         assert package.entry_name("f1", name) == f"files/f1-{entry}", name
+
+
+# --- approve and send -------------------------------------------------------------------------
+
+
+class Volumes:
+    """The private volume and the outbox. ``writes`` is everything that ever reached the outbox."""
+
+    def __init__(self) -> None:
+        self.changed: dict[str, bytes] = {}
+        self.writes: list[tuple[str, bytes]] = []
+        self.on_read: Callable[[], Awaitable[Any]] | None = None
+        self.on_write: Callable[[], Awaitable[Any]] | None = None
+
+    async def read(self, path: str, *, cap: int) -> AsyncIterator[bytes]:
+        file_id = path.rpartition("/")[2]
+        content = self.changed.get(file_id, _bytes(file_id))
+        if self.on_read is not None:
+            await self.on_read()
+        for at in range(0, len(content), 700):
+            yield content[at : at + 700]
+
+    async def write(self, path: str, content: BinaryIO, *, size: int) -> None:
+        body = content.read()
+        assert len(body) == size
+        self.writes.append((path, body))
+        if self.on_write is not None:
+            await self.on_write()
+
+    async def send(self, db: AsyncConnectionPool, vid: str, **given: Any) -> str:
+        return await package.send(
+            db, vid, read_private=self.read, write_outbox=self.write, **{"owner": OWNER, **given}
+        )
+
+
+@pytest.fixture
+async def pool(
+    db_conn: psycopg.AsyncConnection, pg_dsn: str
+) -> AsyncIterator[AsyncConnectionPool]:
+    async with AsyncConnectionPool(
+        pg_dsn, min_size=1, max_size=4, open=False, kwargs={"autocommit": True}
+    ) as opened:
+        yield opened
+
+
+async def _run(db: AsyncConnectionPool, query: str, *args: Any) -> list[Any]:
+    async with db.connection() as conn:
+        cur = await conn.execute(query, args)  # type: ignore[arg-type]
+        return await cur.fetchall() if cur.description else []
+
+
+async def _approve(db: AsyncConnectionPool, vid: str, **given: Any) -> str:
+    """Approve exactly what the record holds now."""
+    sha256 = (await _manifest(db, vid))[1]
+    return await package.approve(db, vid, sha256, **{"owner": OWNER, **given})
+
+
+async def _refused(code: str, change: Awaitable[Any]) -> record.RecordError:
+    with pytest.raises(record.RecordError) as caught:
+        await change
+    assert caught.value.code == code
+    return caught.value
+
+
+async def _package(db: AsyncConnectionPool, vid: str) -> dict[str, Any]:
+    row = (await record.get_validation(db, vid, owner=OWNER)).package
+    assert row is not None
+    return row
+
+
+async def test_an_approved_package_is_sent_once(pool: AsyncConnectionPool) -> None:
+    vid, volumes = await _ready(pool), Volumes()
+    await _refused("not_approved", volumes.send(pool, vid))
+    manifest, sha256 = await _manifest(pool, vid)
+    package_id = await _approve(pool, vid)
+    assert await _approve(pool, vid) == package_id
+    assert ((await _package(pool, vid))["state"], volumes.writes) == ("approved", [])
+
+    # Two clicks at once: one package, one write
+    assert set(await asyncio.gather(*(volumes.send(pool, vid) for _ in range(2)))) == {package_id}
+    assert await volumes.send(pool, vid) == package_id
+    ((path, body),) = volumes.writes
+    snap = await record.get_validation(pool, vid, owner=OWNER)
+    row = await _package(pool, vid)
+    assert (row["state"], row["outbox_path"], row["zip_sha256"], row["manifest_sha256"]) == (
+        "written", path, hashlib.sha256(body).hexdigest(), sha256,
+    )
+    assert path == f"{OUTBOX}/{snap.cycle['cycle_id']}.zip"
+    assert snap.cycle["sent_at"] is not None and snap.validation["next_check_at"] is not None
+    with zipfile.ZipFile(io.BytesIO(body)) as sent:
+        assert sent.testzip() is None
+        assert sent.namelist() == ["manifest.json", *(f["entry"] for f in manifest["files"])]
+        assert hashlib.sha256(sent.read("manifest.json")).hexdigest() == sha256
+        for file in manifest["files"]:
+            assert sent.read(file["entry"]) == _bytes(file["file_id"])
+    await _refused("no_open_cycle", _approve(pool, vid))
+
+
+# What makes a validation that could be sent one that cannot. Each runs before approval, and
+# again between approval and sending.
+async def _set_file(db: AsyncConnectionPool, file_id: str, change: str) -> None:
+    await _run(
+        db, f"UPDATE codaf.validation_files SET {change} WHERE file_id = %s",  # noqa: S608
+        file_id,
+    )
+
+
+async def _score_59(db: AsyncConnectionPool, vid: str) -> None:
+    """Withdraw answers one at a time until the score is exactly 59."""
+    await record.set_fact(db, vid, "is_orchestrator", False, "It is not", owner=OWNER)  # 24 of 40
+    for (item,) in await _run(
+        db, "SELECT DISTINCT item_id FROM codaf.validation_observations ORDER BY 1"
+    ):
+        if (await record.get_validation(db, vid, owner=OWNER)).score <= 59:
+            break
+        await _run(db, "DELETE FROM codaf.validation_observations WHERE item_id = %s", item)
+    snap = await record.get_validation(db, vid, owner=OWNER)
+    assert (snap.score, snap.stops) == (59, ["score_too_low"])
+
+
+BLOCKERS: dict[str, tuple[Callable[[AsyncConnectionPool, str], Awaitable[Any]], str]] = {
+    "diagram only received": (
+        lambda db, vid: _set_file(db, "diagram1", "state = 'received'"), "no_diagram"),
+    "diagram rejected": (
+        lambda db, vid: _set_file(db, "diagram1", "state = 'rejected', reject_code = 'x'"),
+        "no_diagram"),
+    "demo removed": (
+        lambda db, vid: record.remove_file(db, vid, "demo1", owner=OWNER), "no_demo"),
+    "diagram is a bundle": (
+        lambda db, vid: _set_file(db, "diagram1", "kind = 'repo_bundle'"), "no_diagram"),
+    "score of 59": (_score_59, "score_too_low"),
+    "failed must-pass item": (
+        lambda db, vid: _observe(db, vid, "connected.jdbc.driver", "document", "doc1",
+                                 "contradicts"), "must_pass_failed"),
+    "must-pass item in conflict": (
+        lambda db, vid: _observe(db, vid, "connected.telemetry.sql", "document", "doc1",
+                                 "contradicts"), "must_pass_conflict"),
+}
+
+
+@pytest.mark.parametrize("why", BLOCKERS)
+async def test_what_cannot_be_sent_is_refused_at_approval_and_at_sending(
+    pool: AsyncConnectionPool, why: str
+) -> None:
+    block, stop = BLOCKERS[why]
+    vid, volumes = await _ready(pool), Volumes()
+    await _approve(pool, vid)
+    await block(pool, vid)
+    # Even with the hash of exactly what is there now
+    for change in (volumes.send(pool, vid), _approve(pool, vid)):
+        error = await _refused("cannot_send", change)
+        assert isinstance(error, package.CannotSend) and stop in error.stops
+    assert volumes.writes == []
+    assert (await _package(pool, vid))["state"] == "approved"
+
+
+async def test_a_file_that_may_not_leave_cannot_be_approved_or_sent(
+    pool: AsyncConnectionPool,
+) -> None:
+    """A manifest that names one, approved by its own hash or already stored as approved."""
+    vid, volumes = await _ready(pool), Volumes()
+    for file_id, kind, name, state in INELIGIBLE:
+        await _add_file(pool, vid, file_id, kind, name=name, state=state)
+    good, _ = await _manifest(pool, vid)
+    package_id = await _approve(pool, vid)
+    for file_id, kind, name, _state in INELIGIBLE:
+        content = _bytes(file_id)
+        forged = {**good, "files": [*good["files"], {
+            "file_id": file_id, "name": name, "kind": kind, "size_bytes": len(content),
+            "sha256": hashlib.sha256(content).hexdigest(),
+            "entry": package.entry_name(file_id, name),
+        }]}
+        sha256 = hashlib.sha256(package.canonical_json(forged)).hexdigest()
+        await _refused("package_changed", package.approve(pool, vid, sha256, owner=OWNER))
+        await _run(
+            pool, "UPDATE codaf.validation_packages SET manifest = %s, manifest_sha256 = %s"
+            " WHERE package_id = %s", json.dumps(forged), sha256, package_id,
+        )
+        await _refused("package_changed", volumes.send(pool, vid))
+    assert volumes.writes == []
+
+
+async def test_a_stale_approval_is_refused(pool: AsyncConnectionPool) -> None:
+    vid, volumes = await _ready(pool), Volumes()
+    old = (await _manifest(pool, vid))[1]
+    first = await _approve(pool, vid)
+    await record.add_claim(pool, vid, "connected.docs", "One more thing", owner=OWNER)
+    await _refused("package_changed", volumes.send(pool, vid))
+    await _refused("package_changed", package.approve(pool, vid, old, owner=OWNER))
+    assert await _approve(pool, vid) != first
+    assert volumes.writes == []
+
+
+@pytest.mark.parametrize("before_check", [2, 3], ids=["zip being built", "about to write"])
+async def test_a_file_withdrawn_while_sending_does_not_leave(
+    pool: AsyncConnectionPool, monkeypatch: pytest.MonkeyPatch, before_check: int
+) -> None:
+    vid, volumes = await _ready(pool), Volumes()
+    await _prove_twice(pool, vid)
+    await _approve(pool, vid)
+    hold, checks = record.hold_for_package, 0
+
+    @contextlib.asynccontextmanager
+    async def counted(*args: Any, **given: Any) -> AsyncIterator[record.HeldForPackage]:
+        nonlocal checks
+        checks += 1
+        if checks == before_check:
+            await record.remove_file(pool, vid, "doc1", owner=OWNER)
+        async with hold(*args, **given) as held:
+            yield held
+
+    monkeypatch.setattr(record, "hold_for_package", counted)
+    await _refused("package_changed", volumes.send(pool, vid))
+    assert (checks, volumes.writes) == (before_check, [])
+
+
+async def _prove_twice(db: AsyncConnectionPool, vid: str) -> None:
+    """Prove everything a second way, so that losing the document leaves it sendable."""
+    snap = await record.get_validation(db, vid, owner=OWNER)
+    assert snap.checklist is not None
+    for item in snap.checklist.items:
+        if item.must_pass:
+            await _observe(db, vid, item.id, "demo", "demo1")
+            for source in {s for group in item.proof for s in group} & {"log"}:
+                await _observe(db, vid, item.id, source, "d", user_agent=AGENT)
+
+
+@pytest.mark.parametrize(
+    "change", [_bytes("demo1")[::-1], b"", _bytes("demo1") + b"x"], ids=["edited", "cut", "longer"]
+)
+async def test_a_file_changed_in_the_private_volume_is_not_sent(
+    pool: AsyncConnectionPool, change: bytes
+) -> None:
+    vid, volumes = await _ready(pool), Volumes()
+    await _approve(pool, vid)
+    volumes.changed["demo1"] = change
+    await _refused("file_changed", volumes.send(pool, vid))
+    assert volumes.writes == []
+    assert (await record.get_validation(pool, vid, owner=OWNER)).is_open
+
+
+async def test_volumes_that_swapped_or_match_are_refused(pool: AsyncConnectionPool) -> None:
+    vid, volumes = await _ready(pool), Volumes()
+    await _approve(pool, vid)
+    for private, outbox, code in (
+        (OUTBOX, PRIVATE, "volume_role_conflict"),
+        (OUTBOX, "/Volumes/MAIN/pf/Private", "volume_role_conflict"),
+        (PRIVATE, "/Volumes/Main/PF/Private", "same_volume"),
+        (PRIVATE, "/Volumes/main/pf/outbox/..", "bad_volume_path"),
+    ):
+        given = {"private_override": private, "outbox_override": outbox}
+        await _refused(code, _approve(pool, vid, **given))
+        await _refused(code, volumes.send(pool, vid, **given))
+    await _run(pool, "UPDATE codaf.validation_settings SET outbox_volume = NULL")
+    await _refused("volumes_not_set", _approve(pool, vid))
+    await _refused("volumes_not_set", volumes.send(pool, vid))
+    assert volumes.writes == []
+
+
+async def test_a_deploys_own_outbox_wins_in_any_spelling(pool: AsyncConnectionPool) -> None:
+    vid, volumes = await _ready(pool), Volumes()
+    await _approve(pool, vid)
+    await volumes.send(pool, vid, outbox_override="/Volumes/Main/pf/Deploy")
+    assert volumes.writes[0][0].startswith("/Volumes/main/pf/deploy/")
+
+
+def test_a_path_outside_the_outbox_is_refused() -> None:
+    package.check_outbox_path(f"{OUTBOX}/a.zip", OUTBOX)
+    for path in (
+        f"{PRIVATE}/a.zip", f"{OUTBOX}2/a.zip", f"{OUTBOX}/../private/a.zip", OUTBOX,
+        f"{OUTBOX}/", f"{OUTBOX}/a.zip\n", "/tmp/a.zip", "",
+    ):
+        with pytest.raises(record.RecordError, match="outside_outbox"):
+            package.check_outbox_path(path, OUTBOX)
+
+
+async def test_a_crash_after_the_write_neither_loses_nor_doubles_the_package(
+    pool: AsyncConnectionPool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One path per cycle and the same bytes every time, so sending again replaces the zip."""
+    vid, volumes = await _ready(pool), Volumes()
+    package_id = await _approve(pool, vid)
+
+    async def crash() -> None:
+        # The path was committed before the write, so the outbox keeps its role whatever happens
+        rows = await _run(pool, "SELECT outbox_path, zip_sha256 FROM codaf.validation_packages")
+        assert rows == [(volumes.writes[-1][0],
+                         hashlib.sha256(volumes.writes[-1][1]).hexdigest())]
+        raise ConnectionError("killed")
+
+    volumes.on_write = crash
+    with pytest.raises(ConnectionError):
+        await volumes.send(pool, vid)
+    row = await _package(pool, vid)
+    assert (row["state"], row["outbox_path"]) == ("approved", volumes.writes[0][0])
+    assert (await record.get_validation(pool, vid, owner=OWNER)).is_open
+    await _refused("volume_role_conflict", record.check_volume_roles(pool, OUTBOX, None))
+    # A zip may be in this outbox, so the approval does not carry over to another one
+    elsewhere = {"outbox_override": "/Volumes/main/pf/elsewhere"}
+    await _refused("outbox_changed", volumes.send(pool, vid, **elsewhere))
+
+    # Killed between the write and the commit: neither half is recorded
+    volumes.on_write = None
+    with monkeypatch.context() as patched:
+        async def no_mark(*_: Any, **__: Any) -> bool:
+            raise ConnectionError("killed")
+
+        patched.setattr(record, "mark_sent", no_mark)
+        with pytest.raises(ConnectionError):
+            await volumes.send(pool, vid)
+    assert (await _package(pool, vid))["state"] == "approved"
+
+    assert await volumes.send(pool, vid) == package_id
+    assert len(volumes.writes) == 3 and len(set(volumes.writes)) == 1
+    assert (await _package(pool, vid))["state"] == "written"
+
+    # Approved again for another outbox after a crash: a new row, and the old one still remembers
+    other = await _ready_again(pool, vid)
+    volumes.on_write = _raise
+    await _approve(pool, other)
+    with pytest.raises(ConnectionError):
+        await volumes.send(pool, other)
+    volumes.on_write = None
+    await _approve(pool, other, **elsewhere)
+    await volumes.send(pool, other, **elsewhere)
+    assert volumes.writes[-1][0].startswith("/Volumes/main/pf/elsewhere/")
+    await _refused("volume_role_conflict", record.check_volume_roles(pool, OUTBOX, None))
+
+
+async def _raise() -> None:
+    raise ConnectionError("killed")
+
+
+async def _ready_again(db: AsyncConnectionPool, vid: str) -> str:
+    """The next cycle of the same validation, proven again."""
+    old = await record.get_validation(db, vid, owner=OWNER)
+    await record.open_resubmit(db, vid, owner=OWNER)
+    files = {f["name"]: f["file_id"] for f in
+             (await record.get_validation(db, vid, owner=OWNER)).files}
+    was = {f["file_id"]: files[f["name"]] for f in old.files}
+    for o in old.observations:
+        await _observe(
+            db, vid, o["item_id"], o["source"], was.get(o["subject"], o["subject"]),
+            o["observation"], **o["evidence"],
+        )
+    return vid
+
+
+async def test_the_zip_never_stays_on_disk_and_has_a_size_limit(
+    pool: AsyncConnectionPool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    vid, volumes = await _ready(pool), Volumes()
+    await _approve(pool, vid)
+
+    async def nothing_named() -> None:
+        assert list(tmp_path.iterdir()) == []
+
+    volumes.on_read = volumes.on_write = nothing_named
+    with monkeypatch.context() as patched:
+        patched.setattr(package, "MAX_PACKAGE_BYTES", 100)
+        await _refused("package_too_large", _approve(pool, vid))
+        await _refused("package_too_large", volumes.send(pool, vid))
+    assert volumes.writes == []
+    await volumes.send(pool, vid)
+    assert list(tmp_path.iterdir()) == []
+
+
+async def test_a_slow_outbox_is_given_up_on(
+    pool: AsyncConnectionPool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The write holds the validation's row, so it may not take forever."""
+    vid, volumes = await _ready(pool), Volumes()
+    await _approve(pool, vid)
+    monkeypatch.setattr(package, "WRITE_SECONDS", 0.05)
+    volumes.on_write = lambda: asyncio.sleep(30)
+    await _refused("outbox_timeout", volumes.send(pool, vid))
+    assert (await record.get_validation(pool, vid, owner=OWNER)).is_open
+
+
+async def test_only_the_owner_approves_and_sends(pool: AsyncConnectionPool) -> None:
+    vid, volumes = await _ready(pool), Volumes()
+    for stranger in ("other@example.com", None):
+        await _refused("not_found", _approve(pool, vid, owner=stranger))
+    await _approve(pool, vid)
+    for stranger in ("other@example.com", None):
+        await _refused("not_found", volumes.send(pool, vid, owner=stranger))
+    assert volumes.writes == []
+
+
+def test_no_agent_tool_or_background_handler_can_reach_the_door() -> None:
+    """Only the owner's request handler may import the module, by any spelling."""
+    root = Path(codaf.__file__).parent
+    allowed = {root / "validation/package.py", root / "api/validations.py"}
+    for path in set(root.rglob("*.py")) - allowed:
+        module = ("codaf", *path.relative_to(root).with_suffix("").parts)
+        for node in ast.walk(ast.parse(path.read_text())):
+            names: list[str] = []
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                base = ".".join(module[: -node.level]) if node.level else ""
+                source = ".".join(filter(None, (base, node.module)))
+                names = [source, *(f"{source}.{alias.name}" for alias in node.names)]
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                names = [node.value]  # importlib.import_module("...")
+            assert "codaf.validation.package" not in names, path
