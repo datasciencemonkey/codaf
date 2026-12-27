@@ -69,6 +69,24 @@ describe("which questions are asked", () => {
     expect(ask.map((f) => f.fact_id)).not.toContain("uses_sql");
   });
 
+  it.each([
+    ["It connects with JDBC.", true],
+    ["Our product does not use JDBC.", false],
+    ["It works without a JDBC driver.", false],
+    ["It doesn’t need JDBC.", false],
+    ["JDBC support is planned.", false],
+    ["Admins may use JDBC.", false],
+    // One sentence each way is not a yes
+    ["It connects with JDBC. The cloud edition never uses JDBC.", false],
+    ["It never stores data. It connects with JDBC.", true],
+  ])("%s says the product uses JDBC: %s", (said, yes) => {
+    const world = everyStage().find((v) => v.id === "prove")!;
+    world.expectations = said;
+    const { ask, mentioned } = questionsFor(validationView(world));
+    expect(mentioned.some((m) => m.fact.fact_id === "uses_jdbc")).toBe(yes);
+    expect(ask.some((f) => f.fact_id === "uses_jdbc")).toBe(!yes);
+  });
+
   it("stops asking once a no changes nothing", () => {
     const world = everyStage().find((v) => v.id === "prove")!;
     world.facts.uses_genie = { value: false, reason: "No.", at: "2026-12-27T15:00:00Z" };

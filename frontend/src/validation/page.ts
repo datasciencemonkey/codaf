@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 import type { ValidationSettings, ValidationView } from "../api/validations";
+import type { ApiError } from "../api/views";
 import type { Write } from "./useValidation";
 
 /** What every part of one validation's page works on (#379). */
@@ -9,8 +10,10 @@ export interface Page {
   write: Write;
   /** False once it was sent: everything is there to read, nothing to change. */
   editable: boolean;
-  /** Null until read. */
+  /** Null until read; `settingsError` says why it is still null, and `readSettings` tries again. */
   settings: ValidationSettings | null;
+  settingsError: ApiError | null;
+  readSettings(): void;
   onSettings(next: ValidationSettings): void;
 }
 

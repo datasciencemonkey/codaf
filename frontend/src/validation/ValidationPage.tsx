@@ -17,8 +17,8 @@ export function ValidationPage({ id, listHref }: { id: string; listHref: string 
   const { view, error, read, write, live } = useValidation(id);
   const settings = useSettings();
   const page = useMemo<Page | null>(
-    () => view && { id, view, write, editable: view.cycle.is_open, settings: settings.view, onSettings: settings.put },
-    [id, view, write, settings.view, settings.put]
+    () => view && { id, view, write, editable: view.cycle.is_open, settings: settings.view, settingsError: settings.error, readSettings: settings.read, onSettings: settings.put },
+    [id, view, write, settings.view, settings.error, settings.read, settings.put]
   );
   const back = (
     <a className="fp-val-back" href={listHref}>

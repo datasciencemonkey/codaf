@@ -140,6 +140,73 @@ describe("one validation", () => {
     expect(rows()).toBeGreaterThan(20);
   });
 
+  const groupOf = (n: number) => within(screen.getByRole("region", { name: "Make your list shorter" })).getAllByRole("radiogroup").filter((g) => !g.closest("details"))[n];
+  const answer = (n: number, value: "Yes" | "No") => fireEvent.click(within(groupOf(n)).getByRole("radio", { name: value }));
+
+  it("keeps a group of answers through a refused write: says what was saved, and tries the rest again", async () => {
+    const api = createFakeApi("validations");
+    app(api, "/prove");
+    await next(/^Show more for this item/);
+    const asked = [0, 1, 2].map((n) => groupOf(n).querySelector("p")!.textContent!);
+    [0, 1, 2].forEach((n) => answer(n, "No"));
+    await press(/^Use “Our product/);
+    const second = `PUT /api/validations/prove/facts/${(await api.validations.get("prove")).facts.find((f) => f.question === asked[1])!.fact_id}`;
+    api.fake.world.failures[second] = { status: 503, body: { detail: { code: "database_unavailable", message: "The database cannot be reached. Try again in a minute." } } };
+    await press("Save answers");
+    expect((await screen.findByRole("alert")).textContent).toBe("The database cannot be reached. Try again in a minute.");
+    expect(screen.getByText(/^1 of 3 answers saved/)).toBeTruthy();
+    expect(within(groupOf(0)).getByText("Saved.")).toBeTruthy();
+    expect(screen.getAllByText("Saved.").length).toBe(1);
+    // Still the same three, still answered
+    expect([0, 1, 2].map((n) => groupOf(n).querySelector("p")!.textContent)).toEqual(asked);
+    expect([0, 1, 2].map((n) => (within(groupOf(n)).getByRole("radio", { name: "No" }) as HTMLInputElement).checked)).toEqual([true, true, true]);
+    delete api.fake.world.failures[second];
+    const writes = api.fake.requests.filter((r) => r.includes("/facts/")).length;
+    await press("Save the rest");
+    await screen.findByText(/^Saved. That took \d+ items off your list\.$/);
+    expect(api.fake.requests.filter((r) => r.includes("/facts/")).length).toBe(writes + 2);
+    expect(groupOf(0).querySelector("p")!.textContent).not.toBe(asked[0]);
+  });
+
+  it("keeps a half-made selection when the page changes under it", async () => {
+    const api = createFakeApi("validations");
+    app(api, "/prove");
+    await next(/^Show more for this item/);
+    const [first, last] = [groupOf(0).querySelector("p")!.textContent, (await api.validations.get("prove")).facts.find((f) => f.question === groupOf(2).querySelector("p")!.textContent)!];
+    answer(0, "Yes");
+    await act(async () => void (await api.validations.setFact("prove", last.fact_id, true)));
+    expect(groupOf(0).querySelector("p")!.textContent).toBe(first);
+    expect((within(groupOf(0)).getByRole("radio", { name: "Yes" }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it("shows what it took as a yes as chosen, and marked as assumed", async () => {
+    app(createFakeApi("validations"), "/prove");
+    const fold = (await screen.findByText(/taken as yes from what you showed us$/)).closest("details")!;
+    const boxes = within(fold).getAllByRole("radio", { name: "Yes, assumed", hidden: true }) as HTMLInputElement[];
+    expect(boxes.length).toBeGreaterThan(0);
+    expect(boxes.every((b) => b.checked)).toBe(true);
+  });
+
+  it("says why nothing can be uploaded when the settings cannot be read, and reads them again", async () => {
+    const api = createFakeApi("validations");
+    const down = { status: 503, body: { detail: { code: "database_unavailable", message: "The database cannot be reached. Try again in a minute." } } };
+    api.fake.world.failures["GET /api/validations/settings"] = down;
+    const first = app(api, "/upload");
+    expect((await screen.findByRole("alert")).textContent).toContain("The database cannot be reached");
+    expect(screen.queryByRole("button", { name: "Choose a recording" })).toBeNull();
+    delete api.fake.world.failures["GET /api/validations/settings"];
+    await press("Try again");
+    expect(((await screen.findByRole("button", { name: "Choose a recording" })) as HTMLButtonElement).disabled).toBe(false);
+    first.unmount();
+    // Coming back to the page is enough too
+    api.fake.world.failures["GET /api/validations/settings"] = down;
+    app(api, "/upload");
+    await screen.findByRole("alert");
+    delete api.fake.world.failures["GET /api/validations/settings"];
+    await act(async () => void window.dispatchEvent(new Event("focus")));
+    expect(await screen.findByRole("button", { name: "Choose a recording" })).toBeTruthy();
+  });
+
   it("opens evidence at its moment in the demo", async () => {
     const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
     const api = createFakeApi("validations");
@@ -199,6 +266,7 @@ describe("one validation", () => {
     await next(/A partner engineer makes the final decision/);
     for (const stage of ["Describe", "Show", "Prove"]) {
       fireEvent.click(button(new RegExp(`^${stage} ?done$`)));
+      expect(screen.queryByText("Show next")).toBeNull();
       expect(within(screen.getByRole("main")).queryAllByRole("button", { name: /^(Change|Add|Remove|Leave|Save|Upload|Skip|Tell)/ })).toEqual([]);
     }
   });

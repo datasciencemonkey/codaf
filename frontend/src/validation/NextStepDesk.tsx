@@ -96,7 +96,7 @@ function Task({ step, onShowAnswers }: { step: NextStep; onShowAnswers(): void }
         <>
           <p className="fp-val-lede">{item.ask}</p>
           <p className="fp-val-note">{item.why}</p>
-          <ItemStatusLine item={item} />
+          <ItemStatusLine item={item} must />
           <EvidenceList item={item} />
           {needs(item) && <p className="fp-val-note">{needs(item)}</p>}
           <Ways item={item} primary startOpen />

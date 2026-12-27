@@ -12,7 +12,7 @@ import { megabytes } from "./words";
  * two volumes have to exist, so that comes first, once.
  */
 export function UploadBox({ kind, primary }: { kind: UploadKind; primary: boolean }) {
-  const { write, settings } = usePage();
+  const { write, settings, settingsError, readSettings } = usePage();
   const { busy, error, run, clear } = useDoing();
   const [problem, setProblem] = useState<string | null>(null);
   const [name, setName] = useState("");
@@ -27,7 +27,18 @@ export function UploadBox({ kind, primary }: { kind: UploadKind; primary: boolea
     if (busy && document.activeElement === document.body) cancel.current?.focus();
   }, [busy]);
 
-  if (settings && !settings.ready) return <SetupVolumes primary={primary} />;
+  if (!settings) {
+    // Without it nobody knows where a file would go, so there is no button to press yet
+    if (!settingsError) return <p className="fp-val-note" role="status">Looking up where your files go…</p>;
+    return (
+      <div className="fp-val-upload">
+        <p className="fp-val-error" role="alert">{settingsError.message}</p>
+        <p className="fp-val-note">Until we know where your files go, nothing can be uploaded.</p>
+        <button type="button" className="fp-val-quiet fp-val-start" onClick={readSettings}>Try again</button>
+      </div>
+    );
+  }
+  if (!settings.ready) return <SetupVolumes primary={primary} />;
 
   const take = (file: File | undefined) => {
     if (!file || busy) return;
@@ -74,7 +85,7 @@ export function UploadBox({ kind, primary }: { kind: UploadKind; primary: boolea
           </>
         ) : (
           <>
-            <Go type="button" primary={primary} disabled={settings === null} onClick={() => input.current?.click()}>
+            <Go type="button" primary={primary} onClick={() => input.current?.click()}>
               {choose}
             </Go>
             <p className="fp-val-note">

@@ -194,12 +194,12 @@ export function needs(item: ChecklistItem): string | null {
   return `It needs both: ${item.unmet.map((group) => either(group.map((s) => SOURCE[s]))).join(", and ")}.`;
 }
 
-export function ItemStatusLine({ item }: { item: ChecklistItem }) {
+export function ItemStatusLine({ item, must = false }: { item: ChecklistItem; must?: boolean }) {
   const { word, mark } = STATUS[item.status];
   return (
     <p className="fp-val-status">
       <Mark kind={mark} size={14} />
-      <span>{word}{word.endsWith(".") ? "" : "."} {WHO[item.who]}.</span>
+      <span>{word}{word.endsWith(".") ? "" : "."} {WHO[item.who]}.{must && item.must_pass && <strong> Must have.</strong>}</span>
     </p>
   );
 }

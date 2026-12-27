@@ -54,6 +54,7 @@ export function NewValidation({ draft, listHref, onCreated }: { draft?: { produc
           </fieldset>
           <div className="fp-val-row fp-val-actions">
             <Go primary busy={busy} busyLabel="Starting" disabled={!ready}>Start the validation</Go>
+            {!ready && <p className="fp-val-note">Fill in your company and your product first.</p>}
           </div>
           <Outcome error={error} />
         </form>

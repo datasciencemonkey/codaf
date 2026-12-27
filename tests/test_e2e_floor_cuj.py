@@ -1979,12 +1979,13 @@ def _check_validation_screens_379(
                 ).fetchall() == [("confirmed",), ("dismissed",)]
                 facts = db.execute("SELECT value, reason FROM codaf.validation_facts").fetchall()
                 assert facts == [(False, "Our product does not do this.")]
-            # Playback is not served yet, so the made-up demo cannot load: nothing else may fail
-            playing = re.compile(r"media-src|status of 503")
+            # Playback is not served yet, so the made-up demo gets a 503: nothing else may fail, and
+            # the page's own rules must let the player ask
+            playing = re.compile(r"status of 503")
             seen.console.extend(m for m in logged.console if not playing.search(m))
             seen.page.extend(logged.page)
             seen.foreign.extend(logged.foreign)
-            seen.csp.extend(v for v in page.evaluate("window.__csp") if v != "media-src")
+            seen.csp.extend(page.evaluate("window.__csp"))
             ctx.close()
 
 

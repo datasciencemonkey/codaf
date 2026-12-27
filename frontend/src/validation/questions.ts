@@ -60,16 +60,34 @@ export function itemsBehind(factId: string, items: readonly ChecklistItem[]): Ch
   return items.filter((i) => i.applies_when.includes(factId) && i.status !== "not_applicable" && i.status !== "verified");
 }
 
+/**
+ * A sentence that says no, or only maybe. Nothing is assumed from one: a wrong yes would keep items
+ * on the list, and the partner would never be asked.
+ */
+const UNSURE = /\b(?:no|not|never|none|neither|nor|cannot|without|except|avoids?|instead|rather|unlike|unsupported|planned|plans?|future|soon|later|roadmap|may|might|could|if|unless|optional(?:ly)?)\b|n['’]t\b/i;
+
+/** The word, when every sentence that has it says yes; "" when one does not; null when none has it. */
+function said(word: RegExp, texts: readonly (string | null)[]): string | null {
+  let found: string | null = null;
+  for (const sentence of texts.flatMap((t) => (t ?? "").split(/[.!?;]\s|\n/))) {
+    const hit = word.exec(sentence);
+    if (!hit) continue;
+    if (UNSURE.test(sentence)) return "";
+    found ??= hit[0];
+  }
+  return found;
+}
+
 function mention(factId: string, view: ValidationView): Omit<Mentioned, "fact"> | null {
   const word = Object.hasOwn(WORDS, factId) ? WORDS[factId] : null;
   if (!word) return null;
-  for (const p of view.points) {
-    if (p.state !== "confirmed") continue;
-    const found = word.exec(`${p.title} ${p.detail ?? ""} ${p.evidence_text ?? ""}`);
-    if (found) return { word: found[0], at: p.start_s };
-  }
-  const found = word.exec(view.expectations ?? "");
-  return found ? { word: found[0], at: null } : null;
+  const shown = view.points.filter((p) => p.state === "confirmed").map((p) => ({ at: p.start_s, word: said(word, [p.title, p.detail, p.evidence_text]) }));
+  const told = said(word, [view.expectations]);
+  // One "no" anywhere is enough to ask
+  if (told === "" || shown.some((s) => s.word === "")) return null;
+  const inDemo = shown.find((s) => s.word !== null);
+  if (inDemo) return { word: inDemo.word!, at: inDemo.at };
+  return told ? { word: told, at: null } : null;
 }
 
 export function questionsFor(view: ValidationView): Questions {

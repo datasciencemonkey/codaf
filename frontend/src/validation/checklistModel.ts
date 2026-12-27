@@ -18,10 +18,11 @@ const FIRST = 3;
 /**
  * `current` is the item the next step is about: it is already at the top of the page. `doubtful`
  * are the questions nobody has answered: their items may not apply at all, so they come later.
+ * Once `sent`, no group asks for anything.
  */
 export function checklistGroups(
   items: readonly ChecklistItem[],
-  { current = null, doubtful = [] }: { current?: string | null; doubtful?: readonly string[] } = {}
+  { current = null, doubtful = [], sent = false }: { current?: string | null; doubtful?: readonly string[]; sent?: boolean } = {}
 ): ItemGroup[] {
   const rank = (i: ChecklistItem) => (i.applies_when.some((f) => doubtful.includes(f)) ? 2 : 0) + (i.must_pass ? 0 : 1);
   const group = (id: ItemGroup["id"], title: string, note: string, first: number, take: (i: ChecklistItem) => boolean): ItemGroup => ({
@@ -32,7 +33,7 @@ export function checklistGroups(
   const is = (...statuses: ChecklistItem["status"][]) => (i: ChecklistItem) => statuses.includes(i.status);
   return [
     group("fix", "Fix first", "Something you showed speaks against these. They stop you from sending.", FIRST, is("failed", "conflict")),
-    group("todo", "Show next", "Each one you show raises your score.", FIRST, is("open", "unclear", "shown", "partly")),
+    group("todo", sent ? "Without evidence" : "Show next", sent ? "Nothing showed these when it was sent." : "Each one you show raises your score.", FIRST, is("open", "unclear", "shown", "partly")),
     group("told", "You told us", "Databricks will check these. They earn no points until something shows them.", 0, is("claimed")),
     group("found", "Evidence found", "Nothing more to do here.", 0, is("verified")),
     group("databricks", "Later, with Databricks", "Nothing to do now.", 0, is("databricks")),

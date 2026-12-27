@@ -994,6 +994,12 @@ span.fp-val-time {
   font-weight: 500;
 }
 
+/* Ours, not theirs: chosen, but drawn as a guess */
+.fp-val-yesno > label[data-assumed] {
+  padding: 0 var(--space-2);
+  border: 1px dashed var(--ink);
+}
+
 .fp-val-yesno > label:has(:focus-visible) {
   z-index: 1;
   outline: var(--focus-ring);
@@ -1147,6 +1153,11 @@ span.fp-val-time {
   font-size: 13px;
   line-height: 20px;
   color: var(--ink-secondary);
+}
+
+.fp-val-status strong {
+  font-weight: 500;
+  color: var(--ink);
 }
 
 .fp-val-status > .fp-val-mark {
@@ -1358,6 +1369,12 @@ span.fp-val-time {
   .fp-val-page .fp-link,
   .fp-val-page .fp-confirm-btn {
     min-height: 44px;
+  }
+
+  .fp-val-page .fp-text-btn,
+  .fp-val-station-btn,
+  .fp-val-page .fp-confirm-btn {
+    min-width: 44px;
   }
 
   .fp-val-page .fp-link {

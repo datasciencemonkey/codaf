@@ -98,7 +98,7 @@ export function DescribeForm({ primary, onDone }: { primary: boolean; onDone?():
             Cancel
           </button>
         )}
-        {!agent && <p className="fp-val-note">You can add the User-Agent later.</p>}
+        {!text.trim() ? <p className="fp-val-note">Write a sentence or two first.</p> : !agent && <p className="fp-val-note">You can add the User-Agent later.</p>}
       </div>
       <Outcome error={error} />
     </form>

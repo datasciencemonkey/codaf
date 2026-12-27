@@ -79,6 +79,7 @@ export function useSettings() {
   const { validations } = useApi();
   const { view, error, read, put } = useReading(useCallback(() => validations.getSettings(), [validations]));
   useEffect(read, [read]);
+  useReturn(read);
   return { view, error, read, put };
 }
 

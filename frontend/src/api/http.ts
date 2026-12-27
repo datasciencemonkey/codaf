@@ -57,7 +57,9 @@ export const liveTransport: Transport = {
       xhr.upload.onprogress = (e) => onSent(e.loaded);
       xhr.onload = () => {
         const type = xhr.getResponseHeader("Content-Type") ?? "";
-        resolve(new Response(xhr.responseText, { status: xhr.status, headers: { "Content-Type": type } }));
+        // A Response with one of these statuses throws if it is given a body, even an empty one
+        const body = [204, 205, 304].includes(xhr.status) ? null : xhr.responseText;
+        resolve(new Response(body, { status: xhr.status, headers: { "Content-Type": type } }));
       };
       xhr.onerror = () => reject(new TypeError("The upload did not finish"));
       const stopped = () => reject(new DOMException("The upload was stopped", "AbortError"));
