@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import type { Fact, Manifest, Stop } from "../api/validations";
 import { Said } from "./parts";
 import { clock, EVIDENCE_FROM, EVIDENCE_SAYS, FILE_NAME, megabytes, STATUS, STOP, typeName } from "./words";
@@ -26,7 +26,7 @@ const partsOf = (m: Manifest): Record<Part, unknown> => ({
   items: [m.score, m.items.map(({ claim: _, ...i }) => i)],
   told: m.items.map((i) => i.claim),
   withdrawn: m.removed_files,
-  details: [m.cycle_number, m.checklist, m.checklist_sha256, m.commit_sha, m.app_version],
+  details: [m.validation_id, m.cycle_id, m.origin, m.format_version, m.cycle_number, m.checklist, m.checklist_sha256, m.commit_sha, m.app_version],
 });
 
 export function changedParts(before: Manifest, after: Manifest): Part[] {
@@ -35,16 +35,18 @@ export function changedParts(before: Manifest, after: Manifest): Part[] {
 }
 
 /**
- * What the zip holds that the server's view of it does not carry (#402). Said, never glossed over:
- * the owner approves the exact contents, so what cannot be shown is at least named.
+ * What the zip holds that this server's view of it does not carry. Said, never glossed over: the
+ * owner approves the exact contents. Empty with a server that sends them all.
  */
 export function notShown(m: Manifest): string[] {
+  const missing = (gone: boolean, words: string) => (gone ? [words] : []);
   return [
-    "the ids of this validation and of this check, and whether it is a first or a repeated check",
-    "which items are must-have",
-    "each file's name inside the zip, and the version of the package format",
-    ...(m.points.some((p) => !p.source) ? ["for each thing your demo shows, whether you or the app wrote it"] : []),
-    ...(m.removed_files.some((f) => !f.contradicted) ? ["for each file you withdrew, which items it spoke against"] : []),
+    ...missing(!m.validation_id || !m.cycle_id, "the ids of this validation and of this check"),
+    ...missing(!m.origin, "whether it is a first or a repeated check"),
+    ...missing(m.items.some((i) => i.must_pass == null), "which items are must-have"),
+    ...missing(!m.format_version || m.files.some((f) => !f.entry), "each file's name inside the zip, and the version of the package format"),
+    ...missing(m.points.some((p) => !p.source), "for each thing your demo shows, whether you or the app wrote it"),
+    ...missing(m.removed_files.some((f) => !f.contradicted), "for each file you withdrew, which items it spoke against"),
   ];
 }
 
@@ -72,6 +74,7 @@ const many = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one
 
 /** What a package holds, in plain words, part by part. `changed` parts open by themselves. */
 export function PackageContents({ manifest: m, facts, changed = [] }: { manifest: Manifest; facts: readonly Fact[]; changed?: readonly Part[] }) {
+  const hidden = notShown(m);
   const nameOf = (id: string | null) => m.files.find((f) => f.file_id === id)?.name ?? null;
   const told = m.items.filter((i) => i.claim !== null);
   const size = m.files.reduce((sum, f) => sum + f.size_bytes, 0);
@@ -107,7 +110,7 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
         <ul className="fp-val-plain">
           {m.items.map((i) => (
             <li key={i.item_id}>
-              {i.title}
+              {i.title}{i.must_pass && <strong> Must have</strong>}
               <span className="fp-val-seen">{STATUS[i.status].word}</span>
               {i.evidence.map((e, n) => (
                 <span className="fp-val-seen" key={n}>
@@ -153,20 +156,35 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
       ) : null}
       <Fold part="details" title="Technical details" changed={changed}>
         <dl className="fp-val-facts">
-          <dt>Check number</dt><dd>{m.cycle_number}</dd>
+          {/* Why a check is repeated is not the partner's to be told, so only that it is */}
+          <dt>Check</dt><dd>Number {m.cycle_number}{m.origin && `. ${m.origin === "first" ? "First check" : "Repeated check"}`}</dd>
+          {m.validation_id && <><dt>Validation id</dt><dd className="fp-val-mono">{m.validation_id}</dd></>}
+          {m.cycle_id && <><dt>Check id</dt><dd className="fp-val-mono">{m.cycle_id}</dd></>}
+          {m.format_version && <><dt>Package format</dt><dd className="fp-val-mono">{m.format_version}</dd></>}
           <dt>Checklist</dt><dd className="fp-val-mono">{m.checklist}<br />{m.checklist_sha256}</dd>
           <dt>Commit</dt><dd className="fp-val-mono">{m.commit_sha ?? "None"}</dd>
           <dt>App version</dt><dd className="fp-val-mono">{m.app_version}</dd>
-          {[...m.files, ...m.removed_files].map((f) => [
-            <dt key={`${f.file_id}-n`}>{f.name}</dt>,
-            <dd className="fp-val-mono" key={f.file_id}>{f.file_id}<br />{f.sha256}</dd>,
-          ])}
+          {[...m.files, ...m.removed_files].map((f) => (
+            <Fragment key={f.file_id}>
+              <dt>{f.name}</dt>
+              <dd className="fp-val-mono">{"entry" in f && f.entry ? <>{f.entry}<br /></> : null}{f.file_id}<br />{f.sha256}</dd>
+            </Fragment>
+          ))}
         </dl>
+        <details className="fp-val-fold">
+          <summary>Ids of the items and questions</summary>
+          <dl className="fp-val-facts">
+            {m.items.map((i) => <Fragment key={i.item_id}><dt>{i.title}</dt><dd className="fp-val-mono">{i.item_id}</dd></Fragment>)}
+            {m.facts.map((f) => <Fragment key={f.fact_id}><dt>{facts.find((q) => q.fact_id === f.fact_id)?.question ?? "Question"}</dt><dd className="fp-val-mono">{f.fact_id}</dd></Fragment>)}
+          </dl>
+        </details>
       </Fold>
-      <div className="fp-val-notshown">
-        <p>Also in the package, but not shown here:</p>
-        <ul className="fp-val-plain">{notShown(m).map((n) => <li key={n}>{n}</li>)}</ul>
-      </div>
+      {hidden.length > 0 && (
+        <div className="fp-val-notshown">
+          <p>Also in the package, but not shown here:</p>
+          <ul className="fp-val-plain">{hidden.map((n) => <li key={n}>{n}</li>)}</ul>
+        </div>
+      )}
     </div>
   );
 }

@@ -104,6 +104,9 @@ export const ALERT: Readonly<Record<ValidationView["alerts"][number]["kind"], st
   lapsed: "This needs to be checked again before it counts.",
 };
 
+/** What the server says once a package is sent; said here too, until the page has read it. */
+export const SENT = "Ready for Databricks to review. A partner engineer makes the final decision.";
+
 /** What keeps a package from being sent, and where to do something about it. */
 export const STOP: Readonly<Record<Stop, string>> = {
   track_not_confirmed: "The partner type is not confirmed yet.",

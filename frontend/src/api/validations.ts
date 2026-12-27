@@ -28,10 +28,16 @@ export type Point = Schemas["PointView"];
 export type ValidationFile = Schemas["FileView"];
 export type FileKind = ValidationFile["kind"];
 export type PartnerType = NonNullable<ValidationView["track"]>;
-/** `source` and `contradicted` are absent from an older server; null also means "not known". */
-export type Manifest = Omit<Schemas["PackageManifestView"], "points" | "removed_files"> & {
+/** What is optional here is absent from an older server; null also means "not known". */
+export type Manifest = Omit<Schemas["PackageManifestView"], "points" | "files" | "removed_files" | "items"> & {
   points: (Schemas["PackagePointView"] & { source?: "demo" | "partner" | null })[];
+  files: (Schemas["PackageFileView"] & { entry?: string | null })[];
   removed_files: (Schemas["PackageFileView"] & { contradicted?: string[] | null })[];
+  items: (Schemas["PackageItemView"] & { must_pass?: boolean | null })[];
+  format_version?: string | null;
+  validation_id?: string | null;
+  cycle_id?: string | null;
+  origin?: "first" | "resubmit" | "renewal" | null;
 };
 export type PackageView = Omit<Schemas["PackageView"], "manifest"> & { manifest: Manifest };
 export type Stop = ValidationView["stops"][number];
@@ -63,8 +69,11 @@ export interface ValidationsApi {
   getPackage(id: string): Promise<PackageView>;
   /** Approves the package with this hash, and is refused if it is no longer the same. */
   approvePackage(id: string, manifestSha256: string): Promise<PackageView>;
-  /** Can take minutes. Sending the same package again changes nothing. */
-  sendPackage(id: string): Promise<PackageView>;
+  /**
+   * Sends the approved package if it has this hash, and is refused if it is no longer the same.
+   * Can take minutes. Sending the same package again changes nothing.
+   */
+  sendPackage(id: string, manifestSha256: string): Promise<PackageView>;
   /** `onProgress` hears 0 to 1. Aborting `signal` stops the upload. */
   upload(
     id: string,
@@ -138,7 +147,7 @@ export function createValidationsApi(http: Http, session: SessionApi): Validatio
     startNewCheck: (id) => write("POST", at(id, "/cycles")),
     getPackage: (id) => read(at(id, "/package")),
     approvePackage: (id, manifestSha256) => write("POST", at(id, "/package/approve"), { manifest_sha256: manifestSha256 }),
-    sendPackage: (id) => write("POST", at(id, "/package/send")),
+    sendPackage: (id, manifestSha256) => write("POST", at(id, "/package/send"), { manifest_sha256: manifestSha256 }),
     upload: (id, kind, file, { onProgress, signal } = {}) =>
       answer(
         csrf().then((t) =>

@@ -37,7 +37,103 @@ afterEach(() => {
   window.history.replaceState(null, "", window.location.pathname);
 });
 
+const BAD_GATEWAY = { status: 502, body: { detail: "Bad gateway" } };
+/** Another tab changes the package and approves what it then is. `signal`: this page is told of it. */
+async function otherTabApproves(api: FakeApi, id: string, { signal = false, readsFail = false } = {}) {
+  world(api, id).expectations = "Another tab wrote this.";
+  const { manifest_sha256 } = await api.validations.getPackage(id);
+  if (readsFail) api.fake.world.failures[`GET /api/validations/${id}/package`] = BAD_GATEWAY;
+  if (signal) await act(async () => void (await api.validations.approvePackage(id, manifest_sha256)));
+  else world(api, id).approved = manifest_sha256;
+}
+const sends = (api: FakeApi, id: string) => count(api, `POST /api/validations/${id}/package/send`);
+
 describe("reading and sending the package", () => {
+  it("cannot send what another tab approved while this tab's reads fail", async () => {
+    const api = createFakeApi("validations");
+    open(api, "approved");
+    await screen.findByRole("button", { name: "Hold to send" });
+    await otherTabApproves(api, "approved", { signal: true, readsFail: true });
+    await screen.findByText(/could not check that this is still the package you approved/);
+    expect(screen.queryByRole("button", { name: "Hold to send" })).toBeNull();
+    delete api.fake.world.failures["GET /api/validations/approved/package"];
+    await press("Check again");
+    await screen.findByText(/Something changed since you opened this/);
+    expect(screen.queryByRole("button", { name: "Hold to send" })).toBeNull();
+    expect(sends(api, "approved")).toBe(0);
+  });
+
+  it("asks before it sends, so an approval it never heard of is found, and sends nothing if it cannot ask", async () => {
+    const api = createFakeApi("validations");
+    open(api, "approved");
+    await screen.findByRole("button", { name: "Hold to send" });
+    api.fake.world.failures["GET /api/validations/approved/package"] = BAD_GATEWAY;
+    await hold();
+    await screen.findByText(/could not check/);
+    expect(screen.queryByText(/do not know yet if it arrived/)).toBeNull();
+    delete api.fake.world.failures["GET /api/validations/approved/package"];
+    await press("Check again");
+    await screen.findByRole("button", { name: "Hold to send" });
+    await otherTabApproves(api, "approved"); // and no word of it
+    await hold();
+    await screen.findByText(/Something changed since you opened this/);
+    expect(sends(api, "approved")).toBe(0);
+  });
+
+  it("names what it showed when it sends, so the server refuses a change in between", async () => {
+    const api = createFakeApi("validations");
+    const shown = await api.validations.getPackage("approved");
+    open(api, "approved");
+    await screen.findByRole("button", { name: "Hold to send" });
+    await otherTabApproves(api, "approved");
+    vi.spyOn(api.validations, "getPackage").mockResolvedValueOnce(shown);
+    const send = vi.spyOn(api.validations, "sendPackage");
+    await hold();
+    await screen.findByText(/Something changed since you opened this/);
+    expect(send).toHaveBeenCalledWith("approved", shown.manifest_sha256);
+    expect(world(api, "approved").sent).toBeNull();
+    // One thing to do, and it is not to send again
+    expect(screen.queryByText(/Send it again|approve it again/i)).toBeNull();
+  });
+
+  it("does not offer to send another tab's approval of another package", async () => {
+    const api = createFakeApi("validations");
+    open(api, "approved");
+    await screen.findByRole("button", { name: "Hold to send" });
+    await otherTabApproves(api, "approved", { signal: true });
+    await screen.findByText(/Something changed since you opened this/);
+    expect(screen.queryByRole("button", { name: "Hold to send" })).toBeNull();
+    expect(part("description").textContent).not.toContain("Another tab wrote this.");
+  });
+
+  it("asks for a new approval when the old one no longer counts", async () => {
+    const api = createFakeApi("validations");
+    open(api, "approved");
+    await screen.findByRole("button", { name: "Hold to send" });
+    world(api, "approved").approved = null;
+    await hold();
+    expect((await screen.findByRole("alert")).textContent).toBe("Your approval no longer counts. Approve the package again.");
+    expect(screen.getByRole("button", { name: "Approve this package" })).toBeTruthy();
+    expect(sends(api, "approved")).toBe(0);
+  });
+
+  it.each([
+    ["was answered", null],
+    ["lost its answer", { status: 504, code: "", message: "Gateway timeout", anyway: true }],
+  ])("says it was sent when the send %s and the page cannot be read again", async (_how, answer) => {
+    const api = createFakeApi("validations");
+    api.fake.world.validations.sendAnswers = answer;
+    open(api, "approved");
+    await screen.findByRole("button", { name: "Hold to send" });
+    api.fake.world.failures["GET /api/validations/approved"] = BAD_GATEWAY;
+    await hold();
+    await sent();
+    expect(screen.getByText("It was sent. This is what went out.")).toBeTruthy();
+    expect(screen.queryByText(/You approved this package|do not know yet/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Approve this|Hold to send/ })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Send the package you approved." })).toBeNull();
+  });
+
   it("shows every field the server gives, says what it does not, then approves and sends once", async () => {
     const api = createFakeApi("validations");
     open(api, "review");
@@ -50,11 +146,9 @@ describe("reading and sending the package", () => {
       manifest.app_version, `score ${manifest.score}`, ...manifest.points.map((p) => p.title), ...manifest.items.map((i) => i.title),
       ...[...manifest.files, ...manifest.removed_files].flatMap((f) => [f.name, f.sha256, f.file_id]), "The product does not do this.", "We keep table names only",
     ]) expect(text).toContain(leaf);
-    for (const missing of notShown(manifest)) expect(text).toContain(missing);
+    expect(notShown(manifest)).toEqual([]);
+    expect(text).not.toContain("not shown here");
     expect(text).toContain("It spoke against: Writes to managed tables by default");
-    // An older server does not say who wrote a point or what a withdrawn file spoke against
-    const older = { ...manifest, points: manifest.points.map(({ source: _, ...p }) => p), removed_files: manifest.removed_files.map(({ contradicted: _, ...x }) => x) };
-    expect(notShown(older).length).toBe(notShown(manifest).length + 2);
     expect(screen.getByRole("main").textContent).not.toMatch(/this is everything|passed|certified/i);
 
     fireEvent.click(approve);
@@ -96,8 +190,12 @@ describe("reading and sending the package", () => {
     open(api, "review");
     await screen.findByRole("button", { name: "Approve this package" });
     world(api, "review").expectations = "Changed with no signal yet."; // no frame
+    const approve = vi.spyOn(api.validations, "approvePackage");
     await press("Approve this package");
     await screen.findByText(/Something changed since you opened this/);
+    // It named what was on screen, not what the server has now
+    expect(approve).toHaveBeenCalledTimes(1);
+    expect(approve.mock.calls[0][1]).not.toBe((await api.validations.getPackage("review")).manifest_sha256);
     expect(world(api, "review").approved).toBeNull();
   });
 
@@ -142,7 +240,7 @@ describe("reading and sending the package", () => {
     const api = createFakeApi("validations");
     open(api, "approved");
     await screen.findByRole("button", { name: "Hold to send" });
-    await act(async () => void (await api.validations.sendPackage("approved")));
+    await act(async () => void (await api.validations.sendPackage("approved", (await api.validations.getPackage("approved")).manifest_sha256)));
     await sent();
     expect(screen.queryByRole("button", { name: "Hold to send" })).toBeNull();
   });
@@ -184,7 +282,9 @@ describe("asking a colleague", () => {
     expect(written[0]).toContain("SQL connections carry your User-Agent");
     expect(written[0]).toContain("https://isvpartners.databricks.com/");
     vi.unstubAllGlobals();
+    screen.getByRole("button", { name: "Note who supplied it" }).focus();
     await press("Note who supplied it");
+    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "In your own words" }));
     fireEvent.change(screen.getByRole("textbox", { name: "In your own words" }), { target: { value: "The driver sets it." } });
     fireEvent.change(screen.getByRole("textbox", { name: /^Who supplied/ }), { target: { value: "Dana, platform team." } });
     await press("Save what you said");
