@@ -13,7 +13,7 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
-from codaf.evidence.tree import EXCLUDED_DIRS
+from codaf.source_tree.tree import EXCLUDED_DIRS
 
 # validator.py, check 1 (``ua_patterns``), matched case-insensitively as upstream does.
 UA_PATTERNS: tuple[str, ...] = (

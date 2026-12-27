@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { SkillInput } from "../api/skills";
 import type { AgentView } from "../api/types";
-import { AgentText } from "./ApprovalCard";
+import { AgentText } from "./AgentText";
 import { SOURCE_KIND_LABEL, size } from "./agentSheetText";
 
 type Source = SkillInput["source"];

@@ -14,8 +14,12 @@ Code: `backend/codaf/validation/package.py`, and "Packages" in `record.py`. Test
   sign-in) pass through unchanged, and nothing is recorded as sent.
 - **Pass the pool, not a connection.** The outbox path must be committed before the write, and a
   caller's open transaction would undo that.
-- **Pass the deploy's volume overrides to both `approve` and `send`.** Wake the runner after `send`:
-  it sets a date.
+- **Pass `send` the hash of the package the owner is looking at.** Another tab may have approved another
+  one since. It is compared before any file is read and again under the lock, right before the write:
+  `package_changed`, or `no_open_cycle` if the other one was already sent.
+- **Pass the deploy's volume overrides to both `approve` and `send`.** Without one the saved setting
+  counts. A bundle refuses an empty value, so its default is the word `unconfigured`, which
+  `config.py` reads as "not set". Wake the runner after `send`: it sets a date.
 - **Sending again is the recovery.** A cycle has one outbox path, and one manifest gives the same zip
   byte for byte (no dates, stored, fixed attributes), so a retry replaces the zip instead of adding
   one. Until then a zip can be in the outbox while the record says `approved` with an `outbox_path`:
@@ -27,5 +31,7 @@ Code: `backend/codaf/validation/package.py`, and "Packages" in `record.py`. Test
   and "sent", so a sent cycle can hold an answer that its package does not. A lost database connection
   also ends the lock; the send is then not recorded, and sending again is the recovery.
 - **Lock order: the settings row, then the validation**, as in `receive_file`.
+- **The partner can read `manifest.json` in their own outbox.** So it says `first` or `repeated`, never
+  that a check was the yearly one; the cycle's row keeps that.
 - **The manifest names every field it holds.** A new column in the record never leaves by itself.
   Reader reasoning, citations, on-screen text, the repo's name and folder names in a file's name stay.

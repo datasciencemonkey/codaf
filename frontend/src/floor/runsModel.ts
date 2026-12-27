@@ -1,6 +1,7 @@
 import type { ConnectionsView, RepoSummary, RunStage, RunState, RunView } from "../api/types";
-import { chatLive, chatWord } from "./chatModel";
-import { stateMarkOf, type MarkKind } from "./StateMark";
+import { chatWord } from "./chatModel";
+import { WAITING, chatLive, runMark } from "./runState";
+import type { MarkKind } from "./StateMark";
 
 /**
  * The runs surface as pure data (Floorplan spec §2.3, #209): where a run is on its five
@@ -14,8 +15,6 @@ const STAGE_INDEX: Record<RunStage, number> = { queued: 0, sandbox: 1, working: 
 
 /** No event for this long on a working run, and the station goes hollow (spec §4.2 #5). */
 export const QUIET_MS = 60_000;
-
-const WAITING: ReadonlySet<RunState> = new Set<RunState>(["awaiting_input", "needs_human", "paused_auth"]);
 
 export interface TrackModel {
   /** The furthest station reached, 0 (Queued) to 4 (Shipped). */
@@ -68,20 +67,6 @@ type TrackInput = Pick<
   "state" | "stage" | "queue_position" | "event_count" | "last_event_at" | "attempt" | "needs_you"
 > &
   Partial<Pick<RunView, "held_reason" | "chat" | "pr">>;
-
-/**
- * A run's mark and word (spec §2.3). A waiting state reads "Waiting for you" only while the
- * server says something waits on the owner (`needs_you`), which is what the Next line counts
- * (#260). Without it, a needs_human run was tried again (the retry route leaves the parent in
- * that state; the new attempt carries on), and an awaiting_input one was answered or fully
- * decided and resumes as a new attempt on the worker's next tick.
- */
-export function runMark(run: Pick<RunView, "state" | "needs_you"> & Partial<Pick<RunView, "chat" | "pr">>): { mark: MarkKind; word: string } {
-  // An open chat (#316) is what its run left: a chat with no changes reads needs_human live
-  if (chatLive(run)) return run.pr ? stateMarkOf("in_review") : { mark: "queued", word: "No changes" };
-  if (!WAITING.has(run.state) || run.needs_you !== null) return stateMarkOf(run.state);
-  return run.state === "needs_human" ? { mark: "stopped", word: "Stopped" } : { mark: "starting", word: "Resuming" };
-}
 
 export function trackOf(run: TrackInput, now: number): TrackModel {
   const reached = STAGE_INDEX[run.stage] ?? 0;

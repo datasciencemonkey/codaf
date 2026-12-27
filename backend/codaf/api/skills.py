@@ -18,6 +18,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from codaf.db.pool import request_db_connection
+from codaf.editions import readouts
 from codaf.skills import store
 from codaf.skills.bundle import MAX_ARCHIVE_BYTES, MAX_FILE_BYTES, MAX_FILES, MAX_TOTAL_BYTES
 from codaf.skills.service import SIGN_IN_TO_ADD, skills_access
@@ -82,7 +83,7 @@ async def skills_page(request: Request) -> dict[str, Any]:
                 published_error = str(exc)
         except Exception as exc:  # e.g. the token expired just now: the page still loads
             published_error = f"Couldn't reach Unity Catalog ({type(exc).__name__})"
-    if request.app.state.settings.developer_mode:
+    if readouts(request.app.state.settings).can_change_skills:
         read_only = None if signed_in else SIGN_IN_TO_ADD
     else:
         read_only = SKILLS_READ_ONLY

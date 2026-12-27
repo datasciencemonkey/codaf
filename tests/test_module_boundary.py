@@ -63,7 +63,7 @@ DEVELOPER = (
     "worker",
 )
 VALIDATION = ("api._validation_signals", "api.validations", "validation")
-CORE_INSIDE_A_PART = ("evidence.tree", "github.public_repo")
+CORE_INSIDE_A_PART = ("github.public_repo",)
 # The one module that may import both parts: it decides which of them loads
 CHOOSES_THE_PARTS = "editions"
 
@@ -71,17 +71,7 @@ CHOOSES_THE_PARTS = "editions"
 # done when it is empty.
 ALLOWED = frozenset(
     {
-        ("api.floorplan", "api.attention"),
-        ("api.floorplan", "api.sandboxes"),
-        ("api.floorplan", "auth.secure_code"),
         ("runtime", "terminal.bearer_sidecar"),
-        ("skills.service", "auth.secure_code"),
-        ("validation.file_checks", "evidence"),
-        ("validation.findings", "evidence"),
-        ("validation.findings", "publisher.bundle_checker"),
-        ("validation.repo_source", "evidence"),
-        ("validation.repo_source", "evidence.runner"),
-        ("validation.review", "evidence"),
         ("validation.runner", "terminal.bearer_sidecar"),
     }
 )
@@ -91,16 +81,7 @@ PENDING: dict[tuple[str, str], int] = {}
 # Developer modules the validation app still loads at boot. This list only shrinks too.
 LOADED_WITH_DEVELOPER_MODE_OFF = frozenset(
     """
-    api.attention api.runs api.sandboxes auth.secure_code db.repos evidence evidence.pack
-    evidence.pwaf evidence.pwaf.validator evidence.store evidence.templates evidence.url_scan
-    evidence.user_agent evidence.validate execution execution.approvals execution.artifacts
-    execution.base execution.codaf_wrapper execution.omni execution.reusable
-    execution.run_results execution.sandbox execution.sandbox_sdk execution.worker_bootstrap
-    execution.worker_bootstrap.files execution.worker_bootstrap.preflight
-    execution.worker_bootstrap.preparer execution.worker_bootstrap.script
-    execution.worker_bootstrap.settings github github.client github.errors github.links
-    github.vault publisher publisher.bundle_checker publisher.github_publisher publisher.matters
-    terminal terminal.bearer_sidecar terminal.bearer_source worker worker.chats worker.launch
+    github terminal terminal.bearer_sidecar terminal.bearer_source
     """.split()
 )
 
@@ -251,7 +232,7 @@ def test_every_listed_part_still_exists() -> None:
         ("app", 'PROVIDERS = ("codaf.worker.loop",)', "worker.loop"),
         ("app", 'CMD = "python -m  codaf.worker.loop --once"', "worker.loop"),
         ("app", 'CMD = "python -mcodaf.worker.loop"', "worker.loop"),
-        ("app", "from codaf.evidence.tree import HeadTree", "evidence"),  # the package's own code
+        ("app", "from codaf.github.public_repo import repo_slug", "github"),  # the package's own
         ("app", "from codaf.validation import status", "validation.status"),
         ("validation.status", "import codaf.worker.loop", "worker.loop"),
         ("worker.loop", "import codaf.validation.status", "validation.status"),
@@ -261,8 +242,8 @@ def test_a_crossing_is_found_however_it_is_written(
     importer: str, code: str, imported: str
 ) -> None:
     empty = ("app", "genie", "genie.client", "worker", "worker.loop", "validation.status")
-    tree = {**dict.fromkeys(empty, ""), "evidence": "LIMIT = 1", "evidence.tree": ""}
-    packages = {"claim_page", "evidence", "genie", "worker"}
+    tree = {**dict.fromkeys(empty, ""), "github": "LIMIT = 1", "github.public_repo": ""}
+    packages = {"claim_page", "genie", "github", "worker"}
     assert _crossings({**tree, importer: code}, packages) == {(importer, imported)}
 
 
@@ -285,6 +266,9 @@ import codaf.server, codaf.runtime
 from codaf.api.registry import discover_builtin_routers
 discover_builtin_routers(SimpleNamespace(developer_mode=False))
 import codaf.agentbricks.agent  # what building the main agent slot loads
+import codaf.validation
+for info in pkgutil.iter_modules(codaf.validation.__path__):  # the runner and every handler
+    importlib.import_module(f"codaf.validation.{info.name}")
 from codaf.editions import load_parts
 parts = load_parts(SimpleNamespace(developer_mode=False))
 codaf.runtime.build_component_registry().load_providers(

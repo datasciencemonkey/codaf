@@ -28,7 +28,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from codaf.evidence.tree import EvidenceTreeError, _git
+from codaf.source_tree.tree import EvidenceTreeError, _git
 from codaf.validation.gateway import TemporaryFailure
 
 # The most bytes an upload of each kind may have.

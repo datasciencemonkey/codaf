@@ -3,7 +3,7 @@
 ``validator.py`` is upstream ``mcp/tools/validator.py`` under the Databricks License
 (``LICENSE.md`` and ``NOTICE.txt`` here). Pin and re-sync recipe: ``skills/partner/VENDORED.md``.
 It reads every file under a directory, following symlinks, so call it only on a tree the app
-built itself (``codaf.evidence.tree``), never on a downloaded or agent-written path.
+built itself (``codaf.source_tree.tree``), never on a downloaded or agent-written path.
 """
 
 from codaf.evidence.pwaf.validator import validate_pwaf

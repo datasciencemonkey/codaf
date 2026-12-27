@@ -36,6 +36,7 @@ from typing import Literal
 EXCLUDED_DIRS = frozenset(
     {"node_modules", "target", "__pycache__", ".git", "vendor", "dist", "build", ".gradle"}
 )
+LFS_POINTER_HEADER = b"version https://git-lfs.github.com/spec/v1"
 _FILE_MODES = frozenset({"100644", "100755"})
 _MAX_PATH_BYTES = 1024
 _MAX_PART_BYTES = 255
