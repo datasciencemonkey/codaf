@@ -141,7 +141,7 @@ export const either = (words: readonly string[]) =>
 
 // Joiners (U+200C, U+200D) are part of the spelling in these scripts, and tie emoji together
 const JOINER = /^[\u200c\u200d]$/;
-const JOINED_SCRIPTS = ["Arabic", "Mongolian", "Devanagari", "Bengali", "Gurmukhi", "Gujarati", "Oriya", "Tamil", "Telugu", "Kannada", "Malayalam", "Sinhala"];
+const JOINED_SCRIPTS = ["Arabic", "Mongolian", "Devanagari", "Bengali", "Gurmukhi", "Gujarati", "Oriya", "Tamil", "Telugu", "Kannada", "Malayalam", "Sinhala", "Khmer", "Myanmar", "Syriac"];
 const JOINED_LETTER = new RegExp(`^(?=\\p{L})[${JOINED_SCRIPTS.map((s) => `\\p{Script=${s}}`).join("")}]$`, "u");
 const EMOJI = /^\p{Extended_Pictographic}$/u;
 /** A skin tone, or the sign that asks for the picture: part of the emoji before it. */

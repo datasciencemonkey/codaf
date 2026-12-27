@@ -103,11 +103,13 @@ it("leaves every ordinary name alone, in any script, with the joiners it is writ
   const persianSpace = `\u0645\u06cc${ZWNJ} \u062e\u0648\u0627\u0647\u0645`;
   const sinhala = `\u0dc1\u0dca${ZWJ}\u0dbb\u0dd3`;
   const mongolian = `\u182e\u1823${ZWJ}`;
+  // A letter with a joiner after it, in each of the other scripts
+  const others = ["\u1780", "\u1000", "\u0710"].map((letter) => `${letter}${ZWNJ}${letter}`);
   const nations = ["gbeng", "gbsct", "gbwls"].map(tagFlag);
   const kanji = `\u845b\u{e0100}\u57ce`;
   const flag = `🏳\ufe0f${ZWJ}🌈`;
   const coder = `👩🏽${ZWJ}💻`;
-  for (const name of ["Acme Sync", "אקמי סינק", "أكمي", "Société Générale", "株式会社アクメ", "Acme 🚀", persian, hindi, bengali, kannada, malayalam, persianSpace, sinhala, mongolian, family, flag, coder, ...nations, kanji, "Acme \u2764\ufe0f", "Acme 1\ufe0f\u20e3", "Acme\u00a0Sync"]) expect(nameText(name)).toBe(name);
+  for (const name of ["Acme Sync", "אקמי סינק", "أكمي", "Société Générale", "株式会社アクメ", "Acme 🚀", persian, hindi, bengali, kannada, malayalam, persianSpace, sinhala, mongolian, ...others, family, flag, coder, ...nations, kanji, "Acme \u2764\ufe0f", "Acme 1\ufe0f\u20e3", "Acme\u00a0Sync"]) expect(nameText(name)).toBe(name);
 });
 
 it("shows what turns the text around or hides in it, and a joiner that joins nothing", () => {
