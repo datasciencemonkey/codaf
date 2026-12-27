@@ -5347,6 +5347,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/SendPackageBody"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -8498,6 +8515,18 @@
             "type": "string",
             "title": "Sha256"
           },
+          "entry": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entry",
+            "description": "Its name inside the zip; null for a removed file, which is not in it"
+          },
           "contradicted": {
             "anyOf": [
               {
@@ -8522,6 +8551,7 @@
           "name",
           "size_bytes",
           "sha256",
+          "entry",
           "contradicted"
         ],
         "title": "PackageFileView"
@@ -8535,6 +8565,17 @@
           "title": {
             "type": "string",
             "title": "Title"
+          },
+          "must_pass": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Must Pass"
           },
           "status": {
             "type": "string",
@@ -8577,6 +8618,7 @@
         "required": [
           "item_id",
           "title",
+          "must_pass",
           "status",
           "claim",
           "evidence"
@@ -8585,6 +8627,56 @@
       },
       "PackageManifestView": {
         "properties": {
+          "format_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Format Version",
+            "description": "How the package is laid out, for its reader"
+          },
+          "validation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Validation Id"
+          },
+          "cycle_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cycle Id"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "first",
+                  "repeated"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin",
+            "description": "repeated: every check after the first, whatever started it"
+          },
           "partner_name": {
             "type": "string",
             "title": "Partner Name"
@@ -8678,6 +8770,10 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
+          "format_version",
+          "validation_id",
+          "cycle_id",
+          "origin",
           "partner_name",
           "product_name",
           "track",
@@ -8695,7 +8791,7 @@
           "app_version"
         ],
         "title": "PackageManifestView",
-        "description": "Exactly what is sent, but for its ids, the kind of cycle and which items must pass."
+        "description": "Exactly what is sent. A test puts the manifest together again from this view alone, so a\nfield that is sent and not shown fails there."
       },
       "PackageMomentView": {
         "properties": {
@@ -10671,6 +10767,26 @@
         ],
         "title": "SecureCodeConfirmRequest"
       },
+      "SendPackageBody": {
+        "properties": {
+          "manifest_sha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manifest Sha256",
+            "description": "Always send it: the hash of the package on the screen. Another approval may have replaced that one, and without it the send is refused"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "SendPackageBody"
+      },
       "SettingBody": {
         "properties": {
           "mode": {
@@ -12267,26 +12383,6 @@
             ],
             "title": "Error Code"
           },
-          "needs": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Needs",
-            "description": "What to ask an admin for, when access is missing: a sentence, or the exact SQL to run. It can name the owner, so show it only to them"
-          },
-          "failed_items": {
-            "items": {
-              "$ref": "#/components/schemas/WorkItemErrorView"
-            },
-            "type": "array",
-            "title": "Failed Items",
-            "description": "log_check: items that could not be checked, also while it waits for others"
-          },
           "updated_at": {
             "type": "string",
             "title": "Updated At"
@@ -12301,8 +12397,6 @@
           "waiting_for",
           "file_id",
           "error_code",
-          "needs",
-          "failed_items",
           "updated_at"
         ],
         "title": "ValidationWorkView",
@@ -12325,25 +12419,6 @@
           "validations"
         ],
         "title": "ValidationsView"
-      },
-      "WorkItemErrorView": {
-        "properties": {
-          "item_id": {
-            "type": "string",
-            "title": "Item Id"
-          },
-          "error_code": {
-            "type": "string",
-            "title": "Error Code"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "item_id",
-          "error_code"
-        ],
-        "title": "WorkItemErrorView"
       },
       "WorkerMessageRequest": {
         "properties": {
