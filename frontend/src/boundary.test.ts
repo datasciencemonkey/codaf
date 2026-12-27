@@ -118,29 +118,32 @@ const ALLOWED: readonly Pair[] = [
   "floor/FloorShell.tsx -> state/useApprovals.ts",
   "floor/FloorShell.tsx -> state/useFloorStatsView.ts",
   "floor/FloorShell.tsx -> state/useRunsView.ts",
+  "floor/FloorShell.tsx -> validation/ValidationHome.tsx",
   "floor/LearnedList.tsx -> floor/ApprovalCard.tsx",
   "floor/NewConversation.tsx -> floor/ApprovalCard.tsx",
   "floor/SkillList.tsx -> floor/ApprovalCard.tsx",
   "floor/TurnList.tsx -> floor/floorModel.ts",
   "floor/approvalText.ts -> state/approvalDecisions.ts",
-];
-/** Exceptions an open pull request brings: each may be present or absent, so merge order is free. */
-const PENDING: readonly Pair[] = [
-  // #393
-  "floor/FloorShell.tsx -> validation/ValidationHome.tsx",
   "validation/ValidationHome.tsx -> floor/InteractiveGrid.tsx",
   "validation/ValidationHome.tsx -> floor/home.styles.css",
 ];
+/** How to fix a failure. */
+const HELP =
+  "forbidden: move the shared piece to core, or list the new file in DEVELOPER, VALIDATION or CORE_IN_FLOOR " +
+  "if it belongs there; never add to ALLOWED. stale: delete the entry from ALLOWED.";
 
 /**
- * The source files `importer` names. Any quoted relative path that is a source file counts, so a
- * static, side-effect, type-only, re-exported or lazy import is found the same way.
+ * The source files `importer` names. Any quoted path (relative, or from `/src/`) that is a source
+ * file counts, so a static, side-effect, type-only, re-exported or lazy import is found the same
+ * way. A folder means its index file, and `.js` may stand for the `.ts` it is built from.
  */
 function importsOf(importer: string, sources: Record<string, string>): string[] {
   const found = new Set<string>();
-  for (const [, path] of sources[importer].matchAll(/["'`](\.\.?\/[^"'`\s?]+)(?:\?\w+)?["'`]/g)) {
-    const base = new URL(path, `file:///${importer}`).pathname.slice(1);
-    const file = ["", ".ts", ".tsx", "/index.ts", "/index.tsx"].map((end) => base + end).find((f) => f in sources);
+  for (const [, path] of sources[importer].matchAll(/["'`]((?:\.\.?|\/src)(?:\/[^"'`\s?]*)?)(?:\?[^"'`\s]*)?["'`]/g)) {
+    const base = new URL(path, `file:///src/${importer}`).pathname.replace(/^\/src\//, "").replace(/\/$/, "");
+    const file = [base, `${base}.ts`, `${base}.tsx`, base.replace(/\.jsx?$/, ".ts"), base.replace(/\.jsx?$/, ".tsx"), `${base}/index.ts`, `${base}/index.tsx`]
+      .map((f) => f.replace(/^\//, ""))
+      .find((f) => f in sources);
     if (file) found.add(file);
   }
   return [...found];
@@ -156,19 +159,19 @@ function crossings(sources: Record<string, string>): Pair[] {
     .sort();
 }
 
-const complaints = (found: readonly Pair[], allowed: readonly Pair[], pending: readonly Pair[]) => ({
-  forbidden: found.filter((p) => !allowed.includes(p) && !pending.includes(p)),
+const complaints = (found: readonly Pair[], allowed: readonly Pair[]) => ({
+  forbidden: found.filter((p) => !allowed.includes(p)),
   stale: allowed.filter((p) => !found.includes(p)),
 });
 
 describe("the boundary between the validation and developer screens", () => {
   it("has no import across it beyond today's exceptions", () => {
     expect(Object.keys(SOURCES).length).toBeGreaterThan(100);
-    expect(complaints(crossings(SOURCES), ALLOWED, PENDING)).toEqual({ forbidden: [], stale: [] });
+    expect(complaints(crossings(SOURCES), ALLOWED), HELP).toEqual({ forbidden: [], stale: [] });
   });
 
   it("lists only parts that exist, so a rename never turns a file into core unseen", () => {
-    const missing = [...DEVELOPER, ...CORE_IN_FLOOR].filter((p) => !Object.keys(SOURCES).some((f) => f.startsWith(p)));
+    const missing = [...VALIDATION, ...DEVELOPER, ...CORE_IN_FLOOR].filter((p) => !Object.keys(SOURCES).some((f) => f.startsWith(p)));
     expect(missing).toEqual([]);
   });
 
@@ -179,16 +182,26 @@ describe("the boundary between the validation and developer screens", () => {
     ["re-export", "main.tsx", 'export * from "./cell/LiveCell";', "cell/LiveCell.tsx"],
     ["held as a string", "main.tsx", 'const PAGE = "./cell/LiveCell.tsx";', "cell/LiveCell.tsx"],
     ["stylesheet", "state/a.ts", 'import "../floor/home.styles.css";', "floor/home.styles.css"],
+    ["a folder's index", "cell/LiveCell.tsx", 'export * from "../validation";', "validation/index.ts"],
+    ["named .js", "main.tsx", 'import "./cell/LiveCell.js";', "cell/LiveCell.tsx"],
+    ["from the root", "main.tsx", 'import "/src/cell/LiveCell";', "cell/LiveCell.tsx"],
+    ["with a query", "main.tsx", 'import x from "./cell/LiveCell.tsx?url&inline";', "cell/LiveCell.tsx"],
     ["core to validation", "main.tsx", 'import "./validation/Home";', "validation/Home.tsx"],
     ["validation to developer", "validation/Home.tsx", 'import "../cell/LiveCell";', "cell/LiveCell.tsx"],
     ["developer to validation", "cell/LiveCell.tsx", 'import "../validation/Home";', "validation/Home.tsx"],
   ])("finds a crossing: %s", (_how, from, code, to) => {
-    const tree = { "main.tsx": "", "cell/LiveCell.tsx": "", "floor/home.styles.css": "", "validation/Home.tsx": "" };
+    const tree = { "main.tsx": "", "cell/LiveCell.tsx": "", "floor/home.styles.css": "", "validation/Home.tsx": "", "validation/index.ts": "" };
     expect(crossings({ ...tree, [from]: code })).toEqual([`${from} -> ${to}`]);
   });
 
-  it("reports a new pair and a stale one, and lets a pending one come and go", () => {
-    expect(complaints(["old", "pending"], ["old"], ["pending"])).toEqual({ forbidden: [], stale: [] });
-    expect(complaints(["new"], ["old"], ["pending"])).toEqual({ forbidden: ["new"], stale: ["old"] });
+  it("reads `.` and `..` as that folder's index", () => {
+    const tree = { "floor/index.ts": "", "floor/TopBar.tsx": 'import ".";', "floor/deep/a.ts": 'import "..";' };
+    expect(importsOf("floor/TopBar.tsx", tree)).toEqual(["floor/index.ts"]);
+    expect(importsOf("floor/deep/a.ts", tree)).toEqual(["floor/index.ts"]);
+  });
+
+  it("reports a new pair and a stale one", () => {
+    expect(complaints(["old"], ["old"])).toEqual({ forbidden: [], stale: [] });
+    expect(complaints(["new"], ["old"])).toEqual({ forbidden: ["new"], stale: ["old"] });
   });
 });
