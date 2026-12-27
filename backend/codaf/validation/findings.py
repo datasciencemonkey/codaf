@@ -144,7 +144,6 @@ def check_finding(
     blocking = sorted([*tree.unread_source, *not_text["code"]])
     unread = blocking + sorted([*tree.unread_data, *not_text["data"]])  # what blocks comes first
     listed = _few(unread)
-    vendored = tree.vendored[: len(_few([folder for folder, _ in tree.vendored]))]
     cited = finding.citations if finding else []
     good = [c for c in cited if _holds(files, c)]
     observation: str = finding.observation if finding else "unusable"
@@ -166,6 +165,5 @@ def check_finding(
         "not_read": [storable(p) for p in listed],
         "not_read_more": len(unread) - len(listed),
         "not_read_total": tree.skipped_total + sum(map(len, not_text.values())),
-        "vendored": [{"folder": storable(f), "files": n} for f, n in vendored],
-        "vendored_more": len(tree.vendored) - len(vendored),
+        "vendored": [{"folder": storable(f), "files": n} for f, n in tree.vendored],
     }

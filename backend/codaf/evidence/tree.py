@@ -46,8 +46,10 @@ _MAX_SKIPPED_LISTED = 50
 _NOT_READ_BY_VALIDATOR = frozenset({"excluded directory", "symlink", "submodule"})
 
 
-# Someone else's code, as the design has it: listed for the reader (``HeadTree.vendored``), but it
-# does not stop an answer. The other excluded dirs hold build output, which is the product's own.
+# At the root of the commit, these hold someone else's code: listed for the reader
+# (``HeadTree.vendored``), but it does not stop an answer. Deeper down the name proves nothing
+# (``src/vendor/`` may be about vendors, or hide code), so files there count like any other. The
+# other excluded dirs hold build output, which is the product's own.
 _VENDORED_DIRS = frozenset({"node_modules", "vendor"})
 # What an unread file is, by name (``unread_kind``). Media and documents are only counted. Archives
 # and data are always named for the reader, but ordinary repos hold them (a Gradle wrapper, a zip
@@ -91,6 +93,9 @@ class TreeLimits:
     max_entries: int = 50_000
     # A tiny repo can name thousands of files each under its own 500-deep chain of directories.
     max_dirs: int = 20_000
+    # Also write ``vendor/`` and ``node_modules/`` folders that are not at the root. validate_pwaf
+    # skips them at any depth, so evidence packs do not; the code reviewer does.
+    nested_vendored: bool = False
     git_timeout_seconds: float = 30.0
 
 
@@ -114,7 +119,7 @@ class HeadTree:
     # shortened (``codaf.validation``).
     unread_source: tuple[str, ...] = ()
     unread_data: tuple[str, ...] = ()
-    # Each vendored folder left out, with its number of files.
+    # Each vendored folder at the root (all of it is left out), with its number of files.
     vendored: tuple[tuple[str, int], ...] = ()
 
 
@@ -175,6 +180,8 @@ def _list_tree(bare: Path, home: Path, commit: str, cfg: TreeLimits) -> bytes:
                     proc.kill()
                     raise EvidenceTreeError(
                         f"the commit has more than {cfg.max_entries} tree entries"
+                        if entries > cfg.max_entries
+                        else f"the commit's file list is larger than {_MAX_LISTING_BYTES} bytes"
                     )
             proc.wait()  # still under the timer
         finally:
@@ -200,7 +207,10 @@ def _skip_reason(path: str, mode: str, size: int, limits: TreeLimits) -> str | N
         or any(p.lower() == ".git" for p in parts)
     ):
         return "unsafe path"
-    if any(p in EXCLUDED_DIRS for p in parts[:-1]):
+    skipped_below = _BUILD_DIRS if limits.nested_vendored else EXCLUDED_DIRS
+    if len(parts) > 1 and (
+        parts[0] in EXCLUDED_DIRS or not skipped_below.isdisjoint(parts[1:-1])
+    ):
         return "excluded directory"
     if size > limits.max_file_bytes:
         return f"larger than {limits.max_file_bytes} bytes"
@@ -218,15 +228,6 @@ def unread_kind(path: str) -> Literal["code", "data", "media"]:
     if name in _DATA_NAMES or (suffix in _DATA_SUFFIXES and _BUILD_DIRS.isdisjoint(dirs)):
         return "data"
     return "code"
-
-
-def _vendored_folder(path: str) -> str | None:
-    """The vendored folder ``path`` is in, unless a build folder holds that folder."""
-    parts = path.split("/")
-    for i, part in enumerate(parts[:-1], 1):
-        if part in EXCLUDED_DIRS:
-            return "/".join(parts[:i]) if part in _VENDORED_DIRS else None
-    return None
 
 
 def _links_inside(links: dict[str, bytes], paths: list[str]) -> set[str]:
@@ -345,8 +346,8 @@ def _write_commit_tree(
                 incomplete += 1
             if len(skipped) < _MAX_SKIPPED_LISTED:
                 skipped.append((path, reason))
-            folder = _vendored_folder(path)
-            if folder is not None and mode != "160000":
+            folder, below, _ = path.partition("/")
+            if below and folder in _VENDORED_DIRS and mode != "160000":
                 vendored[folder] = vendored.get(folder, 0) + 1
             elif mode == "120000" and kind == "blob" and size <= _MAX_LINK_BYTES:
                 links[path] = sha

@@ -19,9 +19,10 @@ import httpx2
 import pytest
 from agents.tracing import TracingProcessor, set_trace_processors
 
+from codaf.evidence import tree as evidence_tree
 from codaf.evidence.tree import EvidenceTreeError, HeadTree, TreeLimits, _write_commit_tree
 from codaf.validation import repo_source, review
-from codaf.validation.findings import Citation, Finding, check_finding, file_lines
+from codaf.validation.findings import Citation, Finding, check_finding, file_lines, tree_files
 from codaf.validation.repo_source import RepoSourceError, commit_tree, resolve_head
 from codaf.validation.review import review_item
 
@@ -65,11 +66,12 @@ def test_a_commit_tree_names_every_unread_path_that_may_hold_code(tmp_path: Path
     code = {
         "big.py": big, "server.mts": big, "core.erl": big, "config.yaml": big, "bin/run": big,
         "build/libs/app.jar": big, "target/release/app": "x\n", "pkg/__pycache__/core.pyc": "x\n",
-        "build/tool": "x\n", **generated,
+        "build/tool": "x\n", "sub/vendor/c.go": "x\n", "web/node_modules/a/i.js": "x\n",
+        **generated,
     }
     other = {
         "logo.png": big, "guide.pdf": big, "dist/logo.png": "x\n",
-        "node_modules/a/dist/index.js": "x\n", "sub/vendor/b/b.go": "x\n", "sub/vendor/c.go": "x\n",
+        "node_modules/a/dist/index.js": "x\n", "vendor/b/vendor/b.go": "x\n",
     }
     data = {
         "lib/app.jar": big, "data.csv": big, "sample.json": big, "uv.lock": big,
@@ -79,7 +81,7 @@ def test_a_commit_tree_names_every_unread_path_that_may_hold_code(tmp_path: Path
     assert tree.files == 1
     assert set(tree.unread_source) == {"sdk", *code}
     assert set(tree.unread_data) == {*data}
-    assert tree.vendored == (("node_modules", 1), ("sub/vendor", 2))
+    assert tree.vendored == (("node_modules", 1), ("vendor", 1))
     assert (len(tree.skipped), tree.skipped_total) == (50, len(code) + len(other) + len(data) + 1)
 
 
@@ -114,6 +116,25 @@ def test_a_tree_with_too_many_entries_is_refused_before_it_is_held_in_memory(
         assert tracemalloc.get_traced_memory()[1] < 5_000_000
     finally:
         tracemalloc.stop()
+
+
+def test_a_file_list_that_takes_too_long_or_too_many_bytes_is_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "work").mkdir()
+    slow, pid = tmp_path / "slow-git", tmp_path / "pid"
+    slow.write_text(f"#!/bin/sh\necho $$ > {pid}\nexec sleep 60\n")
+    slow.chmod(0o700)
+    with monkeypatch.context() as patch:
+        patch.setattr(evidence_tree.shutil, "which", lambda _name: str(slow))
+        with pytest.raises(subprocess.TimeoutExpired):
+            evidence_tree._list_tree(tmp_path, tmp_path, "HEAD", TreeLimits(git_timeout_seconds=1))
+    with pytest.raises(ProcessLookupError):  # stopped, and reaped: not even a zombie is left
+        os.kill(int(pid.read_text()), 0)
+    commit = _commit(tmp_path / "repo", {"a.py": "1\n"})
+    monkeypatch.setattr(evidence_tree, "_MAX_LISTING_BYTES", 10)
+    with pytest.raises(EvidenceTreeError, match="file list is larger than 10 bytes"):
+        evidence_tree._list_tree(tmp_path / "repo/.git", tmp_path, commit, TreeLimits())
 
 
 def test_a_tree_of_deep_directories_stops_at_the_directory_cap(tmp_path: Path) -> None:
@@ -212,10 +233,9 @@ def test_an_unread_archive_or_data_file_is_listed_and_does_not_block(
 def test_a_long_not_read_list_is_cut_and_still_blocks(tmp_path: Path) -> None:
     def tree(source: tuple[str, ...]) -> HeadTree:
         data = tuple(f"d/{i}-{'x' * 700}.zip" for i in range(9000))
-        folders = tuple((f"{i}-{'y' * 700}/vendor", 1) for i in range(9000))
         return HeadTree(head_sha="1" * 40, root=read.root, files=1, total_bytes=1, skipped=(),
-                        skipped_total=18_000 + len(source), truncated=False,
-                        unread_source=source, unread_data=data, vendored=folders)
+                        skipped_total=9000 + len(source), truncated=False,
+                        unread_source=source, unread_data=data)
 
     read = _tree(tmp_path, {"app.py": FILES["app.py"]})
     finding = _finding("supports", ("app.py", 2, UA))
@@ -224,17 +244,43 @@ def test_a_long_not_read_list_is_cut_and_still_blocks(tmp_path: Path) -> None:
     assert observation == "not_found"
     assert evidence["not_read"][0] == "z.py"  # what blocks comes first
     assert len(evidence["not_read"]) + evidence["not_read_more"] == 9001
-    assert len(evidence["vendored"]) + evidence["vendored_more"] == 9000
-    assert evidence["not_read_total"] == 18_001
-    assert len(json.dumps(evidence)) < 50_000
+    assert evidence["not_read_total"] == 9001
+    assert len(json.dumps(evidence)) < 25_000
 
 
-def test_vendored_folders_are_listed_and_do_not_block(tmp_path: Path) -> None:
-    tree = _tree(tmp_path, {**FILES, "node_modules/a/i.js": "x", "node_modules/b/i.js": "x"})
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("vendor/acme/models.py", "supports"),
+        ("node_modules/a/i.js", "supports"),
+        ("app/vendor/models.py", "not_found"),
+        ("web/node_modules/a/i.js", "not_found"),
+    ],
+)
+def test_only_a_vendored_folder_at_the_root_is_let_off(
+    tmp_path: Path, path: str, expected: str
+) -> None:
+    tree = _tree(tmp_path, {**FILES, path: "x\n"})  # a tree that leaves these folders out
     finding = _finding("supports", ("app.py", 2, UA))
     observation, evidence = check_finding(tree, finding, searched=[])
-    assert observation == "supports"
-    assert evidence["vendored"] == [{"folder": "node_modules", "files": 2}]
+    assert observation == expected
+    root = path.split("/")[0]
+    assert evidence["vendored"] == (
+        [{"folder": root, "files": 1}] if expected == "supports" else []
+    )
+    assert evidence["not_read"] == ([] if expected == "supports" else [path])
+
+
+async def test_the_reviewer_reads_a_vendor_folder_that_is_not_at_the_root(tmp_path: Path) -> None:
+    files = {"app/vendor/models.py": "1\n", "web/node_modules/a.js": "1\n", "vendor/v.go": "1\n",
+             "app/vendor/dist/x.js": "1\n", "app.py": "1\n"}
+    commit = _commit(tmp_path / "work", files)
+    async with commit_tree(_bundle(tmp_path / "work", "HEAD"), commit) as tree:
+        assert set(tree_files(tree.root)) == {
+            "app.py", "app/vendor/models.py", "web/node_modules/a.js"
+        }
+        assert tree.unread_source == ("app/vendor/dist/x.js",)
+        assert tree.vendored == (("vendor", 1),)
 
 
 @pytest.mark.parametrize(
@@ -554,7 +600,7 @@ async def test_a_review_reads_the_commit_and_answers_with_checked_citations(
         "citations": [{"path": "app.py", "line": 2, "text": UA}],
         "searched": ["search: with_product", "read: app.py"],
         "not_read": [], "not_read_more": 0, "not_read_total": 0,
-        "vendored": [], "vendored_more": 0,
+        "vendored": [],
     }
     listed, found, read = model.tool_replies()
     assert "docs/guide.md" in listed and "app.py" not in listed
@@ -621,7 +667,7 @@ async def test_only_one_submitted_finding_is_an_answer(
     observation, evidence = await _review(_tree(tmp_path, CODE), _Model(*steps))
     assert observation == expected
     assert set(evidence) == {"reasoning", "citations", "searched", "not_read", "not_read_more",
-                             "not_read_total", "vendored", "vendored_more"}
+                             "not_read_total", "vendored"}
 
 
 async def test_the_tools_stay_inside_the_commit_and_their_limits(tmp_path: Path) -> None:

@@ -22,7 +22,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import AsyncIterator
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -77,6 +77,7 @@ _GIT_SAYS = (
     ("not our ref", "commit_not_found"),
     ("prerequisite commits", "incomplete_bundle"),
     ("tree entries", "too_many_files"),
+    ("file list is larger", "too_many_files"),
 )
 
 
@@ -130,9 +131,10 @@ async def commit_tree(
     if not _SHA.fullmatch(commit):
         raise RepoSourceError("bad_commit")
     remote = _remote(source)
+    own = replace(limits or TreeLimits(), nested_vendored=True)
     work = Path(tempfile.mkdtemp(prefix="codaf_review_"))
     try:
-        fields = await _run_child(work, remote, commit, limits or TreeLimits(), timeout)
+        fields = await _run_child(work, remote, commit, own, timeout)
         fields["skipped"] = tuple((path, reason) for path, reason in fields["skipped"])
         fields["unread_source"] = tuple(fields["unread_source"])
         fields["unread_data"] = tuple(fields["unread_data"])

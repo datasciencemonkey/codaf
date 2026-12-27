@@ -38,7 +38,7 @@ The block owns the temporary folder and always deletes it, so items can share a 
   could get `supports`. Everything else blocks, unknown suffixes included, because a list of source
   suffixes missed `.pyc`, `.so`, `.mts`, `bin/run` and an oversized `config.yaml`.
 - An archive in a build folder (`dist/`, `build/`, `target/`) is the built product, so it blocks.
-- `not_read` and `vendored` are cut at 200 paths or 16 KiB, with `not_read_more` and `vendored_more`.
+- `not_read` is cut at 200 paths or 16 KiB, with `not_read_more` for the rest.
   Whether something blocks is decided before the cut.
 - `git ls-tree -r` can print millions of lines from a few small objects. Read it as a stream and stop
   at the limit.
@@ -49,7 +49,10 @@ The block owns the temporary folder and always deletes it, so items can share a 
   around the match: minified code is one 50 KB line.
 - A symlink inside the commit hides nothing (`CLAUDE.md -> AGENTS.md` is common). One that leaves it
   is unread, and so is `run.sh -> logo.png`.
-- `node_modules/` and `vendor/` are listed with file counts but do not block an answer.
+- `node_modules/` and `vendor/` are let off **only at the root** of the commit: listed with file counts,
+  not read, and not blocking. Anywhere deeper the reviewer reads them like other folders
+  (`TreeLimits.nested_vendored`); let off at any depth, `src/vendor/` hid contradicting code. Evidence
+  packs still skip them at any depth, as `validate_pwaf` does.
 - Git's error text can quote a ref name the uploader chose. Only fixed codes leave the child.
 - `searched` in the evidence comes from the tools, never from the model.
 
