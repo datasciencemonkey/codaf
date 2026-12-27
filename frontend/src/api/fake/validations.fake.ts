@@ -315,7 +315,7 @@ export function validationView(v: FakeValidation): ValidationView {
     proposed_track_reason: v.proposed?.[1] ?? null, expectations: v.expectations, expectations_confirmed_at: v.expectations ? AT : null,
     user_agent_product: v.userAgent, stops,
     cycle: {
-      cycle_id: `${v.id}-c${v.cycle}`, number: v.cycle, origin: v.cycle > 1 ? "resubmit" : "first", is_open: !v.sentAt, started_at: AT, checklist: v.track ? `${v.track}@1` : null,
+      cycle_id: `${v.id}-c${v.cycle}`, number: v.cycle, origin: v.cycle > 1 ? "repeated" : "first", is_open: !v.sentAt, started_at: AT, checklist: v.track ? `${v.track}@1` : null,
       checklist_status: v.track ? "draft" : null, checklist_changed: false, repo: v.repo, source_file_id: null, commit_sha: v.commit,
     },
     items, facts, points: v.points, files: v.files, work: v.work, alerts: v.alerts, outbox_leftover: v.leftover,

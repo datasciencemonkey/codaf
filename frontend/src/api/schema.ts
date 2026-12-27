@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:13be4e47f0b81e6430607a1b5c486744a67b72d5af5aa0b64616e43cab6f5982
+// shared/openapi.json sha256:08c27921688e276e7dc1163c7981a03d104428f31d8247039592374269cffb5a
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -6059,7 +6059,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "renewal_started" | "no_longer_compliant" | "needs_new_evidence" | "lapsed";
+            kind: "new_check_started" | "no_longer_compliant" | "needs_new_evidence" | "time_to_check_again";
             /** Item Id */
             item_id: string | null;
             /** Created At */
@@ -8428,9 +8428,10 @@ export interface components {
             number: number;
             /**
              * Origin
+             * @description repeated: every check after the first, whatever started it
              * @enum {string}
              */
-            origin: "first" | "resubmit" | "renewal";
+            origin: "first" | "repeated";
             /**
              * Is Open
              * @description false: it was sent, so a change needs a new cycle

@@ -347,6 +347,18 @@ describe("one validation", () => {
     expect((await screen.findByRole("alert")).textContent).toBe("This file is already here. Choose another one.");
   });
 
+  it("says every alert in words, and never why a check is repeated", async () => {
+    const api = createFakeApi("validations");
+    const kinds = ["new_check_started", "no_longer_compliant", "needs_new_evidence", "time_to_check_again"] as const;
+    world(api, "prove").alerts = kinds.map((kind, n) => ({ alert_id: n + 1, kind, item_id: null, created_at: "2026-12-20T10:00:00Z" }));
+    app(api, "/prove");
+    await screen.findByText("It is time to check this again.");
+    const said = [...document.querySelectorAll(".fp-val-toast > span")].map((e) => e.textContent!.trim());
+    expect(said).toHaveLength(4);
+    expect(said.every((words) => words.length > 10)).toBe(true);
+    expect(said.join(" ")).not.toMatch(/renew|lapse|year/i);
+  });
+
   it("says when a clip could not be heard, and nothing when the server does not say", async () => {
     const api = createFakeApi("validations");
     const show = () => press(/^Show ?done$/);

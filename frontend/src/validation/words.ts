@@ -98,10 +98,10 @@ const REJECTED: Readonly<Record<string, string>> = {
 export const rejectedWords = (code: string | null) => REJECTED[code ?? ""] ?? "This file could not be opened. Export it again and upload the new one.";
 
 export const ALERT: Readonly<Record<ValidationView["alerts"][number]["kind"], string>> = {
-  renewal_started: "It is time to check this again.",
+  new_check_started: "A new check has started.",
   no_longer_compliant: "Something you showed before no longer holds.",
   needs_new_evidence: "This needs newer evidence.",
-  lapsed: "This needs to be checked again before it counts.",
+  time_to_check_again: "It is time to check this again.",
 };
 
 /** What the server says once a package is sent; said here too, until the page has read it. */
