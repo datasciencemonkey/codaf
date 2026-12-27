@@ -298,9 +298,9 @@ async def test_stop_tasks_cut_short_cancels_what_is_left_again() -> None:
 # #368: a cancel dropped there only lets a short call finish. Never raise a number or add a name.
 ALLOWED = Counter({
     "_call": 1, "_final": 2, "_gen": 1, "_handle_client": 1, "_read_head": 1,
-    "_read_pty": 1, "_run_child": 1, "_run_probe": 1, "_states": 1, "_supervised_worker": 1,
+    "_read_pty": 1, "_run_child": 1, "_run_probe": 1, "_states": 1,
     "aclose": 1, "build_evidence_in_subprocess": 2, "closed": 1, "dispatch_queued_runs": 1,
-    "lookup": 1, "reachability": 1, "respond": 1, "run_worker_loop": 2, "serve": 5, "stop": 1,
+    "lookup": 1, "reachability": 1, "respond": 1,
     "track_pull_requests": 1,
 })
 

@@ -14,19 +14,26 @@ from codaf.interfaces.components import ComponentContext, ComponentRegistry
 from codaf.interfaces.main_agent import MainAgentTurn
 
 
+@dataclass(frozen=True, slots=True)
+class ToolWords:
+    """How one agent tool is shown, to the model and to the owner."""
+
+    place: int  # the model gets the tools of core and every part in this order
+    progress: str  # the badge on the reply's card while it runs
+    activity: str  # the same in the Floor's words (the contract's `turn` frame, #220)
+
+
 class AgentPart:
     """What a part adds to the main agent. The defaults add nothing."""
 
     # The agent's whole instructions. With both parts loaded, the last part that has any wins.
     system_prompt: str | None = None
-    tool_names: frozenset[str] = frozenset()
-    # What the owner reads while a tool of this part runs
-    tool_labels: Mapping[str, str] = {}
+    tools: Mapping[str, ToolWords] = {}
 
     def build_tools(
         self, turn: MainAgentTurn, *, secrets: tuple[str, ...], notes: dict[str, Any]
     ) -> list[Any]:
-        """This part's tools for one turn, exactly ``tool_names``. ``secrets`` must be redacted
+        """This part's tools for one turn, exactly those in ``tools``. ``secrets`` must be redacted
         from every result. ``notes`` is the turn's own: ``closing_blocks`` reads it back."""
         return []
 

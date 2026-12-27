@@ -32,26 +32,10 @@ router = APIRouter(prefix="/api/a2ui", tags=["a2ui"])
 # (GET /api/conversation pages through all of them).
 LEGACY_DETAIL_SURFACES = 200
 
-# #220: the contract's `turn` frame (shared/events.schema.json) says what the agent is doing in
-# plain words (the Floor shows "<activity> · 0:07", else "Thinking"), one label per tool. The
-# legacy progress cards keep their own labels for the old UI.
-TURN_ACTIVITY: dict[str, str] = {
-    "list_factories": "Checking your repos",
-    "list_sandboxes": "Checking Sandboxes",
-    "query_runs": "Checking runs",
-    "get_run": "Reading a run",
-    "run_status": "Checking a run",
-    "genie_ask": "Asking Genie",
-    "invoke_mcp_tool": "Using a workspace tool",
-    "draft_tickets": "Planning the work",
-    "render_surface": "Laying out the answer",
-    "dispatch_run": "Proposing a run",
-    "read_evidence": "Reading the evidence",
-    "validate_pwaf": "Checking the evidence",
-    "list_skills": "Checking skills",
-    "load_skill": "Reading a skill",
-    "read_skill_files": "Reading a skill",
-}
+# #220: the contract's `turn` frame says what the agent is doing in plain words (the Floor shows
+# "<activity> · 0:07", else "Thinking"). The agent names them (``ToolWords``); this one is for the
+# route's own call to Genie.
+ASKING_GENIE = "Asking Genie"
 # A failed turn's `error`, in plain words: never upstream text, a status code or a card
 TURN_FAILED = "Couldn't finish that reply. Try again."
 _OUTCOME_ERRORS = {
@@ -242,7 +226,7 @@ async def _drive_main_agent_turn(
     async with contextlib.aclosing(main_agent.stream_turn(turn)) as events:
         async for event in events:
             if on_activity is not None and event.kind == MainAgentEventKind.TOOL_CALL:
-                on_activity(TURN_ACTIVITY.get(str(event.payload.get("name") or "")))
+                on_activity(event.payload.get("activity"))
             elif on_activity is not None and event.kind == MainAgentEventKind.TOOL_RESULT:
                 on_activity(None)
             if event.kind == MainAgentEventKind.SURFACE:
@@ -433,7 +417,7 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
                         prog_env["conversation_id"] = conv_id
                         await _push_ephemeral(prog_env)
 
-                    engine.set_activity(surface_id, TURN_ACTIVITY["genie_ask"])
+                    engine.set_activity(surface_id, ASKING_GENIE)
                     genie_res = await genie_client.ask_and_poll(
                         question=payload.prompt,
                         team_id="default",

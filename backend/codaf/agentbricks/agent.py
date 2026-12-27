@@ -99,7 +99,7 @@ from codaf.memory.conversation import (
 )
 from codaf.memory.preferences import PreferenceStore
 from codaf.observability import emit_security_audit
-from codaf.part import AgentPart
+from codaf.part import AgentPart, ToolWords
 from codaf.protocols import CredentialBroker
 
 logger = logging.getLogger(__name__)
@@ -119,34 +119,16 @@ _SUMMARY_CALL_TIMEOUT_SECONDS = 30.0
 # read timeout (the longest gap between stream chunks) leaves room for a long silent think.
 _MODEL_TIMEOUT = openai.Timeout(300.0, connect=10.0)
 
-# The tools every app's agent has; each part adds its own (``AgentPart.tool_names``)
-CORE_TOOLS = frozenset(
-    {"render_surface", "genie_ask", "list_skills", "load_skill", "read_skill_files"}
-)
-_TOOL_STATUS_LABELS: dict[str, str] = {
-    "genie_ask": "Querying Genie One…",
-    "render_surface": "Building interactive workspace view…",
-    "list_skills": "Checking skills…",
-    "load_skill": "Loading a skill…",
-    "read_skill_files": "Reading skill files…",
+# The tools every app's agent has; each part adds its own (``AgentPart.tools``)
+CORE_TOOLS: dict[str, ToolWords] = {
+    "render_surface": ToolWords(
+        70, "Building interactive workspace view…", "Laying out the answer"
+    ),
+    "genie_ask": ToolWords(80, "Querying Genie One…", "Asking Genie"),
+    "list_skills": ToolWords(120, "Checking skills…", "Checking skills"),
+    "load_skill": ToolWords(130, "Loading a skill…", "Reading a skill"),
+    "read_skill_files": ToolWords(140, "Reading skill files…", "Reading a skill"),
 }
-# The order the model has always been shown the tools in; one that is not named here goes last
-_TOOL_ORDER = (
-    "list_factories",
-    "list_sandboxes",
-    "query_runs",
-    "get_run",
-    "invoke_mcp_tool",
-    "draft_tickets",
-    "render_surface",
-    "genie_ask",
-    "dispatch_run",
-    "run_status",
-    "read_evidence",
-    "list_skills",
-    "load_skill",
-    "read_skill_files",
-)
 
 _OUTCOME_TITLES = {
     "rate_limited": "Rate Limited — Retry Shortly",
@@ -248,9 +230,9 @@ class AgentBricksMainAgent:
         if not prompts:
             raise ValueError("no part gives the main agent its instructions")
         self._system_prompt = prompts[-1]
-        self._tool_labels = dict(_TOOL_STATUS_LABELS)
+        self._tools = dict(CORE_TOOLS)
         for part in self._parts:
-            self._tool_labels.update(part.tool_labels)
+            self._tools.update(part.tools)
         self._a2ui = a2ui_engine
         self._workspace_host = workspace_host.rstrip("/")
         self._engine = engine
@@ -283,9 +265,7 @@ class AgentBricksMainAgent:
 
     @property
     def tool_names(self) -> frozenset[str]:
-        return validate_main_agent_tools(
-            CORE_TOOLS.union(*(part.tool_names for part in self._parts))
-        )
+        return validate_main_agent_tools(self._tools)
 
     async def start(self) -> None:
         """Run the server lifespan once (Runtime Store schema + executor). Idempotent."""
@@ -486,8 +466,12 @@ class AgentBricksMainAgent:
                             last_push, unpushed = now, 0
                     elif kind == "tool_call":
                         name = str(data.get("name") or "")
-                        yield MainAgentEvent(MainAgentEventKind.TOOL_CALL, {"name": name})
-                        label = self._tool_labels.get(name, f"Running {name}…")
+                        words = self._tools.get(name)
+                        yield MainAgentEvent(
+                            MainAgentEventKind.TOOL_CALL,
+                            {"name": name, "activity": words.activity if words else None},
+                        )
+                        label = words.progress if words else f"Running {name}…"
                         if name == "genie_ask" and not state.genie_asked:
                             # #272: PartyFact, not the model, says it first (once per turn), and
                             # it stays above the reply as it streams
@@ -881,11 +865,9 @@ class AgentBricksMainAgent:
         ]
         for part, notes in zip(self._parts, state.notes, strict=True):
             tools += part.build_tools(turn, secrets=secrets, notes=notes)
-        order = {name: place for place, name in enumerate(_TOOL_ORDER)}
-        tools.sort(key=lambda tool: order.get(tool.name, len(order)))
         if sorted(t.name for t in tools) != sorted(self.tool_names):
             raise RuntimeError("main agent tool set drifted from MAIN_AGENT_TOOLS")
-        return tools
+        return sorted(tools, key=lambda tool: self._tools[tool.name].place)
 
     async def _handle_invocation(self, value: Any, context: InvocationContext) -> dict[str, Any]:
         result = await self._run_invocation(context)
