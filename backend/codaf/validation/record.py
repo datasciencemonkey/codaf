@@ -247,24 +247,37 @@ async def check_volume_roles(
         raise RecordError("volume_role_conflict")
 
 
+# LOCK ORDER. A transaction takes the locks it needs from this list, always from the top down:
+#   1. the settings row (``_hold_settings``; ``put_settings``)
+#   2. the validation's row (``_lock``, and all that call it); never two validations in one go
+#   3. a volume's role (``_claim_role``), only while the volume has none yet
+# Rows below a validation (its cycles, files, work, packages) come after it. A change that takes
+# just one of them, and nothing after it, needs no validation: ``package_may_be_there``,
+# ``mark_alert_seen`` and the runner's claim of one work row. The runner's own fence comes before 1.
+
+
 async def _claim_role(
     conn: psycopg.AsyncConnection, volume: str, role: Literal["private", "outbox"]
 ) -> None:
     """Give a volume its role for good. Commit this before the first byte goes there, and hold the
-    settings row, so that the volume cannot be saved in the other role meanwhile."""
+    settings row, so that the volume cannot be saved in the other role meanwhile.
+
+    A role that is there already is only read, never locked: every upload comes through here.
+    """
+    await conn.execute(
+        "INSERT INTO codaf.validation_volume_roles (volume, role) VALUES (%s, %s)"
+        " ON CONFLICT (volume) DO NOTHING",
+        (volume, role),
+    )
     row = await _one(
-        conn,
-        "INSERT INTO codaf.validation_volume_roles AS r (volume, role) VALUES (%s, %s)"
-        " ON CONFLICT (volume) DO UPDATE SET role = r.role RETURNING role",
-        volume, role,
+        conn, "SELECT role FROM codaf.validation_volume_roles WHERE volume = %s", volume
     )
     if row is None or row["role"] != role:
         raise RecordError("volume_role_conflict")
 
 
 async def _hold_settings(conn: psycopg.AsyncConnection) -> None:
-    """The settings cannot change until this transaction ends. Take it before a validation's lock,
-    so that two requests cannot deadlock."""
+    """The settings cannot change until this transaction ends."""
     await conn.execute("SELECT 1 FROM codaf.validation_settings WHERE id = 1 FOR SHARE")
 
 
@@ -672,8 +685,8 @@ async def before_upload(
         async with _not_for_long(conn):
             await _hold_settings(conn)
             validation, _ = await _lock_open(conn, validation_id, owner)
-        private, _ = await volumes_in_use(conn, private_override, outbox_override)
-        await _claim_role(conn, private, "private")
+            private, _ = await volumes_in_use(conn, private_override, outbox_override)
+            await _claim_role(conn, private, "private")
         return private, str(validation["validation_id"])
 
 
@@ -712,6 +725,7 @@ async def receive_file(
 
     The volume must be the private one in use: the deploy's override if there is one, else the
     saved setting. The settings row is held so that it cannot become the outbox while this commits.
+    A send can hold the validation for minutes, so this gives up as ``busy`` instead of waiting.
     """
     if kind not in (*FILE_SOURCE, "repo_bundle"):
         raise RecordError("bad_file_kind")
@@ -721,17 +735,13 @@ async def receive_file(
         raise RecordError("bad_volume_path")
     volume = parse_volume(path.group(1))
     async with _tx(db) as conn:
-        await _hold_settings(conn)
-        settings = await get_settings(conn)
-        private = private_override or settings["private_volume"]
-        outbox = outbox_override or settings["outbox_volume"]
-        if not private or not outbox:
-            raise RecordError("volumes_not_set")
-        if volume != parse_volume(private):
-            raise RecordError("not_private_volume")
-        await check_volume_roles(conn, private, outbox)
-        await _claim_role(conn, volume, "private")
-        validation, cycle = await _lock_open(conn, validation_id, owner)
+        async with _not_for_long(conn):
+            await _hold_settings(conn)
+            validation, cycle = await _lock_open(conn, validation_id, owner)
+            private, _ = await volumes_in_use(conn, private_override, outbox_override)
+            if volume != private:
+                raise RecordError("not_private_volume")
+            await _claim_role(conn, volume, "private")
         try:
             async with conn.transaction():
                 await _insert(

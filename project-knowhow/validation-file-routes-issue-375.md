@@ -34,8 +34,11 @@ Code: `backend/codaf/api/validations.py`. Tests: `tests/test_validation_file_rou
   not remove shows as `outbox_leftover` and is tried again. Every package of a cycle has the same path, so
   a sent one protects that path. A send that lost its lock may still land its zip later, so a send that
   ends badly clears `outbox_removed_at`.
-- **`LockNotAvailable` is an `OperationalError`** in psycopg. Turn it into `busy` where the lock is taken, or
-  it reads as a lost connection.
+- **`LockNotAvailable` and `DeadlockDetected` are `OperationalError`s** in psycopg, but nothing was stored.
+  Treat them as `busy`, and clean up; only a lost connection leaves the outcome open.
+- **Take locks in the order written above `_claim_role`** in `record.py`: settings, validation, role. An
+  `INSERT ... ON CONFLICT DO UPDATE` locks the row even when it changes nothing, which made files dropped
+  together deadlock. `DO NOTHING` and a read take no lock on a row that is there.
 - **The file name is only in the query string,** which the app's request log leaves out; uvicorn's access
   log is off. Do not turn that on. What the Databricks Apps proxy logs is not known.
 

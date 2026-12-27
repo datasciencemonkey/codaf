@@ -548,7 +548,7 @@ async def test_an_upload_that_never_ends_is_stopped(
     monkeypatch.setattr(validations, "UPLOAD_SECONDS", 0.1)
 
     async def body() -> AsyncIterator[bytes]:
-        while True:
+        for _ in range(100):  # two seconds, so that a missing limit fails and does not hang
             yield b"x"
             await asyncio.sleep(0.02)
 
@@ -577,6 +577,115 @@ async def test_a_file_name_is_not_logged(
     said = [r.getMessage() for r in caplog.records if BASE_URL not in r.getMessage()]  # the client
     assert any("http_request" in line for line in said)
     assert not any("Falcon" in line for line in said)
+
+
+# --- Several at once --------------------------------------------------------------------------
+
+
+@pytest.fixture
+def slow_claim(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Widens the moment around the claim of a role, so that a wrong lock order always shows."""
+    claim = record._claim_role
+
+    async def slowly(*args: Any) -> None:
+        await asyncio.sleep(0.05)
+        await claim(*args)
+        await asyncio.sleep(0.05)
+
+    monkeypatch.setattr(record, "_claim_role", slowly)
+
+
+@pytest.mark.usefixtures("slow_claim")
+@pytest.mark.parametrize(("validations_", "each"), [(1, 2), (1, 3), (2, 2)])
+async def test_files_dropped_together_are_all_kept(
+    owner: Owner, validations_: int, each: int
+) -> None:
+    """A demo and a diagram at once is the ordinary case. The first round also claims the role."""
+    owners = [owner]
+    if validations_ == 2:
+        owners.append(await _start(owner.app, owner.pool, owner.files_api, "Other"))
+    for turn in range(3):
+        replies = await asyncio.wait_for(asyncio.gather(*(
+            one.upload("other", f"{turn}{n}.md", f"{turn} {n}".encode())
+            for one in owners for n in range(each)
+        )), 20)
+        assert [r.status_code for r in replies] == [201] * len(owners) * each
+    rows = [row for one in owners for row in await one.rows()]
+    assert {r["volume_path"] for r in rows} == set(owner.files_api.files)
+    assert len(rows) == 3 * len(owners) * each
+
+
+async def test_a_role_is_locked_only_when_it_is_new_and_after_the_validation(
+    owner: Owner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(record, "LOCK_SECONDS", 0.5)
+    claim = "INSERT INTO codaf.validation_volume_roles (volume, role) VALUES (%s, 'private')"
+    async with asyncio.timeout(20), owner.pool.connection() as conn:
+        # Another upload is claiming the volume, and does not finish: a clean refusal, in time
+        async with conn.transaction(force_rollback=True):
+            await conn.execute(claim, (PRIVATE,))
+            assert await _code(owner.upload("other", "a.md", b"a")) == (409, "busy")
+        # While an upload waits for its validation, it has not touched the role
+        async with conn.transaction(force_rollback=True):
+            await conn.execute("SELECT 1 FROM codaf.validations FOR UPDATE")
+            waiting = asyncio.create_task(record.receive_file(
+                owner.pool, owner.vid, file_id="f1", kind="other", name="a.md", media_type=None,
+                size_bytes=1, sha256="a" * 64, volume_path=f"{PRIVATE}/f1", owner=OWNER,
+            ))
+            await asyncio.sleep(0.2)
+            await conn.execute("SET LOCAL lock_timeout = '100ms'")
+            await conn.execute(claim, (PRIVATE,))
+            with pytest.raises(record.RecordError, match="busy"):
+                await waiting
+        # Once there, a role is only read, so nobody waits for it
+        assert (await owner.upload("other", "a.md", b"a")).status_code == 201
+        async with conn.transaction():
+            await conn.execute("SELECT 1 FROM codaf.validation_volume_roles FOR UPDATE")
+            assert (await owner.upload("other", "b.md", b"b")).status_code == 201
+
+
+async def test_an_upload_that_ends_during_a_send_does_not_wait_for_it(
+    owner: Owner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A send can take minutes. The upload would hold the settings and a connection all along."""
+    await owner.ready()
+    sha256 = (await owner.ok("GET", "/package"))["manifest_sha256"]
+    await owner.ok("POST", "/package/approve", {"manifest_sha256": sha256})
+    kept = owner.files_api.within(PRIVATE)
+    monkeypatch.setattr(record, "LOCK_SECONDS", 0.2)
+    writing, send, upload = asyncio.Event(), [], []
+
+    async def upload_lands() -> None:
+        owner.files_api.on_put = zip_lands
+        send.append(asyncio.create_task(owner.call("POST", "/package/send")))
+        await asyncio.wait_for(writing.wait(), 5)
+
+    async def zip_lands() -> None:
+        writing.set()
+        await asyncio.wait({upload[0]}, timeout=5)
+        assert upload[0].done()
+
+    owner.files_api.on_put = upload_lands
+    upload.append(asyncio.create_task(owner.upload("diagram", "late.pdf", pdf())))
+    assert await _code(upload[0]) == (409, "busy")
+    assert (await send[0]).json()["state"] == "written"
+    assert owner.files_api.within(PRIVATE) == kept  # nothing without a row
+
+
+@pytest.mark.parametrize("error", [
+    psycopg.errors.DeadlockDetected, psycopg.errors.LockNotAvailable,
+])
+async def test_a_lost_lock_is_no_lost_connection(
+    owner: Owner, monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+) -> None:
+    """The database undid the change, so there is no row, although psycopg files both under
+    ``OperationalError``."""
+    async def refused(*_: Any, **__: Any) -> None:
+        raise error("undone")
+
+    monkeypatch.setattr(record, "receive_file", refused)
+    assert await _code(owner.upload("diagram", "a.png", png())) == (409, "busy")
+    assert owner.files_api.files == {}
 
 
 # --- A volume keeps its role ------------------------------------------------------------------
@@ -790,7 +899,8 @@ async def test_sending_does_not_wait_for_long_behind_another_change(
     sha256 = (await owner.ok("GET", "/package"))["manifest_sha256"]
     await owner.ok("POST", "/package/approve", {"manifest_sha256": sha256})
     monkeypatch.setattr(record, "LOCK_SECONDS", 0.1)
-    async with owner.pool.connection() as conn, conn.transaction():
+    # Without the limit both would wait for this block to end, which waits for them
+    async with asyncio.timeout(10), owner.pool.connection() as conn, conn.transaction():
         await conn.execute("SELECT 1 FROM codaf.validations FOR UPDATE")
         assert await owner.refused("POST", "/package/send") == (409, "busy")
         assert await owner.refused(
