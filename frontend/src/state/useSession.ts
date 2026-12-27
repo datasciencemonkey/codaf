@@ -29,6 +29,13 @@ export interface LiveSlice {
 }
 
 /**
+ * The slices a refresh reads: a fixed list, or one that depends on the server's edition (#378).
+ * A list that depends on it waits for the first `/api/me`, so the validation app never asks for a
+ * route it does not have.
+ */
+export type SliceSource = readonly LiveSlice[] | ((developerMode: boolean) => readonly LiveSlice[]);
+
+/**
  * The owner's session (#201): `/api/me` (CSRF, dev mode, owner, host), the load state, the one
  * notice on screen, and the full refresh every write ends with. Every state hook takes it.
  *
@@ -42,6 +49,8 @@ export interface Session {
   refreshing: boolean;
   csrfToken: string;
   devMode: boolean;
+  /** What `/api/me` says about developer mode (#373); null until it has answered. */
+  developerMode: boolean | null;
   ownerUser: string;
   workspaceHost: string;
   /** The JSON + CSRF headers, for the one control that still posts on its own (secure code). */
@@ -57,7 +66,7 @@ export interface Session {
   /** The pinned-tab poll over every slice that polls (`useLiveSync` runs it). */
   poll(signal: AbortSignal): Promise<void>;
   /** The slices `useLiveSync` binds; read when a refresh starts. */
-  readonly slices: { current: readonly LiveSlice[] };
+  readonly slices: { current: SliceSource };
 }
 
 export function useSession({
@@ -73,11 +82,14 @@ export function useSession({
   const [refreshing, setRefreshing] = useState(false);
   const [csrfToken, setCsrfToken] = useState("");
   const [devMode, setDevMode] = useState(true);
+  const [developerMode, setDeveloperMode] = useState<boolean | null>(null);
+  // The same answer, for a refresh to read without being made again when it changes
+  const edition = useRef<boolean | null>(null);
   const [ownerUser, setOwnerUser] = useState("owner");
   const [workspaceHost, setWorkspaceHost] = useState(initialHost);
   const [notice, setNotice] = useState<Notice | null>(null);
   const noticeTimer = useRef<number | null>(null);
-  const slices = useRef<readonly LiveSlice[]>([]);
+  const slices = useRef<SliceSource>([]);
   // Bumped by every full refresh so a slower background poll never overwrites newer state
   const generation = useRef(0);
 
@@ -103,10 +115,14 @@ export function useSession({
     generation.current += 1;
     setRefreshing(true);
     try {
-      const [meOutcome, ...loaded] = await Promise.allSettled([
-        api.session.me(),
-        ...slices.current.map((s) => s.load()),
-      ]);
+      const source = slices.current;
+      const asked = api.session.me();
+      const load = (list: readonly LiveSlice[]) => Promise.allSettled(list.map((s) => s.load()));
+      let loading: ReturnType<typeof load>;
+      if (typeof source !== "function") loading = load(source);
+      else if (edition.current !== null) loading = load(source(edition.current));
+      else loading = asked.then((me) => load(me.ok && me.data ? source(me.data.developerMode) : []), () => []);
+      const [[meOutcome], loaded] = await Promise.all([Promise.allSettled([asked]), loading]);
       if (meOutcome.status !== "fulfilled") {
         throw meOutcome.reason instanceof Error
           ? meOutcome.reason
@@ -117,6 +133,8 @@ export function useSession({
       if (me.data) {
         setCsrfToken(me.data.csrfToken);
         setDevMode(me.data.devMode);
+        edition.current = me.data.developerMode;
+        setDeveloperMode(me.data.developerMode);
         if (me.data.ownerUser) setOwnerUser(me.data.ownerUser);
         if (me.data.appHost) setWorkspaceHost(me.data.appHost);
       }
@@ -135,7 +153,9 @@ export function useSession({
 
   const poll = useCallback(async (signal: AbortSignal) => {
     const gen = generation.current;
-    const commits = await Promise.all(slices.current.flatMap((s) => (s.poll ? [s.poll()] : [])));
+    const source = slices.current;
+    const list = typeof source === "function" ? source(edition.current === true) : source;
+    const commits = await Promise.all(list.flatMap((s) => (s.poll ? [s.poll()] : [])));
     if (signal.aborted || gen !== generation.current) return;
     for (const commit of commits) commit();
   }, []);
@@ -151,6 +171,7 @@ export function useSession({
       refreshing,
       csrfToken,
       devMode,
+      developerMode,
       ownerUser,
       workspaceHost,
       mutatingHeaders,
@@ -170,6 +191,7 @@ export function useSession({
       refreshing,
       csrfToken,
       devMode,
+      developerMode,
       ownerUser,
       workspaceHost,
       mutatingHeaders,
@@ -185,12 +207,13 @@ export function useSession({
 
 /**
  * Binds the slices to the session, loads them once on mount (live only), and keeps them fresh
- * with the 15 s pinned-tab poll. Call it once, after every state hook.
+ * with the 15 s pinned-tab poll. Call it once, after every state hook. `timed: false` (the
+ * validation view, #378) keeps the first load and every write's refresh, and never polls.
  */
 export function useLiveSync(
   session: Session,
-  slices: readonly LiveSlice[],
-  { pollWhileHidden = false }: { pollWhileHidden?: boolean } = {}
+  slices: SliceSource,
+  { pollWhileHidden = false, timed = true }: { pollWhileHidden?: boolean; timed?: boolean } = {}
 ): { reconnecting: boolean } {
   useLayoutEffect(() => {
     session.slices.current = slices;
@@ -201,7 +224,7 @@ export function useLiveSync(
   }, [live, refreshAll]);
   return useLiveRefresh(session.poll, {
     intervalMs: 15_000,
-    enabled: live && session.loadState === "ready",
+    enabled: live && timed && session.loadState === "ready",
     pollWhileHidden,
   });
 }

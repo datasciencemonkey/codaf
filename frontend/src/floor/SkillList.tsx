@@ -5,7 +5,9 @@ import { AgentText } from "./ApprovalCard";
 import { ConfirmButton } from "./ConfirmButton";
 import {
   BUILTIN_NOTE,
+  BUILTIN_NOTE_CHAT,
   BUILTIN_OFF_NOTE,
+  BUILTIN_OFF_NOTE_CHAT,
   BUILTIN_PART_LABEL,
   GROUP_LABEL,
   STATUS_WORD,
@@ -87,7 +89,7 @@ function SkillRow({
   writable,
 }: {
   skill: SkillView;
-  onRemove(skill: SkillView): void;
+  onRemove?(skill: SkillView): void;
   busy: boolean;
   writable: boolean;
 }) {
@@ -102,7 +104,7 @@ function SkillRow({
         {untrusted ? <AgentText text={skill.description} /> : skill.description}
       </span>
       <span className="fp-skill-status">{STATUS_WORD[skill.status]}</span>
-      {skill.can_remove && (
+      {onRemove && skill.can_remove && (
         <ConfirmButton
           label={`Remove ${skill.name}`}
           note="Later runs won't have it."
@@ -135,7 +137,7 @@ function Rows({
   writable: boolean;
   expanded: boolean;
   onExpand(): void;
-  onRemove(skill: SkillView): void;
+  onRemove?(skill: SkillView): void;
   removing: string | null;
   label: string;
 }) {
@@ -162,11 +164,13 @@ function Rows({
  * is the old share-to-UC turn-on's, always false (project-knowhow/builtin-skills-pack-280.md).
  */
 function BuiltinSwitch({
+  developer,
   builtin,
   busy,
   error,
   onSet,
 }: {
+  developer: boolean;
   builtin: AgentView["builtin"];
   busy: boolean;
   error: string | null;
@@ -195,7 +199,7 @@ function BuiltinSwitch({
         </button>
       </div>
       <p className="fp-muted fp-skill-note" id={noteId}>
-        {on ? BUILTIN_NOTE : BUILTIN_OFF_NOTE}
+        {developer ? (on ? BUILTIN_NOTE : BUILTIN_OFF_NOTE) : on ? BUILTIN_NOTE_CHAT : BUILTIN_OFF_NOTE_CHAT}
       </p>
       {error && (
         <p className="fp-sheet-error" role="alert">
@@ -215,6 +219,7 @@ const GROUPS: SkillGroupKey[] = ["builtin", "unity_catalog", "added"];
  */
 export function SkillList({
   view,
+  developer = true,
   packBusy,
   packError,
   removing,
@@ -223,6 +228,11 @@ export function SkillList({
   onReload,
 }: {
   view: AgentView;
+  /**
+   * False in the validation view (#378): nothing is removed here, and a source with no skill to
+   * show is left out (it has no sign-in to offer for it).
+   */
+  developer?: boolean;
   /** The pack's switch is being written. */
   packBusy: boolean;
   /** Why the last switch failed, beside it. */
@@ -239,9 +249,12 @@ export function SkillList({
   const readAgain = () => void onReload().then(() => ucHead.current?.focus());
   const toggle = (key: string) => setExpanded((open) => (open === key ? null : key));
   const loc = view.skills_location;
+  const remove = developer ? onRemove : undefined;
   // No Unity Catalog skills means "none" only when the catalog could be read (#233: a failed read
   // has its own reason); added skills are PartyFact's own records, listed signed in or not
-  const unread = !loc.can_write
+  const unread = !developer
+    ? null
+    : !loc.can_write
     ? "Sign in with a code to list your skills."
     : !loc.catalog
       ? "Save the catalog to list your skills."
@@ -251,6 +264,7 @@ export function SkillList({
     <div className="fp-skills">
       {GROUPS.map((group) => {
         const skills = view.skills.filter((s) => groupOf(s) === group);
+        if (!developer && group !== "builtin" && skills.length === 0) return null;
         const headId = `floor-skills-${group}`;
         return (
           <div className="fp-skill-group" role="group" aria-labelledby={headId} key={group}>
@@ -262,7 +276,7 @@ export function SkillList({
             </h4>
             {group === "builtin" ? (
               <>
-                <BuiltinSwitch builtin={view.builtin} busy={packBusy} error={packError} onSet={onSetPack} />
+                <BuiltinSwitch developer={developer} builtin={view.builtin} busy={packBusy} error={packError} onSet={onSetPack} />
                 {(["builtin_databricks", "builtin_partner"] as const).map((part) => {
                   const rows = skills.filter((s) => s.source === part);
                   return (
@@ -275,7 +289,7 @@ export function SkillList({
                         label={BUILTIN_PART_LABEL[part]}
                         expanded={expanded === part}
                         onExpand={() => toggle(part)}
-                        onRemove={onRemove}
+                        onRemove={remove}
                         removing={removing}
                         writable={loc.can_write}
                       />
@@ -304,7 +318,7 @@ export function SkillList({
                 label={GROUP_LABEL[group]}
                 expanded={expanded === group}
                 onExpand={() => toggle(group)}
-                onRemove={onRemove}
+                onRemove={remove}
                 removing={removing}
                 writable={loc.can_write}
               />

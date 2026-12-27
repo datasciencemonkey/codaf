@@ -88,7 +88,8 @@ export interface World {
   /** When the scenario started (scripts count from here). */
   start: number;
   csrf: string;
-  me: { dev_mode: boolean; owner_user: string; app_host: string };
+  /** `developer_mode` false is the validation app (#373). */
+  me: { dev_mode: boolean; developer_mode: boolean; owner_user: string; app_host: string };
   /** `CODAF_ENABLE_RUN_TERMINAL` (#348, #349): Open terminal on runs; unset: off, as the default build. */
   runTerminal?: boolean;
   authState: string;
@@ -292,7 +293,7 @@ function baseWorld(now: number): World {
     now,
     start: now,
     csrf: "fake-csrf",
-    me: { dev_mode: false, owner_user: "you@partner.com", app_host: "partner.cloud.databricks.com" },
+    me: { dev_mode: false, developer_mode: true, owner_user: "you@partner.com", app_host: "partner.cloud.databricks.com" },
     authState: "INTERACTIVE_OBO_ONLY",
     github: { configured: true, login: null, pollsUntilAuth: 2, flowId: null },
     secureCode: { state: "signed_out", renewsUntil: null, flowId: null },

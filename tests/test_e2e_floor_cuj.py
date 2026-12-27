@@ -39,7 +39,9 @@ workstation, Home/Launch, secure-code and v1-loop CUJs into it (Floorplan spec �
   message sent from the docked panel streams back a five-column table through the real turn
   route and SSE stream, the panel stretches to Wide over the dimmed, inert Floor without taking
   focus, the next (narrow) reply brings it back to the dock, and on a phone the pill opens into
-  a bottom sheet.
+  a bottom sheet. The view switch (#378) rides it: a developer build opened on the validation
+  view goes to the Floor and back while a reply streams, and the reply lands in the same panel;
+  then a build without developer mode shows no switch, no error and no failed request.
 - The Agent sheet (S5, #223), signed in on an in-memory Unity Catalog (``FakeUc``): the 57
   built-in skills are in use before any catalog is chosen, and nothing of them is published
   (#264); choose where skills are stored, add a SKILL.md upload, read it as plain text and
@@ -98,6 +100,7 @@ import re
 import shutil
 import socket
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -1091,7 +1094,8 @@ def test_floor_preview_shell_in_real_chrome(
                             }"""
                         )
                         assert style["ground"] == GROUND[theme], name
-                        assert (style["barTop"], style["barHeight"]) == (0, 56), name
+                        bar_h = 56 if size[0] > 640 else 108  # a phone's second row (#378)
+                        assert (style["barTop"], style["barHeight"]) == (0, bar_h), name
                         assert style["lava"] <= 1, name
                         violations = page.evaluate(_FLOOR_VIOLATIONS_JS)
                         assert violations == [], f"Layout overflow in {name}: {violations[:5]}"
@@ -1208,7 +1212,9 @@ def test_floor_preview_shell_in_real_chrome(
 # --- The shared live server and page helpers (the S4 CUJ uses them; S9 folds the rest in) ----
 
 
-def _main_agent_slot(gateway: Any, repo_lookup: Any = None) -> Callable[[Any], Any]:
+def _main_agent_slot(
+    gateway: Any, repo_lookup: Any = None, developer_mode: bool = True
+) -> Callable[[Any], Any]:
     """The ``main_agent`` slot: the real Agent Bricks agent whose model is ``gateway``."""
 
     def _build(ctx: Any) -> Any:
@@ -1217,7 +1223,7 @@ def _main_agent_slot(gateway: Any, repo_lookup: Any = None) -> Callable[[Any], A
 
         extra = {"repo_lookup": repo_lookup} if repo_lookup is not None else {}
         return AgentBricksMainAgent(
-            developer_mode=True,
+            developer_mode=developer_mode,
             conn=ctx.pool,
             ticket_drafter=ctx.ticket_drafter,
             a2ui_engine=ctx.a2ui_engine,
@@ -1242,6 +1248,7 @@ def _live_floor(
     idp: SecureCodeIdP | None = None,
     components: dict[str, Callable[[Any], Any]] | None = None,
     worker: bool = False,
+    developer_mode: bool = True,
     **boot: Any,
 ) -> Iterator[str]:
     """The built SPA on a live ``DualListenerServer`` (real CSP, real Postgres): its origin.
@@ -1251,7 +1258,7 @@ def _live_floor(
     ``idp`` lets a test sign in for real (S6: the secure-code IdP's confirmation codes);
     ``components`` fill runtime slots (the main agent on a fake gateway, ``_main_agent_slot``;
     the first session's fake Sandbox and publisher) and ``worker`` runs the real worker loop in
-    the server's event loop.
+    the server's event loop; ``developer_mode=False`` is the validation app (#373).
     """
     import codaf.runtime as runtime
 
@@ -1274,7 +1281,7 @@ def _live_floor(
             settings = load_settings(
                 {
                     "CODAF_DEV_MODE": "true",
-                    "CODAF_DEVELOPER_MODE": "true",
+                    "CODAF_DEVELOPER_MODE": str(developer_mode).lower(),
                     "CODAF_OWNER_USER": "owner-201",
                     "CODAF_APP_HOST": f"127.0.0.1:{port}",
                     "CODAF_ALLOWED_ORIGINS": origin,
@@ -1701,16 +1708,34 @@ _WIDE_REPLY = (
 
 
 def _panel_gateway() -> Any:
-    """The main agent's model, one reply per turn: a wide table for a compare, else short."""
+    """The main agent's model, one reply per turn: a wide table for a compare, else short.
+
+    A message with "slowly" streams its first event, then waits for ``release`` (#378).
+    """
     from tests.agentbricks_support import FakeGateway, text
 
+    async def _held(sse: bytes, release: threading.Event) -> Any:
+        first, _, rest = sse.partition(b"\n\n")
+        yield first + b"\n\n"
+        deadline = time.monotonic() + 60
+        while not release.is_set() and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+        yield rest
+
     class _Gateway(FakeGateway):
+        release = threading.Event()
+
         def __call__(self, request: httpx2.Request) -> httpx2.Response:
             body = json.loads(request.content.decode("utf-8"))
             asked = json.dumps(body["messages"][-1])
             short = "Glad that helps. Tell me the next repo to check."
             self.steps = [text(_WIDE_REPLY if "compare" in asked else short)]
-            return super().__call__(request)
+            reply = super().__call__(request)
+            if body.get("stream") and "slowly" in asked:
+                return httpx2.Response(
+                    200, headers=reply.headers, content=_held(reply.content, self.release)
+                )
+            return reply
 
     return _Gateway([])
 
@@ -1727,6 +1752,106 @@ _PANEL_JS = """() => {
 _SIZE_IS = "() => document.querySelector('.fp-agent').dataset.size === '{}'"
 
 
+# The one page that says it is ready: `/api/me` and the agent were read
+_VALIDATION_JS = """() => !!document.querySelector('[data-testid=validation-home]')
+    && !!document.querySelector('.fp-agent-empty, .fp-turns, .fp-agent[data-size=pill]')"""
+
+
+def _check_view_switch_378(
+    browser: Any, origin: str, seen: _Seen, shots: Path, release: threading.Event
+) -> None:
+    """A developer build: Validation to Developer and back while one reply streams."""
+    init = f"{_PAST_FIRST_RUN}; window.localStorage.setItem('pf-view', 'validation')"
+    for theme in THEMES:
+        for name, size in views(VIEWS).items():
+            release.clear()
+            ctx, page = _open_page(browser, origin, seen, size, theme, "/", init)
+            page.wait_for_function(_VALIDATION_JS)
+            switch = page.get_by_role("group", name="View")
+            assert page.evaluate("location.hash") == "#validations"
+            assert page.get_by_role("button", name=re.compile("^Connections")).count() == 0
+            assert page.evaluate(_FLOOR_VIOLATIONS_JS) == []
+            page.screenshot(path=str(shots / f"378-dev-validation-{name}-{theme}.png"))
+
+            box = page.get_by_role("textbox", name="Message to the agent")
+            box.fill("answer slowly")
+            box.press("Enter")
+            page.locator(".fp-turn[data-kind=agent]").last.wait_for()
+            stop = page.get_by_role("button", name="Collapse to the composer", exact=True)
+            if size[0] <= 640:
+                # The phone sheet covers the page, not the bar: the switch stays in reach
+                box_px = switch.get_by_role("button", name="Developer").bounding_box()
+                assert box_px and box_px["height"] >= 44, box_px
+            switch.get_by_role("button", name="Developer").click()
+            page.get_by_test_id("home").wait_for()
+            page.wait_for_function(_HOME_SETTLED_JS)
+            assert page.get_by_role("button", name="Sending…").count() == 1
+            if size[0] <= 640:
+                stop.click()
+            assert page.evaluate(_FLOOR_VIOLATIONS_JS) == []
+            page.wait_for_timeout(500)
+            page.screenshot(path=str(shots / f"378-dev-developer-{name}-{theme}.png"))
+            if size[0] > 640:
+                # Between desktop and phone the bar still holds the switch and Connections
+                for width in (641, 861, 1000):
+                    page.set_viewport_size({"width": width, "height": size[1]})
+                    assert page.evaluate(_FLOOR_VIOLATIONS_JS) == [], width
+                    page.screenshot(path=str(shots / f"378-bar-{width}-{theme}.png"))
+                page.set_viewport_size({"width": size[0], "height": size[1]})
+            switch.get_by_role("button", name="Validation").click()
+            page.get_by_test_id("validation-home").wait_for()
+            assert page.get_by_role("button", name="Sending…").count() == 1
+            release.set()
+            page.get_by_role("button", name="Send", exact=True).wait_for()
+            assert "Glad that helps." in page.get_by_role(
+                "complementary", name="Agent"
+            ).inner_text()
+            seen.csp.extend(page.evaluate("window.__csp"))
+            ctx.close()
+
+
+def _check_partner_build_378(browser: Any, origin: str, seen: _Seen, shots: Path) -> None:
+    """Developer mode off, with ``pf-view`` left at developer: no switch, error or refusal."""
+    failed: list[str] = []
+    for theme in THEMES:
+        for name, size in views(VIEWS).items():
+            ctx = browser.new_context(viewport={"width": size[0], "height": size[1]})
+            developer_view(ctx)
+            ctx.add_init_script(f"window.localStorage.setItem('codaf-theme', '{theme}')")
+            ctx.add_init_script(_CSP_PROBE)
+            page = ctx.new_page()
+            page.on(
+                "response", lambda r: failed.append(r.url) if r.status >= 400 else None
+            )
+            page.on("requestfailed", lambda r: failed.append(r.url))
+            page.on(
+                "console", lambda m: seen.console.append(m.text) if m.type == "error" else None
+            )
+            page.on("pageerror", lambda e: seen.page.append(str(e)))
+            page.goto(origin + "/", wait_until="networkidle")
+            page.wait_for_function(_VALIDATION_JS)
+            assert page.get_by_role("group", name="View").count() == 0
+            assert page.get_by_role("alert").count() == 0
+            text = page.inner_text("body")
+            assert "reach PartyFact" not in text and "Couldn't read" not in text, text
+            assert page.evaluate(_FLOOR_VIOLATIONS_JS) == []
+            page.screenshot(path=str(shots / f"378-partner-home-{name}-{theme}.png"))
+            page.screenshot(
+                path=str(shots / f"378-partner-home-full-{name}-{theme}.png"), full_page=True
+            )
+            page.get_by_role("banner").get_by_role("button", name="Agent").click()
+            sheet = page.get_by_role("dialog", name="Agent")
+            sheet.get_by_role("switch", name="Built-in skills").wait_for()
+            page.wait_for_load_state("networkidle")
+            assert page.evaluate(_SHEET_VIOLATIONS_JS) == []
+            page.wait_for_timeout(500)
+            page.screenshot(path=str(shots / f"378-partner-sheet-{name}-{theme}.png"))
+            page.keyboard.press("Escape")
+            assert failed == [], failed
+            seen.csp.extend(page.evaluate("window.__csp"))
+            ctx.close()
+
+
 def test_floor_agent_panel_in_real_chrome(
     pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1738,12 +1863,13 @@ def test_floor_agent_panel_in_real_chrome(
     with psycopg.connect(pg_dsn, autocommit=True) as db:
         db.execute("DROP SCHEMA IF EXISTS agentbricks CASCADE")
 
+    gateway = _panel_gateway()
     with (
         _live_floor(
             pg_dsn,
             tmp_path,
             monkeypatch,
-            components={"main_agent": _main_agent_slot(_panel_gateway())},
+            components={"main_agent": _main_agent_slot(gateway)},
             broker_override=broker,
         ) as origin,
         sync_playwright() as p,
@@ -1809,14 +1935,36 @@ def test_floor_agent_panel_in_real_chrome(
             page.keyboard.type("c")
             page.wait_for_function(_SIZE_IS.format("dock"))
             sheet = page.evaluate(_PANEL_JS)
-            assert (sheet["left"], sheet["width"], sheet["top"]) == (0, 390, 64), sheet
+            assert (sheet["left"], sheet["width"], sheet["top"]) == (0, 390, 116), sheet
             assert sheet["inert"] is True and sheet["focus"] == "Message to the agent", sheet
             panel.locator(".codaf-table").last.wait_for()
             assert page.evaluate("document.documentElement.scrollWidth <= 390")
             page.screenshot(path=str(shots / f"210-agent-sheet-390x844-{theme}.png"))
             seen.csp.extend(page.evaluate("window.__csp"))
             ctx.close()
+        _check_view_switch_378(browser, origin, seen, shots, gateway.release)
         browser.close()
+
+    # The same page on a build without developer mode, as a Marketplace install runs it (#378)
+    partner = tmp_path / "partner"
+    partner.mkdir()
+    with (
+        _live_floor(
+            pg_dsn,
+            partner,
+            monkeypatch,
+            components={"main_agent": _main_agent_slot(_panel_gateway(), developer_mode=False)},
+            broker_override=broker,
+            developer_mode=False,
+        ) as origin,
+        sync_playwright() as p,
+    ):
+        browser = p.chromium.launch(
+            executable_path=CHROME_PATH, headless=True, args=["--no-sandbox"]
+        )
+        _check_partner_build_378(browser, origin, seen, shots)
+        browser.close()
+    seen.assert_clean()
 
 
 # --- The Agent sheet (S5, #223) ---------------------------------------------------------------
@@ -3001,7 +3149,7 @@ def _check_open_panel_291(browser: Any, origin: str, seen: _Seen, shots: Path) -
         page.wait_for_function(_NEXT_SETTLED_JS)
         sheet = page.evaluate(_OPEN_JS)
         assert (sheet["left"], sheet["width"], sheet["top"], sheet["inline"]) == (
-            0, 390, 64, ""
+            0, 390, 116, ""
         ), sheet
         panel = page.get_by_role("complementary", name="Agent")
         assert panel.get_by_role("group", name="Panel size").count() == 0

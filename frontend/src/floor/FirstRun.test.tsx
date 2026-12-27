@@ -179,7 +179,8 @@ describe("FirstRun", () => {
     expect(window.localStorage.getItem("pf-first-run-done")).toBe("1");
     unmount();
 
-    window.localStorage.clear();
+    window.localStorage.removeItem("pf-first-run-done");
+    window.localStorage.removeItem("pf-first-run-started");
     renderFloor(createFakeApi("runsInFlight"));
     await waitFor(() => expect(nextLine().textContent).toContain("runs working"));
     expect(screen.queryByRole("list", { name: "Your first run" })).toBeNull();
