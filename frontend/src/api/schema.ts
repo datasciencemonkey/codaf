@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:0be98f35e132c208b91649ff957c5afd15c6732933817272777dccb2b0cc5470
+// shared/openapi.json sha256:13be4e47f0b81e6430607a1b5c486744a67b72d5af5aa0b64616e43cab6f5982
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -5911,7 +5911,11 @@ export interface paths {
                 };
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["SendPackageBody"] | null;
+                };
+            };
             responses: {
                 /** @description Successful Response */
                 200: {
@@ -7174,6 +7178,11 @@ export interface components {
             /** Sha256 */
             sha256: string;
             /**
+             * Entry
+             * @description Its name inside the zip; null for a removed file, which is not in it
+             */
+            entry: string | null;
+            /**
              * Contradicted
              * @description Only for a removed file: the items it spoke against
              */
@@ -7185,6 +7194,8 @@ export interface components {
             item_id: string;
             /** Title */
             title: string;
+            /** Must Pass */
+            must_pass: boolean | null;
             /**
              * Status
              * @enum {string}
@@ -7200,9 +7211,24 @@ export interface components {
         };
         /**
          * PackageManifestView
-         * @description Exactly what is sent, but for its ids, the kind of cycle and which items must pass.
+         * @description Exactly what is sent. A test puts the manifest together again from this view alone, so a
+         *     field that is sent and not shown fails there.
          */
         PackageManifestView: {
+            /**
+             * Format Version
+             * @description How the package is laid out, for its reader
+             */
+            format_version: string | null;
+            /** Validation Id */
+            validation_id: string | null;
+            /** Cycle Id */
+            cycle_id: string | null;
+            /**
+             * Origin
+             * @description repeated: every check after the first, whatever started it
+             */
+            origin: ("first" | "repeated") | null;
             /** Partner Name */
             partner_name: string;
             /** Product Name */
@@ -8037,6 +8063,14 @@ export interface components {
             flow_id: string;
             /** Confirmation Code */
             confirmation_code: string;
+        };
+        /** SendPackageBody */
+        SendPackageBody: {
+            /**
+             * Manifest Sha256
+             * @description Always send it: the hash of the package on the screen. Another approval may have replaced that one, and without it the send is refused
+             */
+            manifest_sha256?: string | null;
         };
         /** SettingBody */
         SettingBody: {

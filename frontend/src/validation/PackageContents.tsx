@@ -34,22 +34,6 @@ export function changedParts(before: Manifest, after: Manifest): Part[] {
   return (Object.keys(a) as Part[]).filter((p) => JSON.stringify(a[p]) !== JSON.stringify(b[p]));
 }
 
-/**
- * What the zip holds that this server's view of it does not carry. Said, never glossed over: the
- * owner approves the exact contents. Empty with a server that sends them all.
- */
-export function notShown(m: Manifest): string[] {
-  const missing = (gone: boolean, words: string) => (gone ? [words] : []);
-  return [
-    ...missing(!m.validation_id || !m.cycle_id, "the ids of this validation and of this check"),
-    ...missing(!m.origin, "whether it is a first or a repeated check"),
-    ...missing(m.items.some((i) => i.must_pass == null), "which items are must-have"),
-    ...missing(!m.format_version || m.files.some((f) => !f.entry), "each file's name inside the zip, and the version of the package format"),
-    ...missing(m.points.some((p) => !p.source), "for each thing your demo shows, whether you or the app wrote it"),
-    ...missing(m.removed_files.some((f) => !f.contradicted), "for each file you withdrew, which items it spoke against"),
-  ];
-}
-
 const AUTHORS = [
   { by: "agent", source: "demo" },
   { by: "partner", source: "partner" },
@@ -74,7 +58,6 @@ const many = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one
 
 /** What a package holds, in plain words, part by part. `changed` parts open by themselves. */
 export function PackageContents({ manifest: m, facts, changed = [] }: { manifest: Manifest; facts: readonly Fact[]; changed?: readonly Part[] }) {
-  const hidden = notShown(m);
   const nameOf = (id: string | null) => m.files.find((f) => f.file_id === id)?.name ?? null;
   const told = m.items.filter((i) => i.claim !== null);
   const size = m.files.reduce((sum, f) => sum + f.size_bytes, 0);
@@ -89,7 +72,7 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
       </Fold>
       <Fold part="points" title="What your demo shows" count={many(m.points.length, "point")} changed={changed}>
         {AUTHORS.map(({ by, source }) => {
-          const points = m.points.filter((p) => (p.source ?? null) === source);
+          const points = m.points.filter((p) => p.source === source);
           return points.length > 0 && (
             <Said by={by} key={by}>
               <ul className="fp-val-plain">
@@ -167,7 +150,7 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
           {[...m.files, ...m.removed_files].map((f) => (
             <Fragment key={f.file_id}>
               <dt>{f.name}</dt>
-              <dd className="fp-val-mono">{"entry" in f && f.entry ? <>{f.entry}<br /></> : null}{f.file_id}<br />{f.sha256}</dd>
+              <dd className="fp-val-mono">{f.entry ? <>{f.entry}<br /></> : null}{f.file_id}<br />{f.sha256}</dd>
             </Fragment>
           ))}
         </dl>
@@ -179,12 +162,6 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
           </dl>
         </details>
       </Fold>
-      {hidden.length > 0 && (
-        <div className="fp-val-notshown">
-          <p>Also in the package, but not shown here:</p>
-          <ul className="fp-val-plain">{hidden.map((n) => <li key={n}>{n}</li>)}</ul>
-        </div>
-      )}
     </div>
   );
 }

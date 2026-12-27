@@ -4,7 +4,6 @@ import { ApiProvider } from "../api/context";
 import { createFakeApi, type FakeApi } from "../api/fake";
 import { FloorShell } from "../floor/FloorShell";
 import { splitSupplier, withSupplier } from "./colleague";
-import { notShown } from "./PackageContents";
 
 // Review, send, a new check and asking a colleague (#379), through the real client on the fake.
 
@@ -134,7 +133,7 @@ describe("reading and sending the package", () => {
     expect(screen.queryByRole("heading", { name: "Send the package you approved." })).toBeNull();
   });
 
-  it("shows every field the server gives, says what it does not, then approves and sends once", async () => {
+  it("shows every field the server gives, then approves and sends once", async () => {
     const api = createFakeApi("validations");
     open(api, "review");
     const approve = await screen.findByRole("button", { name: "Approve this package" });
@@ -146,8 +145,6 @@ describe("reading and sending the package", () => {
       manifest.app_version, `score ${manifest.score}`, ...manifest.points.map((p) => p.title), ...manifest.items.map((i) => i.title),
       ...[...manifest.files, ...manifest.removed_files].flatMap((f) => [f.name, f.sha256, f.file_id]), "The product does not do this.", "We keep table names only",
     ]) expect(text).toContain(leaf);
-    expect(notShown(manifest)).toEqual([]);
-    expect(text).not.toContain("not shown here");
     expect(text).toContain("It spoke against: Writes to managed tables by default");
     expect(screen.getByRole("main").textContent).not.toMatch(/this is everything|passed|certified/i);
 

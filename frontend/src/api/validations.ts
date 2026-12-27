@@ -23,16 +23,8 @@ export type Point = Schemas["PointView"];
 export type ValidationFile = Schemas["FileView"];
 export type FileKind = ValidationFile["kind"];
 export type PartnerType = NonNullable<ValidationView["track"]>;
-/** What is optional here is absent from an older server; null also means "not known". */
-export type Manifest = Omit<Schemas["PackageManifestView"], "files" | "items"> & {
-  files: (Schemas["PackageFileView"] & { entry?: string | null })[];
-  items: (Schemas["PackageItemView"] & { must_pass?: boolean | null })[];
-  format_version?: string | null;
-  validation_id?: string | null;
-  cycle_id?: string | null;
-  origin?: "first" | "repeated" | null;
-};
-export type PackageView = Omit<Schemas["PackageView"], "manifest"> & { manifest: Manifest };
+export type Manifest = Schemas["PackageManifestView"];
+export type PackageView = Schemas["PackageView"];
 export type Stop = ValidationView["stops"][number];
 export type ValidationSettings = Schemas["ValidationSettingsView"];
 

@@ -36,7 +36,7 @@ Code: `frontend/src/validation/`, `frontend/src/api/validations.ts`. Tests: `scr
   tab may have approved a different one while this tab's reads failed. `useReading` keeps the last good
   view, so never let its `view` alone allow a send; look at its `error` too.
 - **Every field `build_manifest` writes is on the page.** `packageFields.test.tsx` reads the builder's
-  source and fails on a new one. `notShown` names what an older server leaves out. A repeated check is
+  source and fails on a new one. A repeated check is
   only called that: never say why, also not under the technical details.
 - **Who supplied an answer** is the last line of the partner's own claim (`colleague.ts`); the record
   has no field for it. A new claim replaces the one before it, so the form starts from that one.

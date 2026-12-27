@@ -4,7 +4,7 @@ import { ApiError } from "../api/views";
 import { NOT_READY, type PackageView } from "../api/validations";
 import { HoldButton } from "../components/HoldButton";
 import { NewCheck } from "./NewCheck";
-import { changedParts, notShown, PackageContents, Stops, type Part } from "./PackageContents";
+import { changedParts, PackageContents, Stops, type Part } from "./PackageContents";
 import { usePage } from "./page";
 import { Go, Outcome, Panel } from "./parts";
 import { useDoing, useReading } from "./useValidation";
@@ -121,7 +121,7 @@ export function PackageDesk({ sent, onSent }: { sent: PackageView | null; onSent
     <div className="fp-val-review" ref={top} tabIndex={-1}>
       <p className="fp-val-lede">
         {!approved
-          ? `This is what a Databricks partner engineer will get${notShown(shown.manifest).length > 0 ? ", with a few details that are only named at the end" : ""}. Your code is not in it.`
+          ? "This is what a Databricks partner engineer will get. Your code is not in it."
           : unsure || sending.busy
             ? "You approved this package."
             : "You approved this package. It has not been sent yet."}
