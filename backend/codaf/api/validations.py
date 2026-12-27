@@ -666,6 +666,11 @@ def _refusal(code: str, **more: Any) -> JSONResponse:
     return JSONResponse({"detail": {"code": code, "message": message, **more}}, status_code=status)
 
 
+# The database undid the whole change and says so. psycopg files both under ``OperationalError``,
+# with the lost connections that leave it open whether the change was stored.
+_UNDONE = (psycopg.errors.DeadlockDetected, psycopg.errors.LockNotAvailable)
+
+
 class _Route(APIRoute):
     """Answers a refusal in this API's one shape, which the app-wide handlers would turn into a
     string. Neither what was sent nor what the database said is repeated."""
@@ -690,6 +695,9 @@ class _Route(APIRoute):
                     e["loc"] == ("body", "file_id") and e["type"] in _NOT_AN_ID for e in errors
                 )
                 return _refusal("not_found" if wrong_id else "invalid_request")
+            except _UNDONE as exc:
+                logger.warning("A validation request lost its lock (%s)", type(exc).__name__)
+                return _refusal("busy")
             except psycopg.Error as exc:
                 logger.error("Validation request failed in the database (%s)", type(exc).__name__)
                 down = isinstance(exc, psycopg.OperationalError)
@@ -1056,7 +1064,7 @@ async def upload_file(
             )
     except (RecordError, psycopg.Error) as exc:
         # After a lost connection the row may be there, and it must not point at nothing
-        if not isinstance(exc, psycopg.OperationalError):
+        if isinstance(exc, _UNDONE) or not isinstance(exc, psycopg.OperationalError):
             await volumes.remove(path, **access)
         raise
     # The file has its row now, so nothing below may remove it
