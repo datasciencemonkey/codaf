@@ -1118,6 +1118,7 @@ span.fp-val-time {
 }
 
 .fp-val-check-title {
+  overflow-wrap: anywhere;
   font-size: 15px;
   line-height: 24px;
 }
@@ -1352,6 +1353,11 @@ span.fp-val-time {
   overflow-wrap: anywhere;
 }
 
+.fp-val-needs {
+  max-height: 240px;
+  overflow-y: auto;
+}
+
 .fp-val-unread {
   display: grid;
   gap: var(--space-1);
@@ -1481,6 +1487,7 @@ span.fp-val-time {
 
 .fp-val-stepcard .codaf-a2ui-surface {
   width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .fp-val-stepcard .codaf-card-head > span {

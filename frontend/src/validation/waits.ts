@@ -54,6 +54,13 @@ export interface Waits {
   unchecked: { why: string; titles: string[] }[];
 }
 
+/** Nothing is said of a time that cannot be read. */
+const isTime = (at: string | null) => at !== null && Number.isFinite(Date.parse(at));
+
+/** Something is left to compare, but nothing is being compared now. */
+export const comparisonPaused = (view: ValidationView) =>
+  view.comparison !== null && !current(view).some((w) => PART[w.kind] === "prove" && (w.state === "ready" || w.state === "running"));
+
 /** The newest row of each piece of work, on files that still count. */
 function current(view: ValidationView): Work[] {
   const latest = new Map<string, Work>();
@@ -76,7 +83,7 @@ export function waitsOf(view: ValidationView, part: "show" | "prove"): Waits {
   const rows = current(view).filter((w) => PART[w.kind] === part);
   // Said by the step already, or the step asks for it to be started again now
   const told = code === "check_again" ? rows.map((w) => w.kind) : stepRetriesAt(view) !== null ? WAITS[code]! : [];
-  const paused = rows.filter((w) => w.state === "waiting" && w.tries_again_at !== null).sort((a, b) => Date.parse(a.tries_again_at!) - Date.parse(b.tries_again_at!));
+  const paused = rows.filter((w) => w.state === "waiting" && isTime(w.tries_again_at)).sort((a, b) => Date.parse(a.tries_again_at!) - Date.parse(b.tries_again_at!));
   const retries = new Map<string, string>();
   for (const w of paused) {
     if (!w.error_code || told.includes(w.kind)) continue;
@@ -109,14 +116,19 @@ export function stepRetriesAt(view: ValidationView): string | null {
   const kinds = WAITS[view.next_step.code] ?? [];
   const all = current(view);
   const rows = all.filter((w) => kinds.includes(w.kind));
-  if (view.next_step.who !== "app" || all.some((w) => w.state === "ready" || w.state === "running")) return null;
-  return rows.filter((w) => w.state === "waiting" && w.error_code && w.tries_again_at).map((w) => w.tries_again_at!).sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null;
+  // The comparison waits for everything; a file or the demo only for its own work, as on the server
+  const holding = view.next_step.code === "wait_for_checks" ? all : rows;
+  if (view.next_step.who !== "app" || holding.some((w) => w.state === "ready" || w.state === "running")) return null;
+  return rows.filter((w) => w.state === "waiting" && w.error_code && isTime(w.tries_again_at)).map((w) => w.tries_again_at!).sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null;
 }
 
-/** "at about 2:05 PM", with the day when it is not today. */
+/** "at about 2:05 PM", with the day when it is not today, and the date from a week on. */
 export function atAbout(at: string, now = new Date()): string {
   const due = new Date(at);
   if (due.getTime() <= now.getTime()) return "in a moment";
   const time = due.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-  return due.toDateString() === now.toDateString() ? `at about ${time}` : `on ${due.toLocaleDateString(undefined, { weekday: "long" })} at about ${time}`;
+  const days = Math.round((new Date(due).setHours(0, 0, 0, 0) - new Date(now).setHours(0, 0, 0, 0)) / 86_400_000);
+  if (days === 0) return `at about ${time}`;
+  // In English, as the sentence around it is
+  return `on ${due.toLocaleDateString("en-GB", days < 7 ? { weekday: "long" } : { day: "numeric", month: "long" })} at about ${time}`;
 }

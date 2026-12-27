@@ -47,10 +47,8 @@ export function NextStepDesk({ onShowAnswers }: { onShowAnswers(): void }) {
   const sent = packing && out?.manifest.cycle_number === view.cycle_number ? out : null;
   const [who, text] = sent ? (["databricks", SENT] as const) : [step.who, step.text];
   const mine = who === "you";
-  // Read out when the step changes, not at every item that is counted
-  const spoken = useRef(text);
-  if (spoken.current.replace(/\d+/g, "") !== text.replace(/\d+/g, "")) spoken.current = text;
-  const said = spoken.current;
+  // Read out when the step changes, not at every item that is counted: the bar has the count
+  const said = text.replace(/ \d+ of \d+ items? done\./, "");
   return (
     <section className="fp-val-desk" ref={desk} aria-labelledby="val-next" data-who={who} onClickCapture={() => (acted.current = true)} onKeyDownCapture={() => (acted.current = true)}>
       <p className="fp-val-desk-who">
@@ -88,7 +86,7 @@ function Waiting() {
   const comparison = view.next_step.code === "wait_for_checks" ? view.comparison : null;
   return (
     <>
-      {comparison && <ComparisonBar comparison={comparison} />}
+      {comparison && <ComparisonBar comparison={comparison} paused={at !== null} />}
       {at && <p className="fp-val-lede">The next try is {atAbout(at)}.{comparison && ` ${comparison.items_compared} of ${comparison.items_to_compare} items are done.`}</p>}
       <p className="fp-val-lede">{comparison && !at && "This is the longest step. "}This page updates by itself. You can leave it and come back.</p>
     </>

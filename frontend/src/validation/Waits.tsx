@@ -4,13 +4,13 @@ import { waysToShow } from "./checklistModel";
 import { CheckAgain } from "./Item";
 import { usePage } from "./page";
 import { Copy, Panel } from "./parts";
-import { atAbout, waitsOf } from "./waits";
+import { atAbout, comparisonPaused, waitsOf } from "./waits";
 
 /** How far the comparison is. The numbers are in the words beside it, so the bar has them only for assistive technology. */
-export function ComparisonBar({ comparison }: { comparison: NonNullable<ValidationView["comparison"]> }) {
+export function ComparisonBar({ comparison, paused }: { comparison: NonNullable<ValidationView["comparison"]>; paused: boolean }) {
   const { items_compared: done, items_to_compare: total } = comparison;
   return (
-    <div className="fp-val-meter" role="progressbar" aria-label="Comparing your evidence" aria-valuemin={0} aria-valuemax={total} aria-valuenow={done} aria-valuetext={`${done} of ${total} items done`}>
+    <div className="fp-val-meter" role="progressbar" aria-label={paused ? "Comparing your evidence, paused" : "Comparing your evidence"} aria-valuemin={0} aria-valuemax={total} aria-valuenow={done} aria-valuetext={`${done} of ${total} items done`}>
       <span className="fp-val-meter-fill" style={{ transform: `scaleX(${total > 0 ? Math.min(1, done / total) : 0})` }} />
     </div>
   );
@@ -24,7 +24,7 @@ export function AskAdmin({ needs }: { needs: readonly string[] }) {
         <p className="fp-val-code-title">What to ask an admin for</p>
         <Copy text={text} label="Copy it" />
       </div>
-      <div className="fp-val-message fp-val-mono" tabIndex={0} role="group" aria-label="What to ask an admin for">{text}</div>
+      <div className="fp-val-message fp-val-needs fp-val-mono" tabIndex={0} role="group" aria-label="What to ask an admin for">{text}</div>
     </div>
   ));
 }
@@ -53,7 +53,9 @@ export function ChecksPanel({ part }: { part: "show" | "prove" }) {
   const { retries, logsAt, needs, unchecked } = waitsOf(view, part);
   const item = view.items.find((i) => i.item_id === view.next_step.item_id);
   // With the logs open in the step, that is where it says when they are searched again
-  const quietUntil = item && waysToShow(item)[0] === "log" ? null : logsAt;
+  const logsInStep = item !== undefined && waysToShow(item)[0] === "log";
+  const quietUntil = logsInStep ? null : logsAt;
+  const paused = comparisonPaused(view);
   const comparison = part === "prove" && code !== "wait_for_checks" ? view.comparison : null;
   const asks = code === "check_again" ? [] : needs;
   if (!comparison && retries.length === 0 && !quietUntil && asks.length === 0 && unchecked.length === 0) return null;
@@ -62,8 +64,8 @@ export function ChecksPanel({ part }: { part: "show" | "prove" }) {
     <Panel title="Your checks">
       {comparison && (
         <>
-          <p className="fp-val-note">Your evidence is being compared with the checklist. {comparison.items_compared} of {comparison.items_to_compare} items done.</p>
-          <ComparisonBar comparison={comparison} />
+          <p className="fp-val-note">{paused ? "Comparing your evidence with the checklist is paused." : "Your evidence is being compared with the checklist."} {comparison.items_compared} of {comparison.items_to_compare} items done.</p>
+          <ComparisonBar comparison={comparison} paused={paused} />
         </>
       )}
       {retries.map(({ what, at }) => <p className="fp-val-note" key={what}>{what} The app tries again by itself {atAbout(at)}.</p>)}
@@ -72,7 +74,8 @@ export function ChecksPanel({ part }: { part: "show" | "prove" }) {
         <>
           <p>A check needs access that you do not have. Ask an admin for it, then check again.</p>
           <AskAdmin needs={asks} />
-          <CheckAgain primary={false} />
+          {/* "Check my logs" in the step starts the same check */}
+          {!(logsInStep && view.user_agent_product) && <CheckAgain primary={false} />}
         </>
       )}
       {count > 0 && (
