@@ -1349,8 +1349,9 @@ class ValidationView(ValidationProgress):
     files: list[FileView]
     outbox_leftover: str | None = Field(
         description="A failed send may have left this package in the outbox, and it is no longer"
-        " what was approved. The app removes it at the next change or send; it can be deleted by"
-        " hand too. Null: nothing is left"
+        " what was approved. The app tries to remove it after every change and send, and shows it"
+        " here until it is sure that it is gone for good; it can be deleted by hand too. Null:"
+        " nothing is left"
     )
     work: list[ValidationWorkView]
     alerts: list[AlertView] = Field(description="Raised and not marked as seen")
