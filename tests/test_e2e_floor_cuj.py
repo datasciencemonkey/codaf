@@ -1094,7 +1094,8 @@ def test_floor_preview_shell_in_real_chrome(
                             }"""
                         )
                         assert style["ground"] == GROUND[theme], name
-                        assert (style["barTop"], style["barHeight"]) == (0, 56), name
+                        bar_h = 56 if size[0] > 640 else 108  # a phone's second row (#378)
+                        assert (style["barTop"], style["barHeight"]) == (0, bar_h), name
                         assert style["lava"] <= 1, name
                         violations = page.evaluate(_FLOOR_VIOLATIONS_JS)
                         assert violations == [], f"Layout overflow in {name}: {violations[:5]}"
