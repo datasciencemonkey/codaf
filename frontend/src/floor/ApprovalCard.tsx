@@ -19,8 +19,6 @@ import { HoldButton } from "./HoldButton";
 import { AgentText } from "./AgentText";
 import { ViaBadge } from "./ViaBadge";
 
-export { AgentText };
-
 /**
  * The native approval card (Floorplan spec §2.8, invariant 8 / D6, #212): one component for every
  * `ApprovalView.kind`, plus the stopped-run card. It renders only the actions the view lists

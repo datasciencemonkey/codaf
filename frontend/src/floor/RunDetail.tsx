@@ -3,7 +3,7 @@ import type { RunView } from "../api/types";
 import { trackInfo } from "./tracks";
 import { LiveCell } from "../cell/LiveCell";
 import { judgeScore, parseEvidence, type EvidencePackData } from "../runs/evidence";
-import { AgentText } from "./ApprovalCard";
+import { AgentText } from "./AgentText";
 import { chatLive, updatesOf } from "./chatModel";
 import { ChatFacts, ChatLink } from "./OpenChat";
 import { guardrailsHashFor } from "./floorRoute";
