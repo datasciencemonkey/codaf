@@ -40,7 +40,7 @@ from datetime import datetime
 from typing import Any
 
 from codaf.db.pool import DbTarget, acquire_connection
-from codaf.db.repos import MAIN_AGENT_INTAKE_SOURCE
+from codaf.interfaces.main_agent import MAIN_AGENT_INTAKE_SOURCE
 
 # The summary's hard cap in UTF-8 bytes (bytes bound cl100k tokens from above, see
 # ``memory.preferences.estimate_tokens``). Migration 182 enforces the same cap with a CHECK.
