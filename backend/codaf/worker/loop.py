@@ -69,6 +69,7 @@ from codaf.memory.preferences import PreferenceStore
 from codaf.protocols import CredentialBroker, LeaderLease
 from codaf.publisher.github_publisher import GitHubPublisher
 from codaf.skills.partner import Track
+from codaf.tasks import stop_tasks
 from codaf.worker import chats
 from codaf.worker.boxes import LOCK_WAIT_SECONDS, SharedBoxes
 from codaf.worker.chats import ChatKeeper, blocked_total, update_view, worker_summary
@@ -274,9 +275,8 @@ class FactoryWorker:
         if sandbox_id and getattr(active.target, "reusable_box", None) is not None:
             self._cancelling_boxes[run_id] = sandbox_id
         try:
-            active.task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await active.task
+            with contextlib.suppress(asyncio.CancelledError):  # the Sandbox goes, whatever happens
+                await stop_tasks([active.task])
             with contextlib.suppress(Exception):
                 await active.target.cancel(active.handle)
             await self._record_attempt(active.target, active=active)
@@ -409,16 +409,10 @@ class FactoryWorker:
     async def stop(self) -> None:
         await self._chats.stop()  # #313: open chats keep running; the next leader re-attaches
         await self._messages.stop()
-        for task in [*self._evidence_tasks, *self._box_tasks.values()]:
-            task.cancel()
-        if self._box_tasks:
-            await asyncio.gather(*self._box_tasks.values(), return_exceptions=True)
-        if self._evidence_tasks:
-            await asyncio.gather(*self._evidence_tasks, return_exceptions=True)
+        await stop_tasks([*self._evidence_tasks, *self._box_tasks.values()])
         for active in list(self._active.values()):
-            active.task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await active.task
+            with contextlib.suppress(asyncio.CancelledError):
+                await stop_tasks([active.task])
             with contextlib.suppress(Exception):
                 await active.target.cleanup(active.handle)
             await self._record_attempt(active.target, active=active)

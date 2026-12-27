@@ -5,7 +5,7 @@ Builds on `partner-skills-181.md` (the vendored kit, the track bundles, the evid
 
 ## Owner decision (2026-12-22)
 The Dev-Kit (18 skills) goes into **every** run's Sandbox. Runs started from chat
-(`agentbricks/tools.py` `dispatch_run`) create a factory with no track, so before this they got
+(`developer/agent/tools.py` `dispatch_run`) create a factory with no track, so before this they got
 the 39 Databricks skills and none of the kit. A chat run is not always trackless:
 `dispatch_run` reuses the owner's oldest Sandbox factory for the repo (`_owner_repo_factory`),
 which may carry a track set through `POST /api/factories`. So nothing keys on "came from chat",

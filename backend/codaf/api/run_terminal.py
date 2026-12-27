@@ -144,7 +144,8 @@ async def _diagnose(app: Any, target: messaging.MessageTarget, *, via_omni: bool
     """The backend ended (or refused) without saying why: read the worker's state, within
     ``_DIAGNOSE_SECONDS`` (else ``unreachable``)."""
     try:
-        return await asyncio.wait_for(_worker_state(app, target, via_omni), _DIAGNOSE_SECONDS)
+        async with asyncio.timeout(_DIAGNOSE_SECONDS):  # not wait_for: see TerminalRelay
+            return await _worker_state(app, target, via_omni)
     except TimeoutError:
         return CLOSES["unreachable"]
 

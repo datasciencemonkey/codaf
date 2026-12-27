@@ -9,6 +9,7 @@ import psycopg
 from pydantic import BaseModel, Field, field_validator
 
 from codaf.github.public_repo import owner_name
+from codaf.interfaces.main_agent import MAIN_AGENT_INTAKE_SOURCE
 from codaf.skills.partner import Track
 
 # #205: every run goes to a Sandbox. FactoryRepo.upsert_factory, the only writer of factory configs,
@@ -196,8 +197,6 @@ class FactoryRepo:
         }
 
 
-# `dispatch_run` proposals (#182, #184): resolved only by the owner in Needs you
-MAIN_AGENT_INTAKE_SOURCE = "main_agent"
 MAX_PROPOSAL_ISSUES = 50
 # Pending proposals at once: Needs you lists exactly this many, so none is hidden
 MAX_PENDING_PROPOSALS = 50

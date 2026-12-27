@@ -11,6 +11,7 @@ import json
 import re
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -30,19 +31,24 @@ from tests.test_runtime_boot import (
 import codaf.runtime as runtime
 from codaf.a2ui.engine import A2UIEngine
 from codaf.agentbricks import build_main_agent
-from codaf.agentbricks.agent import AgentBricksMainAgent
-from codaf.agentbricks.prompt import MAIN_AGENT_SYSTEM_PROMPT, VALIDATION_SYSTEM_PROMPT
+from codaf.agentbricks.agent import AgentBricksMainAgent, _TurnState
 from codaf.agentbricks.store import AGENTBRICKS_SCHEMA, build_engine
 from codaf.api.skills import SKILLS_READ_ONLY
 from codaf.app import create_main_app
 from codaf.auth.broker import OAuthTokenBundle
 from codaf.auth.secure_code import build_secure_code_broker
 from codaf.config import ConfigurationError, load_settings
+from codaf.developer.agent.part import DeveloperAgent
+from codaf.developer.agent.prompt import MAIN_AGENT_SYSTEM_PROMPT
+from codaf.editions import load_parts
+from codaf.interfaces.components import ComponentContext
 from codaf.interfaces.main_agent import DEVELOPER_TOOLS, MAIN_AGENT_TOOLS, MainAgentTurn
 from codaf.llm.ticket_drafter import TicketDrafter
 from codaf.protocols import FakeCredentialBroker
 from codaf.server import serve_app
 from codaf.skills.service import SkillsAccess
+from codaf.validation.part import ValidationAgent
+from codaf.validation.prompt import VALIDATION_SYSTEM_PROMPT
 
 WS_HOST = "https://ws.cloud.databricks.com"
 VALIDATION_TOOLS = {"render_surface", "genie_ask", "list_skills", "load_skill", "read_skill_files"}
@@ -69,16 +75,27 @@ async def test_the_agents_tools_and_instructions_agree_in_each_edition(
 
     router = _Router()
     gateway = FakeGateway([text("Hello.")])
+    ctx = ComponentContext(
+        settings=SimpleNamespace(developer_mode=developer_mode),
+        workspace_host=WS_HOST,
+        pool=db_conn,
+        cred_store=None,
+        owner_workspace_user="o",
+        a2ui_engine=A2UIEngine(workspace_host="localhost:8000", db=db_conn),
+        ticket_drafter=TicketDrafter(conn=db_conn, workspace_host=WS_HOST),
+    )
+    parts = [part.agent(ctx) for part in load_parts(ctx.settings)]
+    if developer_mode:
+        assert isinstance(parts[-1], DeveloperAgent)
+        parts[-1]._router = router  # type: ignore[assignment]
     agent = AgentBricksMainAgent(
         conn=db_conn,
-        ticket_drafter=TicketDrafter(conn=db_conn, workspace_host=WS_HOST),
-        a2ui_engine=A2UIEngine(workspace_host="localhost:8000", db=db_conn),
+        a2ui_engine=ctx.a2ui_engine,
         workspace_host=WS_HOST,
         engine=build_engine(pg_dsn),
+        parts=parts,
         model=MODEL,
         transport=gateway.transport,
-        router=router,  # type: ignore[arg-type]
-        developer_mode=developer_mode,
     )
     # "validated" and "partners": a coding and a Genie signal, so developer mode asks ai_decide
     prompt = "How many partners validated a connector this quarter?"
@@ -95,11 +112,38 @@ async def test_the_agents_tools_and_instructions_agree_in_each_edition(
     )
     body: dict[str, Any] = gateway.requests[0]["body"]
     system = body["messages"][0]["content"]
+    # The whole text: nothing else asked for a preference block or a route hint
+    assert system == (MAIN_AGENT_SYSTEM_PROMPT if developer_mode else VALIDATION_SYSTEM_PROMPT)
     assert _named_tools(json.dumps(system)) == offered
     # read_evidence's description names the validate_pwaf validator, which is no tool of its own
     assert _named_tools(json.dumps(body["tools"])) - {"validate_pwaf"} == offered
     # The route kinds describe developer mode's three routes, so only it breaks a tie
     assert router.asked == ([prompt] if developer_mode else [])
+    assert developer_mode or [p.route(prompt, token="tok") for p in parts] == [None]
+
+
+async def test_an_agent_whose_tools_are_not_the_named_ones_runs_no_turn(pg_dsn: str) -> None:
+    """The drift check: a part that names a tool it does not build, or builds one it does not
+    name, never reaches the model."""
+    turn = MainAgentTurn(owner_user="o", prompt="p", mode="m", obo_token="tok")
+    for named, built in (({"run_status"}, []), (set(), ["run_status"]), (set(), ["genie_ask"])):
+        part = ValidationAgent()
+        part.tool_names = frozenset(named)
+        part.build_tools = lambda *_a, _b=built, **_k: [  # type: ignore[method-assign]
+            SimpleNamespace(name=n) for n in _b
+        ]
+        agent = AgentBricksMainAgent(
+            conn=None,  # type: ignore[arg-type]
+            a2ui_engine=A2UIEngine(workspace_host="localhost:8000", db=None),
+            workspace_host=WS_HOST,
+            engine=build_engine(pg_dsn),
+            parts=[part],
+        )
+        state = _TurnState(
+            turn=turn, conversation_id="c", instructions="", token="tok", notes=[{}]
+        )
+        with pytest.raises(RuntimeError, match="drifted"):
+            agent._tools_for(state)
 
 
 def test_the_validation_instructions_name_nothing_the_build_does_not_have() -> None:

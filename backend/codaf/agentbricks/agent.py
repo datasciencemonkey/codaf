@@ -11,12 +11,12 @@ PartyFact spec §5.1 (#182). One turn is one Agent Bricks **invocation**:
 3. The ``@app.invoke`` handler runs an OpenAI Agents SDK ``Runner`` against the pinned ``system.ai``
    Claude model through Unity Gateway's OpenAI-compatible route (``/ai-gateway/mlflow/v1``) with
    the per-turn OBO token, the session transcript in ``agentbricks`` keyed by conversation (#303),
-   and only the §5.1 tools (``codaf.agentbricks.tools``). It emits ``delta``/``tool_call``/
-   ``tool_result`` events and returns a token-free result. Since #206 the owner has one current
-   conversation (#303: New conversation optionally starts a fresh one): the model
-   sees only its latest turns (``codaf.agentbricks.memory``) plus the rolling Lakebase summary of
-   the older ones (``codaf.memory.conversation``), which a cheap gateway call refreshes in the
-   background after a turn.
+   and only the §5.1 tools: the shared ones and those each part adds (``codaf.part``, #394). It
+   emits ``delta``/``tool_call``/``tool_result`` events and returns a token-free result. Since
+   #206 the owner has one current conversation (#303: New conversation optionally starts a fresh
+   one): the model sees only its latest turns (``codaf.agentbricks.memory``) plus the rolling
+   Lakebase summary of the older ones (``codaf.memory.conversation``), which a cheap gateway call
+   refreshes in the background after a turn.
 4. The adapter turns those events into A2UI envelopes (progress cards, ``render_surface`` cards,
    then one final card) on ``POST /api/a2ui/turn``'s SSE envelope stream.
 
@@ -24,10 +24,9 @@ An invocation that the adapter did not admit (for example one POSTed to the serv
 refused without calling the model. A recovered invocation (after a crash) cannot reuse the OBO
 token, so ``@app.recover`` ends it as ``interrupted`` without running tools again.
 
-Since #257 it is the only main agent: the orchestrator it replaced is retired. Its bounded tools
-(``codaf.agentbricks.bounded``), cards (``codaf.agentbricks.cards``), ticket drafting
-(``codaf.llm.ticket_drafter``) and conversation rows (``codaf.conversations``/``codaf.turns``)
-live in their own modules, and it ports the orchestrator's refusal fallback and truncation alert.
+Since #257 it is the only main agent: the orchestrator it replaced is retired. Its cards
+(``codaf.agentbricks.cards``) and conversation rows (``codaf.conversations``/``codaf.turns``) live
+in their own modules, and it ports the orchestrator's refusal fallback and truncation alert.
 """
 
 from __future__ import annotations
@@ -37,7 +36,7 @@ import contextlib
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -62,8 +61,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from codaf.a2ui.engine import A2UIEngine, escape_markdown_html
 from codaf.agentbricks.asgi import InProcessResponse, asgi_request, iter_sse
-from codaf.agentbricks.bounded import build_bounded_tools
-from codaf.agentbricks.cards import alert_envelope, final_surface, plan_handoff_blocks
+from codaf.agentbricks.bounded import build_render_tool, redact
+from codaf.agentbricks.cards import HANDOFF_ID_PREFIX, alert_envelope, final_surface
 from codaf.agentbricks.gateway import GatewayChatCompletionsModel, reply_text
 from codaf.agentbricks.memory import (
     SUMMARY_MAX_TOKENS,
@@ -72,41 +71,25 @@ from codaf.agentbricks.memory import (
     summary_input_filter,
     summary_messages,
 )
-from codaf.agentbricks.prompt import (
-    AGENT_TITLE,
-    GENIE_PREAMBLE,
-    MAIN_AGENT_SYSTEM_PROMPT,
-    VALIDATION_SYSTEM_PROMPT,
-)
-from codaf.agentbricks.routing import AiDecideRouter, is_ambiguous, route_hint
+from codaf.agentbricks.prompt import AGENT_TITLE, GENIE_PREAMBLE
 from codaf.agentbricks.store import (
     build_runtime_store,
     conversation_session,
     conversation_session_id,
 )
-from codaf.agentbricks.tools import (
-    RepoLookup,
-    build_genie_tool,
-    build_new_tools,
-    build_skills_tools,
-    redact,
-)
+from codaf.agentbricks.tools import build_genie_tool, build_skills_tools
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.genie.client import GenieOneClient
-from codaf.github.public_repo import lookup_public_repo
-from codaf.github.vault import DEFAULT_GITHUB_HOST
 from codaf.interfaces.main_agent import (
     DEFAULT_MAIN_AGENT_MODEL,
-    DEVELOPER_TOOLS,
     MainAgentEvent,
     MainAgentEventKind,
     MainAgentResult,
     MainAgentTurn,
     validate_main_agent_tools,
 )
-from codaf.llm.plan_handoff import HANDOFF_ID_PREFIX
+from codaf.llm.gateway_token import resolve_token
 from codaf.llm.pricing import build_gateway_request_tags, record_llm_call
-from codaf.llm.ticket_drafter import TicketDrafter, resolve_token
 from codaf.memory.conversation import (
     ConversationSummaryStore,
     append_turn_pair,
@@ -116,6 +99,7 @@ from codaf.memory.conversation import (
 )
 from codaf.memory.preferences import PreferenceStore
 from codaf.observability import emit_security_audit
+from codaf.part import AgentPart
 from codaf.protocols import CredentialBroker
 
 logger = logging.getLogger(__name__)
@@ -135,22 +119,34 @@ _SUMMARY_CALL_TIMEOUT_SECONDS = 30.0
 # read timeout (the longest gap between stream chunks) leaves room for a long silent think.
 _MODEL_TIMEOUT = openai.Timeout(300.0, connect=10.0)
 
+# The tools every app's agent has; each part adds its own (``AgentPart.tool_names``)
+CORE_TOOLS = frozenset(
+    {"render_surface", "genie_ask", "list_skills", "load_skill", "read_skill_files"}
+)
 _TOOL_STATUS_LABELS: dict[str, str] = {
-    "list_factories": "Checking your repos…",
-    "list_sandboxes": "Checking Databricks Sandboxes…",
-    "query_runs": "Checking recent runs…",
-    "get_run": "Reading run report…",
-    "run_status": "Checking run status…",
     "genie_ask": "Querying Genie One…",
-    "invoke_mcp_tool": "Calling workspace MCP tool…",
-    "draft_tickets": "Drafting grounded coding tickets…",
     "render_surface": "Building interactive workspace view…",
-    "dispatch_run": "Recording a pending launch…",
-    "read_evidence": "Reading run evidence…",
     "list_skills": "Checking skills…",
     "load_skill": "Loading a skill…",
     "read_skill_files": "Reading skill files…",
 }
+# The order the model has always been shown the tools in; one that is not named here goes last
+_TOOL_ORDER = (
+    "list_factories",
+    "list_sandboxes",
+    "query_runs",
+    "get_run",
+    "invoke_mcp_tool",
+    "draft_tickets",
+    "render_surface",
+    "genie_ask",
+    "dispatch_run",
+    "run_status",
+    "read_evidence",
+    "list_skills",
+    "load_skill",
+    "read_skill_files",
+)
 
 _OUTCOME_TITLES = {
     "rate_limited": "Rate Limited — Retry Shortly",
@@ -197,9 +193,9 @@ class _TurnState:
     conversation_id: str
     instructions: str
     token: str = field(repr=False)
+    notes: list[dict[str, Any]]  # each part's own, in part order
     summary_context: str = ""  # #206: untrusted, sent as a context message, never instructions
     emitted: list[dict[str, Any]] = field(default_factory=list)
-    drafted: dict[str, Any] = field(default_factory=lambda: {"batch": None})
     genie_asked: bool = False  # #272: the preamble was streamed, so the final card leads with it
 
 
@@ -229,36 +225,32 @@ class AgentBricksMainAgent:
         self,
         *,
         conn: DbTarget,
-        ticket_drafter: TicketDrafter,
         a2ui_engine: A2UIEngine,
         workspace_host: str,
         engine: AsyncEngine,
+        parts: Sequence[AgentPart],
         broker: CredentialBroker | None = None,
         genie: GenieOneClient | None = None,
-        github_host: str = DEFAULT_GITHUB_HOST,
         model: str = DEFAULT_MAIN_AGENT_MODEL,
         transport: httpx2.AsyncBaseTransport | None = None,
         max_turns: int = 6,
         model_factory: ModelFactory | None = None,
         skills_transport: httpx.AsyncBaseTransport | None = None,
         memory: MemoryPolicy | None = None,
-        repo_lookup: RepoLookup = lookup_public_repo,
         refusal_fallback_model: str | None = None,
-        router: AiDecideRouter | None = None,
-        developer_mode: bool = False,
     ) -> None:
         self._conn = conn
         self._refusal_fallback_model = (refusal_fallback_model or "").strip() or None
-        self._repo_lookup = repo_lookup
-        self._drafter = ticket_drafter
         self._broker = broker
         self._genie = genie
-        self._github_host = github_host
-        # #373: off, the agent has no developer tool and its instructions name none
-        self._developer_mode = developer_mode
-        # #272: ai_decide breaks a tie between the three routes (None: the agent decides alone).
-        # Its hint names developer mode's kinds of message, so only that mode asks.
-        self._router = router if developer_mode else None
+        self._parts = tuple(parts)
+        prompts = [part.system_prompt for part in self._parts if part.system_prompt]
+        if not prompts:
+            raise ValueError("no part gives the main agent its instructions")
+        self._system_prompt = prompts[-1]
+        self._tool_labels = dict(_TOOL_STATUS_LABELS)
+        for part in self._parts:
+            self._tool_labels.update(part.tool_labels)
         self._a2ui = a2ui_engine
         self._workspace_host = workspace_host.rstrip("/")
         self._engine = engine
@@ -291,25 +283,9 @@ class AgentBricksMainAgent:
 
     @property
     def tool_names(self) -> frozenset[str]:
-        names = validate_main_agent_tools(
-            {
-                "render_surface",
-                "draft_tickets",
-                "list_factories",
-                "query_runs",
-                "get_run",
-                "list_sandboxes",
-                "genie_ask",
-                "invoke_mcp_tool",
-                "dispatch_run",
-                "run_status",
-                "read_evidence",
-                "list_skills",
-                "load_skill",
-                "read_skill_files",
-            }
+        return validate_main_agent_tools(
+            CORE_TOOLS.union(*(part.tool_names for part in self._parts))
         )
-        return names if self._developer_mode else names - DEVELOPER_TOOLS
 
     async def start(self) -> None:
         """Run the server lifespan once (Runtime Store schema + executor). Idempotent."""
@@ -430,13 +406,11 @@ class AgentBricksMainAgent:
             yield _done("auth_required", detail)
             return
 
-        # #272: only a message whose signals disagree asks ai_decide (2-4 s), as the owner, and
-        # alongside the loads below; its answer is one fixed sentence, a failure is no answer
-        route_task = (
-            asyncio.create_task(self._router.decide(turn.prompt, token=token))
-            if self._router is not None and is_ambiguous(turn.prompt)
-            else None
-        )
+        # #272: a part may ask how to read this message, alongside the loads below; its answer is
+        # one fixed sentence, a failure is no answer
+        asked = (part.route(turn.prompt, token=token) for part in self._parts)
+        route = next((answer for answer in asked if answer is not None), None)
+        route_task = asyncio.ensure_future(route) if route is not None else None
         try:
             pref_ctx, summary_ctx = await self._turn_context(turn, conv_id)
         except BaseException:
@@ -450,9 +424,9 @@ class AgentBricksMainAgent:
                     self._progress(turn, AGENT_TITLE, "Reading your message…", []),
                     ephemeral=True,
                 )
-            route_ctx = route_hint(await route_task)
+            route_ctx = await route_task
         instructions = (
-            (MAIN_AGENT_SYSTEM_PROMPT if self._developer_mode else VALIDATION_SYSTEM_PROMPT)
+            self._system_prompt
             + (f"\n\n{pref_ctx}" if pref_ctx else "")
             + (f"\n\n{route_ctx}" if route_ctx else "")
         )
@@ -461,6 +435,7 @@ class AgentBricksMainAgent:
             conversation_id=conv_id,
             instructions=instructions,
             token=token,
+            notes=[{} for _ in self._parts],
             summary_context=summary_ctx,
         )
 
@@ -512,7 +487,7 @@ class AgentBricksMainAgent:
                     elif kind == "tool_call":
                         name = str(data.get("name") or "")
                         yield MainAgentEvent(MainAgentEventKind.TOOL_CALL, {"name": name})
-                        label = _TOOL_STATUS_LABELS.get(name, f"Running {name}…")
+                        label = self._tool_labels.get(name, f"Running {name}…")
                         if name == "genie_ask" and not state.genie_asked:
                             # #272: PartyFact, not the model, says it first (once per turn), and
                             # it stays above the reply as it streams
@@ -785,10 +760,9 @@ class AgentBricksMainAgent:
     async def _final_envelope(self, state: _TurnState, final_text: str) -> dict[str, Any]:
         """The final card: the last render_surface card + the narration + the plan hand-off."""
         turn = state.turn
-        # No modes (#221): a turn whose draft validated gets the hand-off, whatever mode it sent
-        handoff = await plan_handoff_blocks(
-            self._conn, self._a2ui, github_host=self._github_host, batch=state.drafted["batch"]
-        )
+        handoff: list[dict[str, Any]] = []
+        for part, notes in zip(self._parts, state.notes, strict=True):
+            handoff += await part.closing_blocks(notes)
         if state.emitted:
             last = state.emitted[-1]
             roots = (last.get("message") or {}).get("updateComponents", {}).get("components", [])
@@ -879,25 +853,10 @@ class AgentBricksMainAgent:
     def _tools_for(self, state: _TurnState) -> list[FunctionTool]:
         turn = state.turn
         secrets = tuple(t for t in {state.token, turn.obo_token or ""} if t)
-        tools = build_bounded_tools(
-            self._conn,
-            a2ui=self._a2ui,
-            drafter=self._drafter,
-            genie=self._genie,
-            broker=self._broker,
-            workspace_host=self._workspace_host,
-            owner_user=turn.owner_user,
-            team_id=turn.team_id,
-            mode=turn.mode,
-            factory_id=turn.factory_id,
-            obo_token=turn.obo_token,
-            emitted=state.emitted,
-            drafted=state.drafted,
-            secrets=secrets,
-        )
-        if not self._developer_mode:
-            tools = [t for t in tools if t.name not in DEVELOPER_TOOLS]
-        tools.append(
+        tools = [
+            build_render_tool(
+                a2ui=self._a2ui, mode=turn.mode, emitted=state.emitted, secrets=secrets
+            ),
             build_genie_tool(
                 self._conn,
                 genie=self._genie,
@@ -910,25 +869,21 @@ class AgentBricksMainAgent:
                 conversation_id=state.conversation_id,
                 emitted=state.emitted,
                 secrets=secrets,
-            )
-        )
-        if self._developer_mode:
-            tools += build_new_tools(
+            ),
+            *build_skills_tools(
                 self._conn,
                 owner_user=turn.owner_user,
+                token=state.token,
+                workspace_host=self._workspace_host,
+                transport=self._skills_transport,
                 secrets=secrets,
-                repo_lookup=self._repo_lookup,
-                turn_id=turn.turn_id,
-            )
-        tools += build_skills_tools(
-            self._conn,
-            owner_user=turn.owner_user,
-            token=state.token,
-            workspace_host=self._workspace_host,
-            transport=self._skills_transport,
-            secrets=secrets,
-        )
-        if frozenset(t.name for t in tools) != self.tool_names:
+            ),
+        ]
+        for part, notes in zip(self._parts, state.notes, strict=True):
+            tools += part.build_tools(turn, secrets=secrets, notes=notes)
+        order = {name: place for place, name in enumerate(_TOOL_ORDER)}
+        tools.sort(key=lambda tool: order.get(tool.name, len(order)))
+        if sorted(t.name for t in tools) != sorted(self.tool_names):
             raise RuntimeError("main agent tool set drifted from MAIN_AGENT_TOOLS")
         return tools
 

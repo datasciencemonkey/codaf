@@ -1,7 +1,7 @@
 """Repos named in chat (#221): parsed with the Sandbox clone rules, checked to exist publicly.
 
 ``dispatch_run(repo, intent)`` takes a repo straight from the owner's message, so before it
-proposes anything it (1) accepts only what a worker could clone (``public_clone_url``:
+proposes anything it (1) accepts only what a worker could clone (``clone_url``:
 ``owner/name`` or a plain ``https://github.com/owner/name`` URL) and (2) asks GitHub whether that
 public repo exists. The check is the anonymous git smart-HTTP ref advertisement (what
 ``git ls-remote`` reads), done in process with ``httpx`` and a timeout: no token, no subprocess,
@@ -19,14 +19,17 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from codaf.execution.sandbox import SandboxRunError, public_clone_url
-
+DEFAULT_GITHUB_HOST = "github.com"
 LOOKUP_TIMEOUT_SECONDS = 5.0
 # The default branch is in the first pkt-line (HEAD plus capabilities); never read further.
 _ADVERTISEMENT_READ_BYTES = 8192
 _ADVERTISEMENT_TYPE = "application/x-git-upload-pack-advertisement"
 _SYMREF_RE = re.compile(rb"symref=HEAD:refs/heads/([A-Za-z0-9._/-]{1,200})")
 _GITHUB_PREFIX = "https://github.com/"
+_REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+# "acme/.git": nothing is left of the name without its suffix, however often that repeats
+_NO_NAME_RE = re.compile(r"/(?:\.git)+$")
+_CLONE_PATH_RE = re.compile(r"^/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?(\.git)?$")
 
 RepoStatus = Literal["found", "not_found", "unavailable"]
 
@@ -36,6 +39,36 @@ class PublicRepo:
     status: RepoStatus
     slug: str
     default_branch: str | None = None
+
+
+class UnsupportedRepoError(ValueError):
+    """Not a repo a worker can clone."""
+
+
+def clone_url(repo: str) -> str:
+    """HTTPS clone URL for a public GitHub repo given as ``owner/name`` or a plain https URL.
+
+    No credentials, query, fragment or custom port are accepted: workers never hold git
+    credentials, and private repos (the app-built bundle, spec §8) are deferred past v1.
+    """
+    repo = (repo or "").strip()
+    if _REPO_SLUG_RE.match(repo) and ".." not in repo and not _NO_NAME_RE.search(repo):
+        return f"https://github.com/{repo.removesuffix('.git')}.git"
+    parts = urlsplit(repo)
+    if (
+        parts.scheme == "https"
+        and parts.hostname == "github.com"
+        and parts.username is None
+        and parts.password is None
+        and parts.port is None
+        and not parts.query
+        and not parts.fragment
+        and _CLONE_PATH_RE.match(parts.path)
+        and ".." not in parts.path
+        and not _NO_NAME_RE.search(parts.path)
+    ):
+        return f"https://github.com{parts.path.removesuffix('.git')}.git"
+    raise UnsupportedRepoError(f"only public GitHub repos are supported in v1, got {repo!r}")
 
 
 def _address_bar_form(repo: str) -> str:
@@ -60,8 +93,8 @@ def _address_bar_form(repo: str) -> str:
 def repo_slug(repo: str) -> str:
     """``owner/name`` for a repo a worker can clone; ValueError for anything else."""
     try:
-        url = public_clone_url(_address_bar_form(repo or ""))
-    except SandboxRunError as exc:
+        url = clone_url(_address_bar_form(repo or ""))
+    except UnsupportedRepoError as exc:
         raise ValueError(str(exc)) from None
     return url.removeprefix(_GITHUB_PREFIX).removesuffix(".git")
 
@@ -87,7 +120,7 @@ async def lookup_public_repo(
     ``not_found`` only on GitHub's own answer (401 or 404); a timeout, a network error or any
     other status is ``unavailable``, so the caller never mistakes an outage for a missing repo.
     """
-    url = f"{public_clone_url(slug)}/info/refs"
+    url = f"{clone_url(slug)}/info/refs"
     try:
         async with (
             httpx.AsyncClient(transport=transport, timeout=timeout, follow_redirects=True) as c,
