@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from codaf.part import Part
+from codaf.part import Part, Readouts
 
 # The developer app's route modules in ``codaf.api``, until they move to its folder. The registry
 # skips them without importing them when developer mode is off.
@@ -50,3 +50,7 @@ def load_parts(settings: Any) -> tuple[Part, ...]:
     from codaf.developer.part import PART as DEVELOPER
 
     return (VALIDATION, DEVELOPER)
+
+
+def readouts(settings: Any) -> Readouts:
+    return load_parts(settings)[-1].readouts

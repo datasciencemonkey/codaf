@@ -8,10 +8,13 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from codaf.interfaces.components import ComponentContext, ComponentRegistry
 from codaf.interfaces.main_agent import MainAgentTurn
+
+if TYPE_CHECKING:
+    from codaf.api.views import DatabricksBackground, SandboxSettingsView, WorkerView
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +92,32 @@ class PartRuntime:
         """Close everything ``build`` and ``start`` opened."""
 
 
+class Readouts:
+    """What a part adds to core's own views, ``/api/agent`` and ``/api/connections``.
+
+    The defaults are what an app without the part says: it has no such thing. With both parts
+    loaded, the last one answers.
+    """
+
+    # Whether the owner can add, change and remove skills in this app
+    can_change_skills: bool = False
+
+    def sign_in(self, broker: Any) -> Any | None:
+        """The stored sign-in behind ``broker``: ``workspace_host``, ``credential_provider`` and
+        ``pending_flow()``. None: this app has no sign-in of its own."""
+        return None
+
+    async def background(self, sign_in: Any) -> DatabricksBackground:
+        """How the sign-in that ``sign_in`` returned stands. Only called with one."""
+        raise NotImplementedError
+
+    async def worker(self, request: Any, conn: Any) -> WorkerView | None:
+        return None
+
+    async def sandboxes(self, request: Any, conn: Any, owner: str) -> SandboxSettingsView | None:
+        return None
+
+
 @dataclass(frozen=True, slots=True)
 class Part:
     name: str
@@ -97,3 +126,4 @@ class Part:
     providers: tuple[str, ...] = ()  # modules that fill component slots (``register_components``)
     # Path A: the second app, served on its own 0600 socket (``codaf.server``)
     path_a_app: Callable[..., Any] | None = None
+    readouts: Readouts = Readouts()  # noqa: RUF009 - it holds nothing
