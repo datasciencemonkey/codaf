@@ -66,8 +66,10 @@ describe("NeedsYou", () => {
   it("keeps a decision's receipt across a reload, and collapses a card decided in another tab", async () => {
     // Approved four minutes ago (the view's decided list): a reload still shows its receipt
     const api = createFakeApi("needsApproval");
-    renderFloor(api);
-    await waitFor(() => expect(titles()).toHaveLength(7));
+    // Loaded inside act, so React has also run the effects that follow the cards. Waiting for the
+    // cards alone can return before `useLiveRefresh` listens for focus, and the focus below is lost
+    await act(async () => void renderFloor(api));
+    expect(titles()).toHaveLength(7);
     const approved = within(needsYou()).getByText("Approved").closest("li")!;
     expect(approved.textContent).toMatch(/^—recipient token refresh \(agent-written text\)Approved\d\d:\d\d$/);
 
