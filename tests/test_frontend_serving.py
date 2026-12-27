@@ -42,7 +42,7 @@ async def test_spa_static_serving_enforces_csp_and_blocks_traversal(tmp_path: Pa
         csp = r.headers["content-security-policy"]
         assert "script-src 'self'" in csp
         assert "img-src 'self' data:" in csp
-        assert "media-src 'none'" in csp
+        assert "media-src 'self'" in csp
 
         js = await client.get("/assets/app.js", headers={"X-Forwarded-User": "owner-42"})
         assert js.status_code == 200
