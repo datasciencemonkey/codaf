@@ -718,7 +718,7 @@ export function AgentPanel({
               </div>
             ) : empty ? (
               <div className="fp-agent-empty">
-                <p className="fp-agent-ask">What do you want validated?</p>
+                <p className="fp-agent-ask">{developer ? "What do you want validated?" : "What do you want to know?"}</p>
                 <p className="fp-muted">The agent remembers this conversation.</p>
               </div>
             ) : (
@@ -751,6 +751,8 @@ export function AgentPanel({
             onSend={conversation.send}
             onType={openUp}
             prefill={prefill}
+            // Chat can answer questions in the validation view; it can't validate anything itself
+            placeholder={developer ? undefined : "Ask the agent…"}
           />
         </div>
         <p className="fp-visually-hidden" aria-live="polite" data-testid="agent-live">

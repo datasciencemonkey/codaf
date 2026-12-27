@@ -1788,7 +1788,15 @@ def _check_view_switch_378(
             if size[0] <= 640:
                 stop.click()
             assert page.evaluate(_FLOOR_VIOLATIONS_JS) == []
+            page.wait_for_timeout(500)
             page.screenshot(path=str(shots / f"378-dev-developer-{name}-{theme}.png"))
+            if size[0] > 640:
+                # Between desktop and phone the bar still holds the switch and Connections
+                for width in (641, 861, 1000):
+                    page.set_viewport_size({"width": width, "height": size[1]})
+                    assert page.evaluate(_FLOOR_VIOLATIONS_JS) == [], width
+                    page.screenshot(path=str(shots / f"378-bar-{width}-{theme}.png"))
+                page.set_viewport_size({"width": size[0], "height": size[1]})
             switch.get_by_role("button", name="Validation").click()
             page.get_by_test_id("validation-home").wait_for()
             assert page.get_by_role("button", name="Sending…").count() == 1
@@ -1835,6 +1843,7 @@ def _check_partner_build_378(browser: Any, origin: str, seen: _Seen, shots: Path
             sheet.get_by_role("switch", name="Built-in skills").wait_for()
             page.wait_for_load_state("networkidle")
             assert page.evaluate(_SHEET_VIOLATIONS_JS) == []
+            page.wait_for_timeout(500)
             page.screenshot(path=str(shots / f"378-partner-sheet-{name}-{theme}.png"))
             page.keyboard.press("Escape")
             assert failed == [], failed
