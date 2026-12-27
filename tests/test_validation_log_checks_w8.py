@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from datetime import UTC, datetime
@@ -41,6 +42,7 @@ class Workspace:
         self.user = user
         self.requests: list[httpx.Request] = []
         self.polls: list = []  # what each GET of a statement answers; the last one repeats
+        self.stops_after: int | None = None  # statements the warehouse answers before it stops
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -49,11 +51,17 @@ class Workspace:
             return httpx.Response(200, json={"warehouses": self.warehouses})
         if path.startswith("/api/2.0/sql/warehouses/"):
             found = [w for w in self.warehouses if w["id"] == path.rsplit("/", 1)[1]]
-            return httpx.Response(200, json=found[0]) if found else httpx.Response(404)
+            if not found:
+                return httpx.Response(404)
+            stopped = self.stops_after is not None and len(self.statements()) >= self.stops_after
+            return httpx.Response(200, json=found[0] | ({"state": "STOPPED"} if stopped else {}))
         if path.endswith("/cancel"):
             return httpx.Response(200, json={})
         if request.method == "GET":
-            return _statement(self.polls.pop(0) if len(self.polls) > 1 else self.polls[0])
+            answer = self.polls.pop(0) if len(self.polls) > 1 else self.polls[0]
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer if isinstance(answer, httpx.Response) else _statement(answer)
         sql = json.loads(request.content)["statement"]
         if sql == log_checks.WHO_AM_I:
             return _statement([self.user])
@@ -120,14 +128,27 @@ def test_every_log_item_has_a_check_or_a_reason_it_cannot_have_one():
     assert not set(CHECKS) & set(NOT_DECIDED)
 
 
-def test_every_sql_only_reads_system_tables_inside_the_window():
-    for sql in CHECKS.values():
+def test_a_partner_without_code_can_meet_every_must_pass_item():
+    stuck = [
+        item.id
+        for track in TRACKS
+        for item in load_checklist(track, current_version(track))[0].items
+        for group in item.proof
+        if item.must_pass and set(group) <= {"repo", "log"} and item.id not in CHECKS
+    ]
+    assert stuck == []
+
+
+def test_every_sql_only_reads_the_system_tables_it_names_inside_the_window():
+    for check in CHECKS.values():
+        sql = check.sql
         assert re.match(r"(SELECT|WITH)\b", sql) and ";" not in sql
         assert not re.search(r"\b(INSERT INTO|UPDATE|DELETE|MERGE INTO|DROP|ALTER|GRANT)\b", sql)
-        sources = re.findall(r"\b(?:FROM|JOIN)\s+([a-z_]+\.[a-z_.]+)", sql)
+        sources = set(re.findall(r"\b(?:FROM|JOIN)\s+([a-z_]+\.[a-z_.]+)", sql))
         assert sources and all(source.startswith("system.") for source in sources)
-        if any("information_schema" not in source for source in sources):
-            assert ":since" in sql and ":ua_like" in sql and ":ua_word" in sql
+        assert set(check.tables) == {s for s in sources if "information_schema" not in s}
+        for name in (":since", ":ua_like", ":ua_word"):
+            assert (name in sql) == bool(check.tables)
 
 
 @pytest.mark.parametrize(
@@ -135,7 +156,7 @@ def test_every_sql_only_reads_system_tables_inside_the_window():
     [([3, 3, 0], "supports"), ([3, 2, 1], "contradicts"), ([3, 0, 0], "not_found")],
 )
 async def test_counts_become_an_observation_with_no_row_content(counts, observation):
-    found = await Workspace({CHECKS[SQL_ITEM]: counts}).check(SQL_ITEM)
+    found = await Workspace({CHECKS[SQL_ITEM].sql: counts}).check(SQL_ITEM)
     assert found == {
         SQL_ITEM: (
             observation,
@@ -145,10 +166,10 @@ async def test_counts_become_an_observation_with_no_row_content(counts, observat
 
 
 async def test_the_query_is_bound_bounded_and_sent_with_the_owners_token():
-    workspace = Workspace({CHECKS[SQL_ITEM]: [1, 1, 0]})
+    workspace = Workspace({CHECKS[SQL_ITEM].sql: [1, 1, 0]})
     await workspace.check(SQL_ITEM)
     (body,) = workspace.statements()
-    assert body["statement"] == CHECKS[SQL_ITEM]
+    assert body["statement"] == CHECKS[SQL_ITEM].sql
     assert (body["warehouse_id"], body["row_limit"]) == (WAREHOUSE, 1000)
     values = {p["name"]: p["value"] for p in body["parameters"]}
     assert values["since"] == "2026-12-13T12:00:00+00:00"
@@ -158,7 +179,7 @@ async def test_the_query_is_bound_bounded_and_sent_with_the_owners_token():
 
 
 async def test_a_user_agent_is_matched_literally_as_a_whole_word():
-    workspace = Workspace({CHECKS[SQL_ITEM]: [1, 1, 0]})
+    workspace = Workspace({CHECKS[SQL_ITEM].sql: [1, 1, 0]})
     await workspace.check(SQL_ITEM, user_agent="Ac%me_O'Sync!")
     (body,) = workspace.statements()
     values = {p["name"]: p["value"] for p in body["parameters"]}
@@ -174,7 +195,7 @@ async def test_no_user_agent_is_asked_for_and_never_guessed(user_agent):
     workspace = Workspace()
     with pytest.raises(PermanentFailure) as raised:
         await workspace.check(SQL_ITEM, user_agent=user_agent)
-    assert raised.value.code == "needs_user_agent" and not workspace.requests
+    assert raised.value.code == "needs_user_agent" and not workspace.statements()
 
 
 async def test_items_logs_cannot_decide_are_left_out_without_a_query():
@@ -183,7 +204,7 @@ async def test_items_logs_cannot_decide_are_left_out_without_a_query():
 
 
 async def test_no_rows_waits_and_keeps_what_was_found():
-    workspace = Workspace({CHECKS[SQL_ITEM]: [2, 2, 0]})
+    workspace = Workspace({CHECKS[SQL_ITEM].sql: [2, 2, 0]})
     with pytest.raises(NoRowsYet) as raised:
         await workspace.check(API_ITEM, SQL_ITEM)
     assert raised.value.code == "no_rows_yet"
@@ -195,7 +216,7 @@ async def test_no_rows_waits_and_keeps_what_was_found():
 
 async def test_a_missing_permission_gives_the_exact_grant_and_keeps_what_was_found():
     workspace = Workspace(
-        {CHECKS[SQL_ITEM]: [2, 2, 0], CHECKS[API_ITEM]: DENIED}, user="o`wner@example.com"
+        {CHECKS[SQL_ITEM].sql: [2, 2, 0], CHECKS[API_ITEM].sql: DENIED}, user="o`wner@example.com"
     )
     with pytest.raises(NeedsGrant) as raised:
         await workspace.check(API_ITEM, SQL_ITEM)
@@ -209,11 +230,21 @@ async def test_a_missing_permission_gives_the_exact_grant_and_keeps_what_was_fou
     assert "example.com" not in str(raised.value)
 
 
+async def test_the_grant_names_only_tables_the_refused_query_reads():
+    item = "connected.genie_mcp"  # its SQL also holds system.ai.genie_one_mcp, which is a value
+    with pytest.raises(NeedsGrant) as raised:
+        await Workspace({CHECKS[item].sql: DENIED}).check(item)
+    assert raised.value.statement == (
+        "GRANT USE CATALOG ON CATALOG system TO `owner@example.com`;\n"
+        "GRANT USE SCHEMA ON SCHEMA system.access TO `owner@example.com`;\n"
+        "GRANT SELECT ON TABLE system.access.audit TO `owner@example.com`;"
+    )
+
+
 @pytest.mark.parametrize(
     ("answer", "error", "code"),
     [
-        (httpx.Response(401), AuthExpired, "http_401"),
-        (httpx.Response(403), PermanentFailure, "http_403"),
+        (httpx.Response(400), PermanentFailure, "http_400"),
         (httpx.Response(503), TemporaryFailure, "http_503"),
         (httpx.Response(200, text="<html>"), TemporaryFailure, "unreadable_reply"),
         (_failed("[PARSE_SYNTAX_ERROR] secret"), PermanentFailure, "statement_failed"),
@@ -222,12 +253,34 @@ async def test_a_missing_permission_gives_the_exact_grant_and_keeps_what_was_fou
         ({"state": "CANCELED"}, TemporaryFailure, "statement_canceled"),
     ],
 )
-async def test_every_other_ending_is_typed_and_keeps_what_was_found(answer, error, code):
-    workspace = Workspace({CHECKS[SQL_ITEM]: [2, 2, 0], CHECKS[API_ITEM]: answer})
+async def test_one_failing_item_does_not_stop_the_others(answer, error, code):
+    workspace = Workspace({CHECKS[API_ITEM].sql: answer, CHECKS[SQL_ITEM].sql: [2, 2, 0]})
     with pytest.raises(error) as raised:
-        await workspace.check(SQL_ITEM, API_ITEM)
+        await workspace.check(API_ITEM, SQL_ITEM, "connected.genie_mcp")
     assert (raised.value.code, str(raised.value)) == (code, code)
+    assert raised.value.failed == {API_ITEM: code}
     assert list(raised.value.found) == [SQL_ITEM]
+    assert list(raised.value.waiting) == ["connected.genie_mcp"]
+
+
+async def test_a_refused_token_stops_at_once():
+    workspace = Workspace({CHECKS[API_ITEM].sql: httpx.Response(401)})
+    with pytest.raises(AuthExpired) as raised:
+        await workspace.check(API_ITEM, SQL_ITEM)
+    assert raised.value.code == "http_401" and len(workspace.statements()) == 1
+
+
+async def test_a_grant_wins_then_a_retry_then_a_failure_then_the_wait():
+    order = ["connected.genie_mcp", "connected.catalog.metadata", API_ITEM, SQL_ITEM]
+    answers = {
+        CHECKS[order[1]].sql: _failed("broken"),
+        CHECKS[API_ITEM].sql: httpx.Response(503),
+        CHECKS[SQL_ITEM].sql: DENIED,
+    }
+    for expected in (NeedsGrant, TemporaryFailure, PermanentFailure, NoRowsYet):
+        with pytest.raises(expected):
+            await Workspace(answers).check(*order)
+        order.pop()
 
 
 @pytest.mark.parametrize(
@@ -246,7 +299,7 @@ async def test_a_cut_connection_may_work_later(problem, code, monkeypatch):
 
 async def test_a_slow_query_is_polled_then_cancelled(monkeypatch):
     monkeypatch.setattr(log_checks, "POLL_SECONDS", 0)
-    workspace = Workspace({CHECKS[SQL_ITEM]: {"state": "PENDING"}})
+    workspace = Workspace({CHECKS[SQL_ITEM].sql: {"state": "PENDING"}})
     workspace.polls = [{"state": "RUNNING"}, [1, 1, 0]]
     assert (await workspace.check(SQL_ITEM))[SQL_ITEM][0] == "supports"
 
@@ -255,6 +308,72 @@ async def test_a_slow_query_is_polled_then_cancelled(monkeypatch):
         await workspace.check(SQL_ITEM)
     assert raised.value.code == "statement_timeout"
     assert workspace.requests[-1].url.path == "/api/2.0/sql/statements/q-1/cancel"
+
+
+async def test_a_query_nobody_waits_for_is_cancelled(monkeypatch):
+    monkeypatch.setattr(log_checks, "POLL_SECONDS", 0)
+    for lost in (httpx.ReadTimeout("t"), httpx.Response(401), asyncio.CancelledError()):
+        workspace = Workspace({CHECKS[SQL_ITEM].sql: {"state": "RUNNING"}})
+        workspace.polls = [lost]
+        with pytest.raises((TemporaryFailure, AuthExpired, asyncio.CancelledError)):
+            await workspace.check(SQL_ITEM)
+        assert workspace.requests[-1].url.path == "/api/2.0/sql/statements/q-1/cancel"
+
+
+async def test_a_warehouse_that_stops_midway_is_not_started_again():
+    workspace = Workspace({CHECKS[SQL_ITEM].sql: [1, 1, 0]})
+    workspace.stops_after = 1
+    with pytest.raises(TemporaryFailure) as raised:
+        await workspace.check(SQL_ITEM, API_ITEM)
+    assert raised.value.failed == {API_ITEM: "warehouse_not_running"}
+    assert len(workspace.statements()) == 1 and list(raised.value.found) == [SQL_ITEM]
+
+
+async def test_no_access_to_the_warehouse_says_what_to_ask_for():
+    workspace = Workspace({CHECKS[SQL_ITEM].sql: httpx.Response(403)})
+    with pytest.raises(NeedsGrant) as raised:
+        await workspace.check(SQL_ITEM)
+    assert raised.value.code == "needs_warehouse_access"
+    assert "CAN USE" in raised.value.statement and WAREHOUSE in raised.value.statement
+
+
+async def test_a_generic_user_agent_is_refused():
+    generic = [
+        "Mozilla", "python-requests", "python-httpx", "databricks-sdk-py", "Databricks Dbt",
+        "PyDatabricksSqlConnector", "curl", "node", "java", "x86_64",
+    ]
+    for user_agent in generic:
+        workspace = Workspace()
+        with pytest.raises(PermanentFailure) as raised:
+            await workspace.check(SQL_ITEM, user_agent=user_agent)
+        assert raised.value.code == "generic_user_agent" and not workspace.statements()
+    workspace = Workspace({CHECKS[SQL_ITEM].sql: [1, 1, 0]})
+    assert await workspace.check(SQL_ITEM, user_agent="Go-Data_Metrics")
+
+
+async def test_the_form_needs_an_underscore_and_a_version_in_the_full_string():
+    assert "RLIKE :ua_form" in CHECKS["connected.telemetry.format"].sql
+    for product, sent, right in (
+        ("Acme_Sync", "python/3 (acme_sync/1.2)", True),
+        ("Acme_Sync", "acme_sync/v2", True),
+        ("Acme_Sync", "acme_sync", False),
+        ("Acme_Sync", "acme_sync/", False),
+        ("Acme_Sync", "acme_syncpro/1.2", False),
+        ("AcmeSync", "acmesync/1.2", False),
+        ("Acme_", "acme_/1.2", False),
+    ):
+        workspace = Workspace({CHECKS[SQL_ITEM].sql: [1, 1, 0]})
+        await workspace.check(SQL_ITEM, user_agent=product)
+        values = {p["name"]: p["value"] for p in workspace.statements()[0]["parameters"]}
+        assert bool(re.search(values["ua_form"], sent)) == right, (product, sent)
+
+
+async def test_sharing_evidence_claims_no_window_or_user_agent_and_needs_none():
+    item = "delta_sharing.recipient"
+    workspace = Workspace({CHECKS[item].sql: [1, 1, 0]})
+    assert await workspace.check(item, user_agent=None) == {
+        item: ("supports", {"query_id": "q-1", "row_count": 1})
+    }
 
 
 @pytest.mark.parametrize(
@@ -282,7 +401,7 @@ async def test_a_stopped_warehouse_is_never_started(configured, warehouses, erro
 async def test_without_a_configured_warehouse_the_first_running_one_is_used():
     states = {"a": "STOPPED", "b": "RUNNING", "c": "RUNNING"}
     workspace = Workspace(
-        {CHECKS[SQL_ITEM]: [1, 1, 0]}, [{"id": k * 16, "state": v} for k, v in states.items()]
+        {CHECKS[SQL_ITEM].sql: [1, 1, 0]}, [{"id": k * 16, "state": v} for k, v in states.items()]
     )
     await workspace.check(SQL_ITEM, warehouse_id=None)
     assert workspace.statements()[0]["warehouse_id"] == "b" * 16
@@ -304,7 +423,7 @@ async def test_a_bad_host_or_token_is_refused_before_any_request(option, error, 
 
 async def test_nothing_about_the_owner_the_token_or_the_traffic_is_logged(caplog):
     caplog.set_level("DEBUG", logger="codaf")
-    workspace = Workspace({CHECKS[SQL_ITEM]: DENIED})
+    workspace = Workspace({CHECKS[SQL_ITEM].sql: DENIED})
     with pytest.raises(NeedsGrant):
         await workspace.check(SQL_ITEM)
     assert caplog.records

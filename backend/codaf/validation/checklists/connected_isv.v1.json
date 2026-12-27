@@ -98,7 +98,7 @@
   },
   {
    "id": "connected.telemetry.format",
-   "title": "The User-Agent is yours, in the required form, set by the product",
+   "title": "Your User-Agent has the required form",
    "why": "One fixed form, partner_product/version, lets every connector be counted the same way.",
    "must_pass": true,
    "who": "app",
@@ -109,10 +109,28 @@
     ]
    ],
    "applies_when": [],
-   "ask": "Show that the product sets partner_product/version itself, with a different value for each product, and never asks the customer to.",
-   "question": "Is the User-Agent in the form partner_product/version, with an underscore, and set by the product rather than by the customer?",
+   "ask": "Paste the User-Agent exactly as your product sends it, then run the product so it appears in your audit log, or point us at the code that sets it.",
+   "question": "Does the product send a User-Agent in the form partner_product/version, with an underscore and a version?",
    "source_url": "https://isvpartners.databricks.com/docs/isv-partners/telemetry-attribution#user-agent-format",
-   "note": "The format table calls the version optional, while the SDK pages need one. The app accepts a value without a version."
+   "note": "Pasting the value proves nothing by itself. The format table calls the version optional, while the SDK pages need one, so a value without a version is not enough."
+  },
+  {
+   "id": "connected.telemetry.set_by_product",
+   "title": "The product sets the User-Agent, not the customer",
+   "why": "A value the customer has to type is often missing or wrong.",
+   "must_pass": false,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Point us at the code that sets it, or show that your setup never asks the customer for it. Use a different value for each product.",
+   "question": "Does the product set the User-Agent itself, without asking the customer to?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/telemetry-attribution#format-guidelines"
   },
   {
    "id": "connected.telemetry.embedded",

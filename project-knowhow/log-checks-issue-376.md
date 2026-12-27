@@ -8,13 +8,20 @@ Code: `backend/codaf/validation/log_checks.py`. Tests: `tests/test_validation_lo
 Observed live on 2026-12-27.
 
 ## What a caller must do
-- **Every ending except success is an exception, and its `found` holds the items that did finish.**
-  Store those first. `NoRowsYet.waiting` holds the evidence to store as `not_found` when the caller
-  stops waiting.
-- **`NeedsGrant.statement` names the owner.** Show it to them; never log it.
+- **Every ending except success is one exception that carries what every item came to:** `found`
+  (store those first), `waiting` (the evidence to store as `not_found` when the caller stops
+  waiting) and `failed` (item to code). Only a refused token stops the other items. `NeedsGrant`
+  wins over `TemporaryFailure`, then `PermanentFailure`, then `NoRowsYet`.
+- **`NeedsGrant` has two codes.** `needs_grant` holds GRANT statements that name the owner: show
+  them, never log them. `needs_warehouse_access` holds a sentence, because CAN USE is not SQL.
 - **Items in `NOT_DECIDED` are left out of the answer.** Do not store anything for them.
-- `run_log_check` does nothing without a User-Agent, so a data provider who has none never gets the
-  four OpenSharing checks, although those do not match on it.
+- **The four OpenSharing answers carry no `window` or `user_agent`**, because those checks use
+  neither. `status.py` counts a log answer only when its `user_agent` is the current one, and the
+  record creates a `log_check` only when a User-Agent is set. Both must change before these count.
+- The User-Agent is stored without its version. `connected.telemetry.format` looks for the version
+  in the full audit string.
+- Generic values (browsers, languages, drivers, Databricks tools) are refused with
+  `generic_user_agent`: they would credit the product with the owner's own traffic.
 
 ## How a User-Agent appears
 - `system.query.history` has no User-Agent column. `client_application` holds the product part
@@ -26,7 +33,8 @@ Observed live on 2026-12-27.
 - Match a whole word. A plain `LIKE '%Acme_Sync%'` also credits `Acme_SyncPro`.
 
 ## Traps
-- **A statement sent to a stopped warehouse starts it.** Read the state first.
+- **A statement sent to a stopped warehouse starts it.** Read the state before every
+  statement: it can stop between two.
 - **`information_schema` hides what the owner cannot see**, without an error. The managed-table check
   finds nothing until the owner can see the table the product wrote.
 - **A missing privilege comes back as HTTP 200** with state `FAILED` and `sql_state` `42501`.

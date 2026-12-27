@@ -18,9 +18,11 @@ The error names and codes match ``validation/gateway.py`` (#383), so a caller ca
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -34,7 +36,8 @@ MAX_ROWS = 1000
 WAIT_SECONDS = 50
 POLL_SECONDS = 2.0
 POLLS = 5
-HTTP_TIMEOUT_SECONDS = WAIT_SECONDS + 15.0
+STATEMENT_TIMEOUT_SECONDS = WAIT_SECONDS + 15.0
+HTTP_TIMEOUT_SECONDS = 15.0
 
 Evidence = dict[str, Any]
 Found = dict[str, tuple[str, Evidence]]
@@ -43,13 +46,16 @@ Found = dict[str, tuple[str, Evidence]]
 class LogCheckError(RuntimeError):
     """A check that did not finish. ``code`` is safe to store and show.
 
-    ``found`` holds the answers of the items that did finish.
+    ``found`` holds the answers of the items that did finish, ``waiting`` the evidence of those
+    with no rows yet, and ``failed`` the code of each one that could not be checked.
     """
 
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
         self.found: Found = {}
+        self.waiting: dict[str, Evidence] = {}
+        self.failed: dict[str, str] = {}
 
 
 class AuthExpired(LogCheckError):
@@ -65,29 +71,39 @@ class PermanentFailure(LogCheckError):
 
 
 class NeedsGrant(LogCheckError):
-    """The owner may not read a system table. ``statement`` is what an admin has to run.
+    """The owner lacks a permission. ``statement`` is what to ask an admin for.
 
-    It names the owner, so show it to them and never log it.
+    ``needs_grant``: the exact GRANT statements for the system tables. It names the owner, so show
+    it to them and never log it. ``needs_warehouse_access``: a sentence, because that permission is
+    not granted with SQL.
     """
 
-    def __init__(self, statement: str) -> None:
-        super().__init__("needs_grant")
+    def __init__(self, statement: str, code: str = "needs_grant") -> None:
+        super().__init__(code)
         self.statement = statement
 
 
 class NoRowsYet(LogCheckError):
-    """Some items have no rows yet. Logs arrive late, so check again later.
+    """The items in ``waiting`` have no rows yet. Logs arrive late, so check again later.
 
-    ``waiting`` maps those items to the evidence to store if the caller stops waiting.
+    Store their evidence with ``not_found`` if you stop waiting.
     """
-
-    def __init__(self, waiting: dict[str, Evidence]) -> None:
-        super().__init__("no_rows_yet")
-        self.waiting = waiting
 
 
 class _Denied(Exception):
     """The statement failed for a missing privilege."""
+
+
+@dataclass(frozen=True, slots=True)
+class Check:
+    """One item's query, and the system tables it needs a grant for.
+
+    A check with no tables reads only ``information_schema``, which needs no grant, shows what
+    exists now, and does not look for the User-Agent.
+    """
+
+    sql: str
+    tables: tuple[str, ...] = ()
 
 
 # --- The SQL -------------------------------------------------------------------------------------
@@ -139,6 +155,12 @@ _MANAGED_TABLES = (
     "JOIN system.information_schema.tables t "
     "ON t.table_catalog = w.c AND t.table_schema = w.s AND t.table_name = w.n "
     "WHERE t.table_type IN ('MANAGED', 'EXTERNAL')"
+)
+
+# The full string: query history drops the version. An unversioned value is not in the right form.
+_USER_AGENT_FORM = (
+    "SELECT count(*), count_if(formed), 0 FROM (SELECT "  # noqa: S608
+    f"lower(user_agent) RLIKE :ua_form AS formed {_EVENTS} ORDER BY formed DESC LIMIT {MAX_ROWS})"
 )
 
 # A few one-row INSERTs can be bookkeeping. This many in one hour is loading row by row.
@@ -220,30 +242,33 @@ _SHARE_GRANT = (
     f"WHERE {_SHARE} AND r.{_RECIPIENT}"
 )
 
-CHECKS: Mapping[str, str] = {
-    "connected.telemetry.sql": _seen(_QUERIES),
-    "connected.telemetry.api": _API_CALLS,
-    "connected.uc.namespace": _UNITY_CATALOG,
-    "connected.uc.managed_tables": _MANAGED_TABLES,
-    "connected.ingest.bulk": _BULK_LOADS,
-    "connected.genie_mcp": _GENIE_MCP,
-    "connected.transform.in_place": _TRANSFORMS,
-    "connected.orchestrate.api": _JOB_RUNS,
-    "connected.catalog.metadata": _METADATA,
-    "built_on.cost_tags": _COST_TAGS,
-    "built_on.genie_mcp": _GENIE_MCP,
-    "delta_sharing.privileges": _SHARE_PRIVILEGES,
-    "delta_sharing.test_share": _SHARED_TABLES,
-    "delta_sharing.recipient": _VALIDATION_RECIPIENT,
-    "delta_sharing.grant": _SHARE_GRANT,
+_AUDIT = "system.access.audit"
+_LINEAGE_TABLE = "system.access.table_lineage"
+_HISTORY = "system.query.history"
+
+CHECKS: Mapping[str, Check] = {
+    "connected.telemetry.sql": Check(_seen(_QUERIES), (_HISTORY,)),
+    "connected.telemetry.api": Check(_API_CALLS, (_AUDIT,)),
+    "connected.telemetry.format": Check(_USER_AGENT_FORM, (_AUDIT,)),
+    "connected.uc.namespace": Check(_UNITY_CATALOG, (_LINEAGE_TABLE, _HISTORY)),
+    "connected.uc.managed_tables": Check(_MANAGED_TABLES, (_LINEAGE_TABLE, _HISTORY)),
+    "connected.ingest.bulk": Check(_BULK_LOADS, (_HISTORY,)),
+    "connected.genie_mcp": Check(_GENIE_MCP, (_AUDIT,)),
+    "connected.transform.in_place": Check(_TRANSFORMS, (_LINEAGE_TABLE, _HISTORY)),
+    "connected.orchestrate.api": Check(_JOB_RUNS, (_AUDIT,)),
+    "connected.catalog.metadata": Check(_METADATA, (_HISTORY,)),
+    "built_on.cost_tags": Check(_COST_TAGS, (_HISTORY, "system.billing.usage")),
+    "built_on.genie_mcp": Check(_GENIE_MCP, (_AUDIT,)),
+    "delta_sharing.privileges": Check(_SHARE_PRIVILEGES),
+    "delta_sharing.test_share": Check(_SHARED_TABLES),
+    "delta_sharing.recipient": Check(_VALIDATION_RECIPIENT),
+    "delta_sharing.grant": Check(_SHARE_GRANT),
 }
 
 # Items whose proof names logs although no system table can answer them.
 NOT_DECIDED: Mapping[str, str] = {
     "connected.telemetry.lakebase": "Postgres connections and their application name are not in "
     "any system table.",
-    "connected.telemetry.format": "A log shows the value, not whether the product or the customer "
-    "set it.",
     "connected.telemetry.embedded": "A log does not show which requests came through a host "
     "platform.",
     "connected.public_apis": "Calls to APIs that are not documented are not marked, or not logged.",
@@ -266,7 +291,17 @@ WHO_AM_I = "SELECT current_user()"
 # --- Running it ----------------------------------------------------------------------------------
 
 _WAREHOUSE_ID = re.compile(r"[A-Za-z0-9]{1,64}")
-_GRANTED_TABLE = re.compile(r"\bsystem\.(?!information_schema\.)[a-z_]+\.[a-z_]+")
+# What browsers, languages, drivers and Databricks tools send on their own. Matching one would
+# credit the product with everybody's traffic. A name with an underscore is a product's.
+_GENERIC_USER_AGENT = re.compile(
+    r"(databricks|pydatabricks|mozilla|applewebkit|khtml|gecko|chrome|chromium|safari|firefox|edg|"
+    r"opera|python|pip|urllib3?|aiohttp|httpx|requests|curl|wget|java|jdbc|odbc|okhttp|"
+    r"apache-httpclient|armeria|go|go-http-client|node|node-fetch|nodejs|axios|undici|got|ruby|php|"
+    r"dotnet|postman|postmanruntime|insomnia|simba|spark|pyspark|spark_connect|dbt|terraform|"
+    r"mlflow|jobrun|unknown|os|linux|windows|win64|macos|darwin|macintosh|x64|x86_64|amd64|arm64|"
+    r"aarch64|auth|runtime|cli|sdk|client|version)([^a-z0-9_][^_]*)?|pydatabrickssqlconnector|"
+    r"databricks[a-z0-9]*"
+)
 _RETRY_CODES = {
     "ABORTED",
     "DEADLINE_EXCEEDED",
@@ -291,22 +326,24 @@ async def run_log_check(
 ) -> Found:
     """``{item id: (observation, evidence)}`` for every item in ``items`` that logs can decide.
 
-    Raises a ``LogCheckError`` when any item could not be answered; its ``found`` holds the rest.
+    Every item is tried, and only a refused token stops the rest. If any item could not be answered
+    one ``LogCheckError`` is raised at the end, carrying what every item came to. When several
+    things went wrong the first of these wins: ``NeedsGrant`` (a person has to act),
+    ``TemporaryFailure`` (a retry may settle more), ``PermanentFailure``, ``NoRowsYet``.
+
     ``now`` must carry a time zone.
     """
     checks = {item["id"]: CHECKS[item["id"]] for item in items if item["id"] in CHECKS}
     if not checks:
         return {}
-    if not user_agent or not user_agent.strip():
-        raise PermanentFailure("needs_user_agent")
     _check_access(host, token)
     until = (now or datetime.now(UTC)).astimezone(UTC)
     since = until - WINDOW
-    parameters = _parameters(user_agent, since, until)
 
     found: Found = {}
     waiting: dict[str, Evidence] = {}
-    denied: list[str] = []
+    errors: dict[str, LogCheckError] = {}
+    denied: set[str] = set()
     async with httpx.AsyncClient(
         transport=transport,
         timeout=HTTP_TIMEOUT_SECONDS,
@@ -314,32 +351,42 @@ async def run_log_check(
         headers={"Authorization": f"Bearer {token}"},
     ) as client:
         try:
-            warehouse = await _running_warehouse(client, warehouse_id)
-            for item_id, sql in checks.items():
+            warehouse = await _warehouse(client, warehouse_id)
+            for item_id, check in checks.items():
                 try:
-                    query_id, row = await _run(client, warehouse, sql, parameters)
+                    parameters = _parameters(user_agent, since, until) if check.tables else []
+                    query_id, row = await _run(client, warehouse, check.sql, parameters)
+                    rows, supports, contradicts = _counts(row)
                 except _Denied:
-                    denied.append(sql)
+                    denied.update(check.tables)
+                    errors[item_id] = NeedsGrant("")
                     continue
-                rows, supports, contradicts = _counts(row)
-                evidence = {
-                    "query_id": query_id,
-                    "row_count": rows,
-                    "window": f"{since.date()}/{until.date()}",
-                    "user_agent": user_agent,
-                }
+                except AuthExpired:
+                    raise
+                except LogCheckError as error:
+                    errors[item_id] = error
+                    continue
+                evidence: Evidence = {"query_id": query_id, "row_count": rows}
+                if check.tables:
+                    evidence["window"] = f"{since.date()}/{until.date()}"
+                    evidence["user_agent"] = user_agent
                 if not rows:
                     waiting[item_id] = evidence
                 elif contradicts:
                     found[item_id] = ("contradicts", evidence)
                 else:
                     found[item_id] = ("supports" if supports else "not_found", evidence)
-            if denied:
-                raise NeedsGrant(await _grant(client, warehouse, denied))
+            for kind in (NeedsGrant, TemporaryFailure, PermanentFailure):
+                for error in errors.values():
+                    if isinstance(error, NeedsGrant) and not error.statement:
+                        error = NeedsGrant(await _grant(client, warehouse, denied))
+                    if isinstance(error, kind):
+                        raise error
             if waiting:
-                raise NoRowsYet(waiting)
+                raise NoRowsYet("no_rows_yet")
         except LogCheckError as error:
-            error.found = found
+            error.found, error.waiting = found, waiting
+            error.failed = {item_id: e.code for item_id, e in errors.items()}
             raise
     return found
 
@@ -355,31 +402,33 @@ def _check_access(host: str, token: str) -> None:
         raise AuthExpired("invalid_token")
 
 
-def _parameters(user_agent: str, since: datetime, until: datetime) -> list[dict[str, str]]:
-    name = user_agent.strip().lower()
+def _parameters(user_agent: str | None, since: datetime, until: datetime) -> list[dict[str, str]]:
+    name = (user_agent or "").strip().lower()
+    if not name:
+        raise PermanentFailure("needs_user_agent")
+    if _GENERIC_USER_AGENT.fullmatch(name):
+        raise PermanentFailure("generic_user_agent")
     like = re.sub(r"([!%_])", r"!\1", name)
     # Whole word, so Acme_Sync does not take credit for Acme_SyncPro. A version follows a "/".
-    word = f"(^|[^a-z0-9._-]){re.escape(name)}($|[^a-z0-9._-])"
+    start = "(^|[^a-z0-9._-])"
+    word = f"{start}{re.escape(name)}($|[^a-z0-9._-])"
+    # partner_product/version: an underscore between two parts, then a version
+    form = f"{start}(?=[a-z0-9.-]+_[a-z0-9]){re.escape(name)}/v?[0-9]"
     return [
         {"name": "ua_like", "value": f"%{like}%", "type": "STRING"},
         {"name": "ua_word", "value": word, "type": "STRING"},
+        {"name": "ua_form", "value": form, "type": "STRING"},
         {"name": "since", "value": since.isoformat(), "type": "TIMESTAMP"},
         {"name": "until", "value": until.isoformat(), "type": "TIMESTAMP"},
         {"name": "since_date", "value": since.date().isoformat(), "type": "DATE"},
     ]
 
 
-async def _running_warehouse(client: httpx.AsyncClient, configured: str | None) -> str:
-    """The configured warehouse, else the first running one the owner can use.
-
-    A statement sent to a stopped warehouse starts it, so its state is always read first.
-    """
+async def _warehouse(client: httpx.AsyncClient, configured: str | None) -> str:
+    """The configured warehouse, else the first running one the owner can use."""
     if configured:
         if not _WAREHOUSE_ID.fullmatch(configured):
             raise PermanentFailure("invalid_warehouse")
-        found = await _request(client, "GET", f"/api/2.0/sql/warehouses/{configured}")
-        if found.get("state") != "RUNNING":
-            raise TemporaryFailure("warehouse_not_running")
         return configured
     listed = (await _request(client, "GET", "/api/2.0/sql/warehouses")).get("warehouses")
     for warehouse in listed or []:
@@ -392,33 +441,50 @@ async def _run(
     client: httpx.AsyncClient, warehouse: str, sql: str, parameters: list[dict[str, str]]
 ) -> tuple[str, list[Any]]:
     """The statement's id and its first row."""
-    reply = await _request(
-        client,
-        "POST",
-        "/api/2.0/sql/statements",
-        {
-            "warehouse_id": warehouse,
-            "statement": sql,
-            "parameters": parameters,
-            "row_limit": MAX_ROWS,
-            "wait_timeout": f"{WAIT_SECONDS}s",
-            "on_wait_timeout": "CONTINUE",
-            "format": "JSON_ARRAY",
-            "disposition": "INLINE",
-        },
-    )
+    try:
+        # A statement sent to a stopped warehouse starts it, so its state is read every time.
+        found = await _request(client, "GET", f"/api/2.0/sql/warehouses/{warehouse}")
+        if found.get("state") != "RUNNING":
+            raise TemporaryFailure("warehouse_not_running")
+        reply = await _request(
+            client,
+            "POST",
+            "/api/2.0/sql/statements",
+            {
+                "warehouse_id": warehouse,
+                "statement": sql,
+                "parameters": parameters,
+                "row_limit": MAX_ROWS,
+                "wait_timeout": f"{WAIT_SECONDS}s",
+                "on_wait_timeout": "CONTINUE",
+                "format": "JSON_ARRAY",
+                "disposition": "INLINE",
+            },
+            timeout=STATEMENT_TIMEOUT_SECONDS,
+        )
+    except PermanentFailure as error:
+        if error.code != "http_403":
+            raise
+        raise NeedsGrant(
+            f"Ask a workspace admin for the CAN USE permission on SQL warehouse {warehouse}.",
+            "needs_warehouse_access",
+        ) from None
     query_id = str(reply.get("statement_id"))
     path = f"/api/2.0/sql/statements/{query_id}"
-    for _ in range(POLLS):
-        if _state(reply) not in ("PENDING", "RUNNING"):
-            break
-        await asyncio.sleep(POLL_SECONDS)
-        reply = await _request(client, "GET", path)
+    try:
+        for _ in range(POLLS):
+            if _state(reply) not in ("PENDING", "RUNNING"):
+                break
+            await asyncio.sleep(POLL_SECONDS)
+            reply = await _request(client, "GET", path)
+        if _state(reply) in ("PENDING", "RUNNING"):
+            raise TemporaryFailure("statement_timeout")
+    except BaseException:  # the task being cancelled included: nobody will read the answer
+        with contextlib.suppress(LogCheckError):
+            await _request(client, "POST", f"{path}/cancel")
+        raise
     state = _state(reply)
     logger.info("log check statement: state=%s", state)
-    if state in ("PENDING", "RUNNING"):
-        await _request(client, "POST", f"{path}/cancel")
-        raise TemporaryFailure("statement_timeout")
     if state == "FAILED":
         _raise_failed(reply["status"])
     if state != "SUCCEEDED":
@@ -454,9 +520,9 @@ def _counts(row: list[Any]) -> tuple[int, int, int]:
     return rows, supports, contradicts
 
 
-async def _grant(client: httpx.AsyncClient, warehouse: str, denied: list[str]) -> str:
+async def _grant(client: httpx.AsyncClient, warehouse: str, denied: set[str]) -> str:
     """Everything the refused queries need, so the owner has to ask an admin only once."""
-    tables = sorted({table for sql in denied for table in _GRANTED_TABLE.findall(sql)})
+    tables = sorted(denied)
     if not tables:
         raise PermanentFailure("permission_denied")
     try:
@@ -475,11 +541,15 @@ async def _grant(client: httpx.AsyncClient, warehouse: str, denied: list[str]) -
 
 
 async def _request(
-    client: httpx.AsyncClient, method: str, path: str, body: dict[str, Any] | None = None
+    client: httpx.AsyncClient,
+    method: str,
+    path: str,
+    body: dict[str, Any] | None = None,
+    timeout: float = HTTP_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """The JSON object a call returns. Raised ``from None``: httpx errors can quote a header."""
     try:
-        response = await client.request(method, path, json=body)
+        response = await client.request(method, path, json=body, timeout=timeout)
     except httpx.TimeoutException:
         raise TemporaryFailure("timeout") from None
     except httpx.TransportError:

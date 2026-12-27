@@ -96,7 +96,8 @@ def test_load_returns_the_file_with_its_hash_and_refuses_an_unknown_one() -> Non
 REQUIRED: dict[str, set[str]] = {
     "connected_isv": {
         "connected.telemetry.sql", "connected.telemetry.api", "connected.telemetry.lakebase",
-        "connected.telemetry.format", "connected.oauth.u2m", "connected.oauth.m2m",
+        "connected.telemetry.format", "connected.telemetry.set_by_product",
+        "connected.oauth.u2m", "connected.oauth.m2m",
         "connected.uc.namespace", "connected.uc.least_privilege", "connected.uc.staging",
         "connected.uc.managed_tables", "connected.uc.metadata", "connected.named_connector",
         "connected.genie.attribution", "connected.genie.links", "connected.genie.branding",
