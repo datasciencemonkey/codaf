@@ -81,8 +81,6 @@ PENDING: dict[tuple[str, str], int] = {}
 # Developer modules the validation app still loads at boot. This list only shrinks too.
 LOADED_WITH_DEVELOPER_MODE_OFF = frozenset(
     """
-    evidence evidence.pack evidence.pwaf evidence.pwaf.validator evidence.store
-    evidence.templates evidence.url_scan evidence.user_agent evidence.validate
     github terminal terminal.bearer_sidecar terminal.bearer_source
     """.split()
 )
