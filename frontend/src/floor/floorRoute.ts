@@ -11,10 +11,13 @@
  *                              only on the Floor
  *   #floor/archive             the Archive page, in place of the runs (#266)
  *   #validations[/agent]       the validation view (#378), and the Agent sheet over it
+ *   #validations/<id>[/agent]  one validation (#379)
+ *   #validations/new[?product=<name>&type=<partner type>]  start one, filled in
  *   ?repo=<owner/repo>&group=status|repo&fake=<scenario>
  *
- * The bare URL opens Home (#301; the Floor from S9, #249, until then), and so does every bare
- * hash that went to the default. Home is also the brand's link and ⌘K's "Home".
+ * The bare URL opens the validation view (#378). In the developer view, which only a server with
+ * developer mode on has, it opens Home (#301), and so does every bare hash that went to the
+ * default. There Home is also the brand's link and ⌘K's "Home".
  */
 export type FloorOverlay = "connections" | "agent" | "guardrails";
 export type FloorGroup = "status" | "repo";
@@ -32,6 +35,10 @@ export interface FloorRoute {
   home?: true;
   /** The validation view's home (#378), in place of Home and the Floor; absent in the developer view. */
   validations?: true;
+  /** One validation's id, or "new" (#379); absent on the list. */
+  validation?: string;
+  /** What `#validations/new` is filled in with. */
+  draft?: { product?: string; type?: string };
   /** The Archive page (#266) is shown instead of the runs; absent otherwise. */
   archive?: true;
 }
@@ -76,8 +83,12 @@ const OVERLAYS: ReadonlySet<string> = new Set<FloorOverlay>(["connections", "age
 /** The hash for a route. Defaults (no filter, status grouping, no fake) are left out. */
 export function floorHash(route: FloorRoute): string {
   if (route.validations) {
-    const fake = route.fake ? `?${new URLSearchParams({ fake: route.fake })}` : "";
-    return `#validations${route.overlay === "agent" ? "/agent" : ""}${fake}`;
+    const query = new URLSearchParams();
+    if (route.validation === "new" && route.draft?.product) query.set("product", route.draft.product);
+    if (route.validation === "new" && route.draft?.type) query.set("type", route.draft.type);
+    if (route.fake) query.set("fake", route.fake);
+    const open = route.validation ? `/${encodeURIComponent(route.validation)}` : "";
+    return `#validations${open}${route.overlay === "agent" ? "/agent" : ""}${query.size ? `?${query}` : ""}`;
   }
   // A focused run and the Archive (#266) are on the Floor
   const home = route.home === true && !route.focusedRunId && !route.archive;
@@ -115,14 +126,20 @@ export function parseFloorHash(hash: string): ParsedFloorHash {
   const [pathPart, queryPart = ""] = raw.split("?", 2);
   const path = pathPart.replace(/\/+$/, "");
   const query = new URLSearchParams(queryPart);
-  if (!home && !floor && /^validations(?=$|\/)/.test(path)) {
+  const validations = !home && !floor ? path.match(/^validations(?:\/(?!agent$)([^/]+))?(\/agent)?$/) : null;
+  if (validations || (!home && !floor && path.startsWith("validations/"))) {
+    const validation = validations?.[1] ? decodeSegment(validations[1]) : null;
+    const product = query.get("product");
+    const type = query.get("type");
     const route: FloorRoute = {
       focusedRunId: null,
-      overlay: path === "validations/agent" ? "agent" : null,
+      overlay: validations?.[2] ? "agent" : null,
       repoFilter: null,
       group: "status",
       fake: query.get("fake") || null,
       validations: true,
+      ...(validation ? { validation } : {}),
+      ...(validation === "new" && (product || type) ? { draft: { ...(product ? { product } : {}), ...(type ? { type } : {}) } } : {}),
     };
     return { route, canonical: floorHash(route), agentDock: false, groupSet: false };
   }
