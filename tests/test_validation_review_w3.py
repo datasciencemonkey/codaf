@@ -304,7 +304,7 @@ async def test_a_public_repo_gives_its_head_and_an_older_commit(
 @pytest.mark.parametrize(
     ("mode", "says"),
     [("private", "private or does not exist"), ("moved", "git fetch failed"),
-     ("hang", "timed out"), ("big", "more than the 20000 bytes")],
+     ("hang", "timed out"), ("big", "larger than the 20000 bytes")],
 )
 async def test_a_fetch_that_redirects_asks_hangs_or_grows_is_stopped(
     tmp_path: Path, _scratch: Path, mode: str, says: str, monkeypatch: pytest.MonkeyPatch

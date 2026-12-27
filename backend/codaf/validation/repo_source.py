@@ -212,8 +212,9 @@ def main() -> int:
         text = str(exc)
         if "could not read Username" in text or "Authentication failed" in text:
             text = "the repo is private or does not exist"
-        elif text.endswith("failed: "):  # git was killed by a limit before it could say why
-            text += f"it needs more than the {size} bytes a download may take"
+        elif text.endswith("failed: ") or "index-pack" in text:
+            # The size limit kills git's index-pack; what git then says depends on its version.
+            text = f"the download is damaged, or larger than the {size} bytes allowed"
         print(" ".join(text.split())[:300] or type(exc).__name__, file=sys.stderr)
         return 1
     sys.stdout.write(json.dumps(fields))

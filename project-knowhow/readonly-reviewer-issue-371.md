@@ -13,7 +13,8 @@ The block owns the temporary folder and always deletes it, so items can share a 
 
 ## Fetching hostile git
 - Git has no size limit for a fetch. `fetch.unpackLimit=1` keeps what arrives in **one** pack, so
-  `RLIMIT_FSIZE` in the child bounds the download. Git is then killed with an empty stderr.
+  `RLIMIT_FSIZE` in the child bounds the download. What git then says depends on its
+  version: nothing at all (2.54), or `invalid index-pack output` (the CI runner's git).
 - A bundle path that is really a repo folder, or a `gitdir:` file, makes git run `upload-pack` with
   that repo's own config. Check that it is a regular file with the `# v2/v3 git bundle` signature.
 - One bundle is one pack: fetching any one of its refs brings every commit in it.
