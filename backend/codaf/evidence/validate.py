@@ -1,7 +1,7 @@
 """``run_validate_pwaf``: the vendored checker as a plain in-process function (issue #181).
 
 This is the call the main agent (#182) can wrap as a tool. It runs in the app, never in a
-Sandbox, and only on a tree the app built (``codaf.evidence.tree.materialize_head_tree``): the
+Sandbox, and only on a tree the app built (``codaf.source_tree.tree.materialize_head_tree``): the
 upstream checker follows symlinks and reads every file, so it must never see a downloaded or
 agent-written directory.
 """

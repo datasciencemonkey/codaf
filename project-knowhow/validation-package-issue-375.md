@@ -22,8 +22,8 @@ Code: `backend/codaf/validation/package.py`, and "Packages" in `record.py`. Test
   `config.py` reads as "not set". Wake the runner after `send`: it sets a date.
 - **Sending again is the recovery.** Each approval has its own outbox path (`<cycle>-<package>.zip`) and
   gives the same zip byte for byte (no dates, stored, fixed attributes), so a retry replaces the zip
-  instead of adding one. Until then a zip can be in the outbox while the record says `approved` with an `outbox_path`:
-  read that as "maybe there". An app update in between changes `app_version` in the manifest, so the
+  instead of adding one. Until then a zip can be in the outbox while the record says `approved` with an
+  `outbox_path`: read that as "maybe there". An app update in between changes `app_version` in the manifest, so the
   owner approves again.
 - **The write to the outbox holds the validation's row** (at most `WRITE_SECONDS`), so the
   owner's changes, and the runner's that take that lock, wait until it is recorded. Reads are not

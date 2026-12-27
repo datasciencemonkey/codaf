@@ -64,7 +64,8 @@ backend/codaf/          # Python >=3.11,<3.13 FastAPI app, domain modules, CLI
   omnigent/             # Opt-in advisory-locked omni host supervisor (spike-gated)
   publisher/            # Hardened bare-repo BundleChecker, in-process GitHubPublisher, `publisher` slot (RunPublisher)
   skills/               # Track -> skills mapping and the worker skills archive (#181)
-  evidence/             # Evidence pack: hostile-safe head tree, vendored validate_pwaf, track templates (#181)
+  evidence/             # Evidence pack: vendored validate_pwaf, track templates (#181)
+  source_tree/          # A commit of someone else's code as plain files, read as hostile input, and the limits of the child that reads it (#181, #371)
   terminal/             # Deny-by-default PTY env builder, cgroup guard, WS PTY manager (off by default; OBO only); run_relay.py: Open terminal's relay from Omnigent's attach (#348, labs only); control.py: Take control's ticket, writer lease and input gate (#350)
   worker/               # Single-writer fenced advisory-locked background loop
 shared/                 # The frontend/backend contract: a2ui-catalog.json; openapi.json + events.schema.json (generated, #198)
