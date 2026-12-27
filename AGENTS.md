@@ -73,6 +73,8 @@ docs/superpowers/specs/ # Approved design specification(s)
 tests/                  # pytest suites (real pgserver==0.1.4 Postgres + bare git repos)
 ```
 
+**Two parts over a shared core (#394).** Developer code and validation code may import core. Core imports neither, and they never import each other. A new file is core unless `tests/test_module_boundary.py` lists it as developer or validation, so list it there. That test counts lazy and type-only imports and module names in strings. Its list of today's exceptions only shrinks: fix the import, do not add an entry. `frontend/src/boundary.test.ts` holds the same rule for the screens.
+
 ---
 
 ## 4. Local Dev & Verification Commands
