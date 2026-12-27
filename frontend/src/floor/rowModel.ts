@@ -3,7 +3,8 @@ import type { Receipt } from "../state/useApprovals";
 import { TITLES, verbWord } from "./approvalText";
 import { bubbleOf, chatWord } from "./chatModel";
 import { beltOf, type BeltModel } from "./conveyorModel";
-import { ordinal, repoLabel, runMark, trackOf, type GitHubState } from "./runsModel";
+import { runMark } from "./runState";
+import { ordinal, repoLabel, trackOf, type GitHubState } from "./runsModel";
 import type { MarkKind } from "./StateMark";
 
 /**

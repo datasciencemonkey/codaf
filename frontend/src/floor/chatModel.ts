@@ -1,5 +1,6 @@
 import type { RunView, UpdateSummary, WorkerMessageView, WorkerReplyView } from "../api/types";
 import { allowedHref } from "./approvalText";
+import { chatLive } from "./runState";
 
 /**
  * A run's worker chat as pure data (#312; #316, #317, #319). Every word and link here comes from
@@ -8,11 +9,6 @@ import { allowedHref } from "./approvalText";
  */
 
 type ChatRun = Pick<RunView, "state" | "pr" | "chat"> & Partial<Pick<RunView, "omni_session">>;
-
-/** Open or closing: the worker is still up after the run's first task, until Close. */
-export function chatLive(run: Partial<Pick<RunView, "chat">>): boolean {
-  return run.chat?.state === "open" || run.chat?.state === "closing";
-}
 
 /** "Shipped · chat open", "No changes · chat open", "… · closing the chat"; null when no chat is up. */
 export function chatWord(run: ChatRun): string | null {

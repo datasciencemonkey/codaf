@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef } from "react";
 import type { ApprovalView, RunView } from "../api/types";
 import type { DesktopNotice } from "../hooks/useAttentionNotifications";
-import { bayNumber } from "./floorModel";
+import { bayNumber } from "./runState";
 import { repoLabel } from "./runsModel";
 
 /**

@@ -3,7 +3,7 @@ import { A2UISurface, type A2UIComponentNode, type A2UIEnvelope } from "../a2ui/
 import { envelopeOf } from "../api/conversation";
 import type { RunView, TurnView } from "../api/types";
 import { formatElapsed } from "./agentPanelModel";
-import { bayNumber } from "./floorModel";
+import { bayNumber } from "./runState";
 import "./turn.styles.css";
 
 /**
