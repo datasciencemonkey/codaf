@@ -1,33 +1,40 @@
 """Reads a recorded product demo (#372): its integration points, and one checklist item at a time.
 
 A video the gateway dropped still gets a fluent answer, so nothing here is trusted until the
-reply's input token count shows that the video was read (``_was_read``). Times outside the
-recording are refused, because the model invented them.
+input tokens show how much of the video was read (``_seconds_read``). Times outside that part are
+refused, because the model invented them, and "not there" needs the whole video.
 """
 
 from __future__ import annotations
 
 import json
+import math
 from typing import Annotated, Any, Literal
 
 import httpx
 from pydantic import BaseModel, Field
 
 from codaf.validation.gateway import (
-    UNTRUSTED_RULES,
+    PermanentFailure,
     Reply,
     UnusableAnswer,
     ask,
     clip,
-    count_text_tokens,
     data_url,
+    file_tokens,
     quote_untrusted,
     text_part,
 )
 
-# A video that was read costs 73 input tokens a second, at any size and length up to 300 s (live).
-# Half of that is asked for, so a small change in the rate does not turn every video away.
-MIN_VIDEO_TOKENS_PER_S = 36
+MEDIA_TYPES = ("video/mp4", "video/quicktime", "video/webm")
+MAX_POINTS = 100
+MAX_MOMENTS = 20
+# The gateway reads one frame a second, and each costs 73 input tokens at any size (live, 1 to
+# 300 s). Sound costs about 32 a second more, so a video with sound can look longer than it is.
+TOKENS_PER_SECOND = 73
+# The frame count is the length rounded to a whole second (5.4 s is 5 frames, live), so a video
+# that was read in full can look up to half a second short. This allows twice that.
+READ_TOLERANCE_S = 1.0
 END_TOLERANCE_S = 1.0  # the model rounds the end of the last scene up to a whole second
 
 POINTS_PROMPT = (
@@ -93,9 +100,10 @@ async def read_points(
 ) -> list[dict[str, Any]]:
     """The integration points shown: ``{start_s, what, evidence}`` each, in the model's order.
 
-    Raises ``UnusableAnswer`` when the video was not read or no time given is inside it, so an
-    empty list always means "read, and nothing there".
+    Raises ``UnusableAnswer`` when the video was not read to its end or no time given is inside it,
+    so an empty list always means "read, and nothing there".
     """
+    _check_video(duration_s, media_type)
     reply = await ask(
         [text_part(POINTS_PROMPT), _video_part(video, media_type)],
         list[_Point],
@@ -103,8 +111,11 @@ async def read_points(
         token=token,
         transport=transport,
     )
-    if not await _was_read(reply, duration_s, host=host, token=token, transport=transport):
+    read_s = await _seconds_read(reply, duration_s, host=host, token=token, transport=transport)
+    if read_s < _half(duration_s):
         raise UnusableAnswer("video_not_read")
+    if read_s + READ_TOLERANCE_S < duration_s:
+        raise UnusableAnswer("video_partly_read")
     points = [
         {"start_s": p.start_s, "what": clip(p.what), "evidence": clip(p.evidence)}
         for p in reply.value
@@ -112,7 +123,7 @@ async def read_points(
     ]
     if reply.value and not points:
         raise UnusableAnswer("times_outside_video")
-    return points
+    return points[:MAX_POINTS]
 
 
 async def match(
@@ -129,8 +140,10 @@ async def match(
 ) -> tuple[str, dict[str, Any]]:
     """One checklist item against one video: ``(observation, {"moments": [...]})``.
 
-    An answer with no moment inside the video is ``unusable``. A failed call raises.
+    An answer with no moment inside the part of the video that was read is ``unusable``, and so is
+    ``not_found`` when any of it was not. A failed call raises.
     """
+    _check_video(duration_s, media_type)
     prompt = "\n\n".join(
         [
             MATCH_PROMPT,
@@ -139,6 +152,7 @@ async def match(
             quote_untrusted("integration points", json.dumps(points, default=str)),
         ]
     )
+    unusable = "unusable", {"moments": []}
     try:
         reply = await ask(
             [text_part(prompt), _video_part(video, media_type)],
@@ -147,23 +161,34 @@ async def match(
             token=token,
             transport=transport,
         )
+        answer = reply.value
+        moments = [m for m in answer.moments if _inside(m, duration_s)]
+        needed_s = max((m.end_s for m in moments), default=0.0)
+        if answer.answer == "not_found":
+            needed_s = duration_s
+        read_s = await _seconds_read(
+            reply, max(needed_s, _half(duration_s)), host=host, token=token, transport=transport
+        )
     except UnusableAnswer:
-        return "unusable", {"moments": []}
-    if not await _was_read(reply, duration_s, host=host, token=token, transport=transport):
-        return "unusable", {"moments": []}
-    if reply.value.answer == "not_found":
-        return "not_found", {"moments": []}
-    moments = [
+        return unusable
+    if read_s < _half(duration_s):
+        return unusable
+    if answer.answer == "not_found":
+        return (
+            unusable if read_s + READ_TOLERANCE_S < duration_s else ("not_found", {"moments": []})
+        )
+    end_s = min(duration_s, read_s + READ_TOLERANCE_S)
+    evidence = [
         {
             "start_s": m.start_s,
             "end_s": min(m.end_s, duration_s),
             "what": clip(m.what),
             "on_screen": clip(m.on_screen),
         }
-        for m in reply.value.moments
-        if 0 <= m.start_s <= duration_s and m.start_s <= m.end_s <= duration_s + END_TOLERANCE_S
-    ]
-    return (reply.value.answer if moments else "unusable"), {"moments": moments}
+        for m in moments
+        if _inside(m, end_s)
+    ][:MAX_MOMENTS]
+    return (answer.answer, {"moments": evidence}) if evidence else unusable
 
 
 async def propose_track(
@@ -190,24 +215,35 @@ def _video_part(video: bytes, media_type: str) -> dict[str, Any]:
     return {"type": "video_url", "video_url": {"url": data_url(video, media_type)}}
 
 
-async def _was_read(
+def _check_video(duration_s: float, media_type: str) -> None:
+    number = isinstance(duration_s, int | float) and not isinstance(duration_s, bool)
+    if not number or not math.isfinite(duration_s) or duration_s <= 0:
+        raise PermanentFailure("invalid_duration")
+    if media_type not in MEDIA_TYPES:
+        raise PermanentFailure("unsupported_media_type")
+
+
+def _inside(moment: _Moment, end_s: float) -> bool:
+    return (
+        0 <= moment.start_s <= end_s and moment.start_s <= moment.end_s <= end_s + END_TOLERANCE_S
+    )
+
+
+def _half(duration_s: float) -> float:
+    """Less than this read means the video was dropped, not cut short. One frame at the least."""
+    return max(duration_s, 1.0) / 2
+
+
+async def _seconds_read(
     reply: Reply[Any],
-    duration_s: float,
+    enough_s: float,
     *,
     host: str,
     token: str,
     transport: httpx.AsyncBaseTransport | None,
-) -> bool:
-    """Did the input tokens include the video, and not only the text around it?
-
-    Text costs at most one token a byte. When that bound does not settle it (a short clip, or long
-    expectations), the text is counted exactly with one more small call.
-    """
-    needed = MIN_VIDEO_TOKENS_PER_S * max(duration_s, 1.0)
-    if reply.input_tokens < needed:
-        return False
-    texts = [UNTRUSTED_RULES, *(part["text"] for part in reply.parts if part["type"] == "text")]
-    if reply.input_tokens >= needed + sum(len(text.encode()) for text in texts):
-        return True
-    text_tokens = await count_text_tokens(reply.parts, host=host, token=token, transport=transport)
-    return text_tokens > 0 and reply.input_tokens - text_tokens >= needed
+) -> float:
+    """How much of the video the input tokens account for: exact, or at least ``enough_s``."""
+    tokens = await file_tokens(
+        reply, enough_s * TOKENS_PER_SECOND, host=host, token=token, transport=transport
+    )
+    return tokens / TOKENS_PER_SECOND

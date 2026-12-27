@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 import traceback
+from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
@@ -102,8 +104,24 @@ async def test_an_invalid_reply_is_asked_again_once() -> None:
 
 @pytest.mark.parametrize(
     "bad",
-    [reply({"ok": "maybe"}), httpx.Response(200, text="<html>"), httpx.Response(200, json=[1])],
-    ids=["wrong shape", "body is not json", "body is not an object"],
+    [
+        reply({"ok": "maybe"}),
+        httpx.Response(200, text="<html>"),
+        httpx.Response(200, json=[1]),
+        httpx.Response(200, text="[" * 100_000),
+        reply("[" * 100_000),
+        reply('{"ok": "\\ud800"}'),
+        httpx.Response(200, text='{"choices": [{"message": {"content": "\\ud800"}}]}'),
+    ],
+    ids=[
+        "wrong shape",
+        "body is not json",
+        "body is not an object",
+        "body nested too deep",
+        "answer nested too deep",
+        "escaped lone surrogate",
+        "lone surrogate",
+    ],
 )
 async def test_two_invalid_replies_are_unusable(bad: httpx.Response) -> None:
     fake = FakeGateway(bad, bad)
@@ -117,10 +135,12 @@ async def test_two_invalid_replies_are_unusable(bad: httpx.Response) -> None:
     ("step", "error", "code"),
     [
         (httpx.Response(401), gateway.AuthExpired, "http_401"),
+        (httpx.Response(408), gateway.TemporaryFailure, "http_408"),
         (httpx.Response(429), gateway.TemporaryFailure, "http_429"),
         (httpx.Response(503), gateway.TemporaryFailure, "http_503"),
         (httpx.ReadTimeout("slow"), gateway.TemporaryFailure, "timeout"),
         (httpx.RemoteProtocolError("cut"), gateway.TemporaryFailure, "connection"),
+        (httpx.DecodingError("bad gzip"), gateway.TemporaryFailure, "unreadable_reply"),
         (httpx.Response(400), gateway.PermanentFailure, "http_400"),
         (httpx.Response(302), gateway.PermanentFailure, "http_302"),
     ],
@@ -144,6 +164,63 @@ async def test_a_body_over_the_limit_is_refused_before_it_is_sent(
         await ask(fake, "x" * 1000)
     assert caught.value.code == "request_too_large"
     assert fake.requests == []
+
+
+async def test_an_unclosed_fence_is_refused_quickly() -> None:
+    # A regex here once took 17 s on 3 KB, and stopped every other request while it ran.
+    for newlines in (1_500, 200_000):
+        bad = "```json" + "\n" * newlines + "x"
+        started = time.perf_counter()
+        with pytest.raises(gateway.UnusableAnswer):
+            await ask(FakeGateway(reply(bad), reply(bad)))
+        assert time.perf_counter() - started < 1
+
+
+async def test_a_reply_over_the_limit_is_not_read_to_the_end() -> None:
+    chunks_read = 0
+
+    async def endless() -> AsyncIterator[bytes]:
+        nonlocal chunks_read
+        while True:
+            chunks_read += 1
+            yield b" " * 65536
+
+    with pytest.raises(gateway.UnusableAnswer, match="reply_too_large"):
+        await ask(FakeGateway(httpx.Response(200, content=endless())))
+    assert chunks_read <= gateway.MAX_REPLY_BYTES // 65536 + 1
+
+
+@pytest.mark.parametrize(
+    ("access", "error", "code"),
+    [
+        ({"host": "workspace.example.com"}, gateway.PermanentFailure, "invalid_host"),
+        ({"host": "https://"}, gateway.PermanentFailure, "invalid_host"),
+        ({"host": "https://a\nb"}, gateway.PermanentFailure, "invalid_host"),
+        ({"token": "tok\u00e9n"}, gateway.AuthExpired, "invalid_token"),
+        ({"token": "tok\nen"}, gateway.AuthExpired, "invalid_token"),
+        ({"token": ""}, gateway.AuthExpired, "invalid_token"),
+    ],
+)
+async def test_a_host_or_token_that_cannot_be_sent_is_a_typed_error(
+    access: dict[str, str], error: type[gateway.GatewayError], code: str
+) -> None:
+    fake = FakeGateway()
+    with pytest.raises(error, match=code):
+        await gateway.ask([gateway.text_part("q")], Answer, **{**fake.access, **access})
+    assert fake.requests == []
+
+
+async def test_a_count_that_cannot_be_right_proves_nothing() -> None:
+    for count in ("true", "0", "3", '"168"', "1e999", "null"):
+        usage = f'{{"choices": [], "usage": {{"prompt_tokens": {count}}}}}'
+        fake = FakeGateway(reply([], tokens=600), httpx.Response(200, text=usage))
+        with pytest.raises(gateway.UnusableAnswer, match="video_not_read"):
+            await demo.read_points(b"video", 5, **fake.access)
+
+
+def test_stored_text_has_no_hidden_characters() -> None:
+    raw = "a\x00b\x1b[0m\u202ec\u2066d\u200be\U000e0041\ufefff\tg\r\nh\x85i\ud800"
+    assert gateway.clip(raw) == "ab[0mcdef g \nh i"
 
 
 async def test_content_and_tokens_stay_out_of_logs_and_errors(
@@ -201,7 +278,8 @@ async def test_points_from_an_unread_video_are_an_error_not_an_empty_list(
     answer: list, tokens: int, code: str
 ) -> None:
     with pytest.raises(gateway.UnusableAnswer) as caught:
-        await demo.read_points(b"video", 50.0, **FakeGateway(reply(answer, tokens=tokens)).access)
+        fake = FakeGateway(reply(answer, tokens=tokens), reply("", tokens=900))
+        await demo.read_points(b"video", 50.0, **fake.access)
     assert caught.value.code == code
 
 
@@ -232,7 +310,9 @@ async def test_match_not_found_carries_no_moments() -> None:
 async def test_match_without_a_moment_in_a_read_video_is_unusable(
     moments: list, tokens: int
 ) -> None:
-    fake = FakeGateway(reply({"answer": "supports", "moments": moments}, tokens=tokens))
+    fake = FakeGateway(
+        reply({"answer": "supports", "moments": moments}, tokens=tokens), reply("", tokens=900)
+    )
     assert await match(fake) == ("unusable", {"moments": []})
 
 
@@ -276,20 +356,70 @@ async def test_a_dropped_video_is_told_from_a_read_one_at_any_length(
 
 
 async def test_the_text_is_counted_only_when_the_first_count_is_ambiguous() -> None:
-    def fake(video_tokens: float) -> MeteredGateway:
-        return MeteredGateway([], video_tokens=video_tokens, tokens_per_byte=0.28)
-
-    long_clip, short_clip, dropped = fake(73 * 300), fake(73 * 5), fake(0)
-    await demo.read_points(b"video", 300, **long_clip.access)
-    await demo.read_points(b"video", 5, **short_clip.access)
-    with pytest.raises(gateway.UnusableAnswer, match="video_not_read"):
-        await demo.read_points(b"video", 300, **dropped.access)
-    assert [len(f.requests) for f in (long_clip, short_clip, dropped)] == [1, 2, 1]
+    answer = {"answer": "supports", "moments": [MOMENT]}
+    for duration_s, requests in ((300, 1), (20, 2)):
+        fake = MeteredGateway(answer, video_tokens=73 * duration_s, tokens_per_byte=0.28)
+        observation, _ = await demo.match(b"video", duration_s, ITEM, "", [], **fake.access)
+        assert (observation, len(fake.requests)) == ("supports", requests)
     # The count is the same prompt without the video, answered with a single token.
-    first, count = short_clip.body(0), short_clip.body(1)
+    first, count = fake.body(0), fake.body(1)
     assert count.pop("max_tokens") == 1
     first["messages"][-1]["content"].pop()
     assert count == first
+
+
+@pytest.mark.parametrize(
+    ("answer", "start_s", "expected"),
+    [
+        ("supports", 14, "supports"),
+        ("supports", 18, "unusable"),
+        ("contradicts", 18, "unusable"),
+        ("not_found", 14, "unusable"),
+    ],
+)
+async def test_a_half_read_video_answers_only_for_the_part_that_was_read(
+    answer: str, start_s: int, expected: str
+) -> None:
+    moments = [{**MOMENT, "start_s": start_s, "end_s": start_s + 1}]
+    fake = MeteredGateway(
+        {"answer": answer, "moments": moments}, video_tokens=73 * 15.5, tokens_per_byte=0.28
+    )
+    assert (await demo.match(b"video", 30, ITEM, "", [], **fake.access))[0] == expected
+
+
+async def test_points_need_the_whole_video() -> None:
+    point = {"start_s": 3, "what": "w", "evidence": "e"}
+    fake = MeteredGateway([point], video_tokens=73 * 20, tokens_per_byte=0.28)
+    with pytest.raises(gateway.UnusableAnswer, match="video_partly_read"):
+        await demo.read_points(b"video", 30, **fake.access)
+    # The gateway reads one frame a second and rounds: 5.4 s is 5 frames.
+    fake = MeteredGateway([point], video_tokens=73 * 5, tokens_per_byte=0.28)
+    assert len(await demo.read_points(b"video", 5.4, **fake.access)) == 1
+
+
+async def test_a_duration_that_is_not_a_length_is_refused() -> None:
+    fake = FakeGateway()
+    for duration_s in (0, -1, True, float("nan"), float("inf"), "30", None):
+        with pytest.raises(gateway.PermanentFailure, match="invalid_duration"):
+            await demo.read_points(b"video", duration_s, **fake.access)
+        with pytest.raises(gateway.PermanentFailure, match="invalid_duration"):
+            await demo.match(b"video", duration_s, ITEM, "", [], **fake.access)
+
+
+async def test_only_the_video_types_the_app_accepts_are_sent() -> None:
+    fake = FakeGateway()
+    with pytest.raises(gateway.PermanentFailure, match="unsupported_media_type"):
+        await demo.read_points(b"x", 5, media_type="text/html;,", **fake.access)
+    with pytest.raises(gateway.PermanentFailure, match="unsupported_media_type"):
+        await demo.match(b"x", 5, ITEM, "", [], media_type="image/png", **fake.access)
+
+
+async def test_points_and_moments_are_capped() -> None:
+    point = {"start_s": 1, "what": "w", "evidence": "e"}
+    points = await demo.read_points(b"v", 50, **FakeGateway(reply([point] * 500)).access)
+    assert len(points) == demo.MAX_POINTS
+    _, evidence = await match(FakeGateway(reply({"answer": "supports", "moments": [MOMENT] * 500})))
+    assert len(evidence["moments"]) == demo.MAX_MOMENTS
 
 
 async def test_the_count_includes_the_words_that_asked_again() -> None:
@@ -413,3 +543,56 @@ async def test_a_file_that_cannot_be_read_is_unusable_without_a_call() -> None:
 async def test_two_invalid_replies_about_a_diagram_are_unusable() -> None:
     fake = FakeGateway(reply("no"), reply("no"))
     assert await read(fake, b"file", "image/jpeg") == ("unusable", {"labels": [], "page": None})
+
+
+@pytest.mark.parametrize("read_tokens", [580, 0], ids=["read", "dropped"])
+@pytest.mark.parametrize("media_type", ["image/png", "application/pdf"])
+@pytest.mark.parametrize("answer", ["supports", "not_found"])
+async def test_a_dropped_image_or_pdf_is_not_an_answer(
+    answer: str, media_type: str, read_tokens: int
+) -> None:
+    # 580 is the least a file cost live: a pdf with one blank page.
+    fake = FakeGateway(
+        reply({"answer": answer, "labels": ["We use OAuth."]}, tokens=400 + read_tokens),
+        reply("", tokens=400),
+    )
+    observation, _ = await read(fake, b"file", media_type)
+    assert observation == (answer if read_tokens else "unusable")
+    assert [p["type"] for p in fake.body(1)["messages"][-1]["content"]] == ["text"]
+
+
+async def test_a_page_that_is_not_a_page_number_is_left_out() -> None:
+    for page in (0, -1, True, "2", 2.5, 10**30):
+        fake = FakeGateway(reply({"answer": "supports", "labels": ["OAuth"], "page": page}))
+        assert await read(fake, b"f", "application/pdf") == (
+            "supports",
+            {"labels": ["OAuth"], "page": None},
+        )
+
+
+@pytest.mark.parametrize(
+    ("label", "counts"),
+    [
+        ("OAuth U2M", True),
+        ("oauth, U2M.", True),
+        ("Auth", False),
+        ("OAuth U2", False),
+        ("a", False),
+        ("...", False),
+        ("\u30b5\u30a4\u30f3\u30a4\u30f3", True),
+    ],
+)
+async def test_a_text_label_must_be_whole_words_of_the_document(label: str, counts: bool) -> None:
+    text = "Uses a (OAuth\nU2M) flow. \u3053\u3053\u3067\u30b5\u30a4\u30f3\u30a4\u30f3\u3059\u308b"
+    fake = FakeGateway(reply({"answer": "supports", "labels": [label]}))
+    assert (await read(fake, text.encode(), "text/plain"))[0] == (
+        "supports" if counts else "unusable"
+    )
+
+
+async def test_labels_are_capped_and_a_text_too_long_to_check_is_refused() -> None:
+    fake = FakeGateway(reply({"answer": "supports", "labels": ["OAuth"] * 500}))
+    _, evidence = await read(fake, b"f", "image/png")
+    assert len(evidence["labels"]) == diagram.MAX_LABELS
+    with pytest.raises(gateway.PermanentFailure, match="document_too_long"):
+        await read(FakeGateway(), b"x" * (diagram.MAX_TEXT_BYTES + 1), "text/plain")
