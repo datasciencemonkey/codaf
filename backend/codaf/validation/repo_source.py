@@ -165,9 +165,8 @@ async def _run_child(
         stderr=asyncio.subprocess.PIPE, env=child_env(), cwd=git_dir, start_new_session=True,
     )
     try:
-        out, err = await asyncio.wait_for(
-            proc.communicate(json.dumps(spec).encode()), timeout=timeout
-        )
+        async with asyncio.timeout(timeout):  # not wait_for: it can drop a cancel
+            out, err = await proc.communicate(json.dumps(spec).encode())
     except TimeoutError:
         raise RepoSourceError("timed_out") from None
     finally:
