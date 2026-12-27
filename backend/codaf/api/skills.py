@@ -82,13 +82,15 @@ async def skills_page(request: Request) -> dict[str, Any]:
                 published_error = str(exc)
         except Exception as exc:  # e.g. the token expired just now: the page still loads
             published_error = f"Couldn't reach Unity Catalog ({type(exc).__name__})"
-    developer_mode = request.app.state.settings.developer_mode
-    read_only = SIGN_IN_TO_ADD if developer_mode else SKILLS_READ_ONLY
+    if request.app.state.settings.developer_mode:
+        read_only = None if signed_in else SIGN_IN_TO_ADD
+    else:
+        read_only = SKILLS_READ_ONLY
     task = _publish_task(request)
     progress = getattr(request.app.state, "skills_publish_progress", None)
     return {
         "signed_in": signed_in,
-        "read_only_reason": None if signed_in else read_only,
+        "read_only_reason": read_only,
         "settings": (
             {"catalog": settings["catalog"], "schema": settings["schema"]} if settings else None
         ),

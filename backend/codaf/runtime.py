@@ -189,7 +189,6 @@ class BootstrappedRuntime:
     sandbox_client: SandboxClient | None = None
     prepare_worker: PrepareWorker | None = None
     main_agent: MainAgent | None = None
-    workspace_host: str = ""
 
     def attach_to(self, main_app: Any, path_a_app: Any | None) -> None:
         """Attach all live services to the main TCP app and, in developer mode, the Path A app."""
@@ -201,7 +200,6 @@ class BootstrappedRuntime:
             app.state.a2ui_engine = self.a2ui_engine
             app.state.ticket_drafter = self.ticket_drafter
             app.state.genie_client = self.genie
-        main_app.state.workspace_host = self.workspace_host
         main_app.state.github_vault = self.github_vault
         main_app.state.worker = self.worker
         main_app.state.omnigent_supervisor = self.omnigent_supervisor
@@ -439,12 +437,8 @@ async def bootstrap_runtime(
             cred_store=cred_store,
             owner_workspace_user=owner_ws_user,
         )
-        # #373: the validation app has no secure-code sign-in, so its broker is OBO only: a
-        # session an earlier version stored is never read or used, as nobody could sign it out.
-        broker: CredentialBroker = broker_override or (
-            components.build(SLOT_BROKER, component_ctx)
-            if settings.developer_mode
-            else _default_broker(component_ctx)
+        broker: CredentialBroker = broker_override or components.build(
+            SLOT_BROKER, component_ctx
         )
         component_ctx = replace(component_ctx, broker=broker)
         github_vault = GitHubTokenVault(client_id=gh_client_id) if settings.developer_mode else None
@@ -589,7 +583,6 @@ async def bootstrap_runtime(
                 sandbox_client=sandbox_client,
                 prepare_worker=prepare_worker,
                 main_agent=main_agent,
-                workspace_host=ws_host,
             )
         finally:
             if main_agent is not None:

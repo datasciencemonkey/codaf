@@ -85,6 +85,10 @@ GET /api/agent
 PUT /api/agent/builtin-skills
 GET /api/agentbricks/invocations/{invocation_id}
 GET /api/agentbricks/invocations/{invocation_id}/events
+GET /api/auth/secure-code
+POST /api/auth/secure-code/confirm
+POST /api/auth/secure-code/sign-out
+POST /api/auth/secure-code/start
 GET /api/auth/status
 GET /api/connections
 GET /api/conversation
@@ -116,10 +120,6 @@ DEVELOPER_ROUTES = _pinned("""
 GET /api/approvals
 GET /api/approvals/{approval_id}
 GET /api/attention
-GET /api/auth/secure-code
-POST /api/auth/secure-code/confirm
-POST /api/auth/secure-code/sign-out
-POST /api/auth/secure-code/start
 GET /api/factories
 POST /api/factories
 GET /api/floor

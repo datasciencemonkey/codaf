@@ -33,7 +33,7 @@ variables:
     description: "CoDAF build variant ('marketplace' or 'dev')"
     default: marketplace
   developer_mode:
-    description: "The edition (#373): 'false' is the validation app; 'true' adds the developer features (runs, Sandboxes, GitHub, MCP, secure-code sign-in, terminals). 'true' on dev (labs) only; 'false' on Marketplace, enforced by scripts/audit_marketplace_build.py and refused at boot there"
+    description: "The edition (#373): 'false' is the validation app; 'true' adds the developer features (runs, Sandboxes, GitHub, MCP, terminals). 'true' on dev (labs) only; 'false' on Marketplace, enforced by scripts/audit_marketplace_build.py and refused at boot there"
     default: "false"
   worker_mode:
     description: "How a Sandbox run's agent runs: 'headless' (claude -p) or 'omni' (an Omnigent session in its Sandbox with a session link, #217; claude only). 'omni' on dev; Marketplace stays 'headless' until it is verified there"

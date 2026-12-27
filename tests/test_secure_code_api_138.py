@@ -54,8 +54,6 @@ def _settings():  # type: ignore[no-untyped-def]
     return load_settings(
         {
             "CODAF_DEV_MODE": "false",
-            "CODAF_BUILD_VARIANT": "dev",
-            "CODAF_DEVELOPER_MODE": "true",
             "CODAF_OWNER_USER": OWNER,
             "CODAF_APP_HOST": "codaf-138.cloud.databricksapps.com",
             "CODAF_PEER_POLICY": "off",
@@ -238,8 +236,7 @@ async def test_a_non_owner_cannot_read_or_start(env: _Env) -> None:
 
 
 async def test_without_a_secure_code_broker_the_routes_report_unavailable() -> None:
-    cfg = load_settings({"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
-                         "CODAF_OWNER_USER": OWNER})
+    cfg = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": OWNER})
     app = create_main_app(
         settings=cfg, broker=FakeCredentialBroker()
     )

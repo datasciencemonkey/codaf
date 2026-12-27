@@ -33,11 +33,14 @@ from codaf.agentbricks.agent import AgentBricksMainAgent
 from codaf.agentbricks.prompt import MAIN_AGENT_SYSTEM_PROMPT, VALIDATION_SYSTEM_PROMPT
 from codaf.agentbricks.store import AGENTBRICKS_SCHEMA, build_engine
 from codaf.api.skills import SKILLS_READ_ONLY
+from codaf.app import create_main_app
 from codaf.auth.secure_code import build_secure_code_broker
 from codaf.config import load_settings
 from codaf.interfaces.main_agent import DEVELOPER_TOOLS, MAIN_AGENT_TOOLS, MainAgentTurn
 from codaf.llm.ticket_drafter import TicketDrafter
+from codaf.protocols import FakeCredentialBroker
 from codaf.server import serve_app
+from codaf.skills.service import SkillsAccess
 
 WS_HOST = "https://ws.cloud.databricks.com"
 VALIDATION_TOOLS = {"render_surface", "genie_ask", "list_skills", "load_skill", "read_skill_files"}
@@ -181,9 +184,11 @@ async def test_the_validation_app_boots_from_app_yaml_with_no_developer_componen
             assert setup["databricks_auth_state"] == "INTERACTIVE_OBO_ONLY"
 
             conn = (await http.get("/api/connections")).json()
-            assert conn["databricks"]["background"]["state"] == "unavailable"
+            # Sign-in with a secure code is the same in both editions
+            assert conn["databricks"]["background"]["state"] == "off"
+            secure_code = await http.get("/api/auth/secure-code")
+            assert secure_code.json()["state"] == "signed_out"
             assert conn["github"]["state"] == "not_set_up"
-            # A Genie answer links to the workspace, so its host stays known without the sign-in
             assert conn["workspace_host"] == "ws.cloud.databricks.com"
             assert "ws.cloud.databricks.com" in conn["allowed_link_hosts"]
 
@@ -203,3 +208,34 @@ async def test_the_validation_app_boots_from_app_yaml_with_no_developer_componen
     finally:
         box[0].request_shutdown()
         await asyncio.wait_for(task, 15)
+
+
+async def test_the_validation_app_offers_no_skill_write_even_when_signed_in(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """The write routes do not exist there, so signing in is not a step towards one."""
+
+    class _SignedIn:
+        async def is_available(self) -> bool:
+            return True
+
+        async def access_token(self) -> str:
+            return "tok"
+
+    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
+    app = create_main_app(settings=settings, broker=FakeCredentialBroker())
+    app.state.db_conn = db_conn
+    app.state.skills_access = SkillsAccess(
+        provider=_SignedIn(),  # type: ignore[arg-type]
+        workspace_host=WS_HOST,
+        transport=httpx.MockTransport(lambda _r: httpx.Response(404, json={})),
+    )
+    transport = httpx.ASGITransport(app=app, client=("203.0.113.5", 44444))
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://localhost:8000",
+        headers={"X-Forwarded-User": "owner-42"},
+    ) as http:
+        page = (await http.get("/api/skills")).json()
+        assert (page["signed_in"], page["read_only_reason"]) == (True, SKILLS_READ_ONLY)
+        location = (await http.get("/api/agent")).json()["skills_location"]
+        assert (location["can_write"], location["blocked_reason"]) == (False, SKILLS_READ_ONLY)
