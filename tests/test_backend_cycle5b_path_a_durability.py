@@ -41,7 +41,8 @@ async def test_path_a_launch_persists_intake_404s_unknown_factory_and_drafts_via
         config=FactoryConfig(intent="Ship CoDAF", repo="org/repo"),
     )
 
-    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
+    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+                              "CODAF_OWNER_USER": "owner-42"})
     app = create_path_a_app(settings=settings, broker=FakeCredentialBroker())
     app.state.db_conn = db_conn
     app.state.llm_client = MockLLMClient(
@@ -151,7 +152,8 @@ async def test_path_a_ask_answers_from_genie_one_as_the_owner_with_no_main_agent
             self.calls.append(kw)
             return {"status": "completed", "response": {"text": "Three tables: a, b and c."}}
 
-    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
+    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+                              "CODAF_OWNER_USER": "owner-42"})
     app = create_path_a_app(settings=settings, broker=FakeCredentialBroker())
     app.state.genie_client = genie = _Genie()
     async with httpx.AsyncClient(
@@ -204,6 +206,7 @@ async def test_path_a_follow_long_polls_codaf_events_with_cursor_and_cli_handles
         settings = load_settings(
             {
                 "CODAF_DEV_MODE": "true",
+                "CODAF_DEVELOPER_MODE": "true",
                 "CODAF_OWNER_USER": "owner-42",
                 "CODAF_PORT": str(_free_port()),
                 "CODAF_PATH_A_SOCKET": str(sock_path),

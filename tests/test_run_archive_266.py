@@ -447,7 +447,7 @@ async def test_the_attention_queue_leaves_archived_runs_out(
 async def test_the_archive_pages_by_bay_number(
     db_conn: psycopg.AsyncConnection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("codaf.api.floorplan.ARCHIVE_PAGE", 1)
+    monkeypatch.setattr("codaf.api.floor_views.ARCHIVE_PAGE", 1)
     await _chain(db_conn)
     app = _app(db_conn)
     assert (await _post(app, "/api/runs/run-1/archive")).status_code == 200

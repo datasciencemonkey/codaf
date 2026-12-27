@@ -79,6 +79,7 @@ async def seeded(db_conn: psycopg.AsyncConnection) -> psycopg.AsyncConnection:
 def _agent(conn: Any, ab_engine: Any, gateway: FakeGateway, *, genie: Any = None, **kw: Any):
     a2ui = A2UIEngine(workspace_host="127.0.0.1:8000", db=conn)
     return AgentBricksMainAgent(
+        developer_mode=True,
         conn=conn,
         ticket_drafter=TicketDrafter(conn=conn, workspace_host=WS),
         genie=genie,

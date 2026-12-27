@@ -48,7 +48,7 @@ from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from codaf.agentbricks.tools import dispatch_run
-from codaf.api import floorplan
+from codaf.api import floor_views
 from codaf.api.run_chat import MAX_MESSAGE_CHARS, post_worker_message
 from codaf.api.views import ApprovalView, RunState, RunView
 from codaf.db.pool import DbTarget
@@ -57,6 +57,7 @@ from codaf.observability import emit_security_audit
 
 logger = logging.getLogger(__name__)
 
+MOUNTED_WHEN = "developer_mode"  # #373: these routes do not exist in the validation app
 router = APIRouter(tags=["mcp"])
 
 # The newest first; an unknown version asked for gets the newest (MCP lifecycle rules)
@@ -310,17 +311,17 @@ def _db(request: Request) -> DbTarget:
 
 
 async def _pending(request: Request) -> list[ApprovalView]:
-    return [a for a in await floorplan.list_approvals(request) if a.status == "pending"]
+    return [a for a in await floor_views.list_approvals(request) if a.status == "pending"]
 
 
 async def _list_runs(request: Request, args: ListRunsArgs, _client: str | None) -> ToolResult:
-    view = await floorplan.floor(request, repo=args.repo, shipped_cursor=None)
+    view = await floor_views.floor(request, repo=args.repo, shipped_cursor=None)
     runs = [r for r in view.runs if args.state is None or r.state == args.state]
     return False, {"runs": [_run_summary(r) for r in runs], "shipped_total": view.shipped_total}
 
 
 async def _get_run(request: Request, args: GetRunArgs, _client: str | None) -> ToolResult:
-    view = await floorplan.floor_run(args.run_id, request)
+    view = await floor_views.floor_run(args.run_id, request)
     items = [a for a in await _pending(request) if a.run_id == args.run_id]
     return False, _run_detail(view, items)
 
@@ -328,12 +329,12 @@ async def _get_run(request: Request, args: GetRunArgs, _client: str | None) -> T
 async def _floor_stats(
     request: Request, args: FloorStatsArgs, _client: str | None
 ) -> ToolResult:
-    view = await floorplan.floor_stats(request, utc_offset_minutes=args.utc_offset_minutes)
+    view = await floor_views.floor_stats(request, utc_offset_minutes=args.utc_offset_minutes)
     return False, view.model_dump(mode="json")
 
 
 async def _list_needs_you(request: Request, _args: NoArgs, _client: str | None) -> ToolResult:
-    floor = await floorplan.floor(request, repo=None, shipped_cursor=None)
+    floor = await floor_views.floor(request, repo=None, shipped_cursor=None)
     return False, {
         "items": [_needs_you_item(a) for a in await _pending(request)],
         "runs": [_run_summary(r) for r in floor.runs if r.needs_you is not None],

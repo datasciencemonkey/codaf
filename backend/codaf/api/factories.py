@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from codaf.db.pool import request_db_connection
 from codaf.db.repos import FactoryConfig, FactoryRepo, RemovedTargetError
 
+MOUNTED_WHEN = "developer_mode"  # #373: these routes do not exist in the validation app
 router = APIRouter(prefix="/api/factories", tags=["factories"])
 
 

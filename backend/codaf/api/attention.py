@@ -38,6 +38,7 @@ from codaf.github.vault import DEFAULT_GITHUB_HOST
 from codaf.interfaces.credentials import BrokerCredentialProvider
 from codaf.worker.launch import enqueue_approved_ticket_run, wake_worker
 
+MOUNTED_WHEN = "developer_mode"  # #373: these routes do not exist in the validation app
 router = APIRouter(tags=["attention"])
 
 # The one "worker offline" threshold: /api/attention's stale_heartbeat item and

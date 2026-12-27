@@ -59,7 +59,8 @@ class _Provider:
 
 class _Api:
     def __init__(self, db: psycopg.AsyncConnection, fake: FakeUc, *, signed_in: bool) -> None:
-        settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": OWNER})
+        settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+                                  "CODAF_OWNER_USER": OWNER})
         self.app = create_main_app(
             settings=settings,
             broker=FakeCredentialBroker(),

@@ -45,6 +45,8 @@ async def test_dual_listener_real_uvicorn_blocks_xff_and_127_0_0_2_and_keeps_060
     settings = load_settings(
         {
             "CODAF_DEV_MODE": "false",
+            "CODAF_BUILD_VARIANT": "dev",
+            "CODAF_DEVELOPER_MODE": "true",
             "CODAF_OWNER_USER": "owner-42",
             "CODAF_APP_HOST": "codaf.cloud.databricksapps.com",
             "CODAF_PORT": str(port),

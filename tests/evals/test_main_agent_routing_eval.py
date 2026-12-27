@@ -131,6 +131,7 @@ async def test_the_agent_routes_each_kind_of_message(
         workspace_host=host, warehouse_id=os.environ.get("CODAF_JUDGE_WAREHOUSE_ID") or None
     )
     agent = AgentBricksMainAgent(
+        developer_mode=True,
         conn=db_conn,
         ticket_drafter=TicketDrafter(conn=db_conn, workspace_host=host),
         genie=genie,

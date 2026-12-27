@@ -72,7 +72,8 @@ async def test_runs_sse_tails_codaf_events_live_emits_keepalives_and_end_on_term
                 data={"msg": "a b"},
             )
 
-        settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
+        settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+                                  "CODAF_OWNER_USER": "owner-42"})
         app = create_main_app(
             settings=settings,
             broker=FakeCredentialBroker(),
@@ -145,7 +146,8 @@ async def test_runs_sse_replays_the_run_folder_events_with_file_ids_and_sse_head
         "WHERE run_id = 'run-ask-1'",
         (str(run_folder),),
     )
-    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
+    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+                              "CODAF_OWNER_USER": "owner-42"})
     app = create_main_app(settings=settings, broker=FakeCredentialBroker())
     app.state.db_conn = db_conn
     transport = httpx.ASGITransport(app=app, client=("203.0.113.5", 44444))
@@ -188,7 +190,8 @@ async def test_a2ui_turn_returns_202_and_streams_live_envelopes_with_bounded_sur
             )
             yield MainAgentEvent(MainAgentEventKind.DONE, {"outcome": "ok"})
 
-    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
+    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+                              "CODAF_OWNER_USER": "owner-42"})
     app = create_main_app(
         settings=settings,
         broker=FakeCredentialBroker(),

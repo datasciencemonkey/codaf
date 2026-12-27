@@ -26,6 +26,8 @@ async def test_path_a_cli_all_6_commands_over_real_unix_socket(tmp_path: Path) -
     settings = load_settings(
         {
             "CODAF_DEV_MODE": "false",
+            "CODAF_BUILD_VARIANT": "dev",
+            "CODAF_DEVELOPER_MODE": "true",
             "CODAF_OWNER_USER": "owner-42",
             "CODAF_APP_HOST": "codaf.cloud.databricksapps.com",
             "CODAF_PORT": str(_free_port()),
@@ -82,6 +84,8 @@ async def test_path_a_returns_503_auth_required_in_interactive_obo_only_mode(
     settings = load_settings(
         {
             "CODAF_DEV_MODE": "false",
+            "CODAF_BUILD_VARIANT": "dev",
+            "CODAF_DEVELOPER_MODE": "true",
             "CODAF_OWNER_USER": "owner-42",
             "CODAF_APP_HOST": "codaf.cloud.databricksapps.com",
             "CODAF_PORT": str(_free_port()),
