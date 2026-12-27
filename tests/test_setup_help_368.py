@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
+import shutil
+import socket
+import threading
+import time
+from collections.abc import Iterator
 from types import SimpleNamespace
 
 import httpx
 import psycopg
 import pytest
+import uvicorn
 from databricks.sdk.errors import NotFound, PermissionDenied
 from tests.cred_key_support import APP, SCOPE, FakeSecrets
 
@@ -17,9 +24,10 @@ from codaf.app import create_main_app
 from codaf.auth import setup_help
 from codaf.auth.cred_key import CredKeyUnavailableError, resolve_cred_key, verify_key_checks
 from codaf.auth.install_owner import InstallOwnerBinding, apps_api_creator_lookup
+from codaf.auth.middleware import issue_claim_csrf_token
 from codaf.auth.setup_help import SetupHelp
 from codaf.config import Settings, load_settings
-from codaf.server import serve_app
+from codaf.server import DualListenerServer, serve_app
 
 ALL_HELP = {k: v for k, v in vars(setup_help).items() if isinstance(v, SetupHelp)}
 SP_ID = "8ec8d4fe-66d5-4d91-a816-8cf36232e68a"
@@ -41,7 +49,7 @@ def test_a_partner_never_reads_words_meant_for_our_developers(name: str) -> None
     view = ALL_HELP[name].view(developer_mode=False)
     assert view["developer"] is None
     assert view["problem"] and view["who"] and view["steps"]
-    shown = " ".join([view["title"], view["problem"], view["who"], *view["steps"]])
+    shown = " ".join([view["title"], view["heading"], view["problem"], view["who"], *view["steps"]])
     # The one name an admin has to type as it is
     shown = shown.replace("codaf-cred-key", "")
     assert not re.search(r"codaf|secure code|[A-Z]+_[A-Z]|\w@\w|(?<!\w)/\w", shown, re.I), shown
@@ -164,3 +172,155 @@ async def test_an_unreachable_database_still_stops_the_boot_and_the_log_says_wha
     assert served == []  # as before: no screen
     assert setup_help.DATABASE_UNREACHABLE_LOG in caplog.text
     assert "private.example" not in caplog.text
+
+
+# --- The words reach the screen ----------------------------------------------------------------
+
+ME = "partner@example.com"
+
+
+def test_the_box_is_headed_for_whoever_can_fix_it() -> None:
+    for name, words in ALL_HELP.items():
+        for_the_user = name in {"CREATOR_NOT_A_PERSON", "CREATOR_MISSING"}
+        assert words.view(developer_mode=False)["heading"] == (
+            "For the person who will use PartyFact" if for_the_user else "For your workspace admin"
+        ), name
+
+
+async def test_a_boot_without_a_key_serves_the_words_for_that_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _NoKey:
+        def __init__(self, *_a: object, **_k: object) -> None: ...
+
+        async def __aenter__(self) -> None:
+            raise CredKeyUnavailableError("detail", setup_help.KEY_CHANGED)
+
+        async def __aexit__(self, *_exc: object) -> None: ...
+
+    class _Served(Exception):
+        pass
+
+    served: list[DualListenerServer] = []
+
+    def stop_before_listening(server: DualListenerServer) -> None:
+        served.append(server)
+        raise _Served
+
+    monkeypatch.setattr(runtime, "bootstrap_runtime", _NoKey)
+    with pytest.raises(_Served):
+        await serve_app(_settings(), "postgresql://x", on_server=stop_before_listening)
+    binding = served[0].main_app.state.install_owner
+    assert binding.unavailable_reason == "detail"
+    assert binding.unavailable_help is setup_help.KEY_CHANGED
+
+
+async def test_a_claim_that_finds_the_install_locked_gets_the_words_too() -> None:
+    settings = _settings(CODAF_CSRF_SECRET="csrf-368")
+    binding = InstallOwnerBinding(
+        unavailable_reason="detail", unavailable_help=setup_help.NO_DATABASE
+    )
+    app = create_main_app(settings=settings, install_owner=binding)
+    transport = httpx.ASGITransport(app=app, client=("203.0.113.5", 4444))
+    async with httpx.AsyncClient(transport=transport, base_url="https://t") as http:
+        resp = await http.post(
+            "/api/install/claim",
+            headers={
+                "X-Forwarded-User": "1@1",
+                "Origin": f"https://{settings.app_host}",
+                "X-CoDAF-CSRF": issue_claim_csrf_token("csrf-368", "1@1"),
+            },
+        )
+    assert resp.status_code == 503
+    assert resp.json()["error"]["help"] == setup_help.NO_DATABASE.view(developer_mode=False)
+
+
+@contextlib.contextmanager
+def _marketplace(binding: InstallOwnerBinding) -> Iterator[str]:
+    """The app as a Marketplace install runs it (no developer mode), on a loopback port."""
+
+    async def jwks(token: str) -> dict[str, str] | None:
+        return {"sub": token.removeprefix("tok:")} if token.startswith("tok:") else None
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        url = f"127.0.0.1:{sock.getsockname()[1]}"
+        settings = _settings(CODAF_APP_HOST=url, CODAF_ALLOWED_ORIGINS=f"http://{url}")
+        assert (settings.build_variant, settings.developer_mode) == ("marketplace", False)
+        app = create_main_app(settings=settings, jwks_verifier=jwks, install_owner=binding)
+        server = uvicorn.Server(uvicorn.Config(app, log_level="error"))
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        thread.start()
+        deadline = time.monotonic() + 10
+        while not server.started and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert server.started
+        try:
+            yield f"http://{url}/claim"
+        finally:
+            server.should_exit = True
+            thread.join(timeout=10)
+
+
+# Not in a test_e2e_ file: those belong to the frontend lane, and this page is the backend's
+@pytest.mark.chrome
+def test_a_partner_reads_who_can_fix_it_and_how_on_the_marketplace_page() -> None:
+    from playwright.sync_api import Page, expect, sync_playwright
+
+    def says(page: Page, words: SetupHelp) -> None:
+        view = words.view(developer_mode=False)
+        expect(page.get_by_role("heading", level=1)).to_have_text(view["title"])
+        expect(page.locator("#claim-body > p").first).to_have_text(view["problem"])
+        box = page.get_by_role("region", name=view["heading"])
+        expect(box).to_contain_text(f"Who can fix it: {view['who']}")
+        expect(box.locator("li")).to_have_text(view["steps"])
+        expect(box.get_by_text("Developer install")).to_have_count(0)
+        expect(box.locator("details")).not_to_have_attribute("open", "")
+        assert "CODAF_" not in page.locator("body").inner_text()
+
+    def status_fails_with(page: Page, url: str, detail: str) -> str:
+        page.route(
+            "**/api/install/status",
+            lambda route: route.fulfill(status=503, json={"detail": detail}),
+        )
+        page.goto(url, wait_until="networkidle")
+        expect(page.get_by_role("heading", level=1)).to_have_text("PartyFact didn't answer")
+        page.get_by_text("Details for support").click()
+        return page.locator("details p").inner_text()
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(
+            executable_path=shutil.which("google-chrome") or "/usr/bin/google-chrome",
+            headless=True,
+            args=["--no-sandbox"],
+        )
+        page = browser.new_context(
+            extra_http_headers={
+                "X-Forwarded-User": ME,
+                "X-Forwarded-Access-Token": f"tok:{ME}",
+            }
+        ).new_page()
+        for words in (setup_help.NO_DATABASE, setup_help.CREATOR_NOT_A_PERSON):
+            with _marketplace(
+                InstallOwnerBinding(unavailable_reason="detail", unavailable_help=words)
+            ) as url:
+                page.goto(url, wait_until="networkidle")
+                says(page, words)
+        # No database behind a claimable install: the claim itself answers 503
+        with _marketplace(InstallOwnerBinding(creator=ME)) as url:
+            page.goto(url, wait_until="networkidle")
+            page.get_by_role("button", name="Claim this install").click()
+            says(page, setup_help.UNKNOWN)
+
+            plain = "Database connection not configured"
+            assert status_fails_with(page, url, plain) == f"HTTP 503: {plain}"
+            for unsafe in (
+                "failed for partner@example.com",
+                "cannot open /srv/app/key",
+                "no route to db.private.example",
+                "PGPASSWORD=hunter",
+                "token dapi0123456789abcdef",
+                "x " * 101,
+            ):
+                assert status_fails_with(page, url, unsafe) == "HTTP 503", unsafe
+        browser.close()
