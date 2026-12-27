@@ -609,19 +609,31 @@ class ValidationRunner:
             self._changed(row["validation_id"])
 
     async def _run_ready(self, fence: _Fence) -> None:
+        """Run rows until none is ready. A kick meanwhile fills a free place at once: a small
+        file must not wait for a long video that is being read beside it."""
         running: set[asyncio.Task[None]] = set()
+        kicked = asyncio.create_task(self._wake.wait())
+        again = False
         try:
             while True:
                 while len(running) < AT_ONCE and (work := await self._claim(fence)) is not None:
                     running.add(asyncio.create_task(self._run_row(fence, work)))
                 if not running:
                     return
-                done, running = await asyncio.wait(
-                    running, return_when=asyncio.FIRST_COMPLETED
+                done, _ = await asyncio.wait(
+                    {*running, kicked}, return_when=asyncio.FIRST_COMPLETED
                 )
-                for task in done:
+                running -= done
+                for task in done - {kicked}:
                     task.result()
+                if kicked in done:
+                    self._wake.clear()
+                    kicked, again = asyncio.create_task(self._wake.wait()), True
+                    await self._reclaim_and_wake(fence)
         finally:
+            kicked.cancel()
+            if again:
+                self._wake.set()  # it still is one more pass
             for task in running:
                 task.cancel()
             await asyncio.gather(*running, return_exceptions=True)

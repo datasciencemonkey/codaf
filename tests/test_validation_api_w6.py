@@ -190,6 +190,8 @@ TIME_WAITS = {"waiting_for": "time", "error_code": "http_503"}
          "check_again", "you", "Ask an admin"),
         ({"track": False, "work": (("read_demo", "waiting", DEMO, OWNER_WAITS),)},
          "wait_for_demo", "you", "Reload the page"),
+        ({"track": False, "points": ("confirmed",), "work": (("propose_track", "running"),)},
+         "confirm_track", "you", "A suggestion will be here"),
         ({"work": (("match_evidence", "waiting", MATCH, OWNER_WAITS),)},
          "wait_for_checks", "you", "Reload the page"),
         ({"work": (("match_evidence", "failed", MATCH, {"error_code": "needs_grant"}),)},

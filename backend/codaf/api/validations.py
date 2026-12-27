@@ -129,6 +129,9 @@ _SIGN_IN_AGAIN = (
 _TRYING_AGAIN = (
     "app", "A file could not be read just now. The app tries it again by itself in a few minutes."
 )
+_SUGGESTION_COMES = (
+    "you", "Confirm the partner type. A suggestion will be here in a few seconds, or choose now."
+)
 _NO_WAREHOUSE = (
     "you", "No SQL warehouse is running, so your logs were not searched. Start one, then check"
     " again."
@@ -250,7 +253,9 @@ def stage_and_next_step(
     if any(p["state"] == "proposed" for p in now.points):
         return "show", _step("confirm_points")
     if "track_not_confirmed" in now.stops:
-        return "show", _step("confirm_track")
+        return "show", _step(
+            "confirm_track", words=_SUGGESTION_COMES if "propose_track" in busy else None
+        )
 
     if _PROVE_STOPS & set(now.stops):
         must = [r for r in now.results if r.item.must_pass]
@@ -612,7 +617,8 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
         409, "Two files would have the same name in the package. Remove one and upload it again."
     ),
     "outside_outbox": (
-        500, "The package was not sent, because its path is not in the outbox. Check the settings."
+        409, "The outbox volume changed while this was being sent, so nothing was sent. Send the"
+        " package again."
     ),
     "outbox_timeout": (503, "The outbox took too long to answer. Send the package again."),
     "busy": (409, "Another change to this validation is not finished. Try again in a minute."),

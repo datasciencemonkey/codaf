@@ -227,6 +227,38 @@ async def test_an_idle_day_sends_the_database_nothing(
     await lease.release()
 
 
+async def test_a_kick_fills_a_free_place_while_a_long_row_runs(rig: Rig) -> None:
+    await rig.validation()
+    await rig.work("long")
+    await rig.work("owner", state="waiting", waiting_for="owner")
+    rig.bearer.clear()
+    inside, go_on = asyncio.Event(), asyncio.Event()
+
+    async def do(work: Work, token: str, store: Store) -> None:
+        if work.work_id == "long":
+            inside.set()
+            await go_on.wait()
+
+    made = rig.make(do)
+    await made.start()
+    await rig.settled(1)
+    rig.bearer.update("token-2")
+    await inside.wait()
+    await rig.work("small")
+    made.kick("a file arrived")
+
+    async def done(name: str) -> bool:
+        return (await rig.row(name))["state"] == "done"
+
+    async with asyncio.timeout(5):
+        while not (await done("small") and await done("owner")):
+            await asyncio.sleep(0.01)
+    assert (await rig.row("long"))["state"] == "running"
+    go_on.set()
+    await rig.settled(3)
+    assert await done("long")
+
+
 async def test_kicks_during_a_pass_become_one_more_pass(rig: Rig) -> None:
     await rig.validation()
     await rig.work()
