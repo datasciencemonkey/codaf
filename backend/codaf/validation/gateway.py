@@ -68,6 +68,7 @@ class UnusableAnswer(GatewayError):
 class Reply(Generic[T]):
     value: T
     input_tokens: int
+    parts: list[dict[str, Any]]  # what this reply answered, with any request to try again
 
 
 def text_part(text: str) -> dict[str, Any]:
@@ -100,28 +101,48 @@ async def ask(
     """Send ``parts`` and return the JSON reply as ``shape``. Asks again once if it is not that."""
     adapter: TypeAdapter[Any] = TypeAdapter(shape)
     for extra in ([], [text_part(_ASK_AGAIN)]):
-        body = json.dumps(
-            {
-                "model": EVIDENCE_MODEL,
-                "messages": [
-                    {"role": "system", "content": UNTRUSTED_RULES},
-                    {"role": "user", "content": [*parts, *extra]},
-                ],
-            }
-        ).encode()
-        if len(body) > MAX_REQUEST_BYTES:
-            raise PermanentFailure("request_too_large")
-        text, input_tokens = _read(await _post(body, host=host, token=token, transport=transport))
+        sent = [*parts, *extra]
+        response = await _post(_body(sent), host=host, token=token, transport=transport)
         try:
-            return Reply(adapter.validate_json(text), input_tokens)
+            return Reply(adapter.validate_json(_text(response)), _input_tokens(response), sent)
         except ValidationError:
             continue
     raise UnusableAnswer("invalid_reply")
 
 
+async def count_text_tokens(
+    parts: list[dict[str, Any]],
+    *,
+    host: str,
+    token: str,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> int:
+    """Input tokens of the same request with only its text parts, or 0 if the reply has no count.
+
+    The same prompt always counts the same, so the difference is exactly what the files cost.
+    """
+    body = _body([part for part in parts if part["type"] == "text"], max_tokens=1)
+    return _input_tokens(await _post(body, host=host, token=token, transport=transport))
+
+
+def _body(parts: list[dict[str, Any]], **options: Any) -> bytes:
+    return json.dumps(
+        {
+            "model": EVIDENCE_MODEL,
+            "messages": [
+                {"role": "system", "content": UNTRUSTED_RULES},
+                {"role": "user", "content": parts},
+            ],
+            **options,
+        }
+    ).encode()
+
+
 async def _post(
     body: bytes, *, host: str, token: str, transport: httpx.AsyncBaseTransport | None
 ) -> httpx.Response:
+    if len(body) > MAX_REQUEST_BYTES:
+        raise PermanentFailure("request_too_large")
     try:
         async with httpx.AsyncClient(transport=transport, timeout=TIMEOUT_SECONDS) as client:
             response = await client.post(
@@ -153,16 +174,21 @@ async def _post(
     raise PermanentFailure(code)
 
 
-def _read(response: httpx.Response) -> tuple[str, int]:
-    """The reply's text and input token count; an unreadable body is an empty reply."""
+def _text(response: httpx.Response) -> str:
+    """The reply's text without a json fence; an unreadable body is an empty reply."""
     try:
-        data = response.json()
-        content = data["choices"][0]["message"]["content"]
+        content = response.json()["choices"][0]["message"]["content"]
         if isinstance(content, list):
             content = "".join(part["text"] for part in content if part.get("type") == "text")
         text = content.strip()
-        input_tokens = int((data.get("usage") or {}).get("prompt_tokens") or 0)
     except (ValueError, LookupError, TypeError, AttributeError):
-        return "", 0
+        return ""
     fenced = _FENCE.match(text)
-    return (fenced.group(1) if fenced else text), input_tokens
+    return fenced.group(1) if fenced else text
+
+
+def _input_tokens(response: httpx.Response) -> int:
+    try:
+        return int(response.json()["usage"]["prompt_tokens"])
+    except (ValueError, LookupError, TypeError):
+        return 0

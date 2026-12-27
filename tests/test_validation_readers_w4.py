@@ -236,10 +236,72 @@ async def test_match_without_a_moment_in_a_read_video_is_unusable(
     assert await match(fake) == ("unusable", {"moments": []})
 
 
-async def test_long_expectations_do_not_hide_a_dropped_video() -> None:
-    # 8000 characters are about 2000 tokens on their own, over the fixed 1000 floor.
-    fake = FakeGateway(reply({"answer": "supports", "moments": [MOMENT]}, tokens=2400))
-    assert (await match(fake, expectations="word " * 1600))[0] == "unusable"
+class MeteredGateway(FakeGateway):
+    """Charges input tokens as the live gateway did: the text, plus 73 a second of video read."""
+
+    def __init__(self, answer: Any, *, video_tokens: float, tokens_per_byte: float) -> None:
+        super().__init__()
+        self.answer, self.video_tokens, self.rate = answer, video_tokens, tokens_per_byte
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        body = self.body(-1)
+        has_video = any(p["type"] == "video_url" for p in body["messages"][-1]["content"])
+        tokens = len(self.prompt(-1).encode()) * self.rate + has_video * self.video_tokens
+        # A one-token count request comes back with null content.
+        if "max_tokens" in body:
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [{"message": {"content": None}}],
+                    "usage": {"prompt_tokens": int(tokens)},
+                },
+            )
+        return reply(self.answer, tokens=int(tokens))
+
+
+@pytest.mark.parametrize("read", [True, False], ids=["read", "dropped"])
+@pytest.mark.parametrize("duration_s", [3, 5, 10, 14, 30, 300])
+async def test_a_dropped_video_is_told_from_a_read_one_at_any_length(
+    duration_s: int, read: bool
+) -> None:
+    answer = {"answer": "supports", "moments": [{**MOMENT, "start_s": 1, "end_s": 2}]}
+    # Prose, then 8000 characters that cost almost a token each (random hex did, live).
+    for expectations, rate in (("Signs in with OAuth.", 0.28), ("9f" * 4000, 0.83)):
+        fake = MeteredGateway(answer, video_tokens=73 * duration_s * read, tokens_per_byte=rate)
+        observation, _ = await demo.match(
+            b"video", duration_s, ITEM, expectations, [], **fake.access
+        )
+        assert observation == ("supports" if read else "unusable")
+
+
+async def test_the_text_is_counted_only_when_the_first_count_is_ambiguous() -> None:
+    def fake(video_tokens: float) -> MeteredGateway:
+        return MeteredGateway([], video_tokens=video_tokens, tokens_per_byte=0.28)
+
+    long_clip, short_clip, dropped = fake(73 * 300), fake(73 * 5), fake(0)
+    await demo.read_points(b"video", 300, **long_clip.access)
+    await demo.read_points(b"video", 5, **short_clip.access)
+    with pytest.raises(gateway.UnusableAnswer, match="video_not_read"):
+        await demo.read_points(b"video", 300, **dropped.access)
+    assert [len(f.requests) for f in (long_clip, short_clip, dropped)] == [1, 2, 1]
+    # The count is the same prompt without the video, answered with a single token.
+    first, count = short_clip.body(0), short_clip.body(1)
+    assert count.pop("max_tokens") == 1
+    first["messages"][-1]["content"].pop()
+    assert count == first
+
+
+async def test_the_count_includes_the_words_that_asked_again() -> None:
+    fake = FakeGateway(reply("no"), reply([], tokens=600), reply("", tokens=235))
+    assert await demo.read_points(b"video", 5, **fake.access) == []
+    assert fake.prompt(2) == fake.prompt(1) != fake.prompt(0)
+
+
+async def test_a_count_without_usage_does_not_prove_the_video_was_read() -> None:
+    fake = FakeGateway(reply([], tokens=600), httpx.Response(200, json={"choices": []}))
+    with pytest.raises(gateway.UnusableAnswer, match="video_not_read"):
+        await demo.read_points(b"video", 5, **fake.access)
 
 
 async def test_match_is_unusable_after_two_invalid_replies_but_raises_a_failed_call() -> None:

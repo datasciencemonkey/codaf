@@ -14,16 +14,20 @@ import httpx
 from pydantic import BaseModel, Field
 
 from codaf.validation.gateway import (
+    UNTRUSTED_RULES,
     Reply,
     UnusableAnswer,
     ask,
     clip,
+    count_text_tokens,
     data_url,
     quote_untrusted,
     text_part,
 )
 
-MIN_VIDEO_TOKENS = 1000
+# A video that was read costs 73 input tokens a second, at any size and length up to 300 s (live).
+# Half of that is asked for, so a small change in the rate does not turn every video away.
+MIN_VIDEO_TOKENS_PER_S = 36
 END_TOLERANCE_S = 1.0  # the model rounds the end of the last scene up to a whole second
 
 POINTS_PROMPT = (
@@ -99,7 +103,7 @@ async def read_points(
         token=token,
         transport=transport,
     )
-    if not _was_read(reply, POINTS_PROMPT):
+    if not await _was_read(reply, duration_s, host=host, token=token, transport=transport):
         raise UnusableAnswer("video_not_read")
     points = [
         {"start_s": p.start_s, "what": clip(p.what), "evidence": clip(p.evidence)}
@@ -145,7 +149,7 @@ async def match(
         )
     except UnusableAnswer:
         return "unusable", {"moments": []}
-    if not _was_read(reply, prompt):
+    if not await _was_read(reply, duration_s, host=host, token=token, transport=transport):
         return "unusable", {"moments": []}
     if reply.value.answer == "not_found":
         return "not_found", {"moments": []}
@@ -186,10 +190,24 @@ def _video_part(video: bytes, media_type: str) -> dict[str, Any]:
     return {"type": "video_url", "video_url": {"url": data_url(video, media_type)}}
 
 
-def _was_read(reply: Reply[Any], prompt: str) -> bool:
-    """Were there enough input tokens for the video, beyond what the text alone can explain?
+async def _was_read(
+    reply: Reply[Any],
+    duration_s: float,
+    *,
+    host: str,
+    token: str,
+    transport: httpx.AsyncBaseTransport | None,
+) -> bool:
+    """Did the input tokens include the video, and not only the text around it?
 
-    Three bytes a token is a high estimate for text in any language, so a long prompt cannot make
-    up for a dropped video.
+    Text costs at most one token a byte. When that bound does not settle it (a short clip, or long
+    expectations), the text is counted exactly with one more small call.
     """
-    return reply.input_tokens >= MIN_VIDEO_TOKENS + len(prompt.encode()) // 3
+    needed = MIN_VIDEO_TOKENS_PER_S * max(duration_s, 1.0)
+    if reply.input_tokens < needed:
+        return False
+    texts = [UNTRUSTED_RULES, *(part["text"] for part in reply.parts if part["type"] == "text")]
+    if reply.input_tokens >= needed + sum(len(text.encode()) for text in texts):
+        return True
+    text_tokens = await count_text_tokens(reply.parts, host=host, token=token, transport=transport)
+    return text_tokens > 0 and reply.input_tokens - text_tokens >= needed
