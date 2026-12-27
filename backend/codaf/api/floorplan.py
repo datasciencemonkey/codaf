@@ -57,7 +57,7 @@ from codaf.api.views import (
 from codaf.auth.secure_code import SecureCodeError, sign_in_for
 from codaf.bootstrap.verifier import inspect_installed_tools
 from codaf.db.pool import request_db_connection
-from codaf.github.vault import DEFAULT_GITHUB_HOST
+from codaf.github.public_repo import DEFAULT_GITHUB_HOST
 from codaf.memory.conversation import (
     ConversationScope,
     TurnLinks,

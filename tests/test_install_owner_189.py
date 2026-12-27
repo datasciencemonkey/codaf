@@ -237,7 +237,8 @@ async def test_apps_api_failure_fails_closed_with_an_admin_readable_reason(
     assert binding.state == "unavailable"
     assert binding.unavailable_reason is not None
     assert "403 PERMISSION_DENIED" in binding.unavailable_reason
-    assert "CODAF_OWNER_USER" in binding.unavailable_reason
+    # #368: the developer's way out is its own line now, for developer installs only
+    assert "CODAF_OWNER_USER" in (binding.unavailable_help.developer or "")
     result = await binding.claim(forwarded_user=f"1@{WS_ID}", verified_sub=CREATOR)
     assert result.outcome == "unavailable"
     assert await binding.owner() is None

@@ -131,7 +131,8 @@ async def _default_runner(
         env=env,
     )
     try:
-        out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        async with asyncio.timeout(timeout):  # not wait_for: it can drop the shutdown's cancel
+            out_b, err_b = await proc.communicate()
     except TimeoutError:
         proc.kill()
         await proc.communicate()

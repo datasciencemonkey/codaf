@@ -218,7 +218,51 @@ h1 {
   overflow-wrap: anywhere;
 }
 
-.claim-error {
+.claim .claim-steps {
+  margin: 12px 0 0;
+  padding-left: 1.4em;
+  font-size: 15px;
+}
+
+.claim-steps li {
+  padding-left: 4px;
+  overflow-wrap: anywhere;
+}
+
+.claim-steps li + li {
+  margin-top: 8px;
+}
+
+.claim .claim-admin .claim-developer {
+  margin-top: 16px;
+}
+
+.claim-details {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--pf-rule);
+  font-size: 15px;
+}
+
+.claim-details summary {
+  width: fit-content;
+  color: var(--pf-ink-2);
+  cursor: pointer;
+}
+
+.claim-details summary:focus-visible {
+  outline: 2px solid var(--pf-ink);
+  outline-offset: 3px;
+}
+
+.claim .claim-details p {
+  margin-top: 10px;
+  font-family: var(--pf-mono);
+  font-size: 13px;
+  color: var(--pf-ink-2);
+}
+
+.claim .claim-error {
   margin-top: 16px;
   color: var(--pf-deposit-ink);
   font-size: 15px;

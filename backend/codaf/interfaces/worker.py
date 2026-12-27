@@ -52,6 +52,10 @@ from typing import Protocol, runtime_checkable
 from codaf.interfaces.sandbox import SandboxClient
 from codaf.skills.partner import Track
 
+# Owner decision 2026-12-19: block at >= 0.9; flag (warn, do not block) at 0.8 <= score < 0.9.
+INJECTION_BLOCK_THRESHOLD = 0.9
+INJECTION_FLAG_THRESHOLD = 0.8
+
 WORKER_USER = "sandbox-agent"
 PARTYFACT_ROOT = "/opt/partyfact"
 BOOTSTRAP_SCRIPT_PATH = f"{PARTYFACT_ROOT}/bootstrap.sh"
