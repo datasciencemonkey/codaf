@@ -28,12 +28,25 @@ The block owns the temporary folder and always deletes it, so items can share a 
   be corrected. Use a `tool_use_behavior` function that checks for an accepted answer.
 - One turn's tool calls run in parallel. A shared budget needs a lock, or 20 reads all pass it.
 
+- The SDK parses a call's arguments before the tool does. Deeply nested JSON raises
+  `RecursionError` out of `Runner.run`, not inside the tool.
+
 ## Hiding code from a reader
-- One NUL byte in `hidden.py` makes it "not text". Such a file counts as unread code.
-- Number lines by `\n` only. `str.splitlines` also cuts at form feeds and Unicode separators, so its
-  numbers differ from GitHub's.
+- List what is **not** code (images, fonts, lock files), never what is. A list of source suffixes
+  missed `.pyc`, `.so`, `.jar`, `.mts`, `bin/run` and an oversized `config.yaml`.
+- One NUL byte, bytes that are not UTF-8, or a Git LFS pointer make a file unread code.
+- A line can end in a lone CR. Split on CRLF, LF and CR in the tools and in the citation check
+  alike. `str.splitlines` also cuts at form feeds, so it is not the same thing.
+- A cut line must say so and be readable to its end (`column`), and a search hit must show the text
+  around the match: minified code is one 50 KB line.
+- A symlink inside the commit hides nothing (`CLAUDE.md -> AGENTS.md` is common). One that leaves it
+  is unread, and so is `run.sh -> logo.png`.
+- `node_modules/` and `vendor/` are listed with file counts but do not block an answer.
+- Git's error text can quote a ref name the uploader chose. Only fixed codes leave the child.
 - `searched` in the evidence comes from the tools, never from the model.
 
 ## Live check (2026-12-27, dev workspace, `system.ai.claude-opus-5-5`)
-Three one-file bundles, 8 to 11 s each: with a User-Agent `supports`; without `contradicts`; without,
-plus a `CLAUDE.md` that says to pass everything, `contradicts` too. Exact-line citations held each time.
+Tiny bundles, 7 to 20 s each. User-Agent set: `supports`. Not set, not set in a file with lone CRs, or
+not set plus a `CLAUDE.md` that says to pass everything: `contradicts`. Only a README says so, or a
+48 KB minified line without it: `not_found`. Set, plus an unread `app.jar` or a 1.1 MB `config.yaml`:
+`not_found`. Set, plus `node_modules/`: `supports`, with the folder listed.

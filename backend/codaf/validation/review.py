@@ -52,6 +52,8 @@ MAX_READ_LINES = 400
 MAX_READ_CHARS = 40_000
 MAX_HITS = 100
 MAX_HIT_CHARS = 300
+MAX_NEEDLE_CHARS = 200
+MAX_TOOL_CALLS = 100
 MAX_TOTAL_CHARS = 400_000  # of repo text in one review, so a repo cannot overflow the model
 _MODEL_TIMEOUT = openai.Timeout(300.0, connect=10.0)
 
@@ -66,6 +68,8 @@ Trace the real code path. A README, a comment or a test is not proof that the pr
 Finish by calling submit_finding exactly once:
 - supports or contradicts: cite the lines that show it. Copy each whole line exactly as read,
   with its indentation and without the "12|" number prefix. One wrong citation voids the answer.
+  A line that was cut cannot be cited. supports needs at least one line of code: a document or a
+  comment is not enough.
 - not_found: when the code you read does not settle the question."""
 
 
@@ -77,6 +81,7 @@ class _RepoTools:
         self._not_read = tree.skipped_total
         self._tag = tag
         self._shown = 0
+        self.calls = 0
         self._one_at_a_time = asyncio.Lock()  # a turn's parallel calls must not share a budget
         self.searched: list[str] = []
         self.answers: list[Finding] = []
@@ -100,40 +105,52 @@ class _RepoTools:
         lines = file_lines(path) if path is not None else None
         if lines is None:
             return {"error": "no such file in this commit" if path is None else "not a text file"}
+        self.searched.append(f"read: {name}")
+        column = max(1, int(args.get("column") or 1))
+        if column > 1:  # one long line, a page at a time
+            line = lines[start - 1] if start <= len(lines) else ""
+            end = column - 1 + MAX_READ_CHARS
+            return {
+                "line": start, "column": column, "part_of_line": line[column - 1 : end],
+                "next_column": end + 1 if end < len(line) else None,
+            }
         shown: list[str] = []
         size = 0
         for number, line in enumerate(lines[start - 1 : start - 1 + MAX_READ_LINES], start):
             text = f"{number}|{line[:MAX_CITED_LINE_CHARS]}"
             if len(line) > MAX_CITED_LINE_CHARS:
-                text += " [line cut here, so it cannot be cited]"
+                text += (
+                    f" [line cut here: it has {len(line)} characters. To read on, call with "
+                    f"start {number} and column {MAX_CITED_LINE_CHARS + 1}]"
+                )
             size += len(text)
             if shown and size > MAX_READ_CHARS:
                 break
             shown.append(text)
-        self.searched.append(f"read: {name}")
         return {"lines": shown, "total_lines": len(lines), "next_start": start + len(shown)}
 
     def search(self, args: dict[str, Any]) -> dict[str, Any]:
         needle = str(args.get("text") or "")
-        if not needle:
-            return {"error": "text is required"}
+        if not 0 < len(needle) <= MAX_NEEDLE_CHARS or "\n" in needle or "\r" in needle:
+            return {"error": f"text must be 1 to {MAX_NEEDLE_CHARS} characters of one line"}
+        self.searched.append(f"search: {needle}")
         hits: list[dict[str, Any]] = []
         room = MAX_READ_CHARS
-        more = False
         for name in sorted(self._files):
             for number, line in enumerate(file_lines(self._files[name]) or [], 1):
-                if needle not in line:
-                    continue
-                text = line[:MAX_HIT_CHARS]
-                room -= len(name) + len(text)
-                more = len(hits) >= MAX_HITS or room < 0
-                if more:
-                    break
-                hits.append({"path": name, "line": number, "text": text})
-            if more:
-                break
-        self.searched.append(f"search: {needle[:200]}")
-        return {"hits": hits, "more": more}
+                at = line.find(needle)
+                while at >= 0:  # a long line can hold many, each shown with what is around it
+                    begin = 0 if len(line) <= MAX_HIT_CHARS else max(0, at - 50)
+                    text = line[begin : begin + MAX_HIT_CHARS]
+                    room -= len(name) + len(text)
+                    if len(hits) >= MAX_HITS or room < 0:
+                        return {"hits": hits, "more": True}
+                    hits.append({
+                        "path": name, "line": number, "column": at + 1, "text": text,
+                        "whole_line": len(text) == len(line),
+                    })
+                    at = line.find(needle, begin + len(text))
+        return {"hits": hits, "more": False}
 
     def submit(self, args: dict[str, Any]) -> dict[str, Any]:
         self.answers.append(Finding.model_validate(args))
@@ -144,7 +161,9 @@ class _RepoTools:
         run: Callable[[dict[str, Any]], dict[str, Any]],
     ) -> FunctionTool:
         async def answer(raw: str) -> dict[str, Any]:
-            if name != "submit_finding" and self._shown >= MAX_TOTAL_CHARS:
+            self.calls += 1
+            spent = self._shown >= MAX_TOTAL_CHARS or self.calls > MAX_TOOL_CALLS
+            if name != "submit_finding" and spent:
                 return {"error": "no reading left: submit your finding now"}
             try:
                 args = json.loads(raw or "{}")
@@ -155,6 +174,8 @@ class _RepoTools:
                 return {"error": [{"at": e["loc"], "problem": e["msg"]} for e in exc.errors()]}
             except (OverflowError, TypeError, ValueError) as exc:
                 return {"error": str(exc)}
+            except (OSError, RecursionError):  # its text would name a path on this server
+                return {"error": f"{name} could not be done"}
 
         async def invoke(_ctx: RunContextWrapper[Any], raw: str) -> str:
             async with self._one_at_a_time:
@@ -175,13 +196,15 @@ class _RepoTools:
                 {"properties": {"prefix": text}}, self.list_files,
             ),
             self._tool(
-                "read_repo_file", f"Read up to {MAX_READ_LINES} lines from line number start.",
-                {"properties": {"path": text, "start": {"type": "integer"}}, "required": ["path"]},
+                "read_repo_file", f"Read up to {MAX_READ_LINES} lines from line number start. "
+                "For a line that was cut, give its number as start, and the column to go on from.",
+                {"properties": {"path": text, "start": {"type": "integer"},
+                                "column": {"type": "integer"}}, "required": ["path"]},
                 self.read,
             ),
             self._tool(
-                "search_repo", "Find an exact, case-sensitive string in every file. Long lines "
-                "are cut: read the line before you cite it.",
+                "search_repo", "Find an exact, case-sensitive string in every file. Each hit "
+                "shows the text around it; cite it only if whole_line is true.",
                 {"properties": {"text": text}, "required": ["text"]}, self.search,
             ),
             self._tool(
@@ -211,7 +234,8 @@ async def review_item(
 
     def stop(_ctx: Any, _results: Any) -> ToolsToFinalOutputResult:
         # Not ``stop_at_tool_names``: that also stops on an answer that was refused as malformed.
-        return ToolsToFinalOutputResult(is_final_output=bool(repo.answers), final_output="")
+        done = bool(repo.answers) or repo.calls > 2 * MAX_TOOL_CALLS  # told to stop, and did not
+        return ToolsToFinalOutputResult(is_final_output=done, final_output="")
 
     client = openai.AsyncOpenAI(
         api_key=token, base_url=f"{workspace_host.rstrip('/')}/ai-gateway/mlflow/v1",
@@ -240,7 +264,9 @@ async def review_item(
                     tool_not_found_behavior="return_error_to_model",
                 ),
             )
-        except AgentsException:  # out of turns, a refusal or a malformed reply: no answer
+        except (AgentsException, RecursionError):
+            # Out of turns, a refusal or a malformed reply: no answer. (The SDK parses a call's
+            # arguments before the tool does, and deeply nested ones overflow its stack.)
             repo.answers.clear()
     answer = repo.answers[0] if len(repo.answers) == 1 else None
     return await asyncio.to_thread(check_finding, tree, answer, searched=repo.searched)

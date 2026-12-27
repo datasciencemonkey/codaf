@@ -56,8 +56,36 @@ _GIT_CONFIG = (
 )
 
 
+PROBLEMS = {
+    "not_public_github": "Only public github.com repos can be read.",
+    "not_a_bundle": "The file is not a Git bundle.",
+    "bad_commit": "The commit must be a full 40-character sha.",
+    "too_large": "The code is damaged, or larger than a review can download.",
+    "too_many_files": "The commit has too many files to list.",
+    "timed_out": "Reading the commit took too long.",
+    "private_or_missing": "The repo is private or does not exist.",
+    "commit_not_found": "The source does not hold that commit.",
+    "no_head": "The source has no HEAD. Name a commit, or add HEAD to the bundle.",
+    "incomplete_bundle": "The bundle needs commits it does not hold. Bundle the full history.",
+    "unreadable": "Git could not read the source.",
+}
+# What git (or the tree code) says, to our own code. Its words can quote a ref name, a server's
+# message or a path, so they never leave the child process.
+_GIT_SAYS = (
+    ("could not read Username", "private_or_missing"),
+    ("Authentication failed", "private_or_missing"),
+    ("not our ref", "commit_not_found"),
+    ("prerequisite commits", "incomplete_bundle"),
+    ("tree entries", "too_many_files"),
+)
+
+
 class RepoSourceError(RuntimeError):
-    """The commit could not be read. The message holds no credential (there is none)."""
+    """The commit could not be read: ``code`` is a key of ``PROBLEMS``, the message its text."""
+
+    def __init__(self, code: str) -> None:
+        self.code = code if code in PROBLEMS else "unreadable"
+        super().__init__(PROBLEMS[self.code])
 
 
 def _remote(source: str | Path) -> str:
@@ -65,18 +93,18 @@ def _remote(source: str | Path) -> str:
     if isinstance(source, str):
         try:
             return f"https://github.com/{repo_slug(source)}.git"
-        except ValueError as exc:
-            raise RepoSourceError(str(exc)) from None
+        except ValueError:
+            raise RepoSourceError("not_public_github") from None
     path = source.resolve()
     # Git also accepts a repo folder, or a file that points at one, and would then obey that
     # repo's own config. So only a real bundle file gets through.
     if not path.is_file():
-        raise RepoSourceError("the Git bundle is not a file")
+        raise RepoSourceError("not_a_bundle")
     if path.stat().st_size > MAX_DOWNLOAD_BYTES:
-        raise RepoSourceError(f"the Git bundle is larger than {MAX_DOWNLOAD_BYTES} bytes")
+        raise RepoSourceError("too_large")
     with path.open("rb") as fh:
         if fh.read(len(_BUNDLE_SIGNATURES[0])) not in _BUNDLE_SIGNATURES:
-            raise RepoSourceError("the file is not a Git bundle")
+            raise RepoSourceError("not_a_bundle")
     return str(path)
 
 
@@ -100,13 +128,14 @@ async def commit_tree(
 ) -> AsyncIterator[HeadTree]:
     """``commit``'s regular files, for as long as the block runs; deleted however it ends."""
     if not _SHA.fullmatch(commit):
-        raise RepoSourceError("the commit must be a full 40-character sha")
+        raise RepoSourceError("bad_commit")
     remote = _remote(source)
     work = Path(tempfile.mkdtemp(prefix="codaf_review_"))
     try:
         fields = await _run_child(work, remote, commit, limits or TreeLimits(), timeout)
         fields["skipped"] = tuple((path, reason) for path, reason in fields["skipped"])
         fields["unread_source"] = tuple(fields["unread_source"])
+        fields["vendored"] = tuple((folder, files) for folder, files in fields["vendored"])
         yield HeadTree(**{**fields, "root": work / "tree"})
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -137,7 +166,7 @@ async def _run_child(
             proc.communicate(json.dumps(spec).encode()), timeout=timeout
         )
     except TimeoutError:
-        raise RepoSourceError(f"reading the commit timed out after {timeout:.0f} s") from None
+        raise RepoSourceError("timed_out") from None
     finally:
         _kill_group(proc.pid)  # also a helper of git's that outlived it
         if proc.returncode is None:
@@ -145,10 +174,9 @@ async def _run_child(
                 await asyncio.shield(asyncio.wait_for(proc.wait(), timeout=5))
         shutil.rmtree(git_dir, ignore_errors=True)
     if proc.returncode != 0:
-        detail = err.decode(errors="replace").strip().splitlines()[-1:] or ["no output"]
-        raise RepoSourceError(detail[0][:300])
+        raise RepoSourceError(err.decode(errors="replace").strip())  # one code, or "unreadable"
     if len(out) > MAX_RESULT_BYTES:
-        raise RepoSourceError("the commit has too many files to list")
+        raise RepoSourceError("too_many_files")
     return dict(json.loads(out))
 
 
@@ -180,20 +208,39 @@ def _read(spec: dict[str, Any]) -> dict[str, Any]:
         }
     if commit is None:
         if "HEAD" not in refs:
-            raise EvidenceTreeError("the source has no HEAD: name a commit, or bundle HEAD too")
+            raise RepoSourceError("no_head")
         return {"head_sha": refs["HEAD"]}
     if is_bundle:  # one pack holds every commit of the bundle, whichever ref is asked for
         if not refs:
-            raise EvidenceTreeError("the Git bundle holds no branch")
+            raise RepoSourceError("commit_not_found")
         git("fetch", "--quiet", "--no-tags", "--", remote, next(iter(refs)))
     else:
         git("fetch", "--quiet", "--no-tags", "--depth=1", "--", remote, commit)
-    if git("rev-parse", "--verify", f"{commit}^{{commit}}").strip() != commit:
-        raise EvidenceTreeError("the source does not hold that commit")
+    try:
+        found = git("rev-parse", "--verify", f"{commit}^{{commit}}").strip()
+    except EvidenceTreeError:
+        found = ""
+    if found != commit:
+        raise RepoSourceError("commit_not_found")
     dest.mkdir(mode=0o700)
     fields = asdict(_write_commit_tree(bare, home, commit, dest, limits))
     del fields["root"]
     return fields
+
+
+def _code_for(exc: Exception) -> str:
+    if isinstance(exc, RepoSourceError):
+        return exc.code
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return "timed_out"
+    text = str(exc)
+    for said, code in _GIT_SAYS:
+        if said in text:
+            return code
+    # The size limit kills git's index-pack; what git then says depends on its version.
+    if text.endswith("git fetch failed: ") or "index-pack" in text:
+        return "too_large"
+    return "unreadable"
 
 
 def main() -> int:
@@ -205,17 +252,8 @@ def main() -> int:
     resource.setrlimit(resource.RLIMIT_FSIZE, (size, size))
     try:
         fields = _read(spec)
-    except subprocess.TimeoutExpired:
-        print("reading the commit timed out", file=sys.stderr)
-        return 1
-    except Exception as exc:  # noqa: BLE001 - one line for the parent
-        text = str(exc)
-        if "could not read Username" in text or "Authentication failed" in text:
-            text = "the repo is private or does not exist"
-        elif text.endswith("failed: ") or "index-pack" in text:
-            # The size limit kills git's index-pack; what git then says depends on its version.
-            text = f"the download is damaged, or larger than the {size} bytes allowed"
-        print(" ".join(text.split())[:300] or type(exc).__name__, file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 - one code for the parent, never the words
+        print(_code_for(exc), file=sys.stderr)
         return 1
     sys.stdout.write(json.dumps(fields))
     return 0

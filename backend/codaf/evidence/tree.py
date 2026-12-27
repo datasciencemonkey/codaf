@@ -20,8 +20,10 @@ result holds only regular files and directories the app created.
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import os
+import posixpath
 import shutil
 import subprocess
 import tempfile
@@ -42,18 +44,26 @@ _MAX_SKIPPED_LISTED = 50
 _NOT_READ_BY_VALIDATOR = frozenset({"excluded directory", "symlink", "submodule"})
 
 
-# Which left-out paths could hold code a reviewer would need (``HeadTree.unread_source``).
-_SOURCE_SUFFIXES = frozenset(
-    ".bash .bat .c .cc .cjs .clj .cpp .cs .css .cxx .dart .ex .exs .go .gradle .groovy .h .hpp "
-    ".hs .htm .html .ipynb .java .jl .js .jsx .kt .kts .lua .m .mjs .mm .php .pl .ps1 .py .pyi "
-    ".pyx .r .rb .rs .scala .sh .sql .svelte .swift .tf .ts .tsx .vb .vue .zsh".split()
+# Someone else's code, as the design has it: listed for the reader (``HeadTree.vendored``), but it
+# does not stop an answer. The other excluded dirs hold build output, which is the product's own.
+_VENDORED_DIRS = frozenset({"node_modules", "vendor"})
+# The only files that can be left unread without a word: by name they are not code. Everything else
+# counts, so a kind of file nobody thought of blocks an answer instead of slipping past it.
+_NOT_CODE_SUFFIXES = frozenset(
+    ".avif .bmp .gif .heic .ico .jpeg .jpg .png .svg .tif .tiff .webp "  # images
+    ".eot .otf .ttf .woff .woff2 "  # fonts
+    ".aac .flac .m4a .mov .mp3 .mp4 .ogg .wav .webm "  # audio and video
+    ".pdf .doc .docx .odp .ods .odt .ppt .pptx .xls .xlsx "  # documents (no macro formats)
+    ".avro .csv .orc .parquet .tsv".split()  # plain data
 )
-_SOURCE_NAMES = frozenset({"dockerfile", "jenkinsfile", "makefile", "rakefile"})
-_BUILD_DIRS = frozenset({"dist", "build"})
-_MEDIA_SUFFIXES = frozenset(
-    ".avif .bmp .eot .gif .ico .jpeg .jpg .mov .mp3 .mp4 .otf .pdf .png .svg .ttf .wav .webm "
-    ".webp .woff .woff2".split()
+_LOCK_FILES = frozenset(
+    {
+        "bun.lock", "bun.lockb", "cargo.lock", "composer.lock", "gemfile.lock", "go.sum",
+        "npm-shrinkwrap.json", "package-lock.json", "pipfile.lock", "pnpm-lock.yaml",
+        "poetry.lock", "uv.lock", "yarn.lock",
+    }
 )
+_MAX_LINK_BYTES = 1024
 
 
 class EvidenceTreeError(RuntimeError):
@@ -88,9 +98,11 @@ class HeadTree:
     # name, an odd mode): the result cannot speak for the whole commit, so the pack fails closed
     # (``codaf.evidence.pack``).
     incomplete: int = 0
-    # Every left-out path that may be code: by name, any submodule, and everything but media in
-    # ``dist/`` or ``build/``. Unlike ``skipped``, never shortened (``codaf.validation``).
+    # Every left-out path that may hold code (``may_hold_code``), any submodule, and any symlink
+    # that leaves the commit. Unlike ``skipped``, never shortened (``codaf.validation``).
     unread_source: tuple[str, ...] = ()
+    # Each vendored folder left out, with its number of files.
+    vendored: tuple[tuple[str, int], ...] = ()
 
 
 def _git(
@@ -138,15 +150,37 @@ def _skip_reason(path: str, mode: str, size: int, limits: TreeLimits) -> str | N
     return None
 
 
-def may_be_source(path: str) -> bool:
-    """Whether ``path`` names code, or anything but media in ``dist/`` or ``build/``."""
-    *dirs, name = path.lower().split("/")
-    suffix = os.path.splitext(name)[1]
-    return (
-        suffix in _SOURCE_SUFFIXES
-        or name in _SOURCE_NAMES
-        or (suffix not in _MEDIA_SUFFIXES and not _BUILD_DIRS.isdisjoint(dirs))
-    )
+def may_hold_code(path: str) -> bool:
+    """Whether an unread ``path`` could be code: yes, unless its name says otherwise."""
+    name = path.lower().rsplit("/", 1)[-1]
+    return os.path.splitext(name)[1] not in _NOT_CODE_SUFFIXES and name not in _LOCK_FILES
+
+
+def _vendored_folder(path: str) -> str | None:
+    """The vendored folder ``path`` is in, unless a build folder holds that folder."""
+    parts = path.split("/")
+    for i, part in enumerate(parts[:-1], 1):
+        if part in EXCLUDED_DIRS:
+            return "/".join(parts[:i]) if part in _VENDORED_DIRS else None
+    return None
+
+
+def _links_inside(links: dict[str, bytes], paths: list[str]) -> set[str]:
+    """The symlinks that only name another entry of the commit, which is judged by itself (but
+    ``run.sh -> logo.png`` is not let off: the link says code, the target says image).
+    ``paths`` is sorted, so a folder is found by the first path under it."""
+    inside = set()
+    for link, target in links.items():
+        text = target.decode("utf-8", "replace")
+        full = posixpath.normpath(posixpath.join(posixpath.dirname(link), text))
+        at = [bisect.bisect_left(paths, p) for p in (full, f"{full}/")]
+        says_code = may_hold_code(full) or not may_hold_code(link)
+        if says_code and not text.startswith("/") and (
+            paths[at[0] : at[0] + 1] == [full]
+            or any(p.startswith(f"{full}/") for p in paths[at[1] : at[1] + 1])
+        ):
+            inside.add(link)
+    return inside
 
 
 def _new_dirs(path: str, seen: set[str]) -> list[str]:
@@ -230,6 +264,8 @@ def _write_commit_tree(
     truncated = False
     dirs: set[str] = set()
     unread_source: list[str] = []
+    vendored: dict[str, int] = {}
+    links: dict[str, str] = {}
     for mode, kind, sha, size, path in sorted(entries, key=lambda e: e[4]):
         reason = "unreadable name" if kind == "undecodable" else _skip_reason(
             path, mode, size, cfg
@@ -250,12 +286,22 @@ def _write_commit_tree(
                 incomplete += 1
             if len(skipped) < _MAX_SKIPPED_LISTED:
                 skipped.append((path, reason))
-            if mode == "160000" or may_be_source(path):
+            folder = _vendored_folder(path)
+            if folder is not None and mode != "160000":
+                vendored[folder] = vendored.get(folder, 0) + 1
+            elif mode == "120000" and kind == "blob" and size <= _MAX_LINK_BYTES:
+                links[path] = sha
+            elif mode in {"120000", "160000"} or may_hold_code(path):
                 unread_source.append(path)
             continue
         dirs.update(new_dirs)
         chosen.append((path, sha, size))
         total += size
+    targets = _read_blobs(bare, home, list(links.values()), timeout)
+    inside = _links_inside(
+        {p: targets[sha] for p, sha in links.items()}, sorted(e[4] for e in entries)
+    )
+    unread_source = sorted({*unread_source, *links} - inside)
     blobs = _read_blobs(bare, home, [sha for _, sha, _ in chosen], timeout)
     for path, sha, _ in chosen:
         _write_file(dest, path, blobs[sha])
@@ -269,6 +315,7 @@ def _write_commit_tree(
         truncated=truncated,
         incomplete=incomplete,
         unread_source=tuple(unread_source),
+        vendored=tuple(sorted(vendored.items())),
     )
 
 

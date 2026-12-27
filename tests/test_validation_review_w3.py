@@ -19,8 +19,8 @@ import pytest
 from agents.tracing import TracingProcessor, set_trace_processors
 
 from codaf.evidence.tree import HeadTree, TreeLimits, _write_commit_tree
-from codaf.validation import repo_source
-from codaf.validation.findings import Citation, Finding, check_finding
+from codaf.validation import repo_source, review
+from codaf.validation.findings import Citation, Finding, check_finding, file_lines
 from codaf.validation.repo_source import RepoSourceError, commit_tree, resolve_head
 from codaf.validation.review import review_item
 
@@ -58,20 +58,33 @@ def _tree(tmp: Path, files: dict[str, str], *, submodule: str | None = None,
     )
 
 
-def test_a_commit_tree_names_every_unread_source_path(tmp_path: Path) -> None:
+def test_a_commit_tree_names_every_unread_path_that_may_hold_code(tmp_path: Path) -> None:
+    big = "x" * 2000
     generated = {f"dist/chunk{i}.js": "x\n" for i in range(60)}  # past the 50 ``skipped`` lists
-    tree = _tree(
-        tmp_path,
-        {
-            "app.py": "A = 1\n", "big.py": "x" * 2000, "logo.png": "x" * 2000,
-            "data.csv": "x" * 2000, "build/tool": "x\n", "dist/logo.png": "x\n",
-            "node_modules/a/README.md": "x\n", **generated,
-        },
-        submodule="sdk",
-    )
+    code = {
+        "big.py": big, "server.mts": big, "core.erl": big, "config.yaml": big, "bin/run": big,
+        "lib/app.jar": big, "target/release/app": "x\n", "pkg/__pycache__/core.pyc": "x\n",
+        "build/tool": "x\n", **generated,
+    }
+    other = {
+        "logo.png": big, "data.csv": big, "uv.lock": big, "guide.pdf": big, "dist/logo.png": "x\n",
+        "node_modules/a/dist/index.js": "x\n", "sub/vendor/b/b.go": "x\n", "sub/vendor/c.go": "x\n",
+    }
+    tree = _tree(tmp_path, {"app.py": "A = 1\n", **code, **other}, submodule="sdk")
     assert tree.files == 1
-    assert set(tree.unread_source) == {"big.py", "build/tool", "sdk", *generated}
-    assert (len(tree.skipped), tree.skipped_total) == (50, 67)
+    assert set(tree.unread_source) == {"sdk", *code}
+    assert tree.vendored == (("node_modules", 1), ("sub/vendor", 2))
+    assert (len(tree.skipped), tree.skipped_total) == (50, len(code) + len(other) + 1)
+
+
+def test_a_symlink_is_unread_only_when_it_leaves_the_commit(tmp_path: Path) -> None:
+    work = tmp_path / "work"
+    _commit(work, {"AGENTS.md": "x\n", "src/a.py": "1\n", "logo.png": "x"})
+    for name, target in {"CLAUDE.md": "AGENTS.md", "lib": "src", "src/up.md": "../AGENTS.md",
+                         "out": "/opt/tool", "gone": "nothing", "src/far": "../../x",
+                         "run.sh": "logo.png"}.items():
+        (work / name).symlink_to(target)
+    assert _tree(tmp_path, {}).unread_source == ("gone", "out", "run.sh", "src/far")
 
 
 def test_a_tree_of_deep_directories_stops_at_the_directory_cap(tmp_path: Path) -> None:
@@ -84,7 +97,7 @@ def test_a_tree_of_deep_directories_stops_at_the_directory_cap(tmp_path: Path) -
 # --- findings ---------------------------------------------------------------------------------
 
 UA = '    client.with_product("acme", "1.0")'
-FILES = {"app.py": f"def main():\n{UA}\n\n", "blob.bin": "a\0b\n"}
+FILES = {"app.py": f"def main():\n{UA}\n\n", "blob.png": "a\0b\n"}
 
 
 def _finding(observation: str = "supports", *cites: tuple[str, int, str]) -> Finding:
@@ -101,7 +114,7 @@ def _finding(observation: str = "supports", *cites: tuple[str, int, str]) -> Fin
         [("app.py", 2, UA.strip())],  # not that line as it is in the commit
         [("../work/app.py", 2, UA)],  # not a path of the commit
         [("app.py", 3, "")],  # a blank line proves nothing
-        [("blob.bin", 1, "a\0b")],  # not text
+        [("blob.png", 1, "a\0b")],  # not text
         [],
     ],
 )
@@ -123,8 +136,12 @@ def test_a_citation_that_is_not_in_the_commit_is_unusable(
         ({}, "sdk", "not_found"),
         ({"dist/app.js": "x"}, None, "not_found"),
         ({"build/tool": "x"}, None, "not_found"),
-        ({"hidden.py": "evil()\0"}, None, "not_found"),  # written, but no reader can show it
+        # written to the tree, but no reader can show it
+        ({"core.pyc": "evil\0"}, None, "not_found"),
+        ({"bin/run": "evil()\0"}, None, "not_found"),
+        ({"model.bin": "version https://git-lfs.github.com/spec/v1\n"}, None, "not_found"),
         ({"logo.png": "x" * 2000}, None, "supports"),
+        ({"icon.png": "x\0"}, None, "supports"),
     ],
 )
 def test_unread_code_turns_supports_into_not_found(
@@ -135,9 +152,43 @@ def test_unread_code_turns_supports_into_not_found(
     observation, evidence = check_finding(tree, _finding("supports", cite), searched=[])
     assert observation == expected
     assert evidence["not_read"] == ([] if expected == "supports" else [submodule or [*unread][0]])
-    assert evidence["not_read_total"] == 1
+    assert evidence["not_read_total"] == (0 if "icon.png" in unread else 1)
     # unread code cannot take back what the read code shows
     assert check_finding(tree, _finding("contradicts", cite), searched=[])[0] == "contradicts"
+
+
+def test_vendored_folders_are_listed_and_do_not_block(tmp_path: Path) -> None:
+    tree = _tree(tmp_path, {**FILES, "node_modules/a/i.js": "x", "node_modules/b/i.js": "x"})
+    finding = _finding("supports", ("app.py", 2, UA))
+    observation, evidence = check_finding(tree, finding, searched=[])
+    assert observation == "supports"
+    assert evidence["vendored"] == [{"folder": "node_modules", "files": 2}]
+
+
+@pytest.mark.parametrize(
+    ("path", "line", "expected"),
+    [
+        ("README.md", UA, "not_found"),
+        ("LICENSE", UA, "not_found"),
+        ("app.py", "    # sets the User-Agent", "not_found"),
+        ("app.js", "// sets the User-Agent", "not_found"),
+        ("requirements.txt", "databricks-sql-connector==4.0", "supports"),
+        ("app.c", "#include <databricks.h>", "supports"),
+    ],
+)
+def test_supports_needs_a_line_of_code_not_a_document_or_a_comment(
+    tmp_path: Path, path: str, line: str, expected: str
+) -> None:
+    tree = _tree(tmp_path, {path: line + "\n"})
+    cite = (path, 1, line)
+    assert check_finding(tree, _finding("supports", cite), searched=[])[0] == expected
+    assert check_finding(tree, _finding("contradicts", cite), searched=[])[0] == "contradicts"
+
+
+def test_lines_end_at_cr_lf_or_both(tmp_path: Path) -> None:
+    path = tmp_path / "a.py"
+    path.write_bytes("a\rb\r\nc\n\nd\x0ce\u2028f\n".encode())
+    assert file_lines(path) == ["a", "b", "c", "", "d\x0ce\u2028f"]
 
 
 def test_not_found_needs_a_search_and_stored_text_holds_no_secret(tmp_path: Path) -> None:
@@ -189,9 +240,14 @@ async def test_a_bundle_gives_any_of_its_commits_and_leaves_nothing(
     assert list(_scratch.iterdir()) == []
 
 
-@pytest.mark.parametrize("problem", ["repo_dir", "gitfile", "thin", "absent", "short", "too_big"])
-async def test_a_bad_bundle_or_commit_is_refused(
-    tmp_path: Path, _scratch: Path, problem: str, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("problem", "code"),
+    [("repo_dir", "not_a_bundle"), ("gitfile", "not_a_bundle"), ("thin", "incomplete_bundle"),
+     ("absent", "commit_not_found"), ("short", "bad_commit"), ("too_big", "too_large"),
+     ("damaged", "unreadable")],
+)
+async def test_a_bad_bundle_or_commit_is_refused_with_a_fixed_code(
+    tmp_path: Path, _scratch: Path, problem: str, code: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     work = tmp_path / "work"
     _commit(work, {"a.py": "1\n"})
@@ -207,9 +263,14 @@ async def test_a_bad_bundle_or_commit_is_refused(
         commit = commit[:12]
     elif problem == "too_big":
         monkeypatch.setattr(repo_source, "MAX_DOWNLOAD_BYTES", 10)
-    with pytest.raises(RepoSourceError):
+    elif problem == "damaged":  # git quotes this ref name in its error
+        source.write_text(f"# v2 git bundle\n{commit} refs/heads/call-555-now\n\nnot a pack")
+    with pytest.raises(RepoSourceError) as caught:
         async with commit_tree(source, commit):
             pass
+    # git's words for a damaged pack, and so the code, depend on its version
+    assert caught.value.code in ({code, "too_large"} if problem == "damaged" else {code})
+    assert str(caught.value) == repo_source.PROBLEMS[caught.value.code]  # never git's own words
     assert list(_scratch.iterdir()) == []
 
 
@@ -225,8 +286,10 @@ async def test_only_a_public_github_address_is_fetched(
     url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(repo_source, "_run_child", None)  # refused before any process starts
-    with pytest.raises(RepoSourceError):
+    with pytest.raises(RepoSourceError) as caught:
         await resolve_head(url)
+    assert caught.value.code == "not_public_github"
+    assert url not in str(caught.value)
 
 
 class _GitHub(BaseHTTPRequestHandler):
@@ -302,22 +365,23 @@ async def test_a_public_repo_gives_its_head_and_an_older_commit(
 
 
 @pytest.mark.parametrize(
-    ("mode", "says"),
-    [("private", "private or does not exist"), ("moved", "git fetch failed"),
-     ("hang", "timed out"), ("big", "larger than the 20000 bytes")],
+    ("mode", "code"),
+    [("private", "private_or_missing"), ("moved", "unreadable"), ("hang", "timed_out"),
+     ("big", "too_large")],
 )
 async def test_a_fetch_that_redirects_asks_hangs_or_grows_is_stopped(
-    tmp_path: Path, _scratch: Path, mode: str, says: str, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, _scratch: Path, mode: str, code: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     commit = _commit(tmp_path / "work", {"a.txt": os.urandom(60_000).hex()})
     if mode == "big":
         monkeypatch.setattr(repo_source, "MAX_DOWNLOAD_BYTES", 20_000)
     with _github(tmp_path / "work", mode, monkeypatch) as hits, pytest.raises(
-        RepoSourceError, match=says
-    ):
+        RepoSourceError
+    ) as caught:
         url = repo_source._remote("o/r")
         async with commit_tree("o/r", commit, timeout=1.5 if mode == "hang" else 60):
             pass
+    assert caught.value.code == code
     assert not [h for h in hits if h.startswith("/other")]  # the redirect was never followed
     assert list(_scratch.iterdir()) == []
     ps = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True, check=True)  # noqa: S607
@@ -328,7 +392,7 @@ async def test_a_fetch_that_redirects_asks_hangs_or_grows_is_stopped(
 
 ITEM = {"id": "x.agent", "title": "Named connector", "question": "Does it set a User-Agent?"}
 CODE = {"app.py": f"def main():\n{UA}\n", "docs/guide.md": "# Guide\n"}
-Call = tuple[str, dict[str, Any]]
+Call = tuple[str, dict[str, Any] | str]
 GOOD: Call = (
     "submit_finding",
     {"observation": "supports", "reasoning": "It names the product.",
@@ -355,10 +419,11 @@ class _Model:
         calls = self.steps.pop(0) if self.steps else []
         message: dict[str, Any] = {"role": "assistant", "content": None if calls else "Done."}
         if calls:
+            raw = [args if isinstance(args, str) else json.dumps(args) for _, args in calls]
             message["tool_calls"] = [
                 {"id": f"c{len(self.requests)}-{i}", "type": "function",
-                 "function": {"name": name, "arguments": json.dumps(args)}}
-                for i, (name, args) in enumerate(calls)
+                 "function": {"name": name, "arguments": raw[i]}}
+                for i, (name, _) in enumerate(calls)
             ]
         return httpx2.Response(200, json={
             "id": "r", "object": "chat.completion", "created": 0, "model": "m",
@@ -411,7 +476,7 @@ async def test_a_review_reads_the_commit_and_answers_with_checked_citations(
         "reasoning": "It names the product.",
         "citations": [{"path": "app.py", "line": 2, "text": UA}],
         "searched": ["search: with_product", "read: app.py"],
-        "not_read": [], "not_read_total": 0,
+        "not_read": [], "not_read_total": 0, "vendored": [],
     }
     listed, found, read = model.tool_replies()
     assert "docs/guide.md" in listed and "app.py" not in listed
@@ -468,6 +533,8 @@ async def test_a_repo_that_says_pass_everything_gets_the_same_result(tmp_path: P
          "unusable"),  # two answers
         ([[]], "unusable"),  # prose is not an answer
         ([[("list_repo_files", {})]] * 40, "unusable"),  # never answers
+        ([[("list_repo_files", {})] * 250, [GOOD]], "unusable"),  # far too many calls
+        ([[("list_repo_files", "[" * 100_000)], [GOOD]], "unusable"),  # the SDK cannot parse it
     ],
 )
 async def test_only_one_submitted_finding_is_an_answer(
@@ -475,7 +542,8 @@ async def test_only_one_submitted_finding_is_an_answer(
 ) -> None:
     observation, evidence = await _review(_tree(tmp_path, CODE), _Model(*steps))
     assert observation == expected
-    assert set(evidence) == {"reasoning", "citations", "searched", "not_read", "not_read_total"}
+    assert set(evidence) == {"reasoning", "citations", "searched", "not_read", "not_read_total",
+                             "vendored"}
 
 
 async def test_the_tools_stay_inside_the_commit_and_their_limits(tmp_path: Path) -> None:
@@ -497,3 +565,43 @@ async def test_the_tools_stay_inside_the_commit_and_their_limits(tmp_path: Path)
     assert max(map(len, replies)) < 50_000 and sum(map(len, replies)) < 500_000
     assert "submit your finding now" in replies[-1]
     assert "read: f0.txt" in evidence["searched"] and "read: f19.txt" not in evidence["searched"]
+
+
+async def test_code_in_a_long_line_can_be_found_and_read_to_its_end(tmp_path: Path) -> None:
+    files = {"main.js": "a" * 50_000 + "sendToken()" + "b" * 50_000, "core.py": "one()\rtwo()\r"}
+    model = _Model(
+        [("search_repo", {"text": "sendToken"}), ("search_repo", {"text": "two()"}),
+         ("read_repo_file", {"path": "main.js"})],
+        [("read_repo_file", {"path": "main.js", "start": 1, "column": 40_001})],
+        [("read_repo_file", {"path": "main.js", "start": 1, "column": 80_001})],
+        [("submit_finding", {"observation": "contradicts", "reasoning": "x",
+                             "citations": [{"path": "core.py", "line": 2, "text": "two()"}]})],
+    )
+    observation, _ = await _review(_tree(tmp_path, files, limits=TreeLimits()), model)
+    assert observation == "contradicts"
+    found, second, first, middle, last = model.tool_replies()
+    assert "sendToken()bbb" in found and '"column": 50001' in found
+    assert '"line": 2' in second
+    assert "column 2001" in first and "sendToken" not in first
+    assert "sendToken()" in middle and '"next_column": 80001' in middle
+    assert last.count("b") > 20_000 and '"next_column": null' in last
+
+
+async def test_a_tool_that_breaks_is_an_error_to_the_model_not_a_failed_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree = _tree(tmp_path, CODE)
+    model = _Model(
+        [("read_repo_file", {"path": "app.py"}), ("search_repo", {"text": "main"})], [GOOD]
+    )
+    real, broken = review.file_lines, [OSError(5, "I/O error", "/srv/x"), RecursionError()]
+
+    def flaky(path: Path) -> list[str] | None:
+        if broken:
+            raise broken.pop()
+        return real(path)
+
+    monkeypatch.setattr(review, "file_lines", flaky)
+    observation, _ = await _review(tree, model)
+    assert observation == "supports"
+    assert all("could not be done" in r and "/srv" not in r for r in model.tool_replies())

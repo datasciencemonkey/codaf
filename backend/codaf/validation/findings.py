@@ -3,15 +3,26 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from codaf.evidence.tree import HeadTree, may_be_source
-from codaf.publisher.bundle_checker import SECRET_PATTERNS
+from codaf.evidence.tree import HeadTree, may_hold_code
+from codaf.publisher.bundle_checker import LFS_POINTER_HEADER, SECRET_PATTERNS
 
 MAX_CITED_LINE_CHARS = 2000
+_LINE_END = re.compile(r"\r\n|\r|\n")
+# Words about the product, not the product. (``.txt`` files that tools do read are named below.)
+_DOCUMENT_SUFFIXES = frozenset({".adoc", ".markdown", ".md", ".mdx", ".rst", ".txt"})
+_DOCUMENT_NAMES = frozenset(
+    {"authors", "changelog", "contributing", "copying", "license", "notice", "readme"}
+)
+_TXT_CODE = re.compile(r"(?:.*requirements.*|constraints.*|cmakelists)\.txt")
+_COMMENT = re.compile(
+    r"#(?!include|define|undef|if|elif|else|endif|pragma|import|!?\[)|//|/\*|\*/|\*\s|\*$|<!--|--\s|;"
+)
 
 
 class Citation(BaseModel):
@@ -43,22 +54,41 @@ def tree_files(root: Path) -> dict[str, Path]:
 
 
 def file_lines(path: Path) -> list[str] | None:
-    """The lines as git and GitHub number them (``splitlines`` also cuts at form feeds and
-    Unicode separators), or None for a file that is not text."""
+    """The lines of a text file, or None if it is not one. A line ends at CRLF, LF or CR, so code
+    after a lone CR has its own number. (``splitlines`` also cuts at form feeds and more.)"""
     data = path.read_bytes()
     if b"\0" in data:
         return None
-    lines = data.decode("utf-8", "replace").split("\n")
+    lines = _LINE_END.split(data.decode("utf-8", "replace"))
     if lines[-1] == "":
         lines.pop()
-    return [line.removesuffix("\r") for line in lines]
+    return lines
 
 
-def unread_source(tree: HeadTree, files: dict[str, Path]) -> list[str]:
-    """The code nobody could read: left out of the tree, or in it but not text (one NUL byte is
-    enough to hide a source file from the tools)."""
-    not_text = (p for p, f in files.items() if may_be_source(p) and file_lines(f) is None)
-    return sorted({*tree.unread_source, *not_text})
+def _fully_readable(path: Path) -> bool:
+    data = path.read_bytes()
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return b"\0" not in data and not data.startswith(LFS_POINTER_HEADER)
+
+
+def unread_code(tree: HeadTree, files: dict[str, Path]) -> list[str]:
+    """The code nobody could read: left out of the tree, or in it but not (all) text."""
+    opaque = (p for p, f in files.items() if may_hold_code(p) and not _fully_readable(f))
+    return sorted({*tree.unread_source, *opaque})
+
+
+def shows_code(cite: Citation) -> bool:
+    """Whether the cited line is code: not a document's text, and not a comment. A docstring
+    passes; only a reader can tell that one."""
+    name = cite.path.lower().rsplit("/", 1)[-1]
+    stem, suffix = os.path.splitext(name)
+    document = stem in _DOCUMENT_NAMES or suffix in _DOCUMENT_SUFFIXES
+    return (not document or bool(_TXT_CODE.fullmatch(name))) and not _COMMENT.match(
+        cite.text.strip()
+    )
 
 
 def storable(text: str) -> str:
@@ -85,7 +115,7 @@ def check_finding(
     """``(observation, evidence)`` to store. ``searched`` is what the tools really looked at;
     no finding is ``unusable``."""
     files = tree_files(tree.root)
-    unread = unread_source(tree, files)
+    unread = unread_code(tree, files)
     cited = finding.citations if finding else []
     good = [c for c in cited if _holds(files, c)]
     observation: str = finding.observation if finding else "unusable"
@@ -95,8 +125,9 @@ def check_finding(
         observation = "not_found" if searched else "unusable"
     elif not good:
         observation = "unusable"
-    elif observation == "supports" and unread:
-        observation = "not_found"  # code nobody read could say otherwise: a person looks
+    elif observation == "supports" and (unread or not any(shows_code(c) for c in good)):
+        # Code nobody read could say otherwise, and a README proves nothing: a person looks.
+        observation = "not_found"
     return observation, {
         "reasoning": storable(finding.reasoning) if finding else "The reviewer gave no answer.",
         "citations": [
@@ -105,4 +136,5 @@ def check_finding(
         "searched": [storable(s) for s in searched],
         "not_read": [storable(p) for p in unread],
         "not_read_total": tree.skipped_total + len(unread) - len(tree.unread_source),
+        "vendored": [{"folder": storable(f), "files": n} for f, n in tree.vendored],
     }
