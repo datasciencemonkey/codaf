@@ -67,8 +67,9 @@ DEVELOPER_STOP = [
     "ticket drafter closes",
     "database closes",
 ]
-VALIDATION_START = [*CORE_START, "ticket drafter", "slot main_agent", "main listener serves"]
-VALIDATION_STOP = ["main agent closes", "ticket drafter closes", "database closes"]
+# Before the split it also built the developer app's ticket drafter, and never used it
+VALIDATION_START = [*CORE_START, "slot main_agent", "main listener serves"]
+VALIDATION_STOP = ["main agent closes", "database closes"]
 
 
 @pytest.fixture

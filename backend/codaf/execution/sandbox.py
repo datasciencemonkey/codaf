@@ -1574,25 +1574,6 @@ def build_sandbox_dispatcher(
     )
 
 
-def build_default_target_resolver(
-    *,
-    workspace_host: str,
-    broker: CredentialBroker,
-    owner_workspace_user: str,
-    default_idle_timeout_minutes: int = 260,
-) -> SandboxDispatcher:
-    """``runtime``'s default ``target_resolver`` factory: the SDK dispatcher with no hardening.
-
-    With an empty ``prepare_worker`` slot every launch fails closed before a Sandbox exists.
-    ``default_idle_timeout_minutes`` is kept for the call signature; idle now follows the
-    factory wall clock (spec §7.1).
-    """
-    del default_idle_timeout_minutes
-    return build_sandbox_dispatcher(
-        workspace_host=workspace_host, broker=broker, owner_workspace_user=owner_workspace_user
-    )
-
-
 # --- Component provider (#137 hook) -----------------------------------------------------------
 
 

@@ -41,14 +41,17 @@ from codaf.config import ConfigurationError, load_settings
 from codaf.developer.agent.part import DeveloperAgent
 from codaf.developer.agent.prompt import MAIN_AGENT_SYSTEM_PROMPT
 from codaf.editions import load_parts
+from codaf.github.vault import GitHubTokenVault
 from codaf.interfaces.components import ComponentContext
 from codaf.interfaces.main_agent import DEVELOPER_TOOLS, MAIN_AGENT_TOOLS, MainAgentTurn
 from codaf.llm.ticket_drafter import TicketDrafter
+from codaf.omnigent.supervisor import OmnigentHostSupervisor
 from codaf.protocols import FakeCredentialBroker
 from codaf.server import serve_app
 from codaf.skills.service import SkillsAccess
 from codaf.validation.part import ValidationAgent
 from codaf.validation.prompt import VALIDATION_SYSTEM_PROMPT
+from codaf.worker.loop import FactoryWorker
 
 WS_HOST = "https://ws.cloud.databricks.com"
 VALIDATION_TOOLS = {"render_surface", "genie_ask", "list_skills", "load_skill", "read_skill_files"}
@@ -172,13 +175,14 @@ async def test_the_validation_app_boots_from_app_yaml_with_no_developer_componen
 
     runtime.register_component("main_agent", _agent_on_the_fake_gateway)
     monkeypatch.setattr(
-        runtime.COMPONENTS, "load_providers", lambda: None
+        runtime.COMPONENTS, "load_providers", lambda _modules: None
     )  # their real factories cannot replace the ones below
     for slot in ("sandbox_client", "prepare_worker", "target_resolver", "publisher"):
         runtime.register_component(slot, _never)
     runtime.register_component("broker", build_secure_code_broker)
-    for name in ("FactoryWorker", "GitHubTokenVault", "OmnigentHostSupervisor"):
-        monkeypatch.setattr(runtime, name, _never)
+    # On the classes, so it holds wherever they are built
+    for built in (FactoryWorker, GitHubTokenVault, OmnigentHostSupervisor, TicketDrafter):
+        monkeypatch.setattr(built, "__init__", _never)
 
     async with await psycopg.AsyncConnection.connect(pg_dsn, autocommit=True) as prep:
         await prep.execute(f"DROP SCHEMA IF EXISTS {AGENTBRICKS_SCHEMA} CASCADE")

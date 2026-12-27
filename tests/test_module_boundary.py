@@ -72,21 +72,7 @@ ALLOWED = frozenset(
         ("api.floorplan", "api.attention"),
         ("api.floorplan", "api.sandboxes"),
         ("api.floorplan", "auth.secure_code"),
-        ("interfaces.components", "auth.secure_code"),
-        ("interfaces.components", "execution.sandbox"),
-        ("interfaces.components", "execution.worker_bootstrap"),
-        ("interfaces.components", "publisher.run_publisher"),
-        ("runtime", "execution.sandbox"),
-        ("runtime", "github.vault"),
-        ("runtime", "llm.ticket_drafter"),
-        ("runtime", "omnigent.supervisor"),
         ("runtime", "terminal.bearer_sidecar"),
-        ("runtime", "terminal.bearer_source"),
-        ("runtime", "terminal.manager"),
-        ("runtime", "terminal.metadata_service"),
-        ("runtime", "terminal.ug_wiring"),
-        ("runtime", "worker.loop"),
-        ("server", "api.path_a_app"),
         ("skills.service", "auth.secure_code"),
         ("validation.file_checks", "evidence"),
         ("validation.findings", "evidence"),
@@ -103,25 +89,16 @@ PENDING: dict[tuple[str, str], int] = {}
 # Developer modules the validation app still loads at boot. This list only shrinks too.
 LOADED_WITH_DEVELOPER_MODE_OFF = frozenset(
     """
-    api.attention api.auth_secure_code api.factories api.floor_stream api.floor_views api.github
-    api.mcp api.omnigent api.path_a_app api.run_archive api.run_chat api.run_terminal
-    api.run_terminal_control api.runs api.sandboxes api.skills_write api.terminal
-    auth.secure_code db.repos evidence evidence.pack evidence.pwaf evidence.pwaf.validator
-    evidence.runner evidence.store evidence.templates evidence.url_scan evidence.user_agent
-    evidence.validate execution execution.approvals execution.artifacts execution.base
-    execution.codaf_wrapper execution.compiler execution.omni execution.reusable
+    api.attention api.runs api.sandboxes auth.secure_code db.repos evidence evidence.pack
+    evidence.pwaf evidence.pwaf.validator evidence.store evidence.templates evidence.url_scan
+    evidence.user_agent evidence.validate execution execution.approvals execution.artifacts
+    execution.base execution.codaf_wrapper execution.omni execution.reusable
     execution.run_results execution.sandbox execution.sandbox_sdk execution.worker_bootstrap
     execution.worker_bootstrap.files execution.worker_bootstrap.preflight
     execution.worker_bootstrap.preparer execution.worker_bootstrap.script
-    execution.worker_bootstrap.settings gate gate.evaluator gate.holds github github.client
-    github.errors github.links github.parser github.service github.vault llm.client
-    llm.ticket_drafter omnigent omnigent.supervisor publisher publisher.bundle_checker
-    publisher.github_publisher publisher.matters publisher.run_publisher skills.publish
-    skills.sources terminal terminal.backends terminal.bearer_sidecar terminal.bearer_source
-    terminal.capacity terminal.control terminal.env terminal.manager terminal.metadata_service
-    terminal.run_relay terminal.sandbox_bridge terminal.setup_errors terminal.tool_install
-    terminal.ug_wiring worker worker.boxes worker.chats worker.launch worker.loop
-    worker.messaging
+    execution.worker_bootstrap.settings github github.client github.errors github.links
+    github.vault publisher publisher.bundle_checker publisher.github_publisher publisher.matters
+    terminal terminal.bearer_sidecar terminal.bearer_source worker worker.chats worker.launch
     """.split()
 )
 
@@ -305,10 +282,12 @@ from types import SimpleNamespace
 import codaf.server, codaf.runtime
 from codaf.api.registry import discover_builtin_routers
 discover_builtin_routers(SimpleNamespace(developer_mode=False))
-codaf.runtime.build_component_registry().load_providers()
-# Building the main agent slot loads these
-import codaf.agentbricks.agent, codaf.editions
-codaf.editions.load_parts(SimpleNamespace(developer_mode=False))
+import codaf.agentbricks.agent  # what building the main agent slot loads
+from codaf.editions import load_parts
+parts = load_parts(SimpleNamespace(developer_mode=False))
+codaf.runtime.build_component_registry().load_providers(
+    (*(m for part in parts for m in part.providers), *codaf.runtime.COMPONENT_PROVIDER_MODULES)
+)
 loaded = [m for m in sys.modules if m.startswith("codaf.")]
 
 # Every route module's real flag, and whether that flag can be on with developer mode off

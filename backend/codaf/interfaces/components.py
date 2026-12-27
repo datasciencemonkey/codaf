@@ -24,8 +24,9 @@ holding the boot inputs plus every slot built before it (``broker`` → ``sandbo
 ``target_resolver`` factory gets the ``SandboxClient`` and ``PrepareWorker`` to wire its
 dispatcher. The ``publisher`` factory gets ``github_vault`` (the in-memory ``GitHubTokenVault``).
 
-**How a provider registers.** A provider module listed in ``COMPONENT_PROVIDER_MODULES``
-defines ``register_components(registry: ComponentRegistry) -> None`` and calls
+**How a provider registers.** A provider module listed in ``COMPONENT_PROVIDER_MODULES`` or by
+a loaded part (``codaf.part.Part.providers``) defines
+``register_components(registry: ComponentRegistry) -> None`` and calls
 ``registry.register(slot, factory)`` there. ``bootstrap_runtime`` loads the providers once per
 registry. A listed module that does not exist yet is skipped with a WARNING log; a provider
 whose own imports fail raises, so a broken provider never silently falls back to the default.
@@ -46,7 +47,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from codaf.interfaces.main_agent import MainAgent
+from codaf.interfaces.main_agent import DEFAULT_MAIN_AGENT_MODEL, MainAgent
 from codaf.interfaces.sandbox import SandboxClient
 from codaf.protocols import CredentialBroker
 
@@ -69,13 +70,8 @@ COMPONENT_SLOTS: tuple[str, ...] = (
     SLOT_MAIN_AGENT,
 )
 
-COMPONENT_PROVIDER_MODULES: tuple[str, ...] = (
-    "codaf.auth.secure_code",
-    "codaf.execution.sandbox",
-    "codaf.execution.worker_bootstrap",
-    "codaf.publisher.run_publisher",
-    "codaf.agentbricks",
-)
+# Core's own. Each part names the ones it brings (``codaf.part.Part.providers``).
+COMPONENT_PROVIDER_MODULES: tuple[str, ...] = ("codaf.agentbricks",)
 
 PROVIDER_HOOK = "register_components"
 
@@ -105,6 +101,8 @@ class ComponentContext:
     a2ui_engine: Any = None
     genie: Any = None
     ticket_drafter: Any = None
+    # The pinned Unity Gateway model of the chat agent (``CODAF_ORCHESTRATOR_MODEL``)
+    model: str = DEFAULT_MAIN_AGENT_MODEL
 
 
 ComponentFactory = Callable[[ComponentContext], Any]

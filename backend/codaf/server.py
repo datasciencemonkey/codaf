@@ -11,23 +11,23 @@ import signal
 import socket
 import sys
 import time
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from pathlib import Path
 
 import uvicorn
 
-from codaf.api.path_a_app import create_path_a_app
 from codaf.app import create_main_app
 from codaf.auth.cred_key import SecretsBackend
 from codaf.auth.install_owner import CreatorLookup, InstallOwnerBinding
 from codaf.auth.middleware import JwksVerifier
 from codaf.config import Settings, load_settings
+from codaf.editions import load_parts
 from codaf.protocols import CredentialBroker
 
 logger = logging.getLogger(__name__)
 
 PR_SET_DUMPABLE = 4
-WorkerCoroutine = Callable[[asyncio.Event], Awaitable[None]]
+BackgroundCoroutine = Callable[[asyncio.Event], Awaitable[None]]
 
 
 def harden_process_dumpable() -> bool:
@@ -74,10 +74,12 @@ class _NoSignalUvicornServer(uvicorn.Server):
 
 
 class DualListenerServer:
-    """Runs the main TCP app, 6-route Path A Unix-socket app, and worker on one asyncio loop.
+    """Runs the main TCP app, the 6-route Path A Unix-socket app and each part's background work
+    on one asyncio loop.
 
-    Without ``settings.developer_mode`` (the validation app, #373) there is only the TCP app:
-    ``path_a_app`` is None, no socket is bound, and ``serve_app`` passes no worker.
+    ``background`` maps a task name to what it runs (``codaf.part.PartRuntime.run``). Only the
+    developer part has a Path A app: without it (the validation app, #373) ``path_a_app`` is None
+    and no socket is bound.
     """
 
     def __init__(
@@ -86,7 +88,7 @@ class DualListenerServer:
         *,
         broker: CredentialBroker | None = None,
         jwks_verifier: JwksVerifier | None = None,
-        worker_coro: WorkerCoroutine | None = None,
+        background: Mapping[str, BackgroundCoroutine] | None = None,
         install_owner: InstallOwnerBinding | None = None,
     ) -> None:
         self.settings = load_settings() if settings is None else settings
@@ -99,12 +101,11 @@ class DualListenerServer:
             jwks_verifier=jwks_verifier,
             install_owner=binding,
         )
+        path_a = next((p.path_a_app for p in load_parts(self.settings) if p.path_a_app), None)
         self.path_a_app = (
-            create_path_a_app(settings=self.settings, broker=broker, install_owner=binding)
-            if self.settings.developer_mode
-            else None
+            path_a(settings=self.settings, broker=broker, install_owner=binding) if path_a else None
         )
-        self._worker_coro = worker_coro
+        self._background = dict(background or {})
         self._stop_event = asyncio.Event()
         self.ready = asyncio.Event()
 
@@ -132,7 +133,7 @@ class DualListenerServer:
         )
 
     def request_shutdown(self) -> None:
-        """Signal both ASGI servers and the background worker to shut down cleanly."""
+        """Signal both ASGI servers and the background work to shut down cleanly."""
         self._tcp_server.should_exit = True
         if self._uds_server is not None:
             self._uds_server.should_exit = True
@@ -153,24 +154,19 @@ class DualListenerServer:
         sock_path = Path(self.settings.path_a_socket)
         unix_sock = bind_path_a_socket(sock_path) if self._uds_server is not None else None
 
-        async def _supervised_worker() -> None:
-            assert self._worker_coro is not None
+        async def _supervised(name: str, run: BackgroundCoroutine) -> None:
             backoff = 0.1
             while not self._stop_event.is_set():
                 try:
-                    await self._worker_coro(self._stop_event)
+                    await run(self._stop_event)
                     return
                 except asyncio.CancelledError:
                     return
                 except Exception as exc:
-                    logger.exception(
-                        "Worker task crashed; restarting after %.2fs: %s", backoff, exc
-                    )
-                    worker_obj = getattr(self.main_app.state, "worker", None)
-                    if worker_obj is not None:
-                        worker_obj.degraded_reason = f"worker_crash:{type(exc).__name__}"
+                    logger.exception("%s crashed; restarting after %.2fs: %s", name, backoff, exc)
                     with contextlib.suppress(TimeoutError):
-                        await asyncio.wait_for(self._stop_event.wait(), timeout=backoff)
+                        async with asyncio.timeout(backoff):
+                            await self._stop_event.wait()
                     backoff = min(backoff * 2.0, 5.0)
 
         tcp_task = asyncio.create_task(self._tcp_server.serve(), name="codaf-tcp")
@@ -183,11 +179,10 @@ class DualListenerServer:
                     self._uds_server.serve(sockets=[unix_sock]), name="codaf-path-a-uds"
                 )
             )
-        worker_task = (
-            asyncio.create_task(_supervised_worker(), name="codaf-worker")
-            if self._worker_coro is not None
-            else None
-        )
+        background_tasks = [
+            asyncio.create_task(_supervised(name, run), name=name)
+            for name, run in self._background.items()
+        ]
 
         async def _wait_ready() -> None:
             while not all(server.started for server in servers):
@@ -203,24 +198,19 @@ class DualListenerServer:
             done, _ = await asyncio.wait(asgi_tasks, return_when=asyncio.FIRST_COMPLETED)
             shutdown_deadline = time.monotonic() + 10.0
             self.request_shutdown()
-            all_tasks = list(asgi_tasks)
-            if worker_task is not None:
-                all_tasks.append(worker_task)
+            all_tasks = [*asgi_tasks, *background_tasks]
             remaining = max(0.5, shutdown_deadline - time.monotonic())
             try:
-                await asyncio.wait_for(
-                    asyncio.gather(*all_tasks, return_exceptions=True),
-                    timeout=min(8.5, remaining),
-                )
+                # Here and below not wait_for: on Python 3.11 it can drop a cancel (#409)
+                async with asyncio.timeout(min(8.5, remaining)):
+                    await asyncio.gather(*all_tasks, return_exceptions=True)
             except TimeoutError:
                 for t in all_tasks:
                     if not t.done():
                         t.cancel()
                 with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(
-                        asyncio.gather(*all_tasks, return_exceptions=True),
-                        timeout=max(0.2, shutdown_deadline - time.monotonic()),
-                    )
+                    async with asyncio.timeout(max(0.2, shutdown_deadline - time.monotonic())):
+                        await asyncio.gather(*all_tasks, return_exceptions=True)
             for finished in done:
                 exc = finished.exception()
                 if exc is not None:
@@ -236,25 +226,22 @@ class DualListenerServer:
                 for sess in list(term_mgr.list_sessions()):
                     rem = max(0.1, deadline - time.monotonic())
                     with contextlib.suppress(Exception):
-                        await asyncio.wait_for(
-                            term_mgr.close_session(str(sess["session_id"])),
-                            timeout=min(1.0, rem),
-                        )
+                        async with asyncio.timeout(min(1.0, rem)):
+                            await term_mgr.close_session(str(sess["session_id"]))
             omni_sup = getattr(self.main_app.state, "omnigent_supervisor", None)
             if omni_sup is not None:
                 rem = max(0.1, deadline - time.monotonic())
                 with contextlib.suppress(Exception):
-                    await asyncio.wait_for(omni_sup.stop(), timeout=min(2.0, rem))
+                    async with asyncio.timeout(min(2.0, rem)):
+                        await omni_sup.stop()
             a2ui_tasks = getattr(self.main_app.state, "a2ui_turn_tasks", None)
             if a2ui_tasks:
                 for t in list(a2ui_tasks):
                     t.cancel()
                 rem = max(0.1, deadline - time.monotonic())
                 with contextlib.suppress(Exception):
-                    await asyncio.wait_for(
-                        asyncio.gather(*list(a2ui_tasks), return_exceptions=True),
-                        timeout=min(1.0, rem),
-                    )
+                    async with asyncio.timeout(min(1.0, rem)):
+                        await asyncio.gather(*list(a2ui_tasks), return_exceptions=True)
             if unix_sock is not None:
                 unix_sock.close()
                 if sock_path.exists():
@@ -313,7 +300,7 @@ async def serve_app(
             settings=rt.settings,
             broker=rt.broker,
             jwks_verifier=jwks_verifier,
-            worker_coro=rt.run_worker_loop if rt.worker is not None else None,
+            background=rt.background,
             install_owner=rt.install_owner,
         )
         rt.attach_to(server.main_app, server.path_a_app)

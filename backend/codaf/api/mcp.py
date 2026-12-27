@@ -51,12 +51,12 @@ from codaf.api import floor_views
 from codaf.api.run_chat import MAX_MESSAGE_CHARS, post_worker_message
 from codaf.api.views import ApprovalView, RunState, RunView
 from codaf.db.pool import DbTarget
+from codaf.developer.agent.tools import dispatch_run
 from codaf.github.public_repo import lookup_public_repo
 from codaf.observability import emit_security_audit
 
 logger = logging.getLogger(__name__)
 
-MOUNTED_WHEN = "developer_mode"  # #373: these routes do not exist in the validation app
 router = APIRouter(tags=["mcp"])
 
 # The newest first; an unknown version asked for gets the newest (MCP lifecycle rules)
@@ -342,9 +342,6 @@ async def _list_needs_you(request: Request, _args: NoArgs, _client: str | None) 
 
 
 async def _start_run(request: Request, args: StartRunArgs, client: str | None) -> ToolResult:
-    # Here, not above: the registry imports this file even with developer mode off (#394)
-    from codaf.developer.agent.tools import dispatch_run
-
     lookup = getattr(request.app.state, "repo_lookup", None) or lookup_public_repo
     res = await dispatch_run(
         _db(request), owner_user=_owner(request), repo=args.repo, intent=args.intent,
