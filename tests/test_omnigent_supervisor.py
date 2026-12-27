@@ -89,7 +89,8 @@ async def test_omnigent_supervisor_off_by_default_advisory_locked_and_pauses_on_
         assert st4["running"] is True and st4["paused_for_auth"] is False
 
         # 6. Auto-registered /api/omnigent endpoints work cleanly
-        settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
+        settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+                                  "CODAF_OWNER_USER": "owner-42"})
         app = create_main_app(
             settings=settings,
             broker=broker,
@@ -252,6 +253,7 @@ async def test_omnigent_api_start_enforces_opt_in_and_reports_standby_conflict(
         settings = load_settings(
             {
                 "CODAF_DEV_MODE": "true",
+                "CODAF_DEVELOPER_MODE": "true",
                 "CODAF_OWNER_USER": "owner-42",
                 "CODAF_ENABLE_OMNIGENT_HOST": "true",
             }

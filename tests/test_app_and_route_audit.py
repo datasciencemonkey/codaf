@@ -42,6 +42,7 @@ OPEN_CLAIM_PAGE = frozenset(
     {("GET", "/claim"), ("GET", "/claim/claim.js"), ("GET", "/claim/claim.css")}
 )
 OPEN_CLAIM_API = frozenset({("GET", "/api/install/status"), ("POST", "/api/install/claim")})
+DEVELOPER = {"CODAF_BUILD_VARIANT": "dev", "CODAF_DEVELOPER_MODE": "true"}  # #373
 WS_REFUSED = 4403  # TrustBoundaryMiddleware's close code
 WS_REACHED = 4999  # the sentinel's close code
 # #344: the one route whose POST needs no CSRF token. Pinned here, like the claim routes.
@@ -120,7 +121,7 @@ class _Sentinel:
 def _audited_app(install_owner: InstallOwnerBinding | None = None) -> FastAPI:
     app = create_main_app(
         # Every route the app can mount: a flagged router (#348, MOUNTED_WHEN) too
-        settings=_prod_settings(CODAF_BUILD_VARIANT="dev", CODAF_ENABLE_RUN_TERMINAL="true"),
+        settings=_prod_settings(**DEVELOPER, CODAF_ENABLE_RUN_TERMINAL="true"),
         broker=FakeCredentialBroker(),
         jwks_verifier=_fake_jwks,
         install_owner=install_owner,
@@ -231,7 +232,7 @@ def test_a_flagged_router_is_mounted_only_while_its_flag_is_on() -> None:
     route = ("/ws/runs/{run_id}/terminal", {"WEBSOCKET"})
     off = create_main_app(settings=_prod_settings(), broker=FakeCredentialBroker())
     on = create_main_app(
-        settings=_prod_settings(CODAF_BUILD_VARIANT="dev", CODAF_ENABLE_RUN_TERMINAL="true"),
+        settings=_prod_settings(**DEVELOPER, CODAF_ENABLE_RUN_TERMINAL="true"),
         broker=FakeCredentialBroker(),
     )
     assert route not in list(_iter_routes(off.routes))

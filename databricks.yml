@@ -32,6 +32,9 @@ variables:
   build_variant:
     description: "CoDAF build variant ('marketplace' or 'dev')"
     default: marketplace
+  developer_mode:
+    description: "The edition (#373): 'false' is the validation app; 'true' adds the developer features (runs, Sandboxes, GitHub, MCP, secure-code sign-in, terminals). 'true' on dev (labs) only; 'false' on Marketplace, enforced by scripts/audit_marketplace_build.py and refused at boot there"
+    default: "false"
   worker_mode:
     description: "How a Sandbox run's agent runs: 'headless' (claude -p) or 'omni' (an Omnigent session in its Sandbox with a session link, #217; claude only). 'omni' on dev; Marketplace stays 'headless' until it is verified there"
     default: headless
@@ -76,6 +79,8 @@ resources:
             value: backend
           - name: CODAF_BUILD_VARIANT
             value: ${var.build_variant}
+          - name: CODAF_DEVELOPER_MODE
+            value: ${var.developer_mode}
           - name: CODAF_PEER_POLICY
             value: allow_cidrs
           - name: CODAF_ALLOWED_PEER_CIDRS
@@ -137,6 +142,8 @@ targets:
       worker_mode: omni
       # #348: Open terminal is on in labs; the app refuses it on a marketplace build variant
       build_variant: dev
+      # #373: every developer feature; without it a deploy is the validation app
+      developer_mode: "true"
       enable_run_terminal: "true"
     sync:
       include:
@@ -162,6 +169,7 @@ targets:
       enable_local_terminal: "false"
       auto_install_ug: "false"
       build_variant: "marketplace"
+      developer_mode: "false"
       worker_mode: "headless"
     sync:
       include:

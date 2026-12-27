@@ -79,9 +79,47 @@ def test_prod_defaults_reject_local_peers_and_marketplace_variant() -> None:
     assert settings.build_variant == "marketplace"
 
 
+_LABS = {
+    "CODAF_OWNER_USER": "user-123",
+    "CODAF_APP_HOST": "codaf.example.databricksapps.com",
+    "CODAF_BUILD_VARIANT": "dev",
+    "CODAF_ENABLE_TERMINAL": "true",
+    "CODAF_ENABLE_RUN_TERMINAL": "true",
+    "CODAF_ENABLE_OMNIGENT_HOST": "true",
+}
+
+
+@pytest.mark.parametrize(
+    ("raw", "on"),
+    [(None, False), ("", False), ("treu", False), ("false", False), ("true", True)],
+)
+def test_developer_mode_is_off_unless_it_says_true_and_off_turns_its_features_off(
+    raw: str | None, on: bool
+) -> None:
+    """#373: one switch. With it off, no developer feature's own flag survives."""
+    settings = load_settings({**_LABS, **({} if raw is None else {"CODAF_DEVELOPER_MODE": raw})})
+    assert settings.developer_mode is on
+    features = (
+        settings.enable_terminal, settings.enable_run_terminal, settings.enable_omnigent_host
+    )
+    assert features == (on, on, on)
+
+
+def test_developer_mode_is_refused_on_a_marketplace_build() -> None:
+    """#373: a Marketplace build refuses to start with it on; a developer's machine may."""
+    env = {"CODAF_OWNER_USER": "u", "CODAF_APP_HOST": "h.example", "CODAF_DEVELOPER_MODE": "true"}
+    for variant in ({}, {"CODAF_BUILD_VARIANT": "marketplace"}):
+        with pytest.raises(ConfigurationError, match="CODAF_DEVELOPER_MODE"):
+            load_settings({**env, **variant})
+    assert load_settings({**env, "CODAF_DEV_MODE": "true"}).developer_mode is True
+
+
 def test_the_run_terminal_is_refused_on_a_marketplace_build() -> None:
     """#348: on in labs (the dev build), refused at boot on a Marketplace build."""
-    env = {"CODAF_DEV_MODE": "true", "CODAF_ENABLE_RUN_TERMINAL": "true"}
+    env = {
+        "CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+        "CODAF_ENABLE_RUN_TERMINAL": "true",
+    }
     assert load_settings({**env, "CODAF_BUILD_VARIANT": "dev"}).enable_run_terminal is True
     with pytest.raises(ConfigurationError, match="CODAF_ENABLE_RUN_TERMINAL"):
         load_settings(env)  # the build variant defaults to marketplace
