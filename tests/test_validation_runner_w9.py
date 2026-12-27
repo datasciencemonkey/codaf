@@ -99,6 +99,7 @@ class Rig:
         async with asyncio.timeout(20):
             while self.passes < passes or not self.idle.is_set():
                 await asyncio.sleep(0.01)
+        await asyncio.sleep(0)  # the timer it just set starts on the next turn of the loop
         assert self.passes == passes
 
     async def until(self, true: Callable[[], bool]) -> None:
