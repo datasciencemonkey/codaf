@@ -252,13 +252,27 @@ async def _alert_on_changes(
     return raised
 
 
+def _still_asked(now: record.Snapshot, work: Row) -> bool:
+    """Whether a row reads something that still counts: not a removed file, or an old source."""
+    given = work["input"]
+    if work["kind"] == "repo_review":
+        source = (now.cycle["repo"], now.cycle["source_file_id"], now.cycle["commit_sha"])
+        return (given.get("repo"), given.get("file_id"), given.get("commit_sha")) == source
+    if work["kind"] == "log_check":
+        return given.get("user_agent") in (None, now.basis.user_agent_product)
+    return given.get("file_id") in now.basis.checked_files
+
+
 def _unsettled_items(now: record.Snapshot) -> set[str]:
-    """Items a reader still owes an answer: its newest row waits, or failed before it got there."""
+    """Items a reader still owes an answer: its newest row waits, or failed before it got there.
+
+    A row about something that no longer counts owes nothing: no other row would ever replace it.
+    """
     newest = {(w["kind"], w["input"].get("target")): w for w in now.work}  # oldest first
     answered = {(o["work_id"], o["item_id"]) for o in now.observations}
     return {
         item_id
-        for w in newest.values() if w["state"] in ("waiting", "failed")
+        for w in newest.values() if w["state"] in ("waiting", "failed") and _still_asked(now, w)
         for item_id in w["input"].get("item_ids") or ()
         if (w["work_id"], item_id) not in answered
     }
