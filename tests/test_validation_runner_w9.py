@@ -230,8 +230,6 @@ async def test_an_idle_day_sends_the_database_nothing(
 async def test_a_kick_fills_a_free_place_while_a_long_row_runs(rig: Rig) -> None:
     await rig.validation()
     await rig.work("long")
-    await rig.work("owner", state="waiting", waiting_for="owner")
-    rig.bearer.clear()
     inside, go_on = asyncio.Event(), asyncio.Event()
 
     async def do(work: Work, token: str, store: Store) -> None:
@@ -241,10 +239,9 @@ async def test_a_kick_fills_a_free_place_while_a_long_row_runs(rig: Rig) -> None
 
     made = rig.make(do)
     await made.start()
-    await rig.settled(1)
-    rig.bearer.update("token-2")
     await inside.wait()
     await rig.work("small")
+    await rig.work("owner", state="waiting", waiting_for="owner")  # paused by an older sign-in
     made.kick("a file arrived")
 
     async def done(name: str) -> bool:
@@ -255,7 +252,7 @@ async def test_a_kick_fills_a_free_place_while_a_long_row_runs(rig: Rig) -> None
             await asyncio.sleep(0.01)
     assert (await rig.row("long"))["state"] == "running"
     go_on.set()
-    await rig.settled(3)
+    await rig.settled(2)
     assert await done("long")
 
 

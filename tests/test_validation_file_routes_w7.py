@@ -16,6 +16,7 @@ import re
 import zipfile
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -276,7 +277,10 @@ async def test_a_file_leaves_only_in_the_package_the_owner_approved(
         assert (view["stage"], view["next_step"]["code"]) == ("send", "send_package")
 
     with signals.listen(owner.vid) as changed:
+        reasons: list[str] = []
+        owner.app.state.validation_runner = SimpleNamespace(kick=reasons.append)
         written = await owner.ok("POST", "/package/send")
+        assert reasons == ["a package was sent"]  # it set the date of the next check
         assert changed.is_set()
     assert (written["state"], written["manifest"]) == ("written", draft["manifest"])
     assert written["written_at"] and written["stops"] == ["already_sent"]
