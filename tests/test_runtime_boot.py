@@ -87,6 +87,12 @@ async def test_bootstrap_runtime_boots_full_dual_listener_and_live_path_a_postgr
         )
         rt.attach_to(server.main_app, server.path_a_app)
 
+        # The app's own token cache keeps the 55-minute lifetime
+        cache = server.main_app.state.obo_token_cache
+        cache.update("browser-token")
+        assert 3290 < cache.remaining_seconds() <= 3300
+        cache.clear()
+
         # Seed a real factory in Postgres
         async with rt.pool.connection() as seed_conn:
             await FactoryRepo(seed_conn).upsert_factory(
