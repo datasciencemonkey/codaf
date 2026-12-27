@@ -30,6 +30,8 @@ from codaf.interfaces.worker import (
     CODEX_REQUIREMENTS_PATH,
     CODEX_RULES_PATH,
     HOOKS_DIR,
+    INJECTION_BLOCK_THRESHOLD,
+    INJECTION_FLAG_THRESHOLD,
     PARTYFACT_BIN_DIR,
     PARTYFACT_ROOT,
     WORKER_USER,
@@ -61,9 +63,6 @@ TOKEN_HELPER = (
 )
 CODEX_HOME_RELATIVE = ".pfx"  # $HOME/.pfx: never under /tmp (AGENTS.md §6)
 
-# Owner decision 2026-12-19: block at >= 0.9; flag (warn, do not block) at 0.8 <= score < 0.9.
-INJECTION_BLOCK_THRESHOLD = 0.9
-INJECTION_FLAG_THRESHOLD = 0.8
 # Above each hook's worst case (token helper + its HTTP call): a hook that times out is a
 # non-blocking error, which would let the tool call through.
 GUARD_HOOK_TIMEOUT_SECONDS = 90

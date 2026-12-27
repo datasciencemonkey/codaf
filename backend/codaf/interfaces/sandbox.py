@@ -62,7 +62,7 @@ import secrets
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Protocol, runtime_checkable
+from typing import Literal, Protocol, runtime_checkable
 
 from codaf.interfaces.credentials import SANDBOX_RUNTIME_CAP_SECONDS, CredentialKind
 
@@ -207,6 +207,19 @@ class SandboxInfo:
     # #290: the platform's update_time. It changes on every stop and start (verified live), and
     # nothing inside the Sandbox, root included, can change it
     updated_at: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SandboxReachability:
+    """What the Sandboxes API last answered, for the Launch readout (#163).
+
+    ``error`` is the SDK error's type name only (never its message, which may echo request
+    detail). ``checked_at`` is epoch seconds.
+    """
+
+    state: Literal["reachable", "unreachable", "needs_sign_in"]
+    checked_at: float | None = None
+    error: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -212,6 +212,9 @@ async def test_dispatch_run_never_rewrites_a_factory_it_did_not_find_for_the_rep
     ("repo", "lookup", "status"),
     [
         ("gitlab.com/acme/x", _Lookup(), "invalid_repo"),
+        ("acme/.git", _Lookup(), "invalid_repo"),  # nothing is left without the suffix
+        ("https://github.com/acme/.git", _Lookup(), "invalid_repo"),
+        ("acme/.git.git", _Lookup(), "invalid_repo"),
         (REPO, _Lookup("not_found"), "repo_not_found"),
         (REPO, _Lookup("unavailable"), "repo_check_unavailable"),
     ],
