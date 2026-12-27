@@ -14,6 +14,7 @@ the end of the file, check no owner: never call one with an id that came from a 
 from __future__ import annotations
 
 import contextlib
+import inspect
 import math
 import re
 import uuid
@@ -25,6 +26,7 @@ import psycopg
 from psycopg import sql
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
+from psycopg_pool import AsyncConnectionPool
 
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.github.public_repo import repo_slug
@@ -41,11 +43,13 @@ AlertKind = Literal["renewal_started", "no_longer_compliant", "needs_new_evidenc
 FILE_SOURCE = {"demo": "demo", "diagram": "diagram", "other": "document"}
 EVIDENCE_KINDS = ("match_evidence", "read_diagram", "repo_review", "log_check")
 RUNNER_ONLY = frozenset({
-    "open_renewal", "mark_file_checked", "mark_file_rejected", "propose_points", "add_observation",
+    "open_renewal", "mark_file_checked", "clip_has_sound", "mark_file_rejected", "propose_points",
+    "add_observation",
     "store_proposed_track", "resolve_commit", "raise_alert", "create_work_for",
 })
 # In place of an owner. Not None, so a request that lost its owner is refused, not let through.
 _RUNNER: Final = object()
+LOCK_SECONDS = 10.0  # how long a request waits for another change to the same validation
 _FILE_PATH_RE = re.compile(r"(/Volumes/[^/]+/[^/]+/[^/]+)((?:/(?!\.{1,2}(?:/|$))[A-Za-z0-9._-]+)+)")
 _VOLUME_RE = re.compile(r"/Volumes/([A-Za-z0-9_-]+)/([A-Za-z0-9_-]+)/([A-Za-z0-9_-]+)")
 
@@ -220,8 +224,9 @@ async def check_volume_roles(
 ) -> None:
     """Refuse volumes that would let a file skip the private volume.
 
-    The two must differ, and neither may ever have had the other's role: every file and package
-    row is kept, so the record remembers. Called whenever the volumes in use are set or used.
+    The two must differ, and neither may ever have had the other's role. A volume gets its role
+    before anything is sent to it (``_claim_role``). The file and package rows say it too, for a
+    row that an older version of the app wrote. Called whenever the volumes in use are set or used.
     """
     private = parse_volume(private_volume) if private_volume else None
     outbox = parse_volume(outbox_volume) if outbox_volume else None
@@ -233,11 +238,47 @@ async def check_volume_roles(
             "SELECT EXISTS (SELECT 1 FROM codaf.validation_files"
             " WHERE starts_with(volume_path, %s::text || '/'))"
             " OR EXISTS (SELECT 1 FROM codaf.validation_packages"
-            " WHERE starts_with(outbox_path, %s::text || '/')) AS swapped",
-            outbox, private,
+            " WHERE starts_with(outbox_path, %s::text || '/'))"
+            " OR EXISTS (SELECT 1 FROM codaf.validation_volume_roles"
+            " WHERE (volume, role) IN ((%s::text, 'private'), (%s::text, 'outbox'))) AS swapped",
+            outbox, private, outbox, private,
         )
     if used is None or used["swapped"]:
         raise RecordError("volume_role_conflict")
+
+
+async def _claim_role(
+    conn: psycopg.AsyncConnection, volume: str, role: Literal["private", "outbox"]
+) -> None:
+    """Give a volume its role for good. Commit this before the first byte goes there, and hold the
+    settings row, so that the volume cannot be saved in the other role meanwhile."""
+    row = await _one(
+        conn,
+        "INSERT INTO codaf.validation_volume_roles AS r (volume, role) VALUES (%s, %s)"
+        " ON CONFLICT (volume) DO UPDATE SET role = r.role RETURNING role",
+        volume, role,
+    )
+    if row is None or row["role"] != role:
+        raise RecordError("volume_role_conflict")
+
+
+async def _hold_settings(conn: psycopg.AsyncConnection) -> None:
+    """The settings cannot change until this transaction ends. Take it before a validation's lock,
+    so that two requests cannot deadlock."""
+    await conn.execute("SELECT 1 FROM codaf.validation_settings WHERE id = 1 FOR SHARE")
+
+
+@contextlib.asynccontextmanager
+async def _not_for_long(conn: psycopg.AsyncConnection) -> AsyncIterator[None]:
+    """Locks taken in this block are waited for ``LOCK_SECONDS`` each, then it is ``busy``."""
+    await conn.execute(
+        "SELECT set_config('lock_timeout', %s, true)", (f"{int(LOCK_SECONDS * 1000)}ms",)
+    )
+    try:
+        yield
+    except psycopg.errors.LockNotAvailable:
+        raise RecordError("busy") from None
+    await conn.execute("SELECT set_config('lock_timeout', '0', true)")
 
 
 async def get_settings(db: DbTarget) -> Row:
@@ -246,6 +287,20 @@ async def get_settings(db: DbTarget) -> Row:
     if row is None:
         raise RecordError("settings_missing")
     return row
+
+
+async def volumes_in_use(
+    db: DbTarget, private_override: str | None, outbox_override: str | None
+) -> tuple[str, str]:
+    """The private volume and the outbox: the deploy's override if there is one, else the saved
+    setting. Both must be set, and neither may ever have had the other's role."""
+    settings = await get_settings(db)
+    private = private_override or settings["private_volume"]
+    outbox = outbox_override or settings["outbox_volume"]
+    if not private or not outbox:
+        raise RecordError("volumes_not_set")
+    await check_volume_roles(db, private, outbox)
+    return parse_volume(private), parse_volume(outbox)
 
 
 async def put_settings(
@@ -597,6 +652,47 @@ async def add_claim(
 # --- Files and integration points -------------------------------------------------------------
 
 
+async def before_upload(
+    db: DbTarget,
+    validation_id: str,
+    *,
+    name: str,
+    private_override: str | None = None,
+    outbox_override: str | None = None,
+    owner: str,
+) -> tuple[str, str]:
+    """Refuse an upload that could not be kept, before it is read, and give its volume its role.
+
+    Returns the private volume in use and the validation's id as stored. ``receive_file`` looks at
+    all of it again. Refuse whatever else can be refused before this: from here on the volume may
+    hold an unchecked file, so it can never be the outbox.
+    """
+    _text("file_name", name, 255)
+    async with _tx(db) as conn:
+        async with _not_for_long(conn):
+            await _hold_settings(conn)
+            validation, _ = await _lock_open(conn, validation_id, owner)
+        private, _ = await volumes_in_use(conn, private_override, outbox_override)
+        await _claim_role(conn, private, "private")
+        return private, str(validation["validation_id"])
+
+
+async def get_file(db: DbTarget, validation_id: str, file_id: str, *, owner: str) -> Row:
+    """One file of the owner's validation, from any of its cycles."""
+    async with acquire_connection(db) as conn:
+        row = await _one(
+            conn,
+            "SELECT f.* FROM codaf.validation_files f"
+            " JOIN codaf.validation_cycles c ON c.cycle_id = f.cycle_id"
+            " JOIN codaf.validations v ON v.validation_id = c.validation_id"
+            " WHERE f.file_id = %s AND v.validation_id = %s AND v.launched_by = %s",
+            file_id, validation_id, owner,
+        )
+    if row is None:
+        raise RecordError("not_found")
+    return row
+
+
 async def receive_file(
     db: DbTarget,
     validation_id: str,
@@ -625,7 +721,7 @@ async def receive_file(
         raise RecordError("bad_volume_path")
     volume = parse_volume(path.group(1))
     async with _tx(db) as conn:
-        await conn.execute("SELECT 1 FROM codaf.validation_settings WHERE id = 1 FOR SHARE")
+        await _hold_settings(conn)
         settings = await get_settings(conn)
         private = private_override or settings["private_volume"]
         outbox = outbox_override or settings["outbox_volume"]
@@ -634,6 +730,7 @@ async def receive_file(
         if volume != parse_volume(private):
             raise RecordError("not_private_volume")
         await check_volume_roles(conn, private, outbox)
+        await _claim_role(conn, volume, "private")
         validation, cycle = await _lock_open(conn, validation_id, owner)
         try:
             async with conn.transaction():
@@ -932,24 +1029,49 @@ async def hold_for_package(
     owner: str,
     private_override: str | None = None,
     outbox_override: str | None = None,
+    hold_settings: bool = True,
 ) -> AsyncIterator[HeldForPackage]:
-    """One transaction with the owner's validation and the volume settings held.
+    """One transaction with the owner's validation and, unless told not to, the settings held.
 
     The volumes in use (the deploy's overrides, else the saved settings) are checked too: neither
     may ever have had the other's role.
     """
     async with _tx(db) as conn:
-        # The settings first, as in receive_file, so that the two cannot deadlock
-        await conn.execute("SELECT 1 FROM codaf.validation_settings WHERE id = 1 FOR SHARE")
-        validation = await _lock(conn, validation_id, owner)
-        settings = await get_settings(conn)
-        private = private_override or settings["private_volume"]
-        outbox = outbox_override or settings["outbox_volume"]
-        if not private or not outbox:
-            raise RecordError("volumes_not_set")
-        await check_volume_roles(conn, private, outbox)
+        async with _not_for_long(conn):
+            if hold_settings:
+                await _hold_settings(conn)
+            validation = await _lock(conn, validation_id, owner)
+        _, outbox = await volumes_in_use(conn, private_override, outbox_override)
         now = (await _snapshots(conn, [validation], evidence=True))[0]
-        yield HeldForPackage(conn, now, parse_volume(outbox))
+        yield HeldForPackage(conn, now, outbox)
+
+
+@contextlib.asynccontextmanager
+async def own_connection(pool: AsyncConnectionPool) -> AsyncIterator[psycopg.AsyncConnection]:
+    """A new connection to the pool's database that is not one of the pool's, for a long hold."""
+    source: Any = pool.conninfo
+    if callable(source):  # Lakebase: a fresh password each time
+        source = source()
+        source = await source if inspect.isawaitable(source) else source
+    conn = await psycopg.AsyncConnection.connect(source, autocommit=True, connect_timeout=30)
+    try:
+        yield conn
+    finally:
+        await conn.close()
+
+
+async def get_manifest(db: DbTarget, package_id: str, *, owner: str) -> dict[str, Any]:
+    """The manifest as it was approved. Once a package is sent, this is what was sent."""
+    async with acquire_connection(db) as conn:
+        row = await _one(
+            conn,
+            "SELECT manifest FROM codaf.validation_packages"
+            " WHERE package_id = %s AND launched_by = %s",
+            package_id, owner,
+        )
+    if row is None:
+        raise RecordError("not_found")
+    return dict(row["manifest"])
 
 
 async def approve_package(
@@ -974,14 +1096,76 @@ async def approve_package(
 async def set_package_path(held: HeldForPackage, outbox_path: str, zip_sha256: str) -> None:
     """Record where the approved package is about to go. Commit this before writing there, so a
     crash cannot make the record forget that the volume was an outbox."""
+    await _claim_role(held.conn, held.outbox, "outbox")
     await _change_approved(
-        held, "outbox_path = %s, zip_sha256 = %s", outbox_path, zip_sha256
+        held, "outbox_path = %s, zip_sha256 = %s, outbox_removed_at = NULL",
+        outbox_path, zip_sha256,
+    )
+
+
+async def package_may_be_there(db: DbTarget, package_id: str, *, owner: str) -> None:
+    """A send ended badly once it had begun to write. If its lock was lost, the path may have been
+    cleared before the zip landed, so that no longer counts."""
+    async with _tx(db) as conn:
+        done = await conn.execute(
+            "UPDATE codaf.validation_packages SET outbox_removed_at = NULL WHERE package_id = %s"
+            " AND launched_by = %s AND state = 'approved' AND outbox_path IS NOT NULL",
+            (package_id, owner),
+        )
+        if done.rowcount == 0:
+            raise RecordError("not_found")
+
+
+async def unsent_packages(db: DbTarget, validation_id: str, *, owner: str) -> list[Row]:
+    """Packages of any cycle that were not sent, but that a failed send may have left in an outbox.
+
+    Never the path of a sent one: every package of a cycle goes to the same path.
+    """
+    async with acquire_connection(db) as conn:
+        rows = await _all(
+            conn,
+            "SELECT p.package_id, p.outbox_path FROM codaf.validations v"
+            " LEFT JOIN (codaf.validation_cycles c JOIN codaf.validation_packages p"
+            " ON p.cycle_id = c.cycle_id AND p.state = 'approved' AND p.outbox_path IS NOT NULL"
+            " AND p.outbox_removed_at IS NULL AND NOT EXISTS"
+            " (SELECT 1 FROM codaf.validation_packages sent"
+            " WHERE sent.outbox_path = p.outbox_path AND sent.state = 'written'))"
+            " ON c.validation_id = v.validation_id"
+            " WHERE v.validation_id = %s AND v.launched_by = %s"
+            " ORDER BY p.created_at, p.package_id",
+            validation_id, owner,
+        )
+    if not rows:
+        raise RecordError("not_found")
+    return [row for row in rows if row["package_id"] is not None]
+
+
+@contextlib.asynccontextmanager
+async def hold_unsent(
+    db: DbTarget, validation_id: str, *, owner: str
+) -> AsyncIterator[tuple[psycopg.AsyncConnection, Snapshot, list[Row]]]:
+    """The validation, locked so that no send can be writing, and its ``unsent_packages``."""
+    async with _tx(db) as conn:
+        async with _not_for_long(conn):
+            validation = await _lock(conn, validation_id, owner)
+        now = (await _snapshots(conn, [validation], evidence=True))[0]
+        yield conn, now, await unsent_packages(conn, validation_id, owner=owner)
+
+
+async def mark_package_removed(conn: psycopg.AsyncConnection, outbox_path: str) -> None:
+    """The zip at ``outbox_path`` is gone, or was replaced by the one that was sent."""
+    await conn.execute(
+        "UPDATE codaf.validation_packages SET outbox_removed_at = NOW()"
+        " WHERE outbox_path = %s AND state = 'approved' AND outbox_removed_at IS NULL",
+        (outbox_path,),
     )
 
 
 async def mark_package_written(held: HeldForPackage) -> None:
     """The package is in the outbox: record that, and that its cycle was sent, as one change."""
     await _change_approved(held, "state = 'written', written_at = NOW()")
+    if held.now.package is not None:  # an earlier package at this path was just replaced
+        await mark_package_removed(held.conn, held.now.package["outbox_path"])
     if not await mark_sent(
         held.conn, held.now.cycle["cycle_id"], owner=held.now.validation["launched_by"]
     ):
@@ -1154,7 +1338,12 @@ async def open_renewal(db: DbTarget, validation_id: str) -> str | None:
 
 
 async def mark_file_checked(
-    db: DbTarget, file_id: str, *, media_type: str, duration_s: float | None = None
+    db: DbTarget,
+    file_id: str,
+    *,
+    media_type: str,
+    duration_s: float | None = None,
+    has_sound: bool | None = None,
 ) -> bool:
     """False when the file is no longer waiting to be checked, such as after its removal."""
     async with _tx(db) as conn:
@@ -1166,8 +1355,33 @@ async def mark_file_checked(
         )
         if done.rowcount == 0:
             return False
+        if has_sound is not None:  # kept with the check that found it; see clip_has_sound
+            await conn.execute(
+                "UPDATE codaf.validation_work SET input = input || %s"
+                " WHERE cycle_id = %s AND kind = 'check_file' AND input ->> 'file_id' = %s",
+                (Jsonb({"has_sound": has_sound}), cycle["cycle_id"], file_id),
+            )
         await create_work_for(conn, "file_checked", cycle_id=cycle["cycle_id"], file_id=file_id)
         return True
+
+
+async def clip_has_sound(db: DbTarget, file_id: str) -> bool | None:
+    """What ``mark_file_checked`` was told about a clip, for the demo reader. None: not known.
+
+    A file copied to the next cycle has a new id and is not checked again, so the check is found
+    by the stored object, which the copy shares.
+    """
+    async with acquire_connection(db) as conn:
+        row = await _one(
+            conn,
+            "SELECT (w.input ->> 'has_sound')::boolean AS sound FROM codaf.validation_files f"
+            " JOIN codaf.validation_files was ON was.volume_path = f.volume_path"
+            " JOIN codaf.validation_work w ON w.cycle_id = was.cycle_id"
+            " AND w.kind = 'check_file' AND w.input ->> 'file_id' = was.file_id"
+            " WHERE f.file_id = %s AND w.input ? 'has_sound' LIMIT 1",
+            file_id,
+        )
+    return row["sound"] if row else None
 
 
 async def mark_file_rejected(db: DbTarget, file_id: str, reject_code: str) -> bool:
