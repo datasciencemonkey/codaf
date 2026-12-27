@@ -32,7 +32,7 @@ const DEVELOPER = [
   "state/useRunsView.ts",
   "state/useTerminal.ts",
 ];
-/** In `floor/` but shared: the frame, the agent panel and sheet, and Connections (`/api/connections` is core too). */
+/** In `floor/` but shared: the frame, the agent panel and sheet, Connections (`/api/connections` is core too), and Home's grid and sheet, which the validation home is drawn on. */
 const CORE_IN_FLOOR = [
   "floor/AgentComposer.tsx",
   "floor/AgentMenu.tsx",
@@ -45,6 +45,7 @@ const CORE_IN_FLOOR = [
   "floor/EarlierConversations.tsx",
   "floor/FloorRoot.tsx",
   "floor/FloorShell.tsx",
+  "floor/InteractiveGrid.tsx",
   "floor/LearnedList.tsx",
   "floor/NewConversation.tsx",
   "floor/Overlay.tsx",
@@ -67,6 +68,8 @@ const CORE_IN_FLOOR = [
   "floor/earlier.styles.css",
   "floor/floor.css",
   "floor/floorRoute.ts",
+  "floor/home.styles.css",
+  "floor/homeGrid.ts",
   "floor/restart.styles.css",
   "floor/runState.ts",
   "floor/theme.ts",
@@ -119,8 +122,6 @@ const ALLOWED: readonly Pair[] = [
   "floor/FloorShell.tsx -> state/useRunsView.ts",
   "floor/FloorShell.tsx -> validation/ValidationHome.tsx",
   "floor/approvalText.ts -> state/approvalDecisions.ts",
-  "validation/ValidationHome.tsx -> floor/InteractiveGrid.tsx",
-  "validation/ValidationHome.tsx -> floor/home.styles.css",
 ];
 /** How to fix a failure. */
 const HELP =
@@ -225,19 +226,19 @@ describe("the boundary between the validation and developer screens", () => {
     ["lazy", "main.tsx", 'const load = () => import("./cell/LiveCell");', "cell/LiveCell.tsx"],
     ["re-export", "main.tsx", 'export * from "./cell/LiveCell";', "cell/LiveCell.tsx"],
     ["held as a string", "main.tsx", 'const PAGE = "./cell/LiveCell.tsx";', "cell/LiveCell.tsx"],
-    ["stylesheet", "state/a.ts", 'import "../floor/home.styles.css";', "floor/home.styles.css"],
+    ["stylesheet", "state/a.ts", 'import "../floor/row.styles.css";', "floor/row.styles.css"],
     ["a folder's index", "cell/LiveCell.tsx", 'export * from "../validation";', "validation/index.ts"],
     ["named .js", "main.tsx", 'import "./cell/LiveCell.js";', "cell/LiveCell.tsx"],
     ["from the root", "main.tsx", 'import "/src/cell/LiveCell";', "cell/LiveCell.tsx"],
     ["with a query", "main.tsx", 'import x from "./cell/LiveCell.tsx?url&inline";', "cell/LiveCell.tsx"],
-    ["@import in a sheet", "styles.css", '@import "./floor/home.styles.css";', "floor/home.styles.css"],
-    ["@import with no ./", "styles.css", "@import 'floor/home.styles.css' screen;", "floor/home.styles.css"],
-    ["unquoted url()", "styles.css", "@import url(floor/home.styles.css);", "floor/home.styles.css"],
+    ["@import in a sheet", "styles.css", '@import "./floor/row.styles.css";', "floor/row.styles.css"],
+    ["@import with no ./", "styles.css", "@import 'floor/row.styles.css' screen;", "floor/row.styles.css"],
+    ["unquoted url()", "styles.css", "@import url(floor/row.styles.css);", "floor/row.styles.css"],
     ["core to validation", "main.tsx", 'import "./validation/Home";', "validation/Home.tsx"],
     ["validation to developer", "validation/Home.tsx", 'import "../cell/LiveCell";', "cell/LiveCell.tsx"],
     ["developer to validation", "cell/LiveCell.tsx", 'import "../validation/Home";', "validation/Home.tsx"],
   ])("finds a crossing: %s", (_how, from, code, to) => {
-    const tree = { "main.tsx": "", "cell/LiveCell.tsx": "", "floor/home.styles.css": "", "validation/Home.tsx": "", "validation/index.ts": "" };
+    const tree = { "main.tsx": "", "cell/LiveCell.tsx": "", "floor/row.styles.css": "", "validation/Home.tsx": "", "validation/index.ts": "" };
     expect(crossings({ ...tree, [from]: code })).toEqual([`${from} -> ${to}`]);
   });
 
