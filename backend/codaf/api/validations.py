@@ -1216,9 +1216,6 @@ async def send_package(
     if body is None or body.manifest_sha256 is None:
         raise RecordError("package_not_named")
     pool, deploy, access = request.app.state.db_pool, _deploy(request), _access(request)
-    now = await record.get_validation(pool, validation_id, owner=_owner(request))
-    if now.package is not None and now.package["manifest_sha256"] != body.manifest_sha256:
-        raise RecordError("package_changed")
     await _changed(request, validation_id)  # what an earlier try left, before the new one goes out
     # The writer is bound to the outbox in use now; ``send`` holds and checks its own reading of it
     outbox = await _outbox(pool, request)
