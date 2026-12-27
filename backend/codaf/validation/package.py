@@ -1,0 +1,388 @@
+"""The one door out: what a package holds, the owner's approval of it, and sending it.
+
+The rule this module exists for has no exceptions: a partner's file goes into their own private
+volume, is opened and checked there, and only then may leave, in a package the owner approved.
+Source code never leaves.
+
+* Only this module writes to the outbox, and only the owner's request may call it. No agent tool
+  and no background handler may import it; ``tests/test_validation_package_w7.py`` asserts that.
+* Nothing the caller says about the contents is believed. ``approve`` and ``send`` each work out
+  the files, ``can_send`` and the manifest again from the record.
+
+**A crash can neither lose a package nor send it twice.** A cycle has one path in the outbox, and
+the same approval always gives the same bytes. The path is committed before the write; "written"
+and "sent" are recorded together, after it. So if the app dies in between, the cycle is still
+open, and sending again puts the same zip in the same place and records it. If the evidence changed
+meanwhile, the owner approves again and the new zip replaces the old one.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import json
+import math
+import re
+import tempfile
+import zipfile
+from collections.abc import AsyncGenerator, Awaitable
+from typing import Any, BinaryIO, Protocol
+
+from psycopg_pool import AsyncConnectionPool
+
+from codaf import __version__
+from codaf.validation import record
+from codaf.validation.record import HeldForPackage, RecordError, Row, Snapshot
+from codaf.validation.status import FILE_SOURCES, Observation, _is_current
+
+# A repo bundle is not here, and never may be
+SHAREABLE_KINDS = frozenset({"demo", "diagram", "other"})
+MAX_NAME = 80
+MAX_FILE_BYTES = 24_000_000  # the largest upload of a shareable kind
+MAX_PACKAGE_BYTES = 250_000_000  # of files; the zip is built on the app's disk
+WRITE_SECONDS = 300.0  # the write to the outbox holds the validation's row
+_FILE_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+class PrivateReader(Protocol):
+    """Reads one file of the private volume, in chunks, and stops with an error over ``cap``."""
+
+    def __call__(self, path: str, *, cap: int) -> AsyncGenerator[bytes, None]: ...
+
+
+class OutboxWriter(Protocol):
+    """Writes ``size`` bytes to ``path``, in place of what is there. All of it, or an error."""
+
+    def __call__(self, path: str, content: BinaryIO, *, size: int) -> Awaitable[None]: ...
+
+
+class CannotSend(RecordError):
+    """``can_send`` is false; ``stops`` says why."""
+
+    def __init__(self, stops: list[str]) -> None:
+        super().__init__("cannot_send")
+        self.stops = stops
+
+
+# --- The manifest -----------------------------------------------------------------------------
+
+
+def _last_part(name: str) -> str:
+    """The file's own name: a path in front of it could be a path in the partner's repo."""
+    return re.split(r"[/\\]", name)[-1]
+
+
+def entry_name(file_id: str, name: str) -> str:
+    """Where a file goes in the zip. A name can neither leave ``files/`` nor hide what it is."""
+    plain = re.sub(r"[^A-Za-z0-9._-]+", "_", _last_part(name))
+    plain = re.sub(r"^\.+", "_", plain) or "_"
+    if len(plain) > MAX_NAME:
+        stem, dot, suffix = plain.rpartition(".")
+        end = dot + suffix if stem and len(suffix) <= 10 else ""
+        plain = plain[: MAX_NAME - len(end)] + end
+    return f"files/{file_id}-{plain}"
+
+
+def shareable_files(snapshot: Snapshot) -> list[Row]:
+    """The only files that may leave: of a shareable kind, checked, in the open cycle."""
+    return [
+        f for f in snapshot.files
+        if f["kind"] in SHAREABLE_KINDS and f["state"] == "checked"
+        and f["cycle_id"] == snapshot.cycle["cycle_id"]
+    ]
+
+
+def _moments(evidence: Any) -> list[dict[str, float]]:
+    """Only the times. What was seen at them is the reader's reasoning, which stays."""
+    moments = evidence.get("moments")
+    times = []
+    for moment in moments if isinstance(moments, list) else ():
+        # A model's answer: anything that is not a pair of times is left out
+        with contextlib.suppress(AttributeError, KeyError, TypeError, ValueError, OverflowError):
+            start, end = float(moment["start_s"]), float(moment["end_s"])
+            if math.isfinite(start) and math.isfinite(end):
+                times.append({"start_s": start, "end_s": end})
+    return times
+
+
+def _evidence(snapshot: Snapshot) -> tuple[dict[str, list[Row]], dict[str, str]]:
+    """Per item, what each source answered; and the partner's own words, which are not evidence.
+
+    Only answers that count toward the status are listed: the newest about each subject.
+    """
+    newest: dict[tuple[str, str, str], Row] = {}
+    for row in snapshot.observations:
+        obs = Observation(
+            row["observation_id"], row["item_id"], row["source"], row["subject"],
+            row["observation"], row["evidence"],
+        )
+        if _is_current(obs, snapshot.basis):
+            newest[obs.item_id, obs.source, "" if obs.source == "log" else obs.subject] = row
+    listed: dict[str, list[Row]] = {}
+    claims: dict[str, str] = {}
+    for (item_id, source, subject), row in sorted(newest.items(), key=lambda pair: pair[0]):
+        if source == "partner":
+            claims[item_id] = row["evidence"]["words"]
+            continue
+        entry = {"source": source, "observation": row["observation"]}
+        if source in FILE_SOURCES:
+            entry["file_id"] = subject
+        if source == "demo":
+            entry["moments"] = _moments(row["evidence"])
+        listed.setdefault(item_id, []).append(entry)
+    return listed, claims
+
+
+def _withdrawn(snapshot: Snapshot) -> list[Row]:
+    """Files the partner removed after a reader found that they contradicted an item."""
+    against: dict[str, set[str]] = {}
+    for o in snapshot.observations:
+        if o["source"] in FILE_SOURCES and o["observation"] == "contradicts":
+            against.setdefault(o["subject"], set()).add(o["item_id"])
+    return [
+        {"name": _last_part(f["name"]), "kind": f["kind"], "sha256": f["sha256"],
+         "contradicted": sorted(against[f["file_id"]])}
+        for f in snapshot.files
+        if f["kind"] in SHAREABLE_KINDS and f["state"] == "removed" and f["file_id"] in against
+    ]
+
+
+def canonical_json(manifest: dict[str, Any]) -> bytes:
+    """The one spelling of a manifest: these bytes are what is hashed, approved and sent."""
+    return json.dumps(
+        manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False
+    ).encode("ascii")
+
+
+def build_manifest(
+    snapshot: Snapshot, *, app_version: str = __version__
+) -> tuple[dict[str, Any], str]:
+    """What the package would hold now, and the SHA-256 the owner approves.
+
+    Every field is named here on purpose, so nothing new in the record can leave by itself. It has
+    no date: the same record always gives the same manifest.
+    """
+    validation, cycle, checklist = snapshot.validation, snapshot.cycle, snapshot.checklist
+    evidence, claims = _evidence(snapshot)
+    files = shareable_files(snapshot)
+    included = {f["file_id"] for f in files}
+    manifest = {
+        "format": "partyfact-package@1",
+        "app_version": app_version,
+        "validation_id": validation["validation_id"],
+        "cycle_id": cycle["cycle_id"],
+        "cycle_number": cycle["number"],
+        "origin": cycle["origin"],
+        "partner_name": validation["partner_name"],
+        "product_name": validation["product_name"],
+        "track": validation["track"],
+        # The hash of the file the statuses below were worked out with
+        "checklist": {"id": checklist.ref, "sha256": snapshot.checklist_sha256}
+        if checklist else None,
+        "score": snapshot.score,
+        "commit_sha": cycle["commit_sha"],
+        "expectations": validation["expectations"],
+        "points": [
+            {"title": p["title"], "detail": p["detail"], "source": p["source"],
+             "file_id": p["file_id"] if p["file_id"] in included else None,
+             "start_s": p["start_s"]}
+            for p in snapshot.points if p["state"] == "confirmed"
+        ],
+        "facts": [
+            {"id": fact_id, "value": f["value"], "reason": None if f["value"] else f["reason"]}
+            for fact_id, f in sorted(snapshot.facts.items())
+        ],
+        "items": [
+            {"id": r.item.id, "title": r.item.title, "must_pass": r.item.must_pass,
+             "status": r.status, "evidence": evidence.get(r.item.id, [])}
+            for r in snapshot.results
+        ],
+        "claims": [{"item_id": i, "words": words} for i, words in sorted(claims.items())],
+        "files": [
+            {"file_id": f["file_id"], "name": _last_part(f["name"]), "kind": f["kind"],
+             "size_bytes": f["size_bytes"], "sha256": f["sha256"],
+             "entry": entry_name(f["file_id"], f["name"])}
+            for f in files
+        ],
+        "withdrawn_files": _withdrawn(snapshot),
+    }
+    return manifest, hashlib.sha256(canonical_json(manifest)).hexdigest()
+
+
+# --- Approving and sending --------------------------------------------------------------------
+
+
+def _check(now: Snapshot, approved_sha256: str) -> dict[str, Any]:
+    """The manifest, if it is the approved one and may leave. ``approve`` and ``send`` both ask."""
+    if not now.is_open:
+        raise RecordError("no_open_cycle")
+    if not now.can_send:
+        raise CannotSend(now.stops)
+    files = shareable_files(now)
+    if any(_FILE_ID_RE.fullmatch(f["file_id"]) is None for f in files):
+        raise RecordError("bad_file_id")
+    # Without case, which some systems ignore when they unpack
+    if len({entry_name(f["file_id"], f["name"]).lower() for f in files}) != len(files):
+        raise RecordError("duplicate_entry")
+    if sum(f["size_bytes"] for f in files) > MAX_PACKAGE_BYTES:
+        raise RecordError("package_too_large")
+    manifest, sha256 = build_manifest(now)
+    if sha256 != approved_sha256:
+        raise RecordError("package_changed")
+    return manifest
+
+
+async def approve(
+    db: AsyncConnectionPool,
+    validation_id: str,
+    manifest_sha256: str,
+    *,
+    owner: str,
+    private_override: str | None = None,
+    outbox_override: str | None = None,
+) -> str:
+    """The owner approves the exact manifest they were shown. Returns the package's id."""
+    async with record.hold_for_package(
+        db, validation_id, owner=owner, private_override=private_override,
+        outbox_override=outbox_override,
+    ) as held:
+        manifest = _check(held.now, manifest_sha256)
+        last = held.now.package
+        if (
+            last is not None
+            and last["manifest_sha256"] == manifest_sha256
+            and last["outbox_path"] in (None, _outbox_path(held))
+        ):
+            return str(last["package_id"])
+        return await record.approve_package(held, manifest, manifest_sha256)
+
+
+async def send(
+    db: AsyncConnectionPool,
+    validation_id: str,
+    *,
+    read_private: PrivateReader,
+    write_outbox: OutboxWriter,
+    owner: str,
+    private_override: str | None = None,
+    outbox_override: str | None = None,
+) -> str:
+    """Write the approved package to the outbox and record that it was sent. Returns its id.
+
+    Everything is checked three times: before any file is read, again once the zip is built, and
+    again with the validation locked while the zip is written. So a change by the owner is either
+    seen by the last check or waits until this ends. A reader's answer stored during the write
+    itself does not wait, and is not in the package. Sending a package that was already sent
+    changes nothing.
+    ``db`` is the pool, never a connection: the first two checks must commit before the write.
+    """
+
+    def hold() -> contextlib.AbstractAsyncContextManager[HeldForPackage]:
+        return record.hold_for_package(
+            db, validation_id, owner=owner, private_override=private_override,
+            outbox_override=outbox_override,
+        )
+
+    async with hold() as held:
+        package = held.now.package
+        if package is None:
+            raise RecordError("not_approved")
+        package_id = str(package["package_id"])
+        if package["state"] == "written":
+            return package_id
+        manifest = _ready_to_send(held, package_id)
+        files = shareable_files(held.now)
+
+    # Has no name on disk, so it is gone when it is closed, even if the app is killed
+    with tempfile.TemporaryFile() as content:
+        await _build_zip(content, manifest, files, read_private)
+        size = content.tell()
+        content.seek(0)
+        zip_sha256 = (await asyncio.to_thread(hashlib.file_digest, content, "sha256")).hexdigest()
+
+        async with hold() as held:
+            if _was_sent(held, package_id):
+                return package_id
+            _ready_to_send(held, package_id)
+            path = _outbox_path(held)
+            await record.set_package_path(held, path, zip_sha256)
+
+        async with hold() as held:
+            if _was_sent(held, package_id):
+                return package_id
+            _ready_to_send(held, package_id)
+            check_outbox_path(path, held.outbox)
+            content.seek(0)
+            try:
+                async with asyncio.timeout(WRITE_SECONDS):
+                    await write_outbox(path, content, size=size)
+            except TimeoutError:
+                raise RecordError("outbox_timeout") from None
+            await record.mark_package_written(held)
+    return package_id
+
+
+def _was_sent(held: HeldForPackage, package_id: str) -> bool:
+    """Another request for the same package got there first."""
+    package = held.now.package
+    return (
+        package is not None
+        and package["package_id"] == package_id
+        and package["state"] == "written"
+    )
+
+
+def _ready_to_send(held: HeldForPackage, package_id: str) -> dict[str, Any]:
+    package = held.now.package
+    if package is None or package["package_id"] != package_id:
+        raise RecordError("package_changed")
+    manifest = _check(held.now, package["manifest_sha256"])
+    if package["outbox_path"] not in (None, _outbox_path(held)):
+        # An earlier try may have left a zip in the other outbox, and this row remembers it
+        raise RecordError("outbox_changed")
+    return manifest
+
+
+def _outbox_path(held: HeldForPackage) -> str:
+    """One path per cycle, so a cycle can never have two packages in the outbox."""
+    return f"{held.outbox}/{held.now.cycle['cycle_id']}.zip"
+
+
+def check_outbox_path(path: str, outbox: str) -> None:
+    """The last look before the write: a file directly in the outbox, and nowhere else."""
+    folder, _, name = path.rpartition("/")
+    if folder != outbox or re.fullmatch(r"[A-Za-z0-9_-]+\.zip", name) is None:
+        raise RecordError("outside_outbox")
+
+
+async def _build_zip(
+    content: BinaryIO, manifest: dict[str, Any], files: list[Row], read_private: PrivateReader
+) -> None:
+    """The manifest and the files, each read again from the private volume and compared with its
+    hash. Stored, not compressed, and with no dates, so the same manifest gives the same bytes."""
+    with zipfile.ZipFile(content, "w", zipfile.ZIP_STORED) as archive:
+        archive.writestr(_entry("manifest.json"), canonical_json(manifest))
+        for file in files:
+            entry = _entry(entry_name(file["file_id"], file["name"]))
+            entry.file_size = file["size_bytes"]
+            size, digest = 0, hashlib.sha256()
+            with archive.open(entry, "w") as out:
+                async with contextlib.aclosing(
+                    read_private(file["volume_path"], cap=MAX_FILE_BYTES)
+                ) as chunks:
+                    async for chunk in chunks:
+                        size += len(chunk)
+                        if size > file["size_bytes"]:
+                            raise RecordError("file_changed")
+                        digest.update(chunk)
+                        out.write(chunk)
+            if size != file["size_bytes"] or digest.hexdigest() != file["sha256"]:
+                raise RecordError("file_changed")
+
+
+def _entry(name: str) -> zipfile.ZipInfo:
+    entry = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+    entry.create_system = 3  # the same bytes on every system
+    entry.external_attr = 0o600 << 16
+    return entry

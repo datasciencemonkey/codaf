@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CommandPalette, type PaletteCommand } from "../components/CommandPalette";
 import { CloseIcon } from "../components/Icons";
 import { useAttentionNotifications, useNotificationPreference } from "../hooks/useAttentionNotifications";
@@ -13,6 +13,8 @@ import { useEarlierConversations } from "../state/useEarlierConversations";
 import { useFloorStatsView } from "../state/useFloorStatsView";
 import { useRunsView } from "../state/useRunsView";
 import { useLiveSync, useSession } from "../state/useSession";
+import { useViewMode, type ViewMode } from "../state/useViewMode";
+import { ValidationHome } from "../validation/ValidationHome";
 import { AgentPanel } from "./AgentPanel";
 import { AgentSheet } from "./AgentSheet";
 import { openAgentComposer } from "./agentHandoff";
@@ -23,7 +25,7 @@ import { cardAnchorId } from "./approvalText";
 import { FirstRun } from "./FirstRun";
 import { floorModel, idleChat } from "./floorModel";
 import { useFloorNotices, type FloorNotice } from "./floorNotices";
-import { floorHash } from "./floorRoute";
+import { floorHash, type FloorRoute } from "./floorRoute";
 import { repoLabel } from "./runsModel";
 import { GuardrailsSheet } from "./GuardrailsSheet";
 import { Home } from "./Home";
@@ -51,14 +53,24 @@ const secondsSince = (iso: string | null | undefined, now: number) =>
  * fixed 720 px column over a dot grid, with the agent dock's gutter kept free on wide screens.
  * It reads only the contract's views (`state/use*View`, `useApprovals`), on whatever
  * `ApiProvider` it is under; the session supplies the owner's CSRF token for writes.
+ *
+ * It holds both views (#378). The validation view is the whole app for a partner; a server with
+ * developer mode on adds the Floor and the switch between them. The session, the conversation and
+ * the agent panel are above both, so a switch never stops a reply. The developer half's state
+ * stays mounted too, but while the validation view is up it asks for nothing and times nothing.
  */
 export function FloorShell() {
   const session = useSession({ live: true });
+  const mode = useViewMode(session.developerMode);
+  const { choice, choose } = mode;
+  // A server that can't say it has a developer view doesn't get one
+  const view = mode.view ?? (session.loadState === "error" ? "validation" : null);
+  const developer = view === "developer";
   const runs = useRunsView(session);
   const stats = useFloorStatsView(session);
   const approvals = useApprovals(session);
   const connections = useConnectionsView(session);
-  const flows = useConnectionFlows(session, connections);
+  const flows = useConnectionFlows(session, connections, { paused: !developer });
   const agent = useAgentView(session);
   // New conversation and Earlier conversations (#303): the panel's menu and the sheet share it
   const earlier = useEarlierConversations(session);
@@ -68,15 +80,46 @@ export function FloorShell() {
     runsFailed: runs.error !== null,
     pending: approvals.pending,
     connections: connections.view,
+    paused: !developer,
   });
   // Desktop notifications (spec §2.10, #260): a backgrounded tab keeps polling while they are on
   const notifications = useNotificationPreference();
   const { reconnecting } = useLiveSync(
     session,
-    [connections.slice, approvals.slice, runs.slice, stats.slice, agent.slice, ...firstRun.slices],
-    { pollWhileHidden: notifications.enabled }
+    // The validation view reads what every edition has: the agent (the panel reads its own turns)
+    (developerMode) =>
+      developerMode && choice === "developer"
+        ? [connections.slice, approvals.slice, runs.slice, stats.slice, agent.slice, ...firstRun.slices]
+        : [agent.slice],
+    { pollWhileHidden: notifications.enabled, timed: developer }
   );
   const route = useFloorRoute();
+  // The address follows the view: `#validations`, or where the owner was on the developer side
+  const { replace } = route;
+  const developerRoute = useRef<FloorRoute | null>(null);
+  const routeNow = useRef<FloorRoute>(route);
+  routeNow.current = route;
+  const onValidations = route.validations === true;
+  useLayoutEffect(() => {
+    const { fake, overlay, ...rest } = routeNow.current;
+    const blank = { focusedRunId: null, repoFilter: null, group: "status", fake } as const;
+    if (view === "validation" && !onValidations) {
+      developerRoute.current = { ...rest, fake, overlay };
+      replace({ ...blank, overlay: overlay === "agent" ? "agent" : null, validations: true });
+    } else if (view === "developer" && onValidations) {
+      replace(developerRoute.current ?? { ...blank, overlay: null, home: true });
+    }
+  }, [view, onValidations, replace]);
+  // Back in the developer view, everything it shows is read again at once
+  const [returns, setReturns] = useState(0);
+  const { refreshAll } = session;
+  useEffect(() => {
+    if (returns > 0) void refreshAll();
+  }, [returns, refreshAll]);
+  const chooseView = (next: ViewMode) => {
+    choose(next);
+    if (next === "developer") setReturns((n) => n + 1);
+  };
   const { theme, toggleTheme } = useThemeMode();
   const [paletteOpen, setPaletteOpen] = useState(false);
 
@@ -92,13 +135,14 @@ export function FloorShell() {
   }, []);
 
   const model = useMemo(() => floorModel(runs.view, approvals.pending), [runs.view, approvals.pending]);
-  useAttentionTitle(model.waiting.length);
+  useAttentionTitle(developer ? model.waiting.length : 0);
   const now = Date.now();
   // The status chart (#320). The clock only names the days while the stats are unread, so it
   // is not a dependency: the chart is redrawn when a list or the stats change, not every tick
   // Needs you: every card and stopped ask, and every bay held with no card (a sign-in, GitHub)
   const chart = useMemo(() => statusChart({ working: model.working.filter((r) => !idleChat(r)), needsYou: model.waiting.length + model.held.length, stats: stats.view, now }), [model, stats.view]);
-  const ready = session.loadState !== "loading";
+  // Switched to before its first read (#378), the Floor is still checking
+  const ready = session.loadState !== "loading" && (session.loadState === "error" || runs.view !== null || runs.error !== null);
   // A view that could not be read means the Floor cannot know: never "Nothing needed from you"
   const unreachable =
     session.loadState === "error" ||
@@ -145,7 +189,7 @@ export function FloorShell() {
   const notices = useFloorNotices({ runs: runs.view?.runs, cards: model.cards, stoppedAsks: model.stoppedAsks });
   useAttentionNotifications({
     notices,
-    enabled: notifications.enabled,
+    enabled: notifications.enabled && developer,
     ready: runs.view !== null && approvals.view !== null,
     onOpen: (n: FloorNotice) => {
       if ("run" in n.open) return navigate({ overlay: null, focusedRunId: n.open.run });
@@ -156,6 +200,12 @@ export function FloorShell() {
       window.setTimeout(() => reviewNeedsYou(card), 0);
     },
   });
+
+  // The first-run stage owns the composer; so may an unread install, but never once the panel has
+  // been up in the validation view (#378): holding it would drop what the owner was typing
+  const panelShown = useRef(false);
+  if (view === "validation") panelShown.current = true;
+  const held = view !== "validation" && (firstRun.stage || (firstRun.holdsPanel && !panelShown.current));
 
   const act = (kind: NextAction) => {
     if (kind === "retry") void session.refreshAll();
@@ -184,12 +234,40 @@ export function FloorShell() {
     window.setTimeout(() => document.querySelector<HTMLElement>(".fp-beam-input")?.focus(), 0);
   };
 
-  const paletteCommands: PaletteCommand[] = [
+  const themeCommand: PaletteCommand = {
+    id: "floor-theme",
+    group: "View",
+    label: `Switch to ${theme === "light" ? "dark" : "light"} theme`,
+    run: toggleTheme,
+  };
+  const agentCommand: PaletteCommand = {
+    id: "floor-agent",
+    group: "Go to",
+    label: "Agent settings",
+    run: () => navigate({ overlay: "agent" }),
+  };
+  const viewCommands: PaletteCommand[] = session.developerMode
+    ? [
+        {
+          id: "floor-view",
+          group: "View",
+          label: developer ? "Switch to the validation view" : "Switch to the developer view",
+          run: () => chooseView(developer ? "validation" : "developer"),
+        },
+      ]
+    : [];
+  const validationCommands: PaletteCommand[] = [
+    { id: "validation-ask", group: "Go to", label: "Ask the agent", run: askAgent },
+    agentCommand,
+    ...viewCommands,
+    themeCommand,
+  ];
+  const developerCommands = (): PaletteCommand[] => [
     route.home
       ? { id: "floor-floor", group: "Go to", label: "Open the Floor", run: () => navigate({ home: undefined }) }
       : { id: "floor-home", group: "Go to", label: "Home", run: () => navigate({ home: true }) },
     { id: "floor-connections", group: "Go to", label: "Connections", run: () => navigate({ overlay: "connections" }) },
-    { id: "floor-agent", group: "Go to", label: "Agent settings", run: () => navigate({ overlay: "agent" }) },
+    agentCommand,
     { id: "floor-archive", group: "Go to", label: "Archive", run: () => navigate({ archive: true }) },
     {
       id: "floor-guardrails",
@@ -203,12 +281,8 @@ export function FloorShell() {
       label: route.group === "repo" ? "Group by status" : "Group by repo",
       run: () => navigate({ group: route.group === "repo" ? "status" : "repo" }),
     },
-    {
-      id: "floor-theme",
-      group: "View",
-      label: `Switch to ${theme === "light" ? "dark" : "light"} theme`,
-      run: toggleTheme,
-    },
+    ...viewCommands,
+    themeCommand,
     {
       id: "floor-pause",
       group: "Action",
@@ -227,10 +301,12 @@ export function FloorShell() {
     <>
     <div className="fp-shell" data-testid="floor-shell">
       <TopBar
-        home={route.home === true}
-        homeHref={homeHref}
-        connections={summary}
-        devMode={connections.view?.dev_mode ?? false}
+        home={route.home === true || onValidations}
+        homeHref={view !== "validation" ? homeHref : floorHash({ ...route, validations: true, overlay: null })}
+        connections={developer ? summary : null}
+        view={session.developerMode ? view : null}
+        onChooseView={chooseView}
+        devMode={developer && (connections.view?.dev_mode ?? false)}
         theme={theme}
         onToggleTheme={toggleTheme}
         onOpenConnections={() => navigate({ overlay: "connections" })}
@@ -241,8 +317,18 @@ export function FloorShell() {
       <RestartNotice />
 
       {/* One stage for both pages: the agent panel's dim and inert stay on it across a switch */}
-      <div className={route.home ? "fp-stage fp-home" : "fp-stage"}>
-        {route.home ? (
+      <div className={route.home || view === "validation" ? "fp-stage fp-home" : "fp-stage"}>
+        {view === "validation" ? (
+          <ValidationHome
+            unreachable={session.loadState === "error" || agent.error !== null}
+            onRetry={() => void session.refreshAll()}
+            notice={session.notice}
+            onDismissNotice={session.dismissNotice}
+            onAskAgent={askAgent}
+          />
+        ) : view === null ? (
+          <main className="fp-floor" aria-label="PartyFact" aria-busy="true" />
+        ) : route.home ? (
           <Home
             line={line}
             counts={homeCounts({
@@ -348,13 +434,14 @@ export function FloorShell() {
         allowedHosts={allowedHosts}
         agent={agent.view?.agent ?? null}
         agentDock={route.agentDock}
-        held={firstRun.holdsPanel}
+        held={held}
+        developer={view !== "validation"}
         onFocusRun={(runId) => navigate({ focusedRunId: runId })}
         onOpenSettings={() => navigate({ overlay: "agent" })}
         earlier={earlier}
       />
 
-      <Overlay open={route.overlay === "connections"} kind="popover" title="Connections" onClose={closeOverlay}>
+      <Overlay open={developer && route.overlay === "connections"} kind="popover" title="Connections" onClose={closeOverlay}>
         <ConnectionsPopover connections={connections} flows={flows} now={new Date(now)} />
       </Overlay>
       <Overlay open={route.overlay === "agent"} kind="sheet" title="Agent" onClose={closeOverlay}>
@@ -367,13 +454,15 @@ export function FloorShell() {
             allowedHosts,
             workspaceHost: session.workspaceHost,
             onFocusRun: (runId) => navigate({ overlay: null, focusedRunId: runId }),
+            developer: view !== "validation",
           }}
+          developer={view !== "validation"}
           notifications={notifications}
           onSignIn={() => act("sign_in")}
         />
       </Overlay>
       <Overlay
-        open={route.overlay === "guardrails"}
+        open={developer && route.overlay === "guardrails"}
         kind="sheet"
         title="Guardrails"
         // Opened from a run's guardrail line: closing goes back to that run
@@ -383,7 +472,7 @@ export function FloorShell() {
       </Overlay>
     </div>
     {/* Outside the shell: the palette keeps its own button styles (styles.css) */}
-    <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={paletteCommands} />
+    <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={view === "validation" ? validationCommands : developerCommands()} />
     </>
   );
 }

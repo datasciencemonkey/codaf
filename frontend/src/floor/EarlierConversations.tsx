@@ -3,6 +3,7 @@ import type { EarlierConversationView, RunView } from "../api/types";
 import type { DecisionAction } from "../state/approvalDecisions";
 import type { ApprovalsState } from "../state/useApprovals";
 import type { EarlierConversationsState } from "../state/useEarlierConversations";
+import { withoutRuns } from "./agentPanelModel";
 import { TurnApproval } from "./TurnApproval";
 import { TurnList } from "./TurnList";
 import "./earlier.styles.css";
@@ -18,6 +19,8 @@ export interface ConversationsContext {
   workspaceHost: string;
   /** Show a run on the Floor (the sheet closes). */
   onFocusRun(runId: string): void;
+  /** False in the validation view (#378): turns show no run chip and no decision card. */
+  developer?: boolean;
 }
 
 export const READ_ONLY = "Earlier conversations are read-only. Ask the agent in the panel.";
@@ -154,7 +157,7 @@ function EarlierOpened({ context, focusOnOpen }: { context: ConversationsContext
       ) : (
         <div className="fp-earlier-turns">
           <TurnList
-            turns={opened.view.turns}
+            turns={context.developer === false ? opened.view.turns.map(withoutRuns) : opened.view.turns}
             now={Date.now()}
             workspaceHost={workspaceHost}
             runs={runs}
