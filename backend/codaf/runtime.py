@@ -446,6 +446,11 @@ async def bootstrap_runtime(
             if settings.developer_mode
             else _default_broker(component_ctx)
         )
+        if not settings.developer_mode and getattr(broker, "uses_stored_sign_in", False):
+            raise ConfigurationError(
+                "The app was built with a stored sign-in service while developer mode is off. The "
+                "validation app has no way to sign it out, so it does not start."
+            )
         component_ctx = replace(component_ctx, broker=broker)
         github_vault = GitHubTokenVault(client_id=gh_client_id) if settings.developer_mode else None
         component_ctx = replace(component_ctx, github_vault=github_vault)

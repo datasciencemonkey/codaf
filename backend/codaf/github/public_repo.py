@@ -27,6 +27,8 @@ _ADVERTISEMENT_TYPE = "application/x-git-upload-pack-advertisement"
 _SYMREF_RE = re.compile(rb"symref=HEAD:refs/heads/([A-Za-z0-9._/-]{1,200})")
 _GITHUB_PREFIX = "https://github.com/"
 _REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+# "acme/.git": nothing is left of the name without its suffix, however often that repeats
+_NO_NAME_RE = re.compile(r"/(?:\.git)+$")
 _CLONE_PATH_RE = re.compile(r"^/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?(\.git)?$")
 
 RepoStatus = Literal["found", "not_found", "unavailable"]
@@ -50,7 +52,7 @@ def clone_url(repo: str) -> str:
     credentials, and private repos (the app-built bundle, spec §8) are deferred past v1.
     """
     repo = (repo or "").strip()
-    if _REPO_SLUG_RE.match(repo) and ".." not in repo:
+    if _REPO_SLUG_RE.match(repo) and ".." not in repo and not _NO_NAME_RE.search(repo):
         return f"https://github.com/{repo.removesuffix('.git')}.git"
     parts = urlsplit(repo)
     if (
@@ -63,6 +65,7 @@ def clone_url(repo: str) -> str:
         and not parts.fragment
         and _CLONE_PATH_RE.match(parts.path)
         and ".." not in parts.path
+        and not _NO_NAME_RE.search(parts.path)
     ):
         return f"https://github.com{parts.path.removesuffix('.git')}.git"
     raise UnsupportedRepoError(f"only public GitHub repos are supported in v1, got {repo!r}")
@@ -91,11 +94,9 @@ def repo_slug(repo: str) -> str:
     """``owner/name`` for a repo a worker can clone; ValueError for anything else."""
     try:
         url = clone_url(_address_bar_form(repo or ""))
-        slug = url.removeprefix(_GITHUB_PREFIX).removesuffix(".git")
-        clone_url(slug)  # "acme/.git" passes above and leaves no repo name
     except UnsupportedRepoError as exc:
         raise ValueError(str(exc)) from None
-    return slug
+    return url.removeprefix(_GITHUB_PREFIX).removesuffix(".git")
 
 
 def owner_name(repo: str) -> str:

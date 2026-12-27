@@ -109,6 +109,11 @@ class DatabricksCredentialBroker:
         # before anything else touches the session.
         self._unpersisted: OAuthTokenBundle | None = None
 
+    @property
+    def uses_stored_sign_in(self) -> bool:
+        """Whether this broker reads, refreshes or hands out a stored session (else OBO only)."""
+        return self._enable_offline_oauth
+
     async def remaining_ttl_seconds(self) -> int:
         if not self._enable_offline_oauth:
             return 0
