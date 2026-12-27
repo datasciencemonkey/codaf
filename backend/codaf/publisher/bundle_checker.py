@@ -14,6 +14,7 @@ from pathlib import Path
 
 from codaf.github.client import FileChange
 from codaf.security.secret_patterns import SECRET_PATTERNS
+from codaf.source_tree.tree import LFS_POINTER_HEADER
 
 # Case-insensitive denied path patterns (relative POSIX paths)
 DENIED_PATH_PATTERNS: tuple[str, ...] = (
@@ -32,7 +33,6 @@ DENIED_PATH_PATTERNS: tuple[str, ...] = (
     ".husky/*",
 )
 
-LFS_POINTER_HEADER = b"version https://git-lfs.github.com/spec/v1"
 
 
 @dataclass(frozen=True, slots=True)

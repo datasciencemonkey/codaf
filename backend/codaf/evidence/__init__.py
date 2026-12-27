@@ -13,9 +13,9 @@ from codaf.evidence.store import (
     load_evidence_summary,
 )
 from codaf.evidence.templates import TEMPLATES, EvidenceKind, EvidenceTemplate
-from codaf.evidence.tree import EvidenceTreeError, HeadTree, TreeLimits, materialize_head_tree
 from codaf.evidence.user_agent import user_agent_proof
 from codaf.evidence.validate import run_validate_pwaf
+from codaf.source_tree.tree import EvidenceTreeError, HeadTree, TreeLimits, materialize_head_tree
 
 __all__ = [
     "TEMPLATES",
