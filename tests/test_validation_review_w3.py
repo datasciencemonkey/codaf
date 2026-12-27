@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from codaf.evidence.tree import HeadTree, TreeLimits, _write_commit_tree
+from codaf.validation import repo_source
 from codaf.validation.findings import Citation, Finding, check_finding
+from codaf.validation.repo_source import RepoSourceError, commit_tree, resolve_head
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -140,3 +147,173 @@ def test_not_found_needs_a_search_and_stored_text_holds_no_secret(tmp_path: Path
     assert evidence["citations"][0]["text"] == 'TOKEN = "[REDACTED]"'
     assert evidence["reasoning"] == 'see TOKEN = "[REDACTED]"\ufffd'
     json.dumps(evidence, ensure_ascii=False).encode()  # no lone surrogate reaches Postgres
+
+
+# --- repo source ------------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _scratch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The app's temporary folder, so a test can see that nothing stays behind."""
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(repo_source.tempfile, "tempdir", str(scratch))
+    return scratch
+
+
+def _bundle(work: Path, *refs: str) -> Path:
+    out = work.parent / "repo.bundle"
+    _git(work, "bundle", "create", "-q", str(out), *refs)
+    return out
+
+
+async def test_a_bundle_gives_any_of_its_commits_and_leaves_nothing(
+    tmp_path: Path, _scratch: Path
+) -> None:
+    first = _commit(tmp_path / "work", {"a.py": "A = 1\n"})
+    head = _commit(tmp_path / "work", {"a.py": "A = 2\n", ".gitattributes": "* filter=evil\n"})
+    bundle = _bundle(tmp_path / "work", "HEAD", "main")
+    assert await resolve_head(bundle) == head
+    for commit, text in ((first, "A = 1\n"), (head, "A = 2\n")):
+        async with commit_tree(bundle, commit) as tree:
+            assert (tree.head_sha, (tree.root / "a.py").read_text()) == (commit, text)
+            assert [p.name for p in tree.root.parent.iterdir()] == ["tree"]  # the pack is gone
+    with pytest.raises(ZeroDivisionError):
+        async with commit_tree(bundle, head):
+            raise ZeroDivisionError
+    assert list(_scratch.iterdir()) == []
+
+
+@pytest.mark.parametrize("problem", ["repo_dir", "gitfile", "thin", "absent", "short", "too_big"])
+async def test_a_bad_bundle_or_commit_is_refused(
+    tmp_path: Path, _scratch: Path, problem: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work = tmp_path / "work"
+    _commit(work, {"a.py": "1\n"})
+    commit = _commit(work, {"a.py": "2\n"})
+    source = _bundle(work, "HEAD~1..HEAD" if problem == "thin" else "HEAD")
+    if problem == "repo_dir":  # git would run upload-pack with that repo's own config
+        source = work
+    elif problem == "gitfile":
+        source.write_text(f"gitdir: {work / '.git'}\n")
+    elif problem == "absent":
+        commit = "2" * 40
+    elif problem == "short":
+        commit = commit[:12]
+    elif problem == "too_big":
+        monkeypatch.setattr(repo_source, "MAX_DOWNLOAD_BYTES", 10)
+    with pytest.raises(RepoSourceError):
+        async with commit_tree(source, commit):
+            pass
+    assert list(_scratch.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://gitlab.com/o/r", "http://github.com/o/r", "https://u:p@github.com/o/r",
+        "https://github.com.evil.example/o/r", "ssh://git@github.com/o/r", "git@github.com:o/r",
+        "file:///etc", "/etc", "ext::sh -c id", "--upload-pack=id",
+    ],
+)
+async def test_only_a_public_github_address_is_fetched(
+    url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(repo_source, "_run_child", None)  # refused before any process starts
+    with pytest.raises(RepoSourceError):
+        await resolve_head(url)
+
+
+class _GitHub(BaseHTTPRequestHandler):
+    """Git's smart HTTP over a local repo, standing in for github.com."""
+
+    repo: Path
+    mode: str
+    hits: list[str]
+
+    def log_message(self, *_: Any) -> None:
+        pass
+
+    def _git(self, body: bytes, *flags: str) -> bytes:
+        env = {**os.environ, "GIT_PROTOCOL": self.headers.get("Git-Protocol", "")}
+        return subprocess.run(  # noqa: S603
+            ["git", "-c", "uploadpack.allowAnySHA1InWant=true", "upload-pack",  # noqa: S607
+             "--stateless-rpc", *flags, str(self.repo)],
+            input=body, env=env, capture_output=True, check=False,
+        ).stdout
+
+    def _reply(self, status: int, body: bytes = b"", **headers: str) -> None:
+        self.send_response(status)
+        for name, value in headers.items():
+            self.send_header(name.replace("_", "-"), value)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:
+        self.hits.append(self.path)
+        if self.mode == "hang":
+            threading.Event().wait(20)
+        elif self.mode == "private":
+            self._reply(401, WWW_Authenticate='Basic realm="GitHub"')
+        elif self.mode == "moved" and not self.path.startswith("/other"):
+            host = f"http://localhost:{self.server.server_address[1]}"  # another host name
+            self._reply(302, Location=f"{host}/other{self.path}")
+        else:
+            ad = b"001e# service=git-upload-pack\n0000" + self._git(b"", "--advertise-refs")
+            self._reply(200, ad, Content_Type="application/x-git-upload-pack-advertisement")
+
+    def do_POST(self) -> None:
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        self._reply(200, self._git(body), Content_Type="application/x-git-upload-pack-result")
+
+
+@contextlib.contextmanager
+def _github(repo: Path, mode: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    hits: list[str] = []
+    handler = type("H", (_GitHub,), {"repo": repo, "mode": mode, "hits": hits})
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server.daemon_threads = True
+    server.block_on_close = False
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_address[1]}/o/r.git"
+    monkeypatch.setattr(repo_source, "_remote", lambda _source: url)
+    try:
+        yield hits
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+async def test_a_public_repo_gives_its_head_and_an_older_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = _commit(tmp_path / "work", {"a.py": "A = 1\n"})
+    head = _commit(tmp_path / "work", {"a.py": "A = 2\n"})
+    with _github(tmp_path / "work", "ok", monkeypatch):
+        assert await resolve_head("o/r") == head
+        async with commit_tree("o/r", first) as tree:
+            assert (tree.root / "a.py").read_text() == "A = 1\n"
+
+
+@pytest.mark.parametrize(
+    ("mode", "says"),
+    [("private", "private or does not exist"), ("moved", "git fetch failed"),
+     ("hang", "timed out"), ("big", "more than the 20000 bytes")],
+)
+async def test_a_fetch_that_redirects_asks_hangs_or_grows_is_stopped(
+    tmp_path: Path, _scratch: Path, mode: str, says: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commit = _commit(tmp_path / "work", {"a.txt": os.urandom(60_000).hex()})
+    if mode == "big":
+        monkeypatch.setattr(repo_source, "MAX_DOWNLOAD_BYTES", 20_000)
+    with _github(tmp_path / "work", mode, monkeypatch) as hits, pytest.raises(
+        RepoSourceError, match=says
+    ):
+        url = repo_source._remote("o/r")
+        async with commit_tree("o/r", commit, timeout=1.5 if mode == "hang" else 60):
+            pass
+    assert not [h for h in hits if h.startswith("/other")]  # the redirect was never followed
+    assert list(_scratch.iterdir()) == []
+    ps = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True, check=True)  # noqa: S607
+    assert str(_scratch) not in ps.stdout and url not in ps.stdout
