@@ -89,7 +89,7 @@ PartyFact becomes one drawing: a plan view of a factory floor, with the owner as
 - Confetti, particle bursts, screen shake.
 - A mascot or avatar for the agent.
 - Isometric conveyor-belt art, gears, skeuomorphic machines: illustration that is not data. (One exception, by the owner's decision, #293: a working run's status glyph is a small conveyor, drawn flat in the plan's hairlines. It is data: it is there only while the run is working or publishing, and its work piece stands at the run's station; §4.2 #29.)
-- Sound: the CSP sets `media-src 'none'`.
+- Sound: none by choice. The CSP allows media only from the app itself (`media-src 'self'`, #375).
 - Ambient idle loops, breathing glows, shimmer skeletons. (The conveyor's belt, #293, loops only while its run works: never idle.)
 - Countdown pressure, other than the real 24-hour sign-in expiry and real elapsed time.
 - Kanban drag-and-drop: the owner cannot move a run between states, so dragging would lie. (One exception, by the owner's decision: the owner may drag the agent panel, its pill anywhere in the window (#265) and, open, sideways by its header (#291). It moves a window, never a run or its state; §2.5.)

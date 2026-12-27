@@ -42,6 +42,7 @@ EXPECTED_TABLES: frozenset[str] = frozenset(
         "validation_facts",
         "validation_settings",
         "validation_leader",
+        "validation_volume_roles",
     }
 )
 
@@ -1270,6 +1271,30 @@ MIGRATION_V211_SQL: tuple[str, ...] = (
     "INSERT INTO codaf.validation_leader (id, epoch) VALUES (1, 0) ON CONFLICT (id) DO NOTHING",
 )
 
+MIGRATION_V212_SQL: tuple[str, ...] = (
+    # #375: what a volume was first used for, for good. Written before the first byte goes there,
+    # because a file that never gets a row (a refused or broken-off upload) may still be in it.
+    f"""
+    CREATE TABLE IF NOT EXISTS codaf.validation_volume_roles (
+        volume TEXT PRIMARY KEY CHECK (volume ~ '{_VOLUME}$'),
+        role TEXT NOT NULL CHECK (role IN ('private', 'outbox')),
+        first_used_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+    """
+    INSERT INTO codaf.validation_volume_roles (volume, role)
+    SELECT DISTINCT substring(volume_path FROM '^/Volumes/[^/]+/[^/]+/[^/]+'), 'private'
+    FROM codaf.validation_files ON CONFLICT (volume) DO NOTHING
+    """,
+    """
+    INSERT INTO codaf.validation_volume_roles (volume, role)
+    SELECT DISTINCT substring(outbox_path FROM '^/Volumes/[^/]+/[^/]+/[^/]+'), 'outbox'
+    FROM codaf.validation_packages WHERE outbox_path IS NOT NULL ON CONFLICT (volume) DO NOTHING
+    """,
+    # A package that was not sent, but may have reached outbox_path: when it was removed from there
+    "ALTER TABLE codaf.validation_packages ADD COLUMN IF NOT EXISTS outbox_removed_at TIMESTAMPTZ",
+)
+
 # --- Migration numbering (PartyFact spec §18, #137) -------------------------------------------
 # Versions 1..LEGACY_MAX_VERSION predate PartyFact and are frozen: never add another one there.
 # PartyFact build-plan issue N (the §18 build-plan number, NOT the GitHub issue number) appends
@@ -1355,6 +1380,7 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     (194, "worker_messages", MIGRATION_V194_SQL),
     (195, "message_and_proposal_via", MIGRATION_V195_SQL),
     (211, "validation_record", MIGRATION_V211_SQL),
+    (212, "validation_volume_roles", MIGRATION_V212_SQL),
 )
 
 

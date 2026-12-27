@@ -4679,6 +4679,16 @@
                 }
               }
             }
+          },
+          "416": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Requested Range Not Satisfiable"
           }
         }
       }
@@ -7393,6 +7403,18 @@
             "title": "Moments",
             "description": "demo: open the video at start_s"
           },
+          "sound_read": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sound Read",
+            "description": "demo: whether the sound was read too; null: it has none, or not known"
+          },
           "labels": {
             "items": {
               "type": "string"
@@ -7451,6 +7473,7 @@
           "citations",
           "not_read",
           "moments",
+          "sound_read",
           "labels",
           "page",
           "log_window",
@@ -8474,6 +8497,21 @@
           "sha256": {
             "type": "string",
             "title": "Sha256"
+          },
+          "contradicted": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contradicted",
+            "description": "Only for a removed file: the items it spoke against"
           }
         },
         "additionalProperties": false,
@@ -8483,7 +8521,8 @@
           "kind",
           "name",
           "size_bytes",
-          "sha256"
+          "sha256",
+          "contradicted"
         ],
         "title": "PackageFileView"
       },
@@ -8656,7 +8695,7 @@
           "app_version"
         ],
         "title": "PackageManifestView",
-        "description": "Exactly what is sent."
+        "description": "Exactly what is sent, but for its ids, the kind of cycle and which items must pass."
       },
       "PackageMomentView": {
         "properties": {
@@ -8701,6 +8740,22 @@
             ],
             "title": "Detail"
           },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "demo",
+                  "partner"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source",
+            "description": "demo: read from the recording; partner: added by hand"
+          },
           "file_id": {
             "anyOf": [
               {
@@ -8729,6 +8784,7 @@
         "required": [
           "title",
           "detail",
+          "source",
           "file_id",
           "start_s"
         ],
@@ -11424,7 +11480,7 @@
           "product": {
             "type": "string",
             "title": "Product",
-            "description": "The User-Agent's product name, without a version"
+            "description": "The User-Agent as it is sent, such as Acme_Sync/1.2"
           }
         },
         "additionalProperties": false,
@@ -11615,6 +11671,25 @@
             "type": "string",
             "title": "Message",
             "description": "What went wrong and what to do next, in plain words"
+          },
+          "stops": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "track_not_confirmed",
+                "expectations_not_confirmed",
+                "no_demo",
+                "no_diagram",
+                "must_pass_failed",
+                "must_pass_conflict",
+                "score_too_low",
+                "already_sent"
+              ]
+            },
+            "type": "array",
+            "title": "Stops",
+            "description": "Only with cannot_send: everything that keeps can_send false",
+            "default": []
           }
         },
         "additionalProperties": false,
@@ -12060,6 +12135,18 @@
             "type": "array",
             "title": "Files"
           },
+          "outbox_leftover": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outbox Leftover",
+            "description": "A failed send may have left this package in the outbox, and it is no longer what was approved. The app removes it at the next change or send; it can be deleted by hand too. Null: nothing is left"
+          },
           "work": {
             "items": {
               "$ref": "#/components/schemas/ValidationWorkView"
@@ -12104,6 +12191,7 @@
           "facts",
           "points",
           "files",
+          "outbox_leftover",
           "work",
           "alerts"
         ],

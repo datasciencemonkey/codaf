@@ -14,6 +14,8 @@ from urllib.parse import urlparse
 
 _APP_HOST_WS_ID_RE = re.compile(r"-(\d+)\.[a-z0-9-]+\.databricksapps\.com$", re.IGNORECASE)
 
+_VOLUME_RE = re.compile(r"/Volumes/([A-Za-z0-9_-]+/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+)")
+
 IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
 
@@ -100,7 +102,31 @@ class Settings:
     enable_omnigent_host: bool = False
     # #217: CODAF_WORKER_MODE (WORKER_MODE_CHOICES). The dev target runs omni.
     worker_mode: str = "headless"
+    # #375: a bundle deploy may set the validation volumes. None: chosen on the settings screen.
+    validation_private_volume: str | None = None
+    validation_outbox_volume: str | None = None
 
+
+
+def _parse_validation_volumes(source: Mapping[str, Any]) -> tuple[str | None, str | None]:
+    """In the form of ``validation.record.parse_volume``, which core may not import (a test
+    compares the two)."""
+    found: list[str | None] = []
+    for name in ("CODAF_VALIDATION_PRIVATE_VOLUME", "CODAF_VALIDATION_OUTBOX_VOLUME"):
+        raw = (source.get(name) or "").strip()
+        match = _VOLUME_RE.fullmatch(raw)
+        if raw and match is None:
+            raise ConfigurationError(
+                f"{name} must be /Volumes/<catalog>/<schema>/<volume> (got {raw!r})"
+            )
+        found.append("/Volumes/" + match[1].lower() if match else None)
+    private, outbox = found
+    if private is not None and private == outbox:
+        raise ConfigurationError(
+            "CODAF_VALIDATION_PRIVATE_VOLUME and CODAF_VALIDATION_OUTBOX_VOLUME must be two "
+            "different volumes."
+        )
+    return private, outbox
 
 
 def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
@@ -260,6 +286,7 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
             "CODAF_JWKS_URL is configured in production."
         )
 
+    private_volume, outbox_volume = _parse_validation_volumes(source)
     return Settings(
         owner_user=owner_user,
         dev_mode=dev_mode,
@@ -283,4 +310,6 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
         enable_run_terminal=enable_run_terminal,
         enable_omnigent_host=enable_omnigent_host,
         worker_mode=worker_mode,
+        validation_private_volume=private_volume,
+        validation_outbox_volume=outbox_volume,
     )

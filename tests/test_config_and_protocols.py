@@ -11,6 +11,7 @@ from codaf.protocols import (
     FakeLeaderLease,
     LeaderLease,
 )
+from codaf.validation import record
 
 
 def test_marketplace_env_boots_with_runtime_owner_binding_and_jwks_auto() -> None:
@@ -112,6 +113,36 @@ def test_developer_mode_is_refused_on_a_marketplace_build() -> None:
         with pytest.raises(ConfigurationError, match="CODAF_DEVELOPER_MODE"):
             load_settings({**env, **variant})
     assert load_settings({**env, "CODAF_DEV_MODE": "true"}).developer_mode is True
+
+
+def test_a_deploys_validation_volumes_are_checked_at_boot() -> None:
+    names = ("CODAF_VALIDATION_PRIVATE_VOLUME", "CODAF_VALIDATION_OUTBOX_VOLUME")
+    empty = load_settings({"CODAF_DEV_MODE": "true", names[0]: " "})
+    assert (empty.validation_private_volume, empty.validation_outbox_volume) == (None, None)
+    cfg = load_settings({"CODAF_DEV_MODE": "true", names[0]: "/Volumes/Main/pf/Private"})
+    assert (cfg.validation_private_volume, cfg.validation_outbox_volume) == (
+        "/Volumes/main/pf/private", None,
+    )
+    for text in ("/Volumes/Main/p_f/a-1", "/Volumes/a/b", "/Volumes/a/b/c/", "/Volumes/a/b/c/d",
+                 "/volumes/a/b/c", "/Volumes/a/../c", "/Volumes/a/b/c.d", "/Volumes/a/b/\u00e9"):
+        parsed: list[str | None] = []
+        for parse in (
+            lambda t: load_settings(
+                {"CODAF_DEV_MODE": "true", names[1]: t}
+            ).validation_outbox_volume,
+            record.parse_volume,
+        ):
+            try:
+                parsed.append(parse(text))
+            except (ConfigurationError, record.RecordError):
+                parsed.append(None)
+        assert parsed[0] == parsed[1], text
+    for private, outbox in (
+        ("/Volumes/main/pf", ""), ("/Volumes/main/pf/a/..", ""), ("", "main.pf.outbox"),
+        ("/Volumes/main/pf/one", "/Volumes/Main/PF/One"),
+    ):
+        with pytest.raises(ConfigurationError, match="CODAF_VALIDATION"):
+            load_settings({"CODAF_DEV_MODE": "true", names[0]: private, names[1]: outbox})
 
 
 def test_the_run_terminal_is_refused_on_a_marketplace_build() -> None:

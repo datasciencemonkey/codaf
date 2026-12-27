@@ -215,8 +215,9 @@ OF_ONE: list[tuple[str, str, Any]] = [
     ("POST", "/package/approve", {"manifest_sha256": "a" * 64}),
     ("POST", "/package/send", None),
 ]
-LATER = {"/files", "/files/{file_id}/content", "/check", "/package", "/package/approve",
-         "/package/send"}
+LATER = {"/check"}
+# They need a volume: tests/test_validation_file_routes_w7.py
+WITH_VOLUMES = {"/files", "/package/approve", "/package/send"}
 
 
 def _app(db: psycopg.AsyncConnection) -> Any:
@@ -490,7 +491,7 @@ def test_every_code_the_record_can_refuse_with_has_an_answer() -> None:
     assert len(codes) > 40
     assert codes <= set(validations.ANSWERS)
     for code, (status, message) in validations.ANSWERS.items():
-        assert status in (404, 409, 422, 500, 503) and message.endswith("."), code
+        assert status in (404, 409, 416, 422, 500, 503) and message.endswith("."), code
 
 
 def test_no_route_calls_a_function_that_checks_no_owner() -> None:
@@ -629,7 +630,8 @@ async def test_an_open_page_gets_a_frame_after_every_write_and_no_other(
     ids = {"file_id": "demo1", "point_id": point, "alert_id": alert,
            "item_id": "connected.docs", "fact_id": "uses_jdbc"}
     changed = ("changed", {"validation_id": vid})
-    writes = [w for w in OF_ONE if w[0] != "GET" and w[1].partition("?")[0] not in LATER]
+    writes = [w for w in OF_ONE
+              if w[0] != "GET" and w[1].partition("?")[0] not in LATER | WITH_VOLUMES]
     writes.sort(key=lambda w: w[1] == "/cycles")  # last: the ids are of the first cycle
     async with _client(app) as client, _open_page(app, vid) as page, _open_page(app, other) as idle:
         assert await page.frame() == changed  # connecting counts as a change

@@ -23,6 +23,7 @@ from codaf.db.pool import DbTarget, acquire_connection
 from codaf.db.repos import FactoryRepo
 from codaf.github.parser import TicketDraft, compute_ticket_hash, render_ticket_body
 from codaf.interfaces.main_agent import DEFAULT_MAIN_AGENT_MODEL
+from codaf.llm.gateway_token import resolve_token
 from codaf.llm.pricing import build_gateway_request_tags, llm_trace_span, record_llm_call
 from codaf.memory.preferences import PreferenceStore
 from codaf.protocols import CredentialBroker
@@ -56,16 +57,6 @@ TICKET_DRAFT_JSON_SCHEMA: dict[str, Any] = {
         }
     },
 }
-
-
-async def resolve_token(obo_token: str | None, broker: CredentialBroker | None) -> str:
-    """The request's OBO token, else the broker's (secure-code) token; never neither."""
-    tok = (obo_token or "").strip()
-    if tok:
-        return tok
-    if broker is not None:
-        return await broker.get_access_token()
-    raise RuntimeError("No OBO token or CredentialBroker available")
 
 
 class TicketDrafter:

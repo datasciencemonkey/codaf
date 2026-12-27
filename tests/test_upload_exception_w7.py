@@ -190,7 +190,20 @@ async def test_the_ceiling_stops_an_endless_body_without_holding_it() -> None:
     assert peak < 8 * 1_048_576
 
 
+async def test_a_refused_upload_still_has_the_security_headers() -> None:
+    for chunks, headers, status in (
+        ([], GOOD, 200), ([], {**GOOD, "x-codaf-csrf": "0"}, 403),
+        ([bytes(UPLOAD_CEILING_BYTES + 1)], GOOD, 413),
+    ):
+        client = Client(chunks)
+        assert await client.request(headers=headers) == status
+        sent = dict(client.sent[0]["headers"])
+        assert sent[b"content-security-policy"] == build_csp_header(HOST).encode()
+        assert sent[b"x-content-type-options"] == b"nosniff"
+
+
 async def test_the_ceiling_is_exact(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert UPLOAD_CEILING_BYTES == 101_048_576
     monkeypatch.setattr(middleware, "UPLOAD_CEILING_BYTES", 10)
     assert await Client([b"a" * 6, b"a" * 4]).request() == 200
     assert await Client([b"a" * 6, b"a" * 5]).request() == 413

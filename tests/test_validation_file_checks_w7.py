@@ -159,7 +159,8 @@ def bundles(tmp_path_factory: pytest.TempPathFactory) -> dict[str, bytes]:
         git(repo, "commit", "-q", "-m", number)
     git(repo, "bundle", "create", "whole", "--all")
     git(repo, "bundle", "create", "part", "main~1..main")
-    return {name: (repo / name).read_bytes() for name in ("whole", "part")}
+    git(repo, "bundle", "create", "headless", "--branches")
+    return {name: (repo / name).read_bytes() for name in ("whole", "part", "headless")}
 
 
 def case_id(value: object) -> str | None:
@@ -516,6 +517,14 @@ def test_a_bundle_that_is_not_the_whole_repo_is_refused(bundles: dict[str, bytes
         (b"# v2 git bundle\n" + b"x\n" * file_checks.MAX_BUNDLE_HEADER_BYTES, "broken_bundle"),
     ):
         assert refusal("repo_bundle", "repo.bundle", content) == code
+
+
+def test_a_bundle_that_does_not_say_what_is_current_is_told_how_to(
+    bundles: dict[str, bytes],
+) -> None:
+    """The reviewer reads the bundle's ``HEAD``, so without one it would have nothing to read."""
+    assert refusal("repo_bundle", "repo.bundle", bundles["headless"]) == "bundle_no_head"
+    assert "HEAD --all" in file_checks.REFUSALS["bundle_no_head"]
 
 
 def test_a_slow_or_missing_git_is_not_the_files_fault(
