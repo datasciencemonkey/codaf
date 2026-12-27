@@ -68,7 +68,15 @@ function List({ hrefOf, ...props }: ValidationHomeProps & { hrefOf(validation?: 
   const { view, error, read } = useValidationList();
   const { unreachable, onRetry, notice, onDismissNotice } = props;
   const newHref = hrefOf("new");
-  if (view === null && !error) return <main className="fp-val-page" aria-busy="true" aria-label="Validations" />;
+  if (view === null && !error) {
+    return (
+      <main className="fp-val-page" aria-busy="true" aria-label="Validations" data-testid="validation-home">
+        <div className="fp-val-col">
+          <p className="fp-val-note">Reading your validations…</p>
+        </div>
+      </main>
+    );
+  }
   if (view !== null && view.length === 0) return <FirstVisit {...props} newHref={newHref} />;
   return (
     <main className="fp-val-page" aria-labelledby="validation-title" data-testid="validation-home">

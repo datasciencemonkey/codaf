@@ -10,7 +10,7 @@ function Task({ task, href }: { task: ValidationSummary; href: string }) {
   return (
     <li>
       <article className="fp-val-task">
-        <div className="fp-val-task-head">
+        <div>
           <h3 className="fp-val-task-name">
             {/* The link covers the card */}
             <a className="fp-val-task-link" href={href}>{task.product_name}</a>

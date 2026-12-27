@@ -83,7 +83,7 @@ export function Copy({ text, label = "Copy" }: { text: string; label?: string })
     back.current = window.setTimeout(() => setState("idle"), 2000);
   };
   return (
-    <button type="button" className="fp-val-quiet fp-val-copy" onClick={() => void copy()}>
+    <button type="button" className="fp-val-quiet" onClick={() => void copy()}>
       <span aria-live="polite">{state === "copied" ? "Copied" : state === "failed" ? "Select it and copy" : label}</span>
     </button>
   );
@@ -135,7 +135,7 @@ export const SEND_FROM = 60;
 export function Score({ score, brief = false }: { score: number; brief?: boolean }) {
   return (
     <div className="fp-val-score" data-brief={brief || undefined}>
-      <p className="fp-val-score-words">
+      <p>
         Score <strong className="fp-val-score-n">{score}</strong> of 100
       </p>
       <div className="fp-val-meter" aria-hidden="true">

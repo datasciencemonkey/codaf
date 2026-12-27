@@ -31,6 +31,7 @@ export function ValidationPage({ id, listHref }: { id: string; listHref: string 
       <main className="fp-val-page" aria-busy={!error} aria-label="Validation" data-testid="validation-page">
         <div className="fp-val-col">
           {back}
+          {!error && <p className="fp-val-note">Reading this validation…</p>}
           {error && (
             <div className="fp-val-desk">
               <h2 className="fp-val-desk-title">{error.status === 404 ? "This validation is not here." : "This validation could not be read."}</h2>

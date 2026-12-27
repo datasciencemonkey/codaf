@@ -41,7 +41,8 @@ describe("the validation view", () => {
     const api = partnerApi();
     // An old link to a run lands here too
     renderApp(api, "#floor/run/run_05conn");
-    const home = await screen.findByTestId("validation-home");
+    await screen.findByText("A demo recording");
+    const home = screen.getByTestId("validation-home");
     await settled(api);
     expect(window.location.hash).toBe("#validations");
     expect(home.textContent).toContain("A demo recording");
