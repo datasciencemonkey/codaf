@@ -266,6 +266,10 @@ class TerminalRelay:
     runs alongside (``run``: its ``Close`` ends the relay) and may ``swap`` the pane for another
     (view to control and back): the new pane is read at once, after the frame that says so,
     and nothing more of the old one reaches the browser.
+
+    ``run`` ends its tasks with one cancel each. Code they run uses ``asyncio.timeout``, never
+    ``asyncio.wait_for``: Python 3.11's drops a cancel that arrives just as the awaited call
+    finishes, and the socket would then never end (#375).
     """
 
     def __init__(
@@ -371,7 +375,8 @@ class TerminalRelay:
                 for start in range(0, len(message), FRAME_MAX):
                     if self._queued >= QUEUE_MAX:
                         try:
-                            await asyncio.wait_for(self._drained.wait(), self._timing.lag_seconds)
+                            async with asyncio.timeout(self._timing.lag_seconds):
+                                await self._drained.wait()
                         except TimeoutError:
                             return _SWAPPED if upstream is not self._upstream else (
                                 CLOSES["lagging"])
@@ -387,7 +392,8 @@ class TerminalRelay:
             return _SWAPPED
         why = upstream_close(code) or await self._diagnose()
         with contextlib.suppress(TimeoutError):  # the pane's last bytes before it ended
-            await asyncio.wait_for(self._drained.wait(), 2.0)
+            async with asyncio.timeout(2.0):
+                await self._drained.wait()
         return why
 
     async def _to_browser(self) -> Close:
@@ -438,7 +444,8 @@ class TerminalRelay:
                 next_ping = now + self._timing.ping_seconds
             if now >= next_check:
                 try:  # a slow read never holds back the exp close or the pings for long
-                    why = await asyncio.wait_for(self._recheck(), self._timing.recheck_seconds)
+                    async with asyncio.timeout(self._timing.recheck_seconds):
+                        why = await self._recheck()
                 except TimeoutError:
                     why = None  # read again at the next one
                 if why is not None:
