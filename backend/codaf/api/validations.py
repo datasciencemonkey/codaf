@@ -1172,7 +1172,8 @@ async def _package_view(db: DbTarget, validation_id: str, request: Request) -> P
         can_send=now.can_send and now.is_open,
         stops=_stops(now),
         approved_at=_at(settled.get("approved_at")),
-        written_at=_at(settled.get("written_at")),
+        # On an approved row it is when a write began that did not end well
+        written_at=_at(settled.get("written_at")) if state == "written" else None,
     )
 
 
