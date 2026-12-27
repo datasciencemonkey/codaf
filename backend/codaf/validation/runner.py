@@ -25,10 +25,11 @@ import os
 import socket
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Concatenate, Final, ParamSpec, Protocol, TypeVar
 
 import psycopg
+from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
@@ -67,6 +68,10 @@ LIMIT_GRACE_SECONDS = 10.0
 STOP_GRACE_SECONDS = 2.0
 # ``stop`` as a whole: the app gives its background work 5 s of the 10 s it has to shut down
 STOP_SECONDS = 4.5
+# To end the transaction of a handler that was left behind in one, so that its locks go
+ABORT_SECONDS = 1.0
+# For moving a row on. Nothing holds one for long, so a longer wait is a fault of the pass.
+MOVE_LOCK_SECONDS = 5.0
 # When a pass gave up, or a date could not be handled, and no later date would bring a new try
 LATE_RETRY_SECONDS = 900.0
 # A date the database says is not quite due yet must not be asked about in a tight loop
@@ -84,6 +89,12 @@ _SENT = """codaf.validations v JOIN LATERAL (
   ) c ON TRUE
   WHERE NOT EXISTS (SELECT 1 FROM codaf.validation_alerts a
                     WHERE a.cycle_id = c.cycle_id AND a.kind = 'lapsed')"""
+
+
+def _told_to_stop(error: BaseException) -> bool:
+    """Whether ``error`` is this task being cancelled, and not something it awaited."""
+    task = asyncio.current_task()
+    return isinstance(error, asyncio.CancelledError) and task is not None and task.cancelling() > 0
 
 
 class NotYet(Exception):
@@ -136,16 +147,41 @@ class _Fence:
     pool: AsyncConnectionPool[Any]
     lease: PostgresLeaderLease
     epoch: int
+    taken_back: set[psycopg.AsyncConnection] = field(default_factory=set)
 
     @contextlib.asynccontextmanager
-    async def tx(self) -> AsyncIterator[psycopg.AsyncConnection]:
+    async def tx(
+        self, *, lock_seconds: float | None = None
+    ) -> AsyncIterator[psycopg.AsyncConnection]:
+        """A transaction that may write; with ``lock_seconds``, one that waits no longer than that
+        for a lock on what it writes (``psycopg.errors.LockNotAvailable``)."""
         if not await self.lease.is_alive():
             raise FencingLostError("The validation runner's lock connection is gone")
-        async with (
-            self.pool.connection() as conn,
-            fenced_tx(conn, expected_epoch=self.epoch, table=_TABLE) as tx,
-        ):
-            yield tx
+        conn = await self.pool.getconn()
+        try:
+            async with (
+                conn, fenced_tx(conn, expected_epoch=self.epoch, table=_TABLE) as tx
+            ):
+                if lock_seconds is not None:  # for this transaction only
+                    await tx.execute(
+                        "SELECT set_config('lock_timeout', %s, true)",
+                        (f"{int(lock_seconds * 1000)}",),
+                    )
+                yield tx
+        finally:
+            if conn not in self.taken_back:  # or the pool would replace it twice
+                await self.pool.putconn(conn)
+
+    async def take_back(self, conn: psycopg.AsyncConnection) -> None:
+        """Close a connection that its user will not give back. The pool replaces it."""
+        async with asyncio.timeout(ABORT_SECONDS):
+            if conn.pgconn.transaction_status == TransactionStatus.ACTIVE:
+                await conn.cancel_safe(timeout=ABORT_SECONDS)
+            # Not while a statement still waits on the socket: its number could be reused
+            async with conn.lock:
+                await conn.close()
+            self.taken_back.add(conn)
+            await self.pool.putconn(conn)
 
 
 async def _rows(conn: psycopg.AsyncConnection, query: str, *args: Any) -> list[Row]:
@@ -182,11 +218,21 @@ class Store:
         self._seen = seen
         self._changed = changed
         self._closed = False
+        self._open: set[psycopg.AsyncConnection] = set()
         self.retries = work.retries
 
     def close(self) -> None:
         """Nothing may be stored from here on: the handler was told to stop."""
         self._closed = True
+
+    async def abort(self) -> None:
+        """End what the handler still has open, whatever it is doing: its locks go with it.
+
+        If the handler ever goes on, it finds the connection closed.
+        """
+        for conn in list(self._open):
+            with contextlib.suppress(Exception):
+                await self._fence.take_back(conn)
 
     def has(self, item_id: str, source: str, subject: str) -> bool:
         return (item_id, source, subject) in self._seen
@@ -229,25 +275,29 @@ class Store:
         if self._closed:
             raise WorkEnded
         async with self._fence.tx() as tx:
-            # Locked before it is read, so it cannot be sent or closed until this commits
-            await tx.execute(
-                "SELECT 1 FROM codaf.validations WHERE validation_id = %s FOR NO KEY UPDATE",
-                (self._work.validation_id,),
-            )
-            live = await _rows(
-                tx,
-                "SELECT 1 FROM codaf.validation_work w"  # noqa: S608 - a constant
-                " JOIN codaf.validation_cycles c USING (cycle_id)"
-                " WHERE w.work_id = %s AND w.state = 'running' AND w.leader_epoch = %s"
-                # Locked, so the row moves on either before this or after its commit
-                f" AND {_LIVE} FOR NO KEY UPDATE OF w",
-                self._work.work_id, self._fence.epoch,
-            )
-            if not live:
-                raise WorkEnded
-            yield tx
-            if self._closed:
-                raise WorkEnded
+            self._open.add(tx)
+            try:
+                # Locked before it is read, so it cannot be sent or closed until this commits
+                await tx.execute(
+                    "SELECT 1 FROM codaf.validations WHERE validation_id = %s FOR NO KEY UPDATE",
+                    (self._work.validation_id,),
+                )
+                live = await _rows(
+                    tx,
+                    "SELECT 1 FROM codaf.validation_work w"  # noqa: S608 - a constant
+                    " JOIN codaf.validation_cycles c USING (cycle_id)"
+                    " WHERE w.work_id = %s AND w.state = 'running' AND w.leader_epoch = %s"
+                    # Locked, so the row moves on either before this or after its commit
+                    f" AND {_LIVE} FOR NO KEY UPDATE OF w",
+                    self._work.work_id, self._fence.epoch,
+                )
+                if not live:
+                    raise WorkEnded
+                yield tx
+                if self._closed:
+                    raise WorkEnded
+            finally:
+                self._open.discard(tx)
 
 
 # ``str`` is the owner's token: held in memory for this call only, never stored or logged.
@@ -344,7 +394,9 @@ class ValidationRunner:
                     self._give_up()
                     return
                 delay = LEASE_RETRY_SECONDS
-            except Exception as exc:  # noqa: BLE001 - tried again below
+            except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 - tried again below
+                if _told_to_stop(exc):
+                    raise
                 # The type only: a database error can quote a row
                 logger.warning("validation work: a pass failed (%s)", type(exc).__name__)
                 if errors == len(PASS_RETRY_SECONDS):
@@ -377,15 +429,13 @@ class ValidationRunner:
         self._set_timer(wait, "a date came")
 
     def _give_up(self) -> None:
-        """Wait for the date the last good pass read, if it is still ahead.
+        """Set one late try, or the next known date if that is sooner.
 
-        A date that came meanwhile, or one never read, gets one late try, so a short outage does
-        not leave it until the owner is back.
+        What started this pass, such as a row the owner just added, would otherwise wait for the
+        owner to come back after a short outage. A late try gets no other: then only the date.
         """
         ahead = self._date_at - self._clock.now()
-        if ahead == float("inf"):
-            self._set_timer(None, "")
-        elif ahead > 0:
+        if 0 < ahead < float("inf") and (self._late or ahead <= LATE_RETRY_SECONDS):
             self._set_timer(ahead, "a date came")
         elif not self._late:
             self._set_timer(LATE_RETRY_SECONDS, "one late try", late=True)
@@ -419,8 +469,9 @@ class ValidationRunner:
             again = min(LATE_RETRY_SECONDS * 2**min(self._stale_dates, 7), 86400.0)
             self._stale_dates += 1
             return min(await self._next_date(fence, ahead_only=True) or again, again)
-        except asyncio.CancelledError:
-            await self._hand_back(fence)
+        except asyncio.CancelledError as exc:
+            if _told_to_stop(exc):
+                await self._hand_back(fence)
             raise
         finally:
             await lease.release()
@@ -534,9 +585,8 @@ class ValidationRunner:
             await self._try_later(fence, work, store.retries, exc.code)
         except TimeoutError:
             await self._try_later(fence, work, store.retries, "timeout")
-        except asyncio.CancelledError:
-            task = asyncio.current_task()
-            if task is None or task.cancelling():
+        except asyncio.CancelledError as exc:
+            if _told_to_stop(exc):
                 raise
             # Something inside the handler was cancelled, not this pass
             await self._try_later(fence, work, store.retries, "interrupted")
@@ -579,6 +629,7 @@ class ValidationRunner:
                 task.cancel()
                 await asyncio.wait({task}, timeout=grace)
                 if not task.done():
+                    await store.abort()
                     logger.error("validation %s did not stop and was left behind", work.kind)
         raise TimeoutError
 
@@ -608,7 +659,7 @@ class ValidationRunner:
         polls: int | None = None,
         retries: int | None = None,
     ) -> None:
-        async with fence.tx() as tx:
+        async with fence.tx(lock_seconds=MOVE_LOCK_SECONDS) as tx:
             await tx.execute(
                 "UPDATE codaf.validation_work SET state = %s, waiting_for = %s,"
                 " due_at = NOW() + make_interval(secs => %s), error_code = %s,"
@@ -622,7 +673,7 @@ class ValidationRunner:
     async def _hand_back(self, fence: _Fence) -> None:
         """The app is stopping: its rows are ready again, and it does not count as a crash."""
         with contextlib.suppress(Exception):
-            async with asyncio.timeout(5), fence.tx() as tx:
+            async with asyncio.timeout(1), fence.tx(lock_seconds=1) as tx:
                 await tx.execute(
                     "UPDATE codaf.validation_work SET state = 'ready', leader_epoch = NULL,"
                     " updated_at = NOW() WHERE state = 'running' AND leader_epoch = %s",
