@@ -29,6 +29,7 @@ from codaf.validation.gateway import (
 )
 from codaf.validation.log_checks import CHECKS
 from codaf.validation.repo_source import RepoSourceError
+from codaf.validation.runner import Work, WorkEnded
 from test_validation_file_checks_w7 import (  # noqa: F401 - bundles is a fixture
     bundles,
     mp4,
@@ -407,6 +408,15 @@ async def test_nothing_is_read_or_stored_for_a_cycle_that_was_sent(case: Case) -
     assert (await case.rig.row())["state"] == "cancelled" and (await case.now()).points == []
 
 
+async def test_a_row_of_an_older_cycle_never_sees_the_newer_one(case: Case) -> None:
+    await case.open()
+    old = (await case.now()).cycle["cycle_id"]
+    await record.open_resubmit(case.db, case.vid, owner=OWNER)
+    work = Work("w1", "log_check", old, case.vid, OWNER, {"item_ids": [SQL]}, 0, 0)
+    with pytest.raises(WorkEnded):
+        await handlers.make_handlers(case.db, host=HOST)["log_check"](work, "token-1", None)  # type: ignore[arg-type]
+
+
 async def test_a_track_chosen_meanwhile_makes_a_proposal_out_of_date(case: Case) -> None:
     await case.open(None)
     await case.work("propose_track")
@@ -481,8 +491,9 @@ async def test_a_missing_grant_keeps_its_statement_for_the_screen_only(
     assert OWNER not in caplog.text and case.rig.bearer.has_valid()
 
 
-async def test_sharing_items_count_without_a_user_agent(case: Case) -> None:
+async def test_sharing_items_count_whatever_the_user_agent(case: Case) -> None:
     await case.open("delta_sharing")
+    await case.sql("UPDATE codaf.validations SET user_agent_product = 'Acme_Sync'")
     item = "delta_sharing.recipient"
     await case.work("log_check", item, user_agent=None)
     case.fake.sql.answers = {CHECKS[item].sql: [1, 1, 0]}
