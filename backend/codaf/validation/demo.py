@@ -1,9 +1,12 @@
 """Reads a recorded product demo (#372): its integration points, and one checklist item at a time.
 
 A video the gateway dropped still gets a fluent answer, so nothing here is trusted until the
-input tokens show how much of the video was read (``_seconds_read``). Times outside that part are
-refused, because the model invented them, and "not there" needs the whole video. Pass ``has_sound``
-when the file has a sound track: otherwise its sound makes a partly read video look fully read.
+input tokens show how much of the video was read (``file_tokens``). Times outside that part are
+refused, because the model invented them, and "not there" needs the whole video.
+
+Sound costs tokens too, and the reply does not say how many, so a partly read video with sound can
+look longer than what was read. Missing sound never refuses an answer: when the caller says the
+file has a sound track, the evidence carries ``sound_read`` (true, false, or None for not known).
 """
 
 from __future__ import annotations
@@ -16,6 +19,8 @@ import httpx
 from pydantic import BaseModel, Field
 
 from codaf.validation.gateway import (
+    FileTokens,
+    GatewayError,
     PermanentFailure,
     Reply,
     UnusableAnswer,
@@ -33,8 +38,7 @@ MAX_MOMENTS = 20
 # The gateway reads one frame a second, and each costs 73 input tokens at any size (live, 1 to
 # 300 s). Sound costs about 32 a second more.
 TOKENS_PER_SECOND = 73
-# The least a second with sound must cost. It is under 73 + 32 because the 32 is only approximate:
-# too high a floor would refuse a long video that was read in full.
+# From this on, the sound was read too. It is under 73 + 32 because the 32 is only approximate.
 TOKENS_PER_SECOND_WITH_SOUND = 100
 # The frame count is the length rounded to a whole second (5.4 s is 5 frames, live), so a video
 # that was read in full can look up to half a second short. This allows twice that.
@@ -98,12 +102,13 @@ async def read_points(
     duration_s: float,
     *,
     media_type: str = "video/mp4",
-    has_sound: bool = False,
+    has_sound: bool | None = None,
     host: str,
     token: str,
     transport: httpx.AsyncBaseTransport | None = None,
-) -> list[dict[str, Any]]:
-    """The integration points shown: ``{start_s, what, evidence}`` each, in the model's order.
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """The integration points shown, ``{start_s, what, evidence}`` each, in the model's order,
+    and ``{"sound_read": ...}``, or ``{}`` unless ``has_sound``.
 
     Raises ``UnusableAnswer`` when the video was not read to its end or no time given is inside it,
     so an empty list always means "read, and nothing there".
@@ -116,9 +121,10 @@ async def read_points(
         token=token,
         transport=transport,
     )
-    read_s = await _seconds_read(
-        reply, duration_s, has_sound, host=host, token=token, transport=transport
+    spent = await file_tokens(
+        reply, duration_s * TOKENS_PER_SECOND, host=host, token=token, transport=transport
     )
+    read_s = spent.count / TOKENS_PER_SECOND
     if read_s < _half(duration_s):
         raise UnusableAnswer("video_not_read")
     if read_s + READ_TOLERANCE_S < duration_s:
@@ -130,7 +136,10 @@ async def read_points(
     ]
     if reply.value and not points:
         raise UnusableAnswer("times_outside_video")
-    return points[:MAX_POINTS]
+    sound = {}
+    if has_sound:
+        sound = await _sound(reply, spent, duration_s, host=host, token=token, transport=transport)
+    return points[:MAX_POINTS], sound
 
 
 async def match(
@@ -141,12 +150,14 @@ async def match(
     points: list[dict[str, Any]],
     *,
     media_type: str = "video/mp4",
-    has_sound: bool = False,
+    has_sound: bool | None = None,
     host: str,
     token: str,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """One checklist item against one video: ``(observation, {"moments": [...]})``.
+
+    With ``has_sound``, an answer that is not ``unusable`` also has ``sound_read`` in its evidence.
 
     An answer with no moment inside the part of the video that was read is ``unusable``, and so is
     ``not_found`` when any of it was not. A failed call raises.
@@ -174,22 +185,20 @@ async def match(
         needed_s = max((m.end_s for m in moments), default=0.0)
         if answer.answer == "not_found":
             needed_s = duration_s
-        read_s = await _seconds_read(
+        spent = await file_tokens(
             reply,
-            max(needed_s, _half(duration_s)),
-            has_sound,
+            max(needed_s, _half(duration_s)) * TOKENS_PER_SECOND,
             host=host,
             token=token,
             transport=transport,
         )
     except UnusableAnswer:
         return unusable
+    read_s = spent.count / TOKENS_PER_SECOND
     if read_s < _half(duration_s):
         return unusable
-    if answer.answer == "not_found":
-        return (
-            unusable if read_s + READ_TOLERANCE_S < duration_s else ("not_found", {"moments": []})
-        )
+    if answer.answer == "not_found" and read_s + READ_TOLERANCE_S < duration_s:
+        return unusable
     end_s = min(duration_s, read_s + READ_TOLERANCE_S)
     evidence = [
         {
@@ -201,7 +210,14 @@ async def match(
         for m in moments
         if _inside(m, end_s)
     ][:MAX_MOMENTS]
-    return (answer.answer, {"moments": evidence}) if evidence else unusable
+    if answer.answer == "not_found":
+        evidence = []
+    elif not evidence:
+        return unusable
+    sound = {}
+    if has_sound:
+        sound = await _sound(reply, spent, duration_s, host=host, token=token, transport=transport)
+    return answer.answer, {"moments": evidence, **sound}
 
 
 async def propose_track(
@@ -247,16 +263,31 @@ def _half(duration_s: float) -> float:
     return max(duration_s, 1.0) / 2
 
 
-async def _seconds_read(
+async def _sound(
     reply: Reply[Any],
-    enough_s: float,
-    has_sound: bool,
+    spent: FileTokens,
+    duration_s: float,
     *,
     host: str,
     token: str,
     transport: httpx.AsyncBaseTransport | None,
-) -> float:
-    """How much of the video the input tokens account for: exact, or at least ``enough_s``."""
-    rate = TOKENS_PER_SECOND_WITH_SOUND if has_sound else TOKENS_PER_SECOND
-    tokens = await file_tokens(reply, enough_s * rate, host=host, token=token, transport=transport)
-    return tokens / rate
+) -> dict[str, bool | None]:
+    """``{"sound_read": ...}`` for a video with a sound track. It never costs the answer.
+
+    False when the video cost what its picture alone does. A partly read picture with sound can
+    cost the same, and cannot be told apart.
+    """
+    with_sound = duration_s * TOKENS_PER_SECOND_WITH_SOUND
+    if not spent.exact and spent.count < with_sound:
+        try:
+            spent = await file_tokens(
+                reply, with_sound, host=host, token=token, transport=transport
+            )
+        except GatewayError:
+            return {"sound_read": None}
+        if not spent.exact:
+            return {"sound_read": None}
+    heard = spent.count >= with_sound
+    # The frame count is rounded, so the picture alone can be half a frame off either way.
+    picture_only = abs(spent.count / TOKENS_PER_SECOND - duration_s) <= 0.5
+    return {"sound_read": None if heard == picture_only else heard}

@@ -21,7 +21,7 @@ import logging
 import re
 import secrets
 from dataclasses import dataclass
-from typing import Any, Generic, TypeVar
+from typing import Any, Generic, NamedTuple, TypeVar
 
 import httpx
 from pydantic import TypeAdapter
@@ -33,7 +33,9 @@ EVIDENCE_MODEL = "system.ai.gemini-4-argon"
 MAX_REQUEST_BYTES = 32 * 1024 * 1024
 MAX_REPLY_BYTES = 256 * 1024
 TIMEOUT_SECONDS = 180.0  # for each read or write
-CALL_SECONDS = 300.0  # for one whole call, so a reply that trickles in cannot hold a worker
+# For one whole request, so a reply that trickles in cannot hold a worker. A reader sends up to
+# three for one item.
+CALL_SECONDS = 300.0
 # Text costs at most one token a byte. The least seen live was one per 31 bytes (8000 spaces).
 MAX_TEXT_BYTES_PER_TOKEN = 40
 
@@ -71,6 +73,7 @@ class AccessDenied(GatewayError):
     """The token is good but may not use the model (403): someone must grant access first.
 
     Not ``AuthExpired``: a new sign-in gets the same answer, so waiting for one would never end.
+    Code that handles only ``AuthExpired``, ``TemporaryFailure`` and ``PermanentFailure`` misses it.
     """
 
 
@@ -91,6 +94,11 @@ class Reply(Generic[T]):
     value: T
     input_tokens: int
     parts: list[dict[str, Any]]  # what this reply answered, with any request to try again
+
+
+class FileTokens(NamedTuple):
+    count: int
+    exact: bool  # False: the files cost at least this
 
 
 def text_part(text: str) -> dict[str, Any]:
@@ -144,7 +152,7 @@ async def file_tokens(
     host: str,
     token: str,
     transport: httpx.AsyncBaseTransport | None = None,
-) -> int:
+) -> FileTokens:
     """Input tokens spent on the attached files, not on the text around them: 0 if unproven.
 
     A file the gateway dropped can still get a confident answer, and only this shows it. When the
@@ -159,13 +167,13 @@ async def file_tokens(
     )
     at_least = reply.input_tokens - text_bytes
     if at_least >= enough:
-        return at_least
+        return FileTokens(at_least, exact=False)
     counted = _input_tokens(
         await _post(_body(texts, max_tokens=1), host=host, token=token, transport=transport)
     )
     if counted < text_bytes / MAX_TEXT_BYTES_PER_TOKEN:
-        return 0  # not a believable count, so it proves nothing
-    return max(0, reply.input_tokens - counted)
+        return FileTokens(0, exact=False)  # not a believable count, so it proves nothing
+    return FileTokens(max(0, reply.input_tokens - counted), exact=True)
 
 
 def _body(parts: list[dict[str, Any]], **options: Any) -> bytes:
