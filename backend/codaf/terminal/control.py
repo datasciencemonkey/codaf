@@ -622,7 +622,8 @@ class ControlSession:
         tick = max(0.02, min(1.0, self._timing.turn_seconds))
         while True:
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self._wake.wait(), tick)
+                async with asyncio.timeout(tick):  # not wait_for: see TerminalRelay
+                    await self._wake.wait()
             self._wake.clear()
             if self._end is not None:
                 return refused_close(self._end)
@@ -649,7 +650,8 @@ class ControlSession:
     async def _read_turn(self) -> str:
         assert self._turn is not None
         try:
-            return await asyncio.wait_for(self._turn(), TURN_READ_SECONDS)
+            async with asyncio.timeout(TURN_READ_SECONDS):
+                return await self._turn()
         except Exception:  # noqa: BLE001 - a failed read is "unknown": input is not held
             return "unknown"
 
