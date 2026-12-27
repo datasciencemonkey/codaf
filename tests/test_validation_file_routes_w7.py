@@ -30,6 +30,7 @@ from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
 from codaf.protocols import FakeCredentialBroker
 from codaf.validation import file_checks, package, record, volumes
+from codaf.validation.status import FILE_SOURCES
 from test_validation_file_checks_w7 import git, mp4, pdf, png
 
 BASE_URL, OWNER, TOKEN = "http://localhost:8000", "dev-owner", "owner-token-value"
@@ -297,6 +298,40 @@ async def test_a_file_leaves_only_in_the_package_the_owner_approved(
     assert sum(method == "PUT" and p == path for method, p in api.calls) == 1
 
 
+def _sent_from(shown: dict[str, Any]) -> dict[str, Any]:
+    """The manifest, put together again from nothing but the view."""
+    def renamed(row: dict[str, Any], **names: str) -> dict[str, Any]:
+        return {names.get(key, key): value for key, value in row.items()}
+
+    def without(row: dict[str, Any], *keys: str) -> dict[str, Any]:
+        """Leaves out a field that this kind of row does not have; the view then says null."""
+        assert not any(row[key] for key in keys)
+        return {key: value for key, value in row.items() if key not in keys}
+
+    items, claims = [], []
+    for item in shown["items"]:
+        evidence = []
+        for e in item["evidence"]:
+            absent = () if e["source"] == "demo" else ("moments",)
+            absent += () if e["source"] in FILE_SOURCES else ("file_id",)
+            evidence.append(renamed(without(e, *absent), answer="observation"))
+        if item["claim"] is not None:
+            claims.append({"item_id": item["item_id"], "words": item["claim"]})
+        items.append(renamed(
+            {**{k: v for k, v in item.items() if k != "claim"}, "evidence": evidence}, item_id="id"
+        ))
+    plain = {k: v for k, v in shown.items() if k not in ("checklist_sha256", "removed_files")}
+    return {
+        **renamed(plain, format_version="format"),
+        "checklist": {"id": shown["checklist"], "sha256": shown["checklist_sha256"]},
+        "files": [without(f, "contradicted") for f in shown["files"]],
+        "withdrawn_files": [without(f, "entry") for f in shown["removed_files"]],
+        "facts": [renamed(f, fact_id="id") for f in shown["facts"]],
+        "items": items,
+        "claims": sorted(claims, key=lambda claim: claim["item_id"]),
+    }
+
+
 async def test_the_package_shown_is_the_one_that_is_sent(owner: Owner) -> None:
     await owner.ready()
     gone = await owner.checked("demo", "old.mp4", mp4(end=b"\0\0\0\x08free"))
@@ -306,6 +341,11 @@ async def test_the_package_shown_is_the_one_that_is_sent(owner: Owner) -> None:
         source="demo", subject=gone, observation="contradicts", evidence={},
     )
     await owner.ok("DELETE", f"/files/{gone}")
+    await owner.ok("PUT", "/source", {"repo": "acme/sync", "commit_sha": "c" * 40})
+    await record.add_observation(
+        owner.pool, cycle_id=now.cycle["cycle_id"], work_id="w", item_id="connected.public_apis",
+        source="repo", subject="c" * 40, observation="supports", evidence={"reasoning": "secret"},
+    )
     await owner.ok("POST", "/items/connected.docs/claim", {"words": "We do"})
     await owner.ok("PUT", "/facts/uses_jdbc", {"value": False, "reason": "Python only"})
     await owner.ok("POST", "/points", {"title": "Reads a table", "start_s": 2.5})
@@ -314,6 +354,13 @@ async def test_the_package_shown_is_the_one_that_is_sent(owner: Owner) -> None:
     manifest, _ = package.build_manifest(
         await record.get_validation(owner.pool, owner.vid, owner=OWNER)
     )
+    # The rule itself: the owner approves the exact contents. A field that is sent and not shown,
+    # or shown and not sent, fails here. The parts below only make sure that none of it is empty.
+    assert _sent_from(shown) == manifest
+    assert all(manifest.values())
+    assert {e["source"] for i in shown["items"] for e in i["evidence"]} == {
+        "demo", "diagram", "document", "log", "repo",
+    }
     assert [f["name"] for f in shown["files"]] == ["demo.mp4", "diagram.png", "notes.md"]
     assert {f["contradicted"] for f in shown["files"]} == {None}
     assert [(f["file_id"], f["name"], f["contradicted"]) for f in shown["removed_files"]] == [

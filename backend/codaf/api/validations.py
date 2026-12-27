@@ -436,8 +436,9 @@ def _manifest_view(manifest: dict[str, Any]) -> PackageManifestView:
     return PackageManifestView(
         **{k: manifest[k] for k in (
             "partner_name", "product_name", "track", "cycle_number", "score", "expectations",
-            "commit_sha", "app_version",
+            "commit_sha", "app_version", "validation_id", "cycle_id", "origin",
         )},
+        format_version=manifest["format"],
         checklist=manifest["checklist"]["id"],
         checklist_sha256=manifest["checklist"]["sha256"],
         files=files(manifest["files"]),
@@ -452,7 +453,8 @@ def _manifest_view(manifest: dict[str, Any]) -> PackageManifestView:
         ],
         items=[
             PackageItemView(
-                item_id=i["id"], title=i["title"], status=i["status"], claim=claims.get(i["id"]),
+                item_id=i["id"], title=i["title"], must_pass=i["must_pass"], status=i["status"],
+                claim=claims.get(i["id"]),
                 evidence=[
                     PackageEvidenceView(
                         source=e["source"], answer=e["observation"], file_id=e.get("file_id"),

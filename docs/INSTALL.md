@@ -9,10 +9,10 @@ deploy from this repository and also want the coding features.
 
 ## Part 1: Install from Marketplace
 
-> **Not in this version yet:** creating a validation on screen, uploading files, sending a package
-> and the background checks. They arrive in the next releases, and this guide will describe them
-> then. Today you get the start page and the PartyFact agent, which answers questions with
-> Genie One and reference skills.
+> **Not in this version yet:** the background checks, and the screens to review and send a package.
+> They arrive in the next releases, and this guide will describe them then. Today you can start a
+> validation, upload your files, and ask the PartyFact agent, which answers questions with
+> Genie One and reference skills. An uploaded file plays or opens in the app once it is checked.
 
 ### Who should install it
 
@@ -31,7 +31,7 @@ For your validation:
 - **An architecture diagram:** one picture of how your product connects to Databricks, with each
   service, how it signs in and where data goes.
 
-You can't upload them in this version, but they take the longest to make.
+Make them first: they take the longest.
 
 For the install (ask your workspace admin if you can't do these yourself):
 
@@ -52,7 +52,7 @@ The app acts as you when it answers you. It requests these permissions, listed u
 | --- | --- |
 | `ai-gateway` | Runs the agent's models and reaches Genie One through Unity Gateway |
 | `genie` | Asks Genie One your questions |
-| `files` | Not used in this version. Reserved for your files |
+| `files` | Stores your uploads in your private volume, plays them back, and writes a package you approved to the outbox volume |
 | `sql` | Not used in this version. Reserved for checks that read logs |
 | `sandbox` | Not used by the validation app. There for developer mode |
 | `workspace.workspace` | Not used by the validation app. There for developer mode |
@@ -82,7 +82,9 @@ If you see something else:
 
 ### Where your files and messages stay
 
-- **Your recording and diagram** stay where you keep them. This version takes no files.
+- **Your recording, diagram and other files** go to a private volume in your own workspace. You
+  choose it before the first upload, with a second volume, the outbox. Only a package you approved is
+  written to the outbox, and it never holds your source code.
 - **Your conversation with the agent** is stored in the app's Lakebase database, in your workspace.
 - **Your questions** go to models and Genie One through your workspace's Unity Gateway, with your own
   access.

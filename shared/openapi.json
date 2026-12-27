@@ -8498,6 +8498,18 @@
             "type": "string",
             "title": "Sha256"
           },
+          "entry": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entry",
+            "description": "Its name inside the zip; null for a removed file, which is not in it"
+          },
           "contradicted": {
             "anyOf": [
               {
@@ -8522,6 +8534,7 @@
           "name",
           "size_bytes",
           "sha256",
+          "entry",
           "contradicted"
         ],
         "title": "PackageFileView"
@@ -8535,6 +8548,17 @@
           "title": {
             "type": "string",
             "title": "Title"
+          },
+          "must_pass": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Must Pass"
           },
           "status": {
             "type": "string",
@@ -8577,6 +8601,7 @@
         "required": [
           "item_id",
           "title",
+          "must_pass",
           "status",
           "claim",
           "evidence"
@@ -8585,6 +8610,57 @@
       },
       "PackageManifestView": {
         "properties": {
+          "format_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Format Version",
+            "description": "How the package is laid out, for its reader"
+          },
+          "validation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Validation Id"
+          },
+          "cycle_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cycle Id"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "first",
+                  "resubmit",
+                  "renewal"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin",
+            "description": "first: the first check; resubmit: checked again; renewal: the yearly check"
+          },
           "partner_name": {
             "type": "string",
             "title": "Partner Name"
@@ -8678,6 +8754,10 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
+          "format_version",
+          "validation_id",
+          "cycle_id",
+          "origin",
           "partner_name",
           "product_name",
           "track",
@@ -8695,7 +8775,7 @@
           "app_version"
         ],
         "title": "PackageManifestView",
-        "description": "Exactly what is sent, but for its ids, the kind of cycle and which items must pass."
+        "description": "Exactly what is sent. A test puts the manifest together again from this view alone, so a\nfield that is sent and not shown fails there."
       },
       "PackageMomentView": {
         "properties": {
