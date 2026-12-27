@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { Fact } from "../api/validations";
 import { usePage } from "./page";
 import { Go, Outcome, Panel } from "./parts";
@@ -19,7 +19,13 @@ function YesNo({ fact, value, because, saved, busy, onChange }: { fact: Fact; va
       <div className="fp-val-yesno">
         {([true, false] as const).map((v) => (
           <label key={String(v)} data-on={value === v || undefined} data-assumed={(assumed && v) || undefined}>
-            <input type="radio" name={id} disabled={busy} checked={value === v || (assumed && v)} onChange={() => onChange(v)} onClick={() => { if (assumed && v) onChange(v); }} />
+            <input type="radio" name={id} disabled={busy} checked={value === v || (assumed && v)} onChange={() => onChange(v)} onClick={() => { if (assumed && v) onChange(v); }}
+              // Space on a radio that is already chosen fires nothing at all in Chrome
+              onKeyDown={(e) => {
+                if (!assumed || !v || e.key !== " ") return;
+                e.preventDefault();
+                onChange(v);
+              }} />
             {v ? (assumed ? "Yes, assumed" : "Yes") : "No"}
           </label>
         ))}
@@ -52,6 +58,13 @@ function Group({ facts, because, onTouch, onSaved }: { facts: readonly Fact[]; b
   const { busy, error, run } = useDoing();
   const [saved, setSaved] = useState({ done: 0, of: 0 });
   const start = useRef<number | null>(null);
+  // Saving locks what had focus, which drops it: after a refusal it goes back
+  const focused = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (busy || !focused.current) return;
+    if (document.activeElement === document.body) focused.current.focus();
+    focused.current = null;
+  }, [busy]);
   const id = useId();
   const changed = facts.filter((f) => answers[f.fact_id] !== undefined && (answers[f.fact_id] !== f.value || (answers[f.fact_id] === false && reason.trim() !== f.reason)));
   const no = facts.some((f) => answers[f.fact_id] === false);
@@ -63,6 +76,7 @@ function Group({ facts, because, onTouch, onSaved }: { facts: readonly Fact[]; b
       onSubmit={(e) => {
         e.preventDefault();
         if (!ready) return;
+        focused.current = document.activeElement instanceof HTMLElement && e.currentTarget.contains(document.activeElement) ? document.activeElement : null;
         start.current ??= itemsLeft(view);
         const [before, of] = [start.current, saved.done + changed.length];
         let [after, done] = [before, saved.done];
@@ -119,14 +133,19 @@ export function QuestionsPanel({ open = false }: { open?: boolean }) {
   const { view, editable } = usePage();
   const { ask, mentioned, answered } = questionsFor(view);
   const [later, setLater] = useState<readonly string[]>([]);
-  const [took, setTook] = useState<number | null>(null);
+  const [took, setTook] = useState<{ off: number } | null>(null);
+  const said = useRef<HTMLParagraphElement>(null);
+  // The answers that had focus are gone once saved: what came of them is next to read
+  useEffect(() => {
+    if (took && document.activeElement === document.body) said.current?.focus();
+  }, [took]);
   const waiting = ask.filter((f) => !later.includes(f.fact_id));
   const asked = useHeld(waiting.slice(0, GROUP));
   const taken = useHeld(mentioned.map((m) => m.fact));
   const now = asked.facts;
   const done = (group: { release(): void }) => (off: number) => {
     group.release();
-    setTook(off);
+    setTook({ off });
   };
   // The reason stays beside a question that was just answered, until its group is done
   const because = useRef<Record<string, string>>({});
@@ -150,7 +169,7 @@ export function QuestionsPanel({ open = false }: { open?: boolean }) {
         ) : undefined
       }
     >
-      <p className="fp-val-took" role="status">{took === null ? "" : took > 0 ? `Saved. That took ${off(took)} off your list.` : "Saved."}</p>
+      <p className="fp-val-took" role="status" tabIndex={-1} ref={said}>{took === null ? "" : took.off > 0 ? `Saved. That took ${off(took.off)} off your list.` : "Saved."}</p>
       {editable && now.length > 0 && <Group key={now.map((f) => f.fact_id).join()} facts={now} onTouch={asked.hold} onSaved={done(asked)} />}
       {editable && taken.facts.length > 0 && (
         <details className="fp-val-fold">
@@ -175,6 +194,7 @@ export function QuestionsPanel({ open = false }: { open?: boolean }) {
 /** One saved answer, with a way to change it; each keeps its own reason. */
 function Answered({ fact }: { fact: Fact }) {
   const [open, setOpen] = useState(false);
+  const toggle = useRef<HTMLButtonElement>(null);
   return (
     <div className="fp-val-answer">
       <div className="fp-val-row">
@@ -182,9 +202,9 @@ function Answered({ fact }: { fact: Fact }) {
           {fact.question} <strong>{fact.value ? "Yes" : "No"}</strong>
           {fact.reason && <span className="fp-val-note"> {fact.reason}</span>}
         </p>
-        <button type="button" className="fp-text-btn" aria-expanded={open} aria-label={`${open ? "Close" : "Change"}: ${fact.question}`} onClick={() => setOpen(!open)}>{open ? "Close" : "Change"}</button>
+        <button ref={toggle} type="button" className="fp-text-btn" aria-expanded={open} aria-label={`${open ? "Close" : "Change"}: ${fact.question}`} onClick={() => setOpen(!open)}>{open ? "Close" : "Change"}</button>
       </div>
-      {open && <Group facts={[fact]} onSaved={() => setOpen(false)} />}
+      {open && <Group facts={[fact]} onSaved={() => { setOpen(false); toggle.current?.focus(); }} />}
     </div>
   );
 }

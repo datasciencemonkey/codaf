@@ -143,10 +143,8 @@ describe("one validation", () => {
   const groupOf = (n: number) => within(screen.getByRole("region", { name: "Make your list shorter" })).getAllByRole("radiogroup").filter((g) => !g.closest("details"))[n];
   const answer = (n: number, value: "Yes" | "No") => fireEvent.click(within(groupOf(n)).getByRole("radio", { name: value }));
 
-  it("lets nothing change while answers are being saved, so no answer is lost", async () => {
-    const api = createFakeApi("validations");
-    app(api, "/prove");
-    await next(/^Show more for this item/);
+  /** Every answer waits until `letGo` is called. */
+  function heldAnswers(api: FakeApi) {
     let letGo = () => {};
     const held = new Promise<void>((resolve) => (letGo = resolve));
     const setFact = api.validations.setFact.bind(api.validations);
@@ -154,6 +152,14 @@ describe("one validation", () => {
       await held;
       return setFact(...args);
     });
+    return () => act(async () => letGo());
+  }
+
+  it("lets nothing change while answers are being saved, so no answer is lost", async () => {
+    const api = createFakeApi("validations");
+    app(api, "/prove");
+    await next(/^Show more for this item/);
+    const letGo = heldAnswers(api);
     answer(0, "Yes");
     answer(1, "No");
     await press(/^Use “Our product/);
@@ -162,7 +168,7 @@ describe("one validation", () => {
     const inputs = [0, 1, 2].flatMap((n) => [...groupOf(n).querySelectorAll("input")]);
     expect(inputs.map((i) => i.disabled)).toEqual(inputs.map(() => true));
     expect((within(panel).getByLabelText(/^Why not/) as HTMLInputElement).disabled).toBe(true);
-    await act(async () => letGo());
+    await letGo();
     await within(panel).findByText(/^Saved\./);
     expect(Object.values(world(api, "prove").facts).map((f) => f.value).sort()).toEqual([false, true]);
     expect([...groupOf(0).querySelectorAll("input")].some((i) => i.disabled)).toBe(false);
@@ -238,14 +244,61 @@ describe("one validation", () => {
     expect(within(title.closest("section")!).getByText("Must have.")).toBeTruthy();
   });
 
-  it("names a changed answer's button for what it does", async () => {
+  it("locks the same way in the taken-as-yes fold", async () => {
     const api = createFakeApi("validations");
-    app(api, "/review");
-    await press(/^Prove/);
-    const [change] = await screen.findAllByRole("button", { name: /^Change: /, hidden: true });
+    app(api, "/prove");
+    const fold = (await screen.findByText(/taken as yes from what you showed us$/)).closest("details")!;
+    const inputs = () => [...fold.querySelectorAll("input")];
+    const count = inputs().length / 2;
+    const letGo = heldAnswers(api);
+    // Space confirms the guess in one press
+    fireEvent.keyDown(inputs()[0], { key: " " });
+    expect(fold.querySelectorAll("[data-assumed]").length).toBe(count - 1);
+    fireEvent.submit(fold.querySelector("form")!);
+    expect(inputs().every((i) => i.disabled)).toBe(true);
+    await letGo();
+    await waitFor(() => expect(fold.querySelectorAll("[data-assumed]").length).toBe(count - 1));
+    expect(inputs().length / 2).toBe(count - 1);
+    expect(Object.values(world(api, "prove").facts).map((f) => f.value)).toEqual([true]);
+  });
+
+  it("locks a changed answer too, and names its button for what it does", async () => {
+    const api = createFakeApi("validations");
+    world(api, "prove").facts.uses_genie = { value: false, reason: "No Genie.", at: "2026-12-27T15:00:00Z" };
+    app(api, "/prove");
+    await next(/^Show more for this item/);
+    const row = document.querySelector<HTMLElement>("div.fp-val-answer")!;
+    const change = row.querySelector("button")!;
     fireEvent.click(change);
     expect(change.textContent).toBe("Close");
-    expect(change.getAttribute("aria-label")).toMatch(/^Close: /);
+    expect(change.getAttribute("aria-label")).toBe("Close: Does the product show answers from Genie?");
+    const letGo = heldAnswers(api);
+    fireEvent.click(row.querySelectorAll("input")[0]);
+    fireEvent.submit(row.querySelector("form")!);
+    expect([...row.querySelectorAll("input")].every((i) => i.disabled)).toBe(true);
+    await letGo();
+    await waitFor(() => expect(world(api, "prove").facts.uses_genie.value).toBe(true));
+    await waitFor(() => expect(row.querySelector("form")).toBeNull());
+    expect(document.activeElement).toBe(change);
+  });
+
+  it("gives focus back to the reason when a save started with Enter is refused", async () => {
+    const api = createFakeApi("validations");
+    app(api, "/prove");
+    await next(/^Show more for this item/);
+    answer(0, "No");
+    const reason = screen.getByLabelText(/^Why not/) as HTMLInputElement;
+    fireEvent.change(reason, { target: { value: "Not in this product." } });
+    const letGo = heldAnswers(api);
+    const id = (await api.validations.get("prove")).facts.find((f) => f.question === groupOf(0).querySelector("p")!.textContent)!.fact_id;
+    api.fake.world.failures[`PUT /api/validations/prove/facts/${id}`] = { status: 503, body: { detail: { code: "x", message: "Try again in a minute." } } };
+    reason.focus();
+    fireEvent.submit(reason.form!);
+    expect(reason.disabled).toBe(true);
+    reason.blur(); // as Chrome does to a field that is turned off
+    await letGo();
+    await screen.findByText("Try again in a minute.");
+    expect(document.activeElement).toBe(reason);
   });
 
   it("opens evidence at its moment in the demo", async () => {

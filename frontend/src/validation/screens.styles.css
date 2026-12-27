@@ -227,7 +227,8 @@
 
 /* It takes focus when a step is done, to be read; it is not a control */
 .fp-val-desk-title:focus-visible,
-.fp-val-ask-title:focus-visible {
+.fp-val-ask-title:focus-visible,
+.fp-val-took:focus-visible {
   outline: none;
 }
 

@@ -1963,6 +1963,19 @@ def _check_validation_screens_379(
             asked.get_by_role("button", name="Save answers").first.click()
             page.get_by_text(re.compile(r"That took \d+ items? off your list")).wait_for()
             _shot("prove")
+            # A yes taken from the description is confirmed with Space, though it is already chosen
+            page.get_by_text("taken as yes from what you showed us").click()
+            assumed = page.get_by_role("radio", name="Yes, assumed")
+            left = assumed.count()
+            assert left > 0
+            assumed.first.focus()
+            page.keyboard.press("Space")
+            page.wait_for_function(
+                "n => [...document.querySelectorAll('[data-assumed]')].length === n", arg=left - 1
+            )
+            assert page.evaluate(
+                "document.activeElement.checked && document.activeElement.parentElement.innerText"
+            ) == "Yes"
             assert page.evaluate("window.__xss") is None
             assert page.locator("main img").count() == 0
 
