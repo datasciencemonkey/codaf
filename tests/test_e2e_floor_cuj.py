@@ -121,8 +121,7 @@ from codaf.github.vault import GitHubTokenVault
 from codaf.protocols import FakeCredentialBroker
 from codaf.runtime import bootstrap_runtime
 from codaf.server import DualListenerServer
-from codaf.validation import volumes
-from codaf.validation.file_checks import check_file
+from codaf.validation import handlers, startup, volumes
 from codaf.worker import messaging
 from cuj_matrix import FULL_MATRIX, THEMES, developer_view, views
 from secure_code_idp import SecureCodeIdP, serve_http
@@ -1320,11 +1319,16 @@ def _live_floor(
                     if worker
                     else None
                 )
+                # The validation runner has no interval, so it can run beside every test
+                runner_task = asyncio.create_task(
+                    rt.background["codaf-validation-runner"](stop)
+                )
                 task = asyncio.create_task(srv.serve())
                 await asyncio.wait_for(srv.ready.wait(), timeout=5.0)
                 started.set()
                 await task
                 stop.set()
+                await asyncio.wait_for(runner_task, timeout=10)
                 if loop_task is not None:
                     await asyncio.wait_for(loop_task, timeout=10)
 
@@ -1892,40 +1896,50 @@ _CLIP = zlib.decompress(base64.b64decode(
 ))
 
 
-def _files_were_checked(pg_dsn: str, files_api: FilesApi) -> None:
-    """The real check of each uploaded file, and what a reader finds in the demo. The background
-    runner does this once it is part of the app."""
-    with psycopg.connect(pg_dsn, autocommit=True) as db:
-        stored = db.execute(
-            "SELECT file_id, kind, name, volume_path, size_bytes, sha256"
-            " FROM codaf.validation_files WHERE state = 'received'"
-        ).fetchall()
-        assert {kind for _, kind, *_ in stored} == {"demo", "diagram"}
-        for file_id, kind, name, path, size, sha256 in stored:
-            found = check_file(kind, name, files_api.files[path], size=size, sha256=sha256)
-            db.execute(
-                "UPDATE codaf.validation_files SET state = 'checked', checked_at = NOW(),"
-                " media_type = %s, duration_s = %s WHERE file_id = %s",
-                (found.media_type, found.duration_s, file_id),
-            )
-        db.execute("UPDATE codaf.validation_work SET state = 'done'")
+class _Readers:
+    """The readers behind the real runner (#377), without a model. Each waits until it is let go,
+    so that the page can be seen while it waits."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.read, self.compare = threading.Event(), threading.Event()
+        # The readers take only https, and this app's workspace is a local http server
+        make = handlers.make_handlers
+        monkeypatch.setattr(
+            startup, "make_handlers",
+            lambda db, **given: make(db, **{**given, "host": "https://workspace.example.com"}),
+        )
+        monkeypatch.setattr(handlers.demo, "read_points", self._points)
+        monkeypatch.setattr(handlers.demo, "propose_track", self._track)
+        monkeypatch.setattr(handlers.demo, "match", self._nothing)
+        monkeypatch.setattr(handlers.diagram, "read_diagram", self._nothing)
+        monkeypatch.setattr(handlers.log_checks, "run_log_check", self._no_logs)
+
+    async def _points(self, video: bytes, length: float, **given: Any) -> Any:
+        assert (video, length, given["token"]) == (_CLIP, 60, VOLUME_TOKEN)
+        await asyncio.to_thread(self.read.wait, 60)
         seen = ((6, "Signs in <img src=x onerror=window.__xss=1>"), (44, "Runs a SQL query"))
-        for n, (start, title) in enumerate(seen):
-            db.execute(
-                "INSERT INTO codaf.validation_points (point_id, cycle_id, team_id, launched_by,"
-                " title, source, file_id, start_s, state)"
-                " SELECT %s, cycle_id, team_id, launched_by, %s, 'demo', file_id, %s, 'proposed'"
-                " FROM codaf.validation_files WHERE kind = 'demo'",
-                (f"cuj-point-{n}", title, start),
-            )
+        return [{"start_s": s, "what": what, "evidence": ""} for s, what in seen], {}
+
+    async def _track(self, *_: Any, **__: Any) -> Any:
+        return "connected_isv", "It connects to a workspace."
+
+    async def _nothing(self, *_: Any, **__: Any) -> Any:
+        await asyncio.to_thread(self.compare.wait, 60)
+        return "unusable", {}
+
+    async def _no_logs(self, *_: Any, **__: Any) -> Any:
+        return {}
 
 
 def _check_validation_screens_379(
-    browser: Any, origin: str, seen: _Seen, shots: Path, pg_dsn: str, files_api: FilesApi
+    browser: Any, origin: str, seen: _Seen, shots: Path, pg_dsn: str, readers: _Readers
 ) -> None:
-    """From nothing to a shorter checklist, one next step at a time."""
+    """From nothing to a shorter checklist, one next step at a time. The page follows the
+    background runner by itself."""
     for theme in THEMES:
         for name, size in views(VIEWS).items():
+            readers.read.clear()
+            readers.compare.clear()
             with psycopg.connect(pg_dsn, autocommit=True) as db:
                 db.execute("TRUNCATE codaf.validations CASCADE")
                 db.execute(
@@ -1972,10 +1986,8 @@ def _check_validation_screens_379(
             page.locator("input[type=file]").set_input_files(
                 {"name": "plan.png", "mimeType": "image/png", "buffer": png()}
             )
-            _step("Your files are being checked.")
-
-            _files_were_checked(pg_dsn, files_api)
-            page.evaluate("window.dispatchEvent(new Event('focus'))")
+            _step("Your demo is being read.")  # both files passed their real check
+            readers.read.set()
             _step("Confirm what the demo shows, or correct it.")
             # The page plays the uploaded clip back, at the moment it asks about
             page.wait_for_function(
@@ -1991,9 +2003,7 @@ def _check_validation_screens_379(
             page.get_by_role("button", name="Confirm Connected product").click()
             _step("Your evidence is being compared with the checklist.")
             _shot("waiting")
-            with psycopg.connect(pg_dsn, autocommit=True) as db:
-                db.execute("UPDATE codaf.validation_work SET state = 'cancelled'")
-            page.evaluate("window.dispatchEvent(new Event('focus'))")
+            readers.compare.set()
             page.get_by_role("heading", name=re.compile("^Show more for this item")).wait_for()
             asked = page.get_by_role("region", name="Make your list shorter")
             assert asked.get_by_role("radiogroup").count() == 3  # of 26, and the rest unseen
@@ -2117,6 +2127,7 @@ def test_floor_agent_panel_in_real_chrome(
         browser.close()
 
     # The same page on a build without developer mode, as a Marketplace install runs it (#378)
+    readers = _Readers(monkeypatch)
     partner = tmp_path / "partner"
     partner.mkdir()
     with (
@@ -2137,7 +2148,7 @@ def test_floor_agent_panel_in_real_chrome(
         files_api, client = FilesApi(), volumes._client
         monkeypatch.setattr(volumes, "_client", lambda token, _: client(token, files_api))
         monkeypatch.setenv("DATABRICKS_HOST", "workspace.example.com")
-        _check_validation_screens_379(browser, origin, seen, shots, pg_dsn, files_api)
+        _check_validation_screens_379(browser, origin, seen, shots, pg_dsn, readers)
         browser.close()
     seen.assert_clean()
 
