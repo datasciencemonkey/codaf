@@ -136,6 +136,7 @@ async def test_two_invalid_replies_are_unusable(bad: httpx.Response) -> None:
     ("step", "error", "code"),
     [
         (httpx.Response(401), gateway.AuthExpired, "http_401"),
+        (httpx.Response(403), gateway.AccessDenied, "needs_grant"),
         (httpx.Response(408), gateway.TemporaryFailure, "http_408"),
         (httpx.Response(429), gateway.TemporaryFailure, "http_429"),
         (httpx.Response(503), gateway.TemporaryFailure, "http_503"),

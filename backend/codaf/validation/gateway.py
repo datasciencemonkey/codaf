@@ -2,7 +2,7 @@
 
 ``ask`` posts to Unity Gateway's chat completions with the owner's token, and returns a reply
 validated with Pydantic. It raises a typed error for everything else, so a caller can tell "sign in
-again" from "try later" from "this will never work" from "the model gave no usable answer".
+again" from "ask for access" from "try later" from "this will never work" from "the model gave no usable answer".
 
 Uploaded content, replies and tokens are never logged or put in an error. Errors are raised
 ``from None`` on purpose: httpx and Pydantic messages can quote a header or the reply.
@@ -64,6 +64,13 @@ class GatewayError(RuntimeError):
 
 class AuthExpired(GatewayError):
     """The owner's token was refused (401)."""
+
+
+class AccessDenied(GatewayError):
+    """The token is good but may not use the model (403): someone must grant access first.
+
+    Not ``AuthExpired``: a new sign-in gets the same answer, so waiting for one would never end.
+    """
 
 
 class TemporaryFailure(GatewayError):
@@ -228,6 +235,8 @@ async def _post(
         code = f"http_{status}"
         if status == 401:
             raise AuthExpired(code)
+        if status == 403:
+            raise AccessDenied("needs_grant")
         if status in (408, 429) or status >= 500:
             raise TemporaryFailure(code)
         raise PermanentFailure(code)
