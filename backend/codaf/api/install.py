@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse, Response
 
 from codaf.auth.install_owner import InstallOwnerBinding, normalize_identity
 from codaf.auth.middleware import issue_claim_csrf_token
+from codaf.auth.setup_help import UNKNOWN
 from codaf.claim_page import ASSETS, claim_asset, claim_page_html
 from codaf.config import Settings
 
@@ -32,6 +33,11 @@ def _visitor(request: Request) -> tuple[InstallOwnerBinding, str, str | None]:
     )
 
 
+def _help(binding: InstallOwnerBinding, settings: Settings) -> dict[str, Any]:
+    words = binding.unavailable_help or UNKNOWN
+    return words.view(developer_mode=settings.developer_mode)
+
+
 @router.get("/api/install/status")
 async def install_status(request: Request) -> JSONResponse:
     """What this visitor may do: claim, open (it's theirs), nothing (not theirs), or wait."""
@@ -43,7 +49,8 @@ async def install_status(request: Request) -> JSONResponse:
         "creator": binding.creator,
         "owner": None,
         "you": normalize_identity(sub if sub is not None else forwarded),
-        "reason": None,
+        "reason": None,  # the technical detail, folded on the screen
+        "help": None,  # what is wrong, who can fix it and the steps (codaf.auth.setup_help)
         "csrf_token": None,
     }
     if owner is not None:
@@ -52,7 +59,9 @@ async def install_status(request: Request) -> JSONResponse:
         )
         body.update(state="yours" if mine else "not_your_install", owner=owner.user_name)
     elif binding.state == "unavailable":
-        body.update(state="unavailable", reason=binding.unavailable_reason)
+        body.update(
+            state="unavailable", reason=binding.unavailable_reason, help=_help(binding, settings)
+        )
     elif binding.claimant(forwarded, sub) is not None:
         body.update(
             state="claimable", csrf_token=issue_claim_csrf_token(settings.csrf_secret, forwarded)
@@ -73,12 +82,14 @@ async def claim_install(request: Request) -> JSONResponse:
         return _error(
             409,
             "owner_fixed",
-            "This install's owner is set by its deployment (CODAF_OWNER_USER); it cannot be "
-            "claimed.",
+            "This install's owner was set when it was deployed, so it cannot be claimed.",
         )
     if result.outcome == "unavailable":
         return _error(
-            503, "unavailable", binding.unavailable_reason or "This install cannot be claimed."
+            503,
+            "unavailable",
+            binding.unavailable_reason or "This install cannot be claimed.",
+            help=_help(binding, request.app.state.settings),
         )
     owner = result.owner.user_name if result.owner is not None else None
     return _error(
