@@ -178,16 +178,18 @@ async def test_an_unclosed_fence_is_refused_quickly() -> None:
 
 async def test_a_reply_over_the_limit_is_not_read_to_the_end() -> None:
     chunks_read = 0
+    enough = gateway.MAX_REPLY_BYTES // 65536 + 1
 
-    async def endless() -> AsyncIterator[bytes]:
+    async def too_long() -> AsyncIterator[bytes]:
+        # Finite on purpose: without the size cap an endless stream fills the machine's memory.
         nonlocal chunks_read
-        while True:
+        for _ in range(enough + 2):
             chunks_read += 1
             yield b" " * 65536
 
     with pytest.raises(gateway.UnusableAnswer, match="reply_too_large"):
-        await ask(FakeGateway(httpx.Response(200, content=endless())))
-    assert chunks_read <= gateway.MAX_REPLY_BYTES // 65536 + 1
+        await ask(FakeGateway(httpx.Response(200, content=too_long())))
+    assert chunks_read == enough
 
 
 @pytest.mark.parametrize(
