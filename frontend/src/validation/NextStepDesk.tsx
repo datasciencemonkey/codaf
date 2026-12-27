@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { NextStep } from "../api/validations";
 import { DescribeForm } from "./Describe";
 import { CheckAgain, EvidenceList, ItemStatusLine, needs, Ways } from "./Item";
@@ -8,6 +8,10 @@ import { PackageDesk } from "./PackageDesk";
 import { PartnerTypeForm } from "./PartnerType";
 import { PointReview } from "./Points";
 import { UploadBox } from "./UploadBox";
+import { SENT } from "./words";
+
+/** The steps that are about one package. */
+const PACKAGE: readonly NextStep["code"][] = ["review_package", "send_package"];
 
 /**
  * The one thing to do now, done right here (#379). The server says what it is, in its own words;
@@ -31,19 +35,24 @@ export function NextStepDesk({ onShowAnswers }: { onShowAnswers(): void }) {
     }
     acted.current = false;
   }, [key]);
-  const mine = step.who === "you";
+  // A package that went out is out, even if the validation could not be read again since
+  const [out, setOut] = useState(false);
+  const onSent = useCallback(() => setOut(true), []);
+  const sent = out && PACKAGE.includes(step.code);
+  const [who, text] = sent ? (["databricks", SENT] as const) : [step.who, step.text];
+  const mine = who === "you";
   return (
-    <section className="fp-val-desk" ref={desk} aria-labelledby="val-next" data-who={step.who} onClickCapture={() => (acted.current = true)} onKeyDownCapture={() => (acted.current = true)}>
+    <section className="fp-val-desk" ref={desk} aria-labelledby="val-next" data-who={who} onClickCapture={() => (acted.current = true)} onKeyDownCapture={() => (acted.current = true)}>
       <p className="fp-val-desk-who">
-        <Mark kind={mine ? "waiting" : step.who === "app" ? "working" : "shipped"} />
-        {mine ? "Your next step" : step.who === "app" ? "PartyFact is working" : "With Databricks now"}
+        <Mark kind={mine ? "waiting" : who === "app" ? "working" : "shipped"} />
+        {mine ? "Your next step" : who === "app" ? "PartyFact is working" : "With Databricks now"}
       </p>
       <h3 className="fp-val-desk-title" id="val-next" tabIndex={-1} ref={title}>
-        {step.text}
+        {text}
       </h3>
-      <p className="fp-visually-hidden" role="status">{step.text}</p>
+      <p className="fp-visually-hidden" role="status">{text}</p>
       {/* Approving and sending are about one package: what was on screen stays there between them */}
-      <Task key={["review_package", "send_package"].includes(step.code) ? "package" : key} step={step} onShowAnswers={onShowAnswers} />
+      <Task key={PACKAGE.includes(step.code) ? "package" : key} step={step} onShowAnswers={onShowAnswers} onSent={onSent} />
     </section>
   );
 }
@@ -62,7 +71,7 @@ function Shots() {
   );
 }
 
-function Task({ step, onShowAnswers }: { step: NextStep; onShowAnswers(): void }) {
+function Task({ step, onShowAnswers, onSent }: { step: NextStep; onShowAnswers(): void; onSent(): void }) {
   const { view, settings } = usePage();
   const item = view.items.find((i) => i.item_id === step.item_id);
   switch (step.code) {
@@ -114,7 +123,7 @@ function Task({ step, onShowAnswers }: { step: NextStep; onShowAnswers(): void }
       );
     case "review_package":
     case "send_package":
-      return <PackageDesk />;
+      return <PackageDesk onSent={onSent} />;
     case "wait_for_databricks":
       return <p className="fp-val-lede">Nothing more to do for now. What you sent stays here to read.</p>;
   }

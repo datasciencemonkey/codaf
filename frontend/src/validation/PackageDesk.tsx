@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useApi } from "../api/context";
+import { ApiError } from "../api/views";
 import { NOT_READY, type PackageView } from "../api/validations";
 import { HoldButton } from "../components/HoldButton";
 import { NewCheck } from "./NewCheck";
-import { changedParts, PackageContents, Stops, type Part } from "./PackageContents";
+import { changedParts, notShown, PackageContents, Stops, type Part } from "./PackageContents";
 import { usePage } from "./page";
 import { Go, Outcome, Panel } from "./parts";
 import { useDoing, useReading } from "./useValidation";
@@ -20,10 +21,11 @@ function usePackage() {
 
 /**
  * Read, approve, send (#379). What is on screen never changes under the reader: a newer package is
- * announced, and only its button puts it there, with the changed parts marked. The approval names
- * the hash of what is on screen, so nobody can approve something they were not shown.
+ * announced, and only its button puts it there, with the changed parts marked. Approving and sending
+ * both name the hash of what is on screen, so nobody can send something they were not shown: another
+ * tab may have changed and approved the package since, and this tab may not have heard of it.
  */
-export function PackageDesk() {
+export function PackageDesk({ onSent }: { onSent(): void }) {
   const { id, view, read } = usePage();
   const { validations } = useApi();
   const latest = usePackage();
@@ -39,6 +41,19 @@ export function PackageDesk() {
     if (now && !shown) setShown(now);
   }, [now, shown]);
 
+  const written = now?.state === "written";
+  useEffect(() => {
+    if (written) onSent();
+  }, [written, onSent]);
+
+  if (written) {
+    return (
+      <div className="fp-val-review">
+        <p className="fp-val-lede">It was sent. This is what went out.</p>
+        <PackageContents manifest={now.manifest} facts={view.facts} />
+      </div>
+    );
+  }
   if (!shown) {
     if (!latest.error) return <p className="fp-val-note">Putting the package together…</p>;
     return (
@@ -52,6 +67,8 @@ export function PackageDesk() {
   const stale = now !== null && now.manifest_sha256 !== shown.manifest_sha256;
   // Approved counts only for what is on screen, and only while the server says so
   const approved = !stale && now?.state === "approved";
+  // What was read last is not what is true now: with no newer answer, nothing can be sent
+  const unchecked = latest.error !== null && !sending.busy;
 
   const showNew = () => {
     if (!now) return;
@@ -76,13 +93,21 @@ export function PackageDesk() {
   const send = () =>
     void sending.run(async () => {
       setUnsure(false);
+      // Asked first, whatever this page was last told. If that fails, nothing was sent
+      const before = await validations.getPackage(id).catch((err: unknown) => {
+        latest.read(); // still no answer? Then the button goes until there is one
+        throw err;
+      });
+      latest.put(before);
+      if (before.state === "written" || before.manifest_sha256 !== shown.manifest_sha256) return;
+      if (before.state !== "approved") throw new ApiError(409, "Your approval no longer counts. Approve the package again.", "not_approved");
       try {
-        latest.put(await validations.sendPackage(id));
+        latest.put(await validations.sendPackage(id, shown.manifest_sha256));
       } catch (err) {
-        // With no clear answer it may have gone out: ask, instead of guessing
+        // With no clear answer it may have gone out: ask, instead of guessing. If it did, that is
+        // what the page says from here on, whatever is thrown below
         const after = await validations.getPackage(id).catch(() => null);
         if (after) latest.put(after);
-        if (after?.state === "written") return;
         const { status, code } = err as { status?: number; code?: string };
         if (status === 0 || (status !== undefined && status >= 500 && code !== NOT_READY)) setUnsure(true);
         throw err;
@@ -95,7 +120,7 @@ export function PackageDesk() {
     <div className="fp-val-review" ref={top} tabIndex={-1}>
       <p className="fp-val-lede">
         {!approved
-          ? "This is what a Databricks partner engineer will get, with a few details that are only named at the end. Your code is not in it."
+          ? `This is what a Databricks partner engineer will get${notShown(shown.manifest).length > 0 ? ", with a few details that are only named at the end" : ""}. Your code is not in it.`
           : unsure || sending.busy
             ? "You approved this package."
             : "You approved this package. It has not been sent yet."}
@@ -119,11 +144,18 @@ export function PackageDesk() {
           <p className="fp-val-note" id="val-send-what">
             It is written to the volume you chose for approved packages. To change anything after that, you start a new check.
           </p>
+          {unchecked ? (
+            <>
+              <p className="fp-val-note">We could not check that this is still the package you approved, so it cannot be sent now.</p>
+              <button type="button" className="fp-val-quiet fp-val-start" onClick={latest.read}>Check again</button>
+            </>
+          ) : (
           <HoldButton label="Hold to send" stepLabel="Send" confirmLabel="Confirm send" busy={sending.busy} busyLabel="Sending…" describedBy="val-send-what" onConfirm={send} />
+          )}
           {sending.busy && <p className="fp-val-note" role="status">This can take a few minutes. Keep this page open.</p>}
         </div>
       )}
-      {unsure ? (
+      {stale ? null : unsure && approved && !unchecked ? (
         <p className="fp-val-soon" role="alert">
           We do not know yet if it arrived. Send it again: it is the same package in the same place, so it can never be there twice.
         </p>

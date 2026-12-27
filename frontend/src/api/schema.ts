@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:15db2b5b1b3bff35b59283ca6e8255ac79f772a3a8f4f3a088c409861b9a7794
+// shared/openapi.json sha256:0be98f35e132c208b91649ff957c5afd15c6732933817272777dccb2b0cc5470
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -5251,6 +5251,15 @@ export interface paths {
                         "application/json": components["schemas"]["ValidationErrorView"];
                     };
                 };
+                /** @description Requested Range Not Satisfiable */
+                416: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
                 /** @description Unprocessable Entity */
                 422: {
                     headers: {
@@ -6744,6 +6753,11 @@ export interface components {
              */
             moments: components["schemas"]["MomentView"][];
             /**
+             * Sound Read
+             * @description demo: whether the sound was read too; null: it has none, or not known
+             */
+            sound_read: boolean | null;
+            /**
              * Labels
              * @description diagram, document: the words it was found by
              */
@@ -7159,6 +7173,11 @@ export interface components {
             size_bytes: number;
             /** Sha256 */
             sha256: string;
+            /**
+             * Contradicted
+             * @description Only for a removed file: the items it spoke against
+             */
+            contradicted: string[] | null;
         };
         /** PackageItemView */
         PackageItemView: {
@@ -7181,7 +7200,7 @@ export interface components {
         };
         /**
          * PackageManifestView
-         * @description Exactly what is sent.
+         * @description Exactly what is sent, but for its ids, the kind of cycle and which items must pass.
          */
         PackageManifestView: {
             /** Partner Name */
@@ -7234,6 +7253,11 @@ export interface components {
             title: string;
             /** Detail */
             detail: string | null;
+            /**
+             * Source
+             * @description demo: read from the recording; partner: added by hand
+             */
+            source: ("demo" | "partner") | null;
             /** File Id */
             file_id: string | null;
             /** Start S */
@@ -8347,7 +8371,7 @@ export interface components {
         UserAgentBody: {
             /**
              * Product
-             * @description The User-Agent's product name, without a version
+             * @description The User-Agent as it is sent, such as Acme_Sync/1.2
              */
             product: string;
         };
@@ -8433,6 +8457,12 @@ export interface components {
              * @description What went wrong and what to do next, in plain words
              */
             message: string;
+            /**
+             * Stops
+             * @description Only with cannot_send: everything that keeps can_send false
+             * @default []
+             */
+            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent")[];
         };
         /**
          * ValidationErrorView
@@ -8621,6 +8651,11 @@ export interface components {
             points: components["schemas"]["PointView"][];
             /** Files */
             files: components["schemas"]["FileView"][];
+            /**
+             * Outbox Leftover
+             * @description A failed send may have left this package in the outbox, and it is no longer what was approved. The app removes it at the next change or send; it can be deleted by hand too. Null: nothing is left
+             */
+            outbox_leftover: string | null;
             /** Work */
             work: components["schemas"]["ValidationWorkView"][];
             /**

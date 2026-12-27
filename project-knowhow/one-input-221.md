@@ -8,9 +8,9 @@ the owner types "validate owner/name: <intent>" and the agent proposes the run. 
 - `backend/codaf/github/public_repo.py`: `clone_url` (the clone rules, which
   `execution/sandbox.py`'s `public_clone_url` wraps), `repo_slug` (the same rules, returns
   `owner/name`) and `lookup_public_repo` (anonymous existence check, below).
-- `backend/codaf/agentbricks/tools.py`: `dispatch_run(conn, *, owner_user, repo, intent,
-  lookup)`, `build_genie_tool` (the agent's own `genie_ask`), `CHAT_INTENT_CHARS = 200`,
-  `repo_factory_id`. `FactoryRepo.insert_factory` (`ON CONFLICT DO NOTHING`) is the only
+- `backend/codaf/developer/agent/tools.py`: `dispatch_run(conn, *, owner_user, repo, intent,
+  lookup)`, `CHAT_INTENT_CHARS = 200`, `repo_factory_id`. `backend/codaf/agentbricks/tools.py`:
+  `build_genie_tool` (the agent's own `genie_ask`). `FactoryRepo.insert_factory` (`ON CONFLICT DO NOTHING`) is the only
   factory write a tool makes.
 - `backend/codaf/db/repos.py`: `CHAT_ISSUE_BASE = 900_000_000`, `is_chat_issue`. Migration
   **183** (build-plan issue 8's block): nullable `codaf.tickets.intent` and `codaf.runs.intent`,

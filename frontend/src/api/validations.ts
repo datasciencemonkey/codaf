@@ -11,27 +11,26 @@ import { ApiError } from "./views";
 type Schemas = components["schemas"];
 
 export type ValidationSummary = Schemas["ValidationSummaryView"];
-export type ValidationView = Omit<Schemas["ValidationView"], "items"> & {
-  items: ChecklistItem[];
-  /** A package that a failed send may have left in the outbox, and that is no longer the approved one. */
-  outbox_leftover?: string | null;
-};
+export type ValidationView = Schemas["ValidationView"];
 export type ValidationStage = ValidationView["stage"];
 export type NextStep = Schemas["NextStepView"];
-export type ChecklistItem = Omit<Schemas["ChecklistItemView"], "evidence"> & { evidence: Evidence[] };
+export type ChecklistItem = Schemas["ChecklistItemView"];
 export type ItemStatus = ChecklistItem["status"];
-/** `sound_read` is absent from an older server; null and absent both mean "not known". */
-export type Evidence = Schemas["EvidenceView"] & { sound_read?: boolean | null };
+export type Evidence = Schemas["EvidenceView"];
 export type ProofSource = ChecklistItem["unmet"][number][number];
 export type Fact = Schemas["FactView"];
 export type Point = Schemas["PointView"];
 export type ValidationFile = Schemas["FileView"];
 export type FileKind = ValidationFile["kind"];
 export type PartnerType = NonNullable<ValidationView["track"]>;
-/** `source` and `contradicted` are absent from an older server; null also means "not known". */
-export type Manifest = Omit<Schemas["PackageManifestView"], "points" | "removed_files"> & {
-  points: (Schemas["PackagePointView"] & { source?: "demo" | "partner" | null })[];
-  removed_files: (Schemas["PackageFileView"] & { contradicted?: string[] | null })[];
+/** What is optional here is absent from an older server; null also means "not known". */
+export type Manifest = Omit<Schemas["PackageManifestView"], "files" | "items"> & {
+  files: (Schemas["PackageFileView"] & { entry?: string | null })[];
+  items: (Schemas["PackageItemView"] & { must_pass?: boolean | null })[];
+  format_version?: string | null;
+  validation_id?: string | null;
+  cycle_id?: string | null;
+  origin?: "first" | "repeated" | null;
 };
 export type PackageView = Omit<Schemas["PackageView"], "manifest"> & { manifest: Manifest };
 export type Stop = ValidationView["stops"][number];
@@ -63,8 +62,11 @@ export interface ValidationsApi {
   getPackage(id: string): Promise<PackageView>;
   /** Approves the package with this hash, and is refused if it is no longer the same. */
   approvePackage(id: string, manifestSha256: string): Promise<PackageView>;
-  /** Can take minutes. Sending the same package again changes nothing. */
-  sendPackage(id: string): Promise<PackageView>;
+  /**
+   * Sends the approved package if it has this hash, and is refused if it is no longer the same.
+   * Can take minutes. Sending the same package again changes nothing.
+   */
+  sendPackage(id: string, manifestSha256: string): Promise<PackageView>;
   /** `onProgress` hears 0 to 1. Aborting `signal` stops the upload. */
   upload(
     id: string,
@@ -138,7 +140,7 @@ export function createValidationsApi(http: Http, session: SessionApi): Validatio
     startNewCheck: (id) => write("POST", at(id, "/cycles")),
     getPackage: (id) => read(at(id, "/package")),
     approvePackage: (id, manifestSha256) => write("POST", at(id, "/package/approve"), { manifest_sha256: manifestSha256 }),
-    sendPackage: (id) => write("POST", at(id, "/package/send")),
+    sendPackage: (id, manifestSha256) => write("POST", at(id, "/package/send"), { manifest_sha256: manifestSha256 }),
     upload: (id, kind, file, { onProgress, signal } = {}) =>
       answer(
         csrf().then((t) =>

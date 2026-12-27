@@ -15,7 +15,7 @@ from typing import Any
 import httpx
 import pytest
 
-from codaf.agentbricks.routing import (
+from codaf.developer.agent.routing import (
     AI_DECIDE_PREFIX,
     AiDecideRouter,
     RouteDecision,

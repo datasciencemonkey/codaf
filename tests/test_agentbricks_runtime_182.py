@@ -45,7 +45,7 @@ async def test_the_runtime_builds_the_main_agent_and_only_the_main_app_gets_it(
         assert not hasattr(path_a_app.state, "main_agent")
         # Path A drafts tickets through the same drafter, never through the agent
         assert path_a_app.state.ticket_drafter is rt.ticket_drafter
-        assert rt.main_agent._drafter is rt.ticket_drafter
+        assert rt.main_agent._parts[-1]._drafter is rt.ticket_drafter
         assert rt.main_agent._model == rt.ticket_drafter.model == "system.ai.claude-sonnet-5-5"
         assert rt.main_agent._refusal_fallback_model == "system.ai.claude-haiku-5-5"
         assert rt.main_agent._a2ui is rt.a2ui_engine

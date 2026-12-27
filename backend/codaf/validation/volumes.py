@@ -3,7 +3,7 @@
 Every file a partner gives lands here first. Nothing in this module touches the app's disk, and
 nothing in it can write to the outbox: ``upload`` takes the private volume and refuses any path
 that is not one of its uploaded files. The caller runs ``record.check_volume_roles`` first, which
-is what makes that volume the private one. ``package.py`` is the only writer of the outbox.
+is what makes that volume the private one. The outbox has one writer, in ``package.py``.
 
 Failures use the error classes of ``gateway.py``: sign in again, try later, or give up. Neither a
 path nor the token is ever logged or put in an error; ``httpx`` logs every URL, so its lines about
@@ -16,7 +16,7 @@ import asyncio
 import hashlib
 import logging
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 
 import httpx
 
@@ -53,6 +53,11 @@ def private_path(volume: str, validation_id: str, file_id: str) -> str:
     path = f"{parse_volume(volume)}/validations/{validation_id}/{file_id}"
     _volume_of(path)
     return path
+
+
+def check_access(host: str, token: str) -> None:
+    """What every call here checks first: a workspace, and a token that could be one."""
+    _check_access(host, token)
 
 
 async def upload(
@@ -101,7 +106,7 @@ async def upload(
     except BaseException as error:
         if not (isinstance(error, GatewayError) and error.code == "http_409"):
             # Shielded: when the browser goes away this task is cancelled at every await
-            task = asyncio.create_task(_remove(path, host=host, token=token, transport=transport))
+            task = asyncio.create_task(remove(path, host=host, token=token, transport=transport))
             _cleanups.add(task)
             task.add_done_callback(_cleanups.discard)
             await asyncio.shield(task)
@@ -116,7 +121,7 @@ async def download(
     host: str,
     token: str,
     transport: httpx.AsyncBaseTransport | None = None,
-) -> AsyncIterator[bytes]:
+) -> AsyncGenerator[bytes, None]:
     """Yield an uploaded file's bytes, or raise ``too_large`` once there are more than ``cap``."""
     _volume_of(path)
     _check_access(host, token)
@@ -180,10 +185,14 @@ async def read_range(
     return bytes(received)
 
 
-async def _remove(
-    path: str, *, host: str, token: str, transport: httpx.AsyncBaseTransport | None
+async def remove(
+    path: str, *, host: str, token: str, transport: httpx.AsyncBaseTransport | None = None
 ) -> None:
-    """Best effort, because it runs while another error is on its way to the caller."""
+    """Take back an upload that will have no row in the record. Never one that has.
+
+    Best effort, because it runs while another error is on its way to the caller.
+    """
+    _volume_of(path)
     try:
         async with _client(token, transport) as client:
             status = (await client.delete(_url(host, path))).status_code

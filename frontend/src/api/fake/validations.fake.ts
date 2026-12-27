@@ -66,7 +66,7 @@ const OTHER_ITEMS: readonly FakeItem[] = [
 
 export const noEvidence = (over: Partial<Evidence>): Evidence => ({
   source: "demo", answer: "supports", observed_at: AT, file_id: null, commit_sha: null, words: null, reasoning: null,
-  citations: [], not_read: [], moments: [], labels: [], page: null, log_window: null, log_rows: null, ...over,
+  citations: [], not_read: [], moments: [], labels: [], page: null, sound_read: null, log_window: null, log_rows: null, ...over,
 });
 
 const file = (id: string, kind: FileKind, name: string, over: Partial<ValidationFile> = {}): ValidationFile => ({
@@ -184,16 +184,18 @@ function manifestOf(v: FakeValidation, view: ValidationView): Manifest {
       .map((f) => ({ file_id: f.file_id, kind: f.kind, name: f.name, size_bytes: f.size_bytes, sha256: hex(f.file_id) }));
   return {
     partner_name: v.partner, product_name: v.product, track: v.track ?? "connected_isv", cycle_number: v.cycle, checklist: `${v.track}@1`,
-    checklist_sha256: hex("checklist"), score: view.score, expectations: v.expectations ?? "", files: files("checked"), removed_files: files("removed").map((f) => ({ ...f, contradicted: ["connected.uc.managed_tables"] })),
+    checklist_sha256: hex("checklist"), score: view.score, expectations: v.expectations ?? "", files: files("checked").map((f) => ({ ...f, contradicted: null, entry: `files/${f.file_id}-${f.name}` })),
+    removed_files: files("removed").map((f) => ({ ...f, entry: null, contradicted: ["connected.uc.managed_tables"] })),
     points: v.points.filter((p) => p.state === "confirmed").map(({ title, detail, source, file_id, start_s }) => ({ title, detail, source, file_id, start_s })),
     facts: Object.entries(v.facts).map(([fact_id, f]) => ({ fact_id, value: f.value, reason: f.value ? null : f.reason })),
     items: view.items.map((i) => ({
-      item_id: i.item_id, title: i.title, status: i.status, claim: i.evidence.find((e) => e.source === "partner")?.words ?? null,
+      item_id: i.item_id, title: i.title, must_pass: i.must_pass, status: i.status, claim: i.evidence.find((e) => e.source === "partner")?.words ?? null,
       evidence: i.evidence.filter((e) => e.source !== "partner").map((e) => ({
         source: e.source, answer: e.answer, file_id: e.file_id, moments: e.moments.map(({ start_s, end_s }) => ({ start_s, end_s })),
       })),
     })),
-    commit_sha: v.commit, app_version: "0.1.0",
+    commit_sha: v.commit, app_version: "0.1.0", format_version: "partyfact-package@1", validation_id: v.id, cycle_id: `${v.id}-c${v.cycle}`,
+    origin: v.cycle > 1 ? "repeated" : "first",
   };
 }
 
@@ -445,13 +447,15 @@ export function validationRoutes(world: ValidationsWorld, changed: (id: string) 
       changed(v.id);
       return { status: 200, body: packageView(v) };
     })],
-    ["POST", on("/package/send"), (m) => {
+    ["POST", on("/package/send"), (m, body) => {
       const v = world.list.find((x) => x.id === decodeURIComponent(m[1]));
       if (!v) return GONE;
       if (v.sent) return { status: 200, body: v.sent };
       const told = world.sendAnswers;
       world.sendAnswers = null;
       const now = packageView(v);
+      if (!told && now.manifest_sha256 !== body.manifest_sha256)
+        return refuse(409, "package_changed", "Something changed since the package was approved. Review it and approve it again.");
       if (!told && now.state !== "approved") return refuse(409, "not_approved", "Review the package and approve it before you send it.");
       if (!told || told.anyway) {
         v.sent = { ...now, state: "written", can_send: false, stops: ["already_sent"], written_at: AT };

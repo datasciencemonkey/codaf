@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { ChecklistItem, Evidence } from "../api/validations";
 import { askMessage, splitSupplier, withSupplier } from "./colleague";
 import { waysToShow, type Way } from "./checklistModel";
@@ -216,9 +216,17 @@ export function Ways({ item, primary, startOpen }: { item: ChecklistItem; primar
   const [picked, setPicked] = useState<Way | "ask" | null>(startOpen ? (ways[0] ?? null) : null);
   // "tell" also opens from the note under a colleague's message, on an item that needs nothing more
   const way = picked && (ways.includes(picked) || (picked === "tell" && ways.length > 0)) ? picked : startOpen ? ways[0] : null;
+  // A way that is opened takes its own button away: focus goes on into what it opened
+  const box = useRef<HTMLDivElement>(null);
+  const before = useRef(picked);
+  useEffect(() => {
+    if (before.current === picked) return;
+    before.current = picked;
+    if (document.activeElement === document.body) box.current?.querySelector<HTMLElement>("input:not([hidden]), textarea, button")?.focus();
+  }, [picked]);
   if (ways.length === 0) return null;
   return (
-    <div className="fp-val-ways">
+    <div className="fp-val-ways" ref={box}>
       {way === "demo" && <UploadBox key="demo" kind="demo" primary={primary} />}
       {way === "document" && <UploadBox key="other" kind="other" primary={primary} />}
       {way === "diagram" && <UploadBox key="diagram" kind="diagram" primary={primary} />}
