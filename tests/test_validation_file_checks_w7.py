@@ -334,6 +334,15 @@ def test_a_git_bundle_is_only_ever_a_repo_bundle(
         ("a.pdf", pdf(object_stream(NAMES, b"/Filter/FlateDecode")), "attachment"),
         ("a.pdf", pdf(object_stream(bytes(1 << 20) + NAMES, b"/Filter/FlateDecode")), "attachment"),
         ("a.pdf", pdf(object_stream(bytes((1 << 20) - 25) + NAMES, b"/X/Y")), "attachment"),
+        ("a.pdf", pdf(object_stream(b"1 0 <</#45mbeddedFiles 5 0 R>>")), "attachment"),
+        ("a.pdf", pdf(object_stream(b"1 0 <</#45#46<</F 5 0 R>>>>")), "attachment"),
+        ("a.pdf", pdf(object_stream(b"1 0 <</Subtype/#46ileAttachment>>")), "attachment"),
+        ("a.pdf", pdf(object_stream(b"1 0 <</Subtype/FileAttachment>>")), "attachment"),
+        ("a.pdf", pdf(object_stream(b"1 0 <</Subtype/FileAttachmen#74>>")), "attachment"),
+        # An escaped name among many codes of letters, and among many names
+        ("a.pdf", pdf(object_stream(b"1 0 /Embedded#46ile " + b"#4a" * 50)), "attachment"),
+        ("a.pdf", pdf(object_stream(b"1 0 " + b"/E " * 50 + b"/Embedded#46ile")), "attachment"),
+        ("a.pdf", pdf(object_stream(b"1 0 " + b"/EF " * 50 + b"/EF\n5 0 R")), "attachment"),
         # Inside another stream, where a reader can still be pointed to
         ("a.pdf", pdf(stream(b"/Length 99", object_stream(NAMES))), "attachment"),
         # Words that look like the start of the data, before the real one
@@ -377,11 +386,74 @@ def test_a_broken_or_loaded_document_is_refused(name: str, content: bytes, code:
     assert refusal("diagram", name, content) == code
 
 
-def test_a_small_pdf_cannot_unpack_without_end(monkeypatch: pytest.MonkeyPatch) -> None:
-    packed = object_stream(b"1 0 " + bytes(600))
-    assert check("diagram", "a.pdf", pdf(packed)).media_type == "application/pdf"
-    monkeypatch.setattr(file_checks, "MAX_UNPACKED_BYTES", 1000)
-    assert refusal("diagram", "a.pdf", pdf(packed, packed)) == "pdf_unreadable"  # one shared limit
+def test_what_a_pdf_unpacks_to_is_limited(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert file_checks.MAX_UNPACKED_BYTES > 80 * 3840 * 2160 * 3  # a deck of 80 4K screenshots
+    page = picture(bytes(6000))
+    monkeypatch.setattr(file_checks, "MAX_UNPACKED_BYTES", 10_000)
+    assert refusal("diagram", "a.pdf", pdf(page, page)) == "pdf_too_detailed"  # one limit
+    assert "JPEG" in REFUSALS["pdf_too_detailed"]  # those are not unpacked, so it does help
+    assert check("diagram", "a.pdf", pdf(page)).media_type == "application/pdf"
+
+
+def picture(pixels: bytes) -> bytes:
+    return stream(b"/Subtype/Image/Filter/FlateDecode", zlib.compress(pixels))
+
+
+@pytest.mark.parametrize(
+    "pixels",
+    [
+        b"/" * 300_000,  # #2f2f2f
+        # Every pixel spells the start of a name: "/E" in navy, "/EF", "/Em", "/#4" and so on
+        *(bytes.fromhex(colour) * 100_000
+          for colour in ("1b2f45", "2f4546", "2f456d", "2f4523", "2f4669", "2f4623", "2f2334")),
+        bytes.fromhex("233645" * 50_000 + "1b2f45" * 50_000),  # codes of letters next to names
+        (b"/#" * 522 + b"#45") * 280,
+    ],
+    ids=case_id,
+)
+def test_no_colour_uses_up_the_limits(pixels: bytes, monkeypatch: pytest.MonkeyPatch) -> None:
+    content = pdf(picture(pixels + b"/EF 1"))  # with one near match
+    monkeypatch.setattr(file_checks, "MAX_UNPACKED_BYTES", len(pixels) + 1000)
+    monkeypatch.setattr(file_checks, "MAX_PDF_SEARCH", len(pixels) + 2000)
+    assert check("diagram", "a.pdf", content).media_type == "application/pdf"
+
+
+def test_a_dark_deck_of_two_colours_is_accepted() -> None:
+    """12 screenshots in 4K, stored without a predictor, as Chrome prints them."""
+    navy, slate = bytes.fromhex("1b2f45"), bytes.fromhex("233645")
+    # The edge of a white letter: every blend of the two colours
+    edge = b"".join(bytes(c + (255 - c) * step // 40 for c in navy) for step in range(41))
+    row = (navy * 47 + slate * 40 + edge) * 30
+    assert len(row) == 3840 * 3
+    page = picture(row * 2160)
+    assert check("diagram", "a.pdf", pdf(*[page] * 12)).media_type == "application/pdf"
+
+
+@pytest.mark.parametrize(
+    ("wrap", "data"),
+    [
+        (picture, b"/EF 1 " * 2000),
+        (picture, b"/EF " * 2000),  # also a flat colour in CMYK: a limit named in the note
+        (picture, b"/EF" * 400_000),  # one more pass over everything
+        (object_stream, b"/EF 1 " * 2000),
+        (object_stream, (b"/#" * 522 + b"#45") * 5),
+        (object_stream, b"/FileAttachmen" * 20_000),
+    ],
+    ids=case_id,
+)
+def test_every_search_that_is_slow_counts(
+    wrap: Callable[[bytes], bytes], data: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The limit is reached by the work, long before the size."""
+    content = pdf(wrap(b"1 0 " + data))
+    assert check("diagram", "a.pdf", content).media_type == "application/pdf"
+    monkeypatch.setattr(file_checks, "MAX_PDF_SEARCH", 1_000_000)
+    assert refusal("diagram", "a.pdf", content) == "pdf_too_detailed"
+
+
+def test_the_work_limit_fits_a_large_tagged_pdf_and_a_few_seconds() -> None:
+    # One of 22 MB with nothing packed needs 190 million; 300 million take 3 to 4 s
+    assert file_checks.MAX_PDF_WORK == 300_000_000
 
 
 def test_dictionaries_inside_each_other_do_not_take_quadratic_time(
@@ -419,6 +491,23 @@ def test_streams_inside_each_other_are_not_read_again_and_again(
     content = pdf(start + stored * 299 + b"\0\0\0\xff\xff" * 100_000)
     assert refusal("diagram", "a.pdf", content) == "pdf_unreadable"
     assert fed < 8 * len(content)  # 300 times without the limit
+
+
+def test_splitting_a_dictionary_into_words_is_limited(monkeypatch: pytest.MonkeyPatch) -> None:
+    """50 dictionaries inside each other, so that the same 10,000 names are split 50 times."""
+    monkeypatch.setattr(file_checks, "MAX_PDF_WORK", 5_000_000)
+    for names in (b"/First" + b"/a" * 10_000, b"/" + b"#41" * 10_000):
+        assert check("diagram", "a.pdf", pdf(b"obj<<" + names + b">>")).media_type
+        nested = b"obj<<" * 50 + names + b">>" * 50
+        assert refusal("diagram", "a.pdf", pdf(nested)) == "pdf_unreadable"
+
+
+def test_data_that_fails_to_unpack_counts_as_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(file_checks, "MAX_PDF_READS", 0)  # leaves 1 MiB; a failed start reads 4 KB
+    broken = b"stream\n\x78\x01\xff"
+    padding = b"a" * 4096
+    assert check("diagram", "a.pdf", pdf(broken * 200 + padding)).media_type == "application/pdf"
+    assert refusal("diagram", "a.pdf", pdf(broken * 300 + padding)) == "pdf_unreadable"
 
 
 def test_one_huge_dictionary_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:

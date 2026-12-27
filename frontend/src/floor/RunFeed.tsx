@@ -1,6 +1,6 @@
 import { createContext, useContext, useLayoutEffect, useRef } from "react";
 import type { RunEventView } from "../api/types";
-import { AgentText } from "./ApprovalCard";
+import { AgentText } from "./AgentText";
 import { eventWords, feedVoice } from "./runEvents";
 import { clockTime } from "./runsModel";
 import type { RunEvents } from "./useRunEvents";
