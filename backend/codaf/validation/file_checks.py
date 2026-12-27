@@ -4,8 +4,8 @@
 returns the type and length found in the content, or raises ``FileRefused``. Code and archives are
 refused outside ``repo_bundle``, because only videos, pictures and documents may leave the owner's
 workspace. This guards against sending code by accident. Code pasted into prose, shown in a picture,
-or put on purpose in the private metadata of a picture or video can get through: the owner sees and
-approves the exact files before they are sent.
+or hidden on purpose in a picture, a video or a pdf built by hand can get through: the owner sees
+and approves the exact files before they are sent.
 
 Files are hostile input. Every parser below only moves forward through the bytes, never calls
 itself, and stops after ``MAX_PARTS`` parts. It still takes up to seconds on a large file, so call
@@ -41,6 +41,8 @@ MAX_BYTES = {
 MAX_PARTS = 100_000  # boxes, chunks, segments or elements in one file
 MAX_UNPACKED_BYTES = 512 * 1024 * 1024  # from all the streams of one pdf, a little at a time
 MAX_PDF_WORK = 200_000_000  # for reading dictionaries: bytes passed over, plus 100 a token
+MAX_PDF_READS = 4  # how many times over the packed data of one pdf may be read
+MAX_PDF_DICTIONARY_BYTES = 4 * 1024 * 1024
 MAX_BUNDLE_HEADER_BYTES = 4 * 1024 * 1024
 MAX_DURATION_S = 24 * 60 * 60
 GIT_TIMEOUT_SECONDS = 60.0
@@ -297,11 +299,13 @@ def _pdf(content: bytes) -> CheckedFile:
     packed = _object_streams(content)
     left = _Limit(MAX_UNPACKED_BYTES, "pdf_unreadable")
     streams = _Limit(MAX_PARTS, "pdf_unreadable")
+    # Streams can lie inside each other, so what goes in is limited as well as what comes out
+    reads = _Limit(MAX_PDF_READS * len(content) + (1 << 20), "pdf_unreadable")
     # Every stream, found by its keyword wherever that is, so nothing rests on how it is labelled
     for start in sorted(packed | {match.end() for match in _PDF_STREAM.finditer(content)}):
         if _is_deflated(content, start):
             streams.take()
-            _scan_stream(content, start, left, packed=start in packed)
+            _scan_stream(content, start, left, reads, packed=start in packed)
         elif start in packed:
             raise FileRefused("pdf_unreadable")
     return CheckedFile("application/pdf")
@@ -312,23 +316,27 @@ def _is_deflated(content: bytes, start: int) -> bool:
     return len(header) == 2 and header[0] & 15 == 8 and int.from_bytes(header, "big") % 31 == 0
 
 
-def _scan_stream(content: bytes, start: int, left: _Limit, *, packed: bool) -> None:
+def _scan_stream(
+    content: bytes, start: int, left: _Limit, reads: _Limit, *, packed: bool
+) -> None:
     """Look for an attachment in what the stream unpacks to, a piece at a time.
 
     Other data can look deflated, so only an object stream (``packed``) must unpack to its end.
     """
     inflater, view = zlib.decompressobj(), memoryview(content)
-    tail, first = b"", True
+    tail, first, size = b"", True, 4096
     while not inflater.eof:
         data = inflater.unconsumed_tail
         if not data:
-            data, start = view[start : start + 65536], start + 65536
-        try:
-            piece = inflater.decompress(data, 1 << 20) if len(data) else b""
-        except zlib.error:
-            break
+            data, start, size = view[start : start + size], start + size, min(2 * size, 65536)
         if not len(data):
             break
+        try:
+            piece = inflater.decompress(data, 1 << 20)
+        except zlib.error:
+            reads.take(len(data))
+            break
+        reads.take(len(data) - len(inflater.unconsumed_tail) - len(inflater.unused_data))
         left.take(len(piece))
         if packed and first and piece and not _PDF_PACKED_START.match(piece):
             raise FileRefused("pdf_unreadable")
@@ -343,7 +351,8 @@ def _scan_stream(content: bytes, start: int, left: _Limit, *, packed: bool) -> N
 def _object_streams(content: bytes) -> set[int]:
     """Where the data of each object stream starts. A pdf can list its attachments in one.
 
-    One with any filter but plain deflate is refused, because what is in it would go unseen.
+    One with any filter but plain deflate is refused, because what is in it would go unseen. One
+    with no filter is left out: it was searched with the rest of the file.
     """
     found = set()
     work = _Limit(MAX_PDF_WORK, "pdf_unreadable")
@@ -355,17 +364,30 @@ def _object_streams(content: bytes) -> set[int]:
             if b"#" in word else word
             for word in _PDF_WORD.findall(text)
         ]
-        if b"/ObjStm" not in words and not (data and b"/N" in words and b"/First" in words):
+        # /N and /First are what a reader needs; /Type is only a label
+        labelled = b"/ObjStm" in words or (
+            _has_number(words, b"/N") and _has_number(words, b"/First")
+            if data is None else b"/N" in words and b"/First" in words
+        )
+        if not labelled:
             continue
-        # /N, /First and exactly this filter are what a reader needs; /Type is only a label
-        at = words.index(b"/Filter") + 1 if words.count(b"/Filter") == 1 else len(words)
-        plain = words[at : at + 1] == [b"/FlateDecode"] or words[at : at + 3] == [
-            b"[", b"/FlateDecode", b"]"
-        ]
-        if data is None or data[1] or not plain or b"/DecodeParms" in words:
+        if data is None or data[1] or b"/DecodeParms" in words:
+            raise FileRefused("pdf_unreadable")
+        if b"/Filter" not in words:
+            continue
+        at = words.index(b"/Filter") + 1
+        if words.count(b"/Filter") > 1 or (
+            words[at] != b"/FlateDecode" and words[at : at + 3] != [b"[", b"/FlateDecode", b"]"]
+        ):
             raise FileRefused("pdf_unreadable")
         found.add(data.end())
     return found
+
+
+def _has_number(words: list[bytes], name: bytes) -> bool:
+    """A plain number, as in an object stream; an outline has references (``5 0 R``) or names."""
+    at = words.index(name) + 1 if name in words else len(words)
+    return words[at : at + 1] != [] and words[at].isdigit() and words[at + 2 : at + 3] != [b"R"]
 
 
 def _dictionary(content: bytes, pos: int, work: _Limit) -> tuple[bytes, int]:
@@ -390,7 +412,10 @@ def _dictionary(content: bytes, pos: int, work: _Limit) -> tuple[bytes, int]:
             pieces.append(pair)
             pos = at + 2
             if depth <= 0:
-                return b"".join(pieces), pos
+                text = b"".join(pieces)
+                if len(text) > MAX_PDF_DICTIONARY_BYTES:
+                    raise FileRefused("pdf_unreadable")
+                return text, pos
         elif pair[:1] == b"%":
             line_end = _PDF_LINE_END.search(content, at)
             pos = line_end.end() if line_end else len(content)
@@ -401,8 +426,11 @@ def _dictionary(content: bytes, pos: int, work: _Limit) -> tuple[bytes, int]:
         elif pair[:1] == b"(":
             pos = _string_end(content, at, work)
             pieces.append(b" ")
-        else:  # a hex string, whose digits do no harm
-            pos = at + 1
+        else:  # a hex string; a single ">" cannot open one
+            pos = content.find(b">", at) + 1
+            if pos <= at + 1:
+                raise FileRefused("pdf_unreadable")
+            work.take(pos - at)
             pieces.append(b" ")
 
 
@@ -512,6 +540,8 @@ def _webm(content: bytes) -> CheckedFile:
     for name, at, stop, known in _elements(content, start, end, parts):
         if not known and name != _CLUSTER:
             raise FileRefused("broken_file")
+        if not known and not duration_s:  # a live recording, whose blocks can be past counting
+            raise FileRefused("no_duration")
         if name == _ATTACHMENTS:
             raise FileRefused("attachment")
         if name == _INFO:
