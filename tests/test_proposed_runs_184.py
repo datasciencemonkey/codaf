@@ -15,12 +15,12 @@ import httpx
 import psycopg
 import pytest_asyncio
 
-from codaf.agentbricks.tools import dispatch_run
 from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
 from codaf.db.leader import WORKER_ADVISORY_LOCK_KEY, PostgresLeaderLease
 from codaf.db.repos import FactoryConfig, FactoryRepo, IntakeRepo
+from codaf.developer.agent.tools import dispatch_run
 from codaf.github.public_repo import PublicRepo
 from codaf.protocols import FakeCredentialBroker
 from codaf.worker.loop import FactoryWorker
@@ -235,7 +235,7 @@ async def test_dispatch_run_stops_filing_once_the_queue_holds_every_card_it_can_
     db_conn: psycopg.AsyncConnection, proposal: int, monkeypatch: Any
 ) -> None:
     """Review: a proposal past the Attention limit would be invisible and unresolvable."""
-    import codaf.agentbricks.tools as tools
+    import codaf.developer.agent.tools as tools
     from codaf.api.attention import PROPOSAL_LIMIT
 
     assert tools.MAX_PENDING_PROPOSALS == PROPOSAL_LIMIT

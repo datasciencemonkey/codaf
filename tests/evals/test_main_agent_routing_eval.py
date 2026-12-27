@@ -9,7 +9,7 @@ The owner's routing policy: each message is one of three kinds.
 * ``partyfact``: a question about PartyFact itself: its own read tools, no Genie.
 
 ``borderline`` cases are messages whose deterministic signals disagree
-(``codaf.agentbricks.routing.route_signals``): the ``ai_decide`` tie-breaker must settle them.
+(``codaf.developer.agent.routing.route_signals``): the ``ai_decide`` tie-breaker must settle them.
 
 Each case runs the real ``AgentBricksMainAgent`` (the real Unity Gateway model, the real Genie
 One MCP through ``GenieOneClient``, ``ai_decide`` on a serverless PRO warehouse) as the token's
@@ -29,12 +29,12 @@ from typing import Any
 import psycopg
 import pytest
 import pytest_asyncio
+from tests.agentbricks_support import main_agent
 
 from codaf.a2ui.engine import A2UIEngine
-from codaf.agentbricks.agent import AgentBricksMainAgent
 from codaf.agentbricks.prompt import GENIE_PREAMBLE
-from codaf.agentbricks.routing import AiDecideRouter
 from codaf.agentbricks.store import AGENTBRICKS_SCHEMA, build_engine
+from codaf.developer.agent.routing import AiDecideRouter
 from codaf.genie.client import GenieOneClient
 from codaf.github.public_repo import PublicRepo
 from codaf.interfaces.main_agent import DEFAULT_MAIN_AGENT_MODEL, MainAgentEventKind, MainAgentTurn
@@ -130,8 +130,7 @@ async def test_the_agent_routes_each_kind_of_message(
     router = _Counting(
         workspace_host=host, warehouse_id=os.environ.get("CODAF_JUDGE_WAREHOUSE_ID") or None
     )
-    agent = AgentBricksMainAgent(
-        developer_mode=True,
+    agent = main_agent(
         conn=db_conn,
         ticket_drafter=TicketDrafter(conn=db_conn, workspace_host=host),
         genie=genie,

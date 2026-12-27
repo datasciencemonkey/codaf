@@ -1230,11 +1230,12 @@ def _main_agent_slot(
     """The ``main_agent`` slot: the real Agent Bricks agent whose model is ``gateway``."""
 
     def _build(ctx: Any) -> Any:
-        from codaf.agentbricks.agent import AgentBricksMainAgent
+        from tests.agentbricks_support import main_agent
+
         from codaf.agentbricks.store import build_engine
 
         extra = {"repo_lookup": repo_lookup} if repo_lookup is not None else {}
-        return AgentBricksMainAgent(
+        return main_agent(
             developer_mode=developer_mode,
             conn=ctx.pool,
             ticket_drafter=ctx.ticket_drafter,

@@ -13,10 +13,10 @@ import httpx2
 import psycopg
 import pytest
 
-from codaf.a2ui.engine import A2UIEngine
-from codaf.agentbricks.bounded import MAX_TOOL_RESULT_BYTES, build_bounded_tools, cap_tool_result
+from codaf.agentbricks.bounded import MAX_TOOL_RESULT_BYTES, cap_tool_result
 from codaf.db.migrations import run_migrations
 from codaf.db.repos import FactoryConfig, FactoryRepo, RunEventRepo
+from codaf.developer.agent.bounded import build_bounded_tools
 from codaf.execution import sandbox_sdk
 from codaf.interfaces.sandbox import SandboxInfo, SandboxState
 from codaf.llm.ticket_drafter import TicketDrafter
@@ -28,17 +28,14 @@ WS = "https://ws.cloud.databricks.com"
 def _tools(conn: Any, *, drafted: dict[str, Any] | None = None, transport: Any = None) -> dict:
     tools = build_bounded_tools(
         conn,
-        a2ui=A2UIEngine(workspace_host="ws.cloud.databricks.com", db=conn),
         drafter=TicketDrafter(conn=conn, workspace_host=WS, transport=transport),
         genie=None,
         broker=FakeCredentialBroker(),
         workspace_host=WS,
         owner_user="owner-42",
         team_id="t1",
-        mode="plan_coding",
         factory_id=None,
         obo_token="obo-1",
-        emitted=[],
         drafted={"batch": None} if drafted is None else drafted,
     )
     return {t.name: t for t in tools}
