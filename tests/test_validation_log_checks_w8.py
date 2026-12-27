@@ -465,6 +465,10 @@ def test_only_a_partner_product_name_is_credited():
         "Ac%me_O'Sync": form, "Acme_O'Sync": form, "Acme_" + "x" * 124: form,
         "sql_query": generic, "instance_pool": generic, "service_principal": generic,
         "x86_64-linux-gnu": generic, "linux_amd64": generic,
+        "OpenJDK_64-Bit_Server_VM/17.0.9": generic, "Windows_NT": generic,
+        "os_Windows_NT_10.0": generic, "Java_HotSpot(TM)": generic, "en_US": generic,
+        "pt_BR.UTF-8": generic,
+        "Acme_Sync/1.2 " + "x" * 2048: form,  # more than anyone sends as a User-Agent
         "Acme_Sync/1.2 Acme_Load/2.0": "user_agent_several_products",
     }.items():
         with pytest.raises(PermanentFailure) as raised:
@@ -476,6 +480,7 @@ def test_only_a_partner_product_name_is_credited():
         "Go_Daddy/v3": ("Go_Daddy", "v3"), "Python_Tools": ("Python_Tools", None),
         "Acme-Data_Sync_Pro/1.0.0-rc1": ("Acme-Data_Sync_Pro", "1.0.0-rc1"),
         "1Password_Connect": ("1Password_Connect", None),
+        "HP_UX/2": ("HP_UX", "2"),  # short, but no locale
     }.items():
         assert parse_user_agent(text) == parsed
 
@@ -488,6 +493,8 @@ def test_a_user_agent_pasted_as_sent_gives_the_partners_product():
         "DatabricksJDBCDriverOSS/2.6.40 Acme_Sync/1.2",
         "Acme_Sync/1.2 (Linux; x86_64)",
         "User-Agent: Acme_Sync/1.2",
+        "User-Agent:Acme_Sync/1.2",
+        "Acme_Sync/1.2 (Windows_NT 10.0; en_US) OpenJDK_64-Bit_Server_VM/17 Java_HotSpot/17",
         '"Acme_Sync/1.2"',
         f"'user-agent': '{sdk} Acme_Sync/1.2',",
         f"acme_sync/1.1 Acme_Sync/1.2 {sdk}",

@@ -56,7 +56,7 @@ Confirmed:
 - Verified platform numbers: Sandbox create → RUNNING ≈ 1 s; `ai_decide` 1.6–1.8 s per call warm; 24 h Sandbox runtime cap.
 
 Technical constraints on the frontend:
-- Strict CSP: `script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'none'; connect-src 'self' wss:`. No remote fonts, scripts, images or video.
+- Strict CSP: `script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self'; connect-src 'self' wss:`. No remote fonts, scripts, images or video: a video plays only from this app (#375).
 - Marketplace build-to rules: no prebuilt binaries, no runtime installs in the app container, public-registry lockfiles only.
 - Stack already in the repo: React 19, TypeScript, Vite, GSAP 3.15, three.js r187, `@fontsource` self-hosted fonts. GSAP and three.js load lazily and stay out of the main entry.
 - Every UI change needs real Chrome screenshots: desktop and 390×844, light and dark.
