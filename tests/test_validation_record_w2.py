@@ -19,9 +19,9 @@ from codaf.validation import record
 VALIDATION_TABLES = {
     "validations", "validation_cycles", "validation_files", "validation_points",
     "validation_work", "validation_observations", "validation_packages", "validation_alerts",
-    "validation_facts", "validation_settings", "validation_leader",
+    "validation_facts", "validation_settings", "validation_leader", "validation_volume_roles",
 }
-INSTALL_LEVEL = {"validation_settings", "validation_leader"}
+INSTALL_LEVEL = {"validation_settings", "validation_leader", "validation_volume_roles"}
 SHA = "a" * 64
 COMMIT = "c" * 40
 BY = {"team_id": "default", "launched_by": "owner@example.com"}
@@ -142,7 +142,37 @@ BAD: list[tuple[str, dict[str, Any], type[Exception]]] = [
      {"id": 1, "private_volume": "/Volumes/a/b/c", "outbox_volume": "/Volumes/a/b/c"}, CHECK),
     ("validation_settings", {"id": 1}, UNIQUE),
     ("validation_leader", {"id": 2}, CHECK),
+    ("validation_volume_roles", {"volume": "/Volumes/Main/pf/a", "role": "private"}, CHECK),
+    ("validation_volume_roles", {"volume": "/Volumes/main/pf/a", "role": "both"}, CHECK),
+    ("validation_volume_roles", {"volume": "/Volumes/main/pf/used", "role": "outbox"}, UNIQUE),
 ]
+
+
+async def test_migration_212_remembers_the_volumes_already_in_use(
+    db_conn: psycopg.AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await db_conn.execute("DROP SCHEMA codaf CASCADE")
+    before = tuple(m for m in VERSIONED_MIGRATIONS if m[0] <= 211)
+    monkeypatch.setattr(migrations, "VERSIONED_MIGRATIONS", before)
+    await run_migrations(db_conn)
+    monkeypatch.undo()
+    await _insert(
+        db_conn, "validations", validation_id="v1", partner_name="Acme", product_name="Sync"
+    )
+    await _insert(
+        db_conn, "validation_cycles", cycle_id="c1", validation_id="v1", number=1, origin="first"
+    )
+    await _insert(db_conn, "validation_files", **GOOD["validation_files"])
+    await _insert(db_conn, "validation_packages", **{
+        **GOOD["validation_packages"], "outbox_path": "/Volumes/main/pf/outbox/c1.zip",
+    })
+    for _ in range(2):  # and again, with its record lost
+        await run_migrations(db_conn)
+        cur = await db_conn.execute("SELECT volume, role FROM codaf.validation_volume_roles")
+        assert set(await cur.fetchall()) == {
+            ("/Volumes/main/pf/private", "private"), ("/Volumes/main/pf/outbox", "outbox"),
+        }
+        await db_conn.execute("DELETE FROM codaf.schema_migrations WHERE version = 212")
 
 
 async def test_migration_211_applies_to_a_database_at_195_and_twice(
@@ -208,6 +238,9 @@ async def test_every_check_and_unique_index_refuses_a_bad_row(
     })
     await _insert(db_conn, "validation_alerts", **{**GOOD["validation_alerts"], "alert_key": "a1"})
     await _insert(db_conn, "validation_facts", cycle_id="c1", fact_id="f", value=True)
+    await _insert(
+        db_conn, "validation_volume_roles", volume="/Volumes/main/pf/used", role="private"
+    )
 
     for table, change, error in BAD:
         with pytest.raises(error):
@@ -845,7 +878,7 @@ async def test_every_request_is_scoped_to_its_owner(db_conn: psycopg.AsyncConnec
         # A caller that lost its owner is refused too, never let through unscoped
         for stranger in ("other@example.com", None):
             await _refused("not_found", function(db_conn, **given, owner=stranger))
-    assert len(scoped) == 18
+    assert len(scoped) == 20
     assert await record.get_manifest(db_conn, "p1", owner=OWNER) == {"score": 60}
     assert len(await record.request_check(db_conn, vid, owner=OWNER)) == 1
     assert set(await _live(db_conn, vid)) == {("read_demo", "demo1"), ("match_evidence", "demo1")}

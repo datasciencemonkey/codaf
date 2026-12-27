@@ -14,6 +14,9 @@ the same approval always gives the same bytes. The path is committed before the 
 and "sent" are recorded together, after it. So if the app dies in between, the cycle is still
 open, and sending again puts the same zip in the same place and records it. If the evidence changed
 meanwhile, the owner approves again and the new zip replaces the old one.
+
+**A failed send may still have put its zip in the outbox.** Once the owner changes anything, that
+zip is not what they approved any more, so ``take_back`` removes it.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import logging
 import math
 import re
 import tempfile
@@ -30,12 +34,16 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from typing import Any, BinaryIO, Protocol, TypeVar
 
 import httpx
+import psycopg
 from psycopg_pool import AsyncConnectionPool
 
 from codaf import __version__
 from codaf.validation import record, volumes
+from codaf.validation.gateway import GatewayError
 from codaf.validation.record import HeldForPackage, RecordError, Row, Snapshot, parse_volume
 from codaf.validation.status import FILE_SOURCES, Observation, _is_current
+
+logger = logging.getLogger(__name__)
 
 # A repo bundle is not here, and never may be
 SHAREABLE_KINDS = frozenset({"demo", "diagram", "other"})
@@ -43,6 +51,7 @@ MAX_NAME = 80
 MAX_FILE_BYTES = 24_000_000  # the largest upload of a shareable kind
 MAX_PACKAGE_BYTES = 250_000_000  # of files; the zip is built on the app's disk
 WRITE_SECONDS = 300.0  # the write to the outbox holds the validation's row
+REMOVE_SECONDS = 20.0  # for one zip, with the validation's row held
 WRITE_CHUNK_BYTES = 1024 * 1024
 _T = TypeVar("_T")
 _FILE_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -58,6 +67,12 @@ class OutboxWriter(Protocol):
     """Writes ``size`` bytes to ``path``, in place of what is there. All of it, or an error."""
 
     def __call__(self, path: str, content: BinaryIO, *, size: int) -> Awaitable[None]: ...
+
+
+class OutboxRemover(Protocol):
+    """Removes a package from the outbox; one that is not there is no error."""
+
+    def __call__(self, path: str) -> Awaitable[None]: ...
 
 
 class CannotSend(RecordError):
@@ -344,21 +359,30 @@ async def send(
             path = _outbox_path(held)
             await record.set_package_path(held, path, zip_sha256)
 
-        # The settings may change from here on: the committed path keeps this volume an outbox
-        async with (
-            record.own_connection(db) as conn, hold(conn, hold_settings=False) as held
-        ):
-            if _was_sent(held, package_id):
-                return package_id
-            _ready_to_send(held, package_id)
-            check_outbox_path(path, held.outbox)
-            content.seek(0)
-            try:
-                async with asyncio.timeout(WRITE_SECONDS):
-                    await write_outbox(path, content, size=size)
-            except TimeoutError:
-                raise RecordError("outbox_timeout") from None
-            await record.mark_package_written(held)
+        writing = False
+        try:
+            # The settings may change from here on: this volume is an outbox for good
+            async with (
+                record.own_connection(db) as conn, hold(conn, hold_settings=False) as held
+            ):
+                if _was_sent(held, package_id):
+                    return package_id
+                _ready_to_send(held, package_id)
+                check_outbox_path(path, held.outbox)
+                content.seek(0)
+                writing = True
+                try:
+                    async with asyncio.timeout(WRITE_SECONDS):
+                        await write_outbox(path, content, size=size)
+                except TimeoutError:
+                    raise RecordError("outbox_timeout") from None
+                await record.mark_package_written(held)
+        except BaseException:
+            if writing:
+                # Not found: it was sent after all, and only the answer was lost
+                with contextlib.suppress(psycopg.Error, RecordError):
+                    await record.package_may_be_there(db, package_id, owner=owner)
+            raise
     return package_id
 
 
@@ -431,6 +455,60 @@ async def write_outbox(
     except httpx.HTTPError as error:
         raise volumes._failure(error) from None
     volumes._check_status(response, 200, 201, 204)
+
+
+def leftover_packages(now: Snapshot, unsent: list[Row], outbox: str | None) -> list[Row]:
+    """Of ``record.unsent_packages``, those that are not what the owner approves of now. The
+    current approval is not one: sending again puts the same zip in the same place."""
+    current = now.package["package_id"] if now.package and is_approved(now, outbox) else None
+    return [p for p in unsent if p["package_id"] != current]
+
+
+async def take_back(
+    db: AsyncConnectionPool,
+    validation_id: str,
+    *,
+    remove: OutboxRemover,
+    owner: str,
+    outbox: str | None,
+) -> int:
+    """Remove what failed sends may have left in an outbox, and record it. Returns how many paths
+    were cleared. One that cannot be removed now stays listed, and is tried again next time.
+
+    ``outbox`` is the volume in use. The validation is locked meanwhile, so no send is writing.
+    """
+    cleared = 0
+    async with (
+        record.own_connection(db) as conn,
+        record.hold_unsent(conn, validation_id, owner=owner) as (held, now, unsent),
+    ):
+        for path in {p["outbox_path"] for p in leftover_packages(now, unsent, outbox)}:
+            try:
+                async with asyncio.timeout(REMOVE_SECONDS):
+                    await remove(path)
+            except (GatewayError, TimeoutError) as error:
+                logger.warning(
+                    "An unsent package was not removed: %s", getattr(error, "code", "timeout")
+                )
+                continue
+            await record.mark_package_removed(held, path)
+            cleared += 1
+    return cleared
+
+
+async def remove_from_outbox(
+    path: str, *, host: str, token: str, transport: httpx.AsyncBaseTransport | None = None
+) -> None:
+    """The ``OutboxRemover`` for a real volume. Removes only a package: an upload's path never
+    looks like one."""
+    check_outbox_path(path, parse_volume(path.rpartition("/")[0]))
+    volumes._check_access(host, token)
+    try:
+        async with volumes._client(token, transport) as client:
+            response = await client.delete(volumes._url(host, path))
+    except httpx.HTTPError as error:
+        raise volumes._failure(error) from None
+    volumes._check_status(response, 200, 204, 404)
 
 
 async def _in_thread(work: Callable[..., _T], *args: Any) -> _T:

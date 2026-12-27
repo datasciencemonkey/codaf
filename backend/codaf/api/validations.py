@@ -24,6 +24,7 @@ error. Guarded like every route by ``TrustBoundaryMiddleware``.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 import os
@@ -352,7 +353,9 @@ def _stops(now: Snapshot) -> list[Any]:
     return [*now.stops, *([] if now.is_open else ["already_sent"])]
 
 
-def validation_view(now: Snapshot, *, package_approved: bool = False) -> ValidationView:
+def validation_view(
+    now: Snapshot, *, package_approved: bool = False, leftover: str | None = None
+) -> ValidationView:
     said, cycle, checklist = now.validation, now.cycle, now.checklist
     evidence = _evidence(now)
     unanswered: Row = {"value": None, "reason": None, "answered_at": None}
@@ -365,6 +368,7 @@ def validation_view(now: Snapshot, *, package_approved: bool = False) -> Validat
         expectations_confirmed_at=_at(said["expectations_confirmed_at"]),
         user_agent_product=said["user_agent_product"],
         stops=_stops(now),
+        outbox_leftover=leftover,
         cycle=ValidationCycleView(
             cycle_id=cycle["cycle_id"],
             number=cycle["number"],
@@ -424,7 +428,9 @@ def _manifest_view(manifest: dict[str, Any]) -> PackageManifestView:
     """The manifest itself, for the screen: nothing in here comes from anywhere else."""
 
     def files(rows: list[Row]) -> list[PackageFileView]:
-        return [PackageFileView(**{k: f[k] for k in PackageFileView.model_fields}) for f in rows]
+        return [
+            PackageFileView(**{k: f.get(k) for k in PackageFileView.model_fields}) for f in rows
+        ]
 
     claims = {c["item_id"]: c["words"] for c in manifest["claims"]}
     return PackageManifestView(
@@ -562,9 +568,13 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
         500, "The package was not sent, because its path is not in the outbox. Check the settings."
     ),
     "outbox_timeout": (503, "The outbox took too long to answer. Send the package again."),
+    "busy": (409, "Another change to this validation is not finished. Try again in a minute."),
     "settings_missing": (500, "The settings could not be read. Restart the app."),
     "set_by_deploy": (
         409, "The deployment sets this volume, so it cannot be changed here."
+    ),
+    "upload_timeout": (
+        422, "The upload took too long. Use a faster connection, or upload a smaller file."
     ),
     "upload_cut_off": (422, "The upload stopped before its end. Upload the file again."),
     "file_not_checked": (409, "This file cannot be opened, because it did not pass a check yet."),
@@ -651,6 +661,7 @@ router = APIRouter(
 _ID = r"^[A-Za-z0-9._-]{1,128}$"
 Id = Annotated[str, Path(pattern=_ID)]
 AlertId = Annotated[int, Path(ge=1, le=2**63 - 1)]
+UPLOAD_SECONDS = 900.0  # for a whole file: the largest needs about 1 Mbit/s
 _BINARY: Final = {"schema": {"type": "string", "format": "binary"}}
 
 
@@ -746,31 +757,66 @@ def _access(request: Request) -> dict[str, str]:
     }
 
 
+async def _outbox(db: DbTarget, request: Request) -> str | None:
+    """The outbox in use, or None while none is set."""
+    return _deploy(request)["outbox_override"] or (await record.get_settings(db))["outbox_volume"]
+
+
 async def _package_approved(db: DbTarget, now: Snapshot, request: Request) -> bool:
     """For ``stage_and_next_step``. ``now`` must hold what each observation cites."""
     if now.package is None or now.package["state"] != "approved":
         return False
-    outbox = _deploy(request)["outbox_override"]
-    if outbox is None and now.package["outbox_path"] is not None:
-        outbox = (await record.get_settings(db))["outbox_volume"]
-    return package.is_approved(now, outbox)
+    return package.is_approved(now, await _outbox(db, request))
 
 
 async def _view(db: DbTarget, validation_id: str, request: Request) -> ValidationView:
     now = await record.get_validation(db, validation_id, owner=_owner(request))
-    return validation_view(now, package_approved=await _package_approved(db, now, request))
+    unsent = await record.unsent_packages(db, validation_id, owner=_owner(request))
+    left = package.leftover_packages(now, unsent, await _outbox(db, request)) if unsent else []
+    return validation_view(
+        now, package_approved=await _package_approved(db, now, request),
+        leftover=left[0]["outbox_path"] if left else None,
+    )
+
+
+async def _changed(request: Request, validation_id: str) -> None:
+    """After every committed change: tell the open pages, and take back a package that a failed
+    send may have left in the outbox, if it is no longer what the owner approved.
+
+    The change itself stands whatever happens here. What could not be removed shows in the view.
+    """
+    signals.changed(validation_id)
+    owner = _owner(request)
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        if not await record.unsent_packages(conn, validation_id, owner=owner):
+            return
+        outbox = await _outbox(conn, request)
+    try:
+        cleared = await package.take_back(
+            request.app.state.db_pool, validation_id, owner=owner, outbox=outbox,
+            remove=partial(package.remove_from_outbox, **_access(request)),
+        )
+    except (RecordError, psycopg.Error) as exc:
+        logger.warning("Unsent packages were not looked at: %s", type(exc).__name__)
+        return
+    if cleared:
+        emit_security_audit(
+            "validation_package_taken_back", actor=owner, details={"validation_id": validation_id}
+        )
 
 
 async def _write(
     request: Request, change: Callable[..., Awaitable[Any]], validation_id: str,
     *args: Any, **given: Any,
 ) -> ValidationView:
-    """Make one change as the owner, tell the open pages, and return the validation after it."""
-    owner = _owner(request)
+    """Make one change as the owner, and return the validation after it."""
     async with request_db_connection(request) as conn:
         assert conn is not None
-        await change(conn, validation_id, *args, **given, owner=owner)
-        signals.changed(validation_id)
+        await change(conn, validation_id, *args, **given, owner=_owner(request))
+    await _changed(request, validation_id)
+    async with request_db_connection(request) as conn:
+        assert conn is not None
         return await _view(conn, validation_id, request)
 
 
@@ -901,6 +947,7 @@ async def set_fact(
 
 @router.post(
     "/{validation_id}/files", response_model=ValidationView, status_code=201,
+    dependencies=[Depends(_owned)],
     openapi_extra={
         "requestBody": {"required": True, "content": {"application/octet-stream": _BINARY}}
     },
@@ -915,21 +962,26 @@ async def upload_file(
     disk, and is recorded once all of it is there."""
     owner, deploy, access = _owner(request), _deploy(request), _access(request)
     cap = MAX_BYTES[kind]
-    async with request_db_connection(request) as conn:
-        assert conn is not None
-        private, stored_id = await record.before_upload(
-            conn, validation_id, name=name, owner=owner, **deploy
-        )
     # Only to answer sooner: what counts is the bytes that arrive
     declared = request.headers.get("content-length", "")
     if declared.isdecimal() and int(declared[:20]) > cap:
         raise RecordError(f"{kind}_too_large")
+    volumes.check_access(**access)
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        # The last refusal that leaves both volumes free to change roles
+        private, stored_id = await record.before_upload(
+            conn, validation_id, name=name, owner=owner, **deploy
+        )
     file_id = uuid.uuid4().hex
     path = volumes.private_path(private, stored_id, file_id)
     try:
-        size, sha256 = await volumes.upload(
-            request.stream(), private_volume=private, path=path, cap=cap, **access
-        )
+        async with asyncio.timeout(UPLOAD_SECONDS):
+            size, sha256 = await volumes.upload(
+                request.stream(), private_volume=private, path=path, cap=cap, **access
+            )
+    except TimeoutError:
+        raise RecordError("upload_timeout") from None
     except ClientDisconnect:
         raise RecordError("upload_cut_off") from None  # nobody is left to read this
     except GatewayError as exc:
@@ -937,15 +989,22 @@ async def upload_file(
             raise RecordError(f"{kind}_too_large") from None
         raise
     try:
-        return await _write(
-            request, record.receive_file, validation_id, file_id=file_id, kind=kind, name=name,
-            media_type=None, size_bytes=size, sha256=sha256, volume_path=path, **deploy,
-        )
+        async with request_db_connection(request) as conn:
+            assert conn is not None
+            await record.receive_file(
+                conn, validation_id, file_id=file_id, kind=kind, name=name, media_type=None,
+                size_bytes=size, sha256=sha256, volume_path=path, owner=owner, **deploy,
+            )
     except (RecordError, psycopg.Error) as exc:
         # After a lost connection the row may be there, and it must not point at nothing
         if not isinstance(exc, psycopg.OperationalError):
             await volumes.remove(path, **access)
         raise
+    # The file has its row now, so nothing below may remove it
+    await _changed(request, validation_id)
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        return await _view(conn, validation_id, request)
 
 
 @router.delete("/{validation_id}/files/{file_id}", response_model=ValidationView)
@@ -1094,7 +1153,7 @@ async def _package_view(db: DbTarget, validation_id: str, request: Request) -> P
 
 
 async def _after_package(validation_id: str, event: str, request: Request) -> PackageView:
-    signals.changed(validation_id)
+    await _changed(request, validation_id)
     emit_security_audit(event, actor=_owner(request), details={"validation_id": validation_id})
     async with request_db_connection(request) as conn:
         assert conn is not None
@@ -1129,8 +1188,9 @@ async def approve_package(
 async def send_package(validation_id: Id, request: Request) -> PackageView:
     """Write the approved package to the outbox."""
     pool, deploy, access = request.app.state.db_pool, _deploy(request), _access(request)
+    await _changed(request, validation_id)  # what an earlier try left, before the new one goes out
     # The writer is bound to the outbox in use now; ``send`` holds and checks its own reading of it
-    outbox = deploy["outbox_override"] or (await record.get_settings(pool))["outbox_volume"]
+    outbox = await _outbox(pool, request)
     if outbox is None:
         raise RecordError("volumes_not_set")
     await package.send(

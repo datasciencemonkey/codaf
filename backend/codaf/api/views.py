@@ -1347,6 +1347,11 @@ class ValidationView(ValidationProgress):
     facts: list[FactView]
     points: list[PointView]
     files: list[FileView]
+    outbox_leftover: str | None = Field(
+        description="A failed send may have left this package in the outbox, and it is no longer"
+        " what was approved. The app removes it at the next change or send; it can be deleted by"
+        " hand too. Null: nothing is left"
+    )
     work: list[ValidationWorkView]
     alerts: list[AlertView] = Field(description="Raised and not marked as seen")
 
@@ -1357,11 +1362,17 @@ class PackageFileView(View):
     name: str
     size_bytes: int
     sha256: str
+    contradicted: list[str] | None = Field(
+        description="Only for a removed file: the items it spoke against"
+    )
 
 
 class PackagePointView(View):
     title: str
     detail: str | None
+    source: Literal["demo", "partner"] | None = Field(
+        description="demo: read from the recording; partner: added by hand"
+    )
     file_id: str | None
     start_s: float | None
 
@@ -1395,7 +1406,7 @@ class PackageItemView(View):
 
 
 class PackageManifestView(View):
-    """Exactly what is sent."""
+    """Exactly what is sent, but for its ids, the kind of cycle and which items must pass."""
 
     partner_name: str
     product_name: str

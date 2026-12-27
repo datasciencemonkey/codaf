@@ -6,10 +6,12 @@ lands in the private volume, is checked, and leaves only inside the package the 
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import io
 import json
+import logging
 import re
 import zipfile
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -44,6 +46,7 @@ class FilesApi(httpx.AsyncBaseTransport):
         self.files: dict[str, bytes] = {}
         self.answer: int | None = None
         self.on_put: Callable[[], Awaitable[Any]] | None = None
+        self.can_delete = True
         self.calls: list[tuple[str, str]] = []
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
@@ -52,6 +55,8 @@ class FilesApi(httpx.AsyncBaseTransport):
         path = request.url.path.removeprefix(FILES_API)
         self.calls.append((request.method, path))
         if request.method == "DELETE":
+            if not self.can_delete:
+                return httpx.Response(503)
             return httpx.Response(204 if self.files.pop(path, None) is not None else 404)
         if self.answer is not None:
             return httpx.Response(self.answer, text=f"secret {path}")
@@ -310,9 +315,12 @@ async def test_the_package_shown_is_the_one_that_is_sent(owner: Owner) -> None:
         await record.get_validation(owner.pool, owner.vid, owner=OWNER)
     )
     assert [f["name"] for f in shown["files"]] == ["demo.mp4", "diagram.png", "notes.md"]
-    assert [(f["file_id"], f["name"]) for f in shown["removed_files"]] == [(gone, "old.mp4")]
+    assert {f["contradicted"] for f in shown["files"]} == {None}
+    assert [(f["file_id"], f["name"], f["contradicted"]) for f in shown["removed_files"]] == [
+        (gone, "old.mp4", ["connected.demo"])
+    ]
     assert shown["facts"] == [{"fact_id": "uses_jdbc", "value": False, "reason": "Python only"}]
-    assert [p["title"] for p in shown["points"]] == ["Reads a table"]
+    assert [(p["title"], p["source"]) for p in shown["points"]] == [("Reads a table", "partner")]
     items = {i["item_id"]: i for i in shown["items"]}
     assert items["connected.docs"]["claim"] == "We do"
     assert {i: r["status"] for i, r in items.items()} == {
@@ -532,6 +540,235 @@ async def test_a_refusal_by_the_workspace_says_what_to_do(owner: Owner) -> None:
             ) == expected
     del owner.client.headers["X-Forwarded-Access-Token"]
     assert await owner.refused("GET", f"/files/{shown}/content") == (409, "sign_in_expired")
+
+
+async def test_an_upload_that_never_ends_is_stopped(
+    owner: Owner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(validations, "UPLOAD_SECONDS", 0.1)
+
+    async def body() -> AsyncIterator[bytes]:
+        while True:
+            yield b"x"
+            await asyncio.sleep(0.02)
+
+    assert await _code(owner.upload("demo", "a.mp4", body())) == (422, "upload_timeout")
+    assert (owner.files_api.files, await owner.rows()) == ({}, [])
+
+
+async def test_an_object_with_a_row_is_never_cleaned_up(
+    owner: Owner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whatever goes wrong after the commit, the file is recorded."""
+    async def broken(*_: Any) -> None:
+        raise psycopg.errors.DataError("while reading it back")
+
+    monkeypatch.setattr(validations, "_view", broken)
+    assert await _code(owner.upload("diagram", "a.png", png())) == (500, "internal_error")
+    (row,) = await owner.rows()
+    assert list(owner.files_api.files) == [row["volume_path"]]
+
+
+async def test_a_file_name_is_not_logged(
+    owner: Owner, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.DEBUG):
+        assert (await owner.upload("diagram", "Project Falcon.png", png())).status_code == 201
+    said = [r.getMessage() for r in caplog.records if BASE_URL not in r.getMessage()]  # the client
+    assert any("http_request" in line for line in said)
+    assert not any("Falcon" in line for line in said)
+
+
+# --- A volume keeps its role ------------------------------------------------------------------
+
+
+async def _settings(owner: Owner, private: str, outbox: str) -> tuple[int, str | None]:
+    reply = await owner.client.put(f"{ROOT}/settings", json={
+        "private_volume": private, "outbox_volume": outbox, "warehouse_id": None,
+    })
+    return reply.status_code, None if reply.is_success else reply.json()["detail"]["code"]
+
+
+CONFLICT = (409, "volume_role_conflict")
+
+
+async def test_the_volumes_cannot_swap_during_the_first_upload(owner: Owner) -> None:
+    swaps = []
+
+    async def swap() -> None:
+        swaps.append(await _settings(owner, OUTBOX, PRIVATE))
+
+    owner.files_api.on_put = swap
+    assert (await owner.upload("diagram", "a.png", png())).status_code == 201
+    assert swaps == [CONFLICT]
+
+
+async def test_a_volume_that_may_hold_an_unchecked_file_never_becomes_the_outbox(
+    owner: Owner,
+) -> None:
+    owner.files_api.can_delete = False
+    owner.files_api.on_put = lambda: owner.pool_run(
+        "UPDATE codaf.validation_cycles SET closed_at = NOW()"
+    )
+    assert await _code(owner.upload("diagram", "a.png", png())) == (409, "no_open_cycle")
+    assert await owner.rows() == [] and len(owner.files_api.within(PRIVATE)) == 1
+    assert await _settings(owner, OUTBOX, PRIVATE) == CONFLICT
+    assert await _settings(owner, "/Volumes/main/pf/new", PRIVATE) == CONFLICT
+    assert await _settings(owner, "/Volumes/main/pf/new", OUTBOX) == (200, None)
+
+
+async def test_volumes_set_the_wrong_way_round_can_be_corrected_before_an_upload(
+    owner: Owner,
+) -> None:
+    assert await _settings(owner, OUTBOX, PRIVATE) == (200, None)
+    # Refused before a byte was sent, so nothing can be in either volume
+    big = {"content-length": "24000001"}
+    assert await _code(owner.upload("demo", "a.mp4", b"x", **big)) == (422, "demo_too_large")
+    token = owner.client.headers.pop("X-Forwarded-Access-Token")
+    assert await _code(owner.upload("demo", "a.mp4", b"x")) == (409, "sign_in_expired")
+    owner.client.headers["X-Forwarded-Access-Token"] = token
+    assert await _settings(owner, PRIVATE, OUTBOX) == (200, None)
+    assert (await owner.upload("diagram", "a.png", png())).status_code == 201
+
+
+async def test_a_deploys_private_volume_is_used_and_keeps_its_role(
+    pool: AsyncConnectionPool, files_api: FilesApi
+) -> None:
+    deploy = "/Volumes/main/deploy/private"
+    owner = await _start(_app(pool, CODAF_VALIDATION_PRIVATE_VOLUME=deploy), pool, files_api)
+    await owner.pool_run("UPDATE codaf.validation_settings SET private_volume = %s,"
+                         " outbox_volume = %s", PRIVATE, OUTBOX)
+    files_api.can_delete = False
+    files_api.on_put = lambda: owner.pool_run(
+        "UPDATE codaf.validation_cycles SET closed_at = NOW()"
+    )
+    assert await _code(owner.upload("diagram", "a.png", png())) == (409, "no_open_cycle")
+    assert len(files_api.within(deploy)) == 1 and files_api.within(PRIVATE) == {}
+    # The next deployment has it as the outbox
+    files_api.on_put = None
+    swapped = await _start(_app(pool, CODAF_VALIDATION_OUTBOX_VOLUME=deploy), pool, files_api, "B")
+    assert await _code(swapped.upload("diagram", "a.png", png())) == CONFLICT
+    assert files_api.within(PRIVATE) == {}
+    # In its own role it goes on working
+    fine = await _start(_app(pool, CODAF_VALIDATION_PRIVATE_VOLUME=deploy), pool, files_api, "C")
+    assert (await fine.upload("diagram", "a.png", png())).status_code == 201
+    assert (await fine.rows())[0]["volume_path"].startswith(deploy + "/")
+    for one in (owner, swapped, fine):
+        await one.client.aclose()
+
+
+# --- What a failed send may leave behind ------------------------------------------------------
+
+
+async def _failed_send(owner: Owner) -> str:
+    """Approved, and the zip reached the outbox, but the answer never came back."""
+    await owner.ready()
+    sha256 = (await owner.ok("GET", "/package"))["manifest_sha256"]
+    await owner.ok("POST", "/package/approve", {"manifest_sha256": sha256})
+
+    async def cut() -> None:
+        raise httpx.ReadError("cut")
+
+    owner.files_api.on_put = cut
+    assert await owner.refused("POST", "/package/send") == (503, "storage_unavailable")
+    owner.files_api.on_put = None
+    (path,) = owner.files_api.within(OUTBOX)
+    # The approval still stands, so this is what sending again puts there anyway
+    assert (await owner.ok("GET", ""))["outbox_leftover"] is None
+    return path
+
+
+async def _withdraw(owner: Owner) -> None:
+    demo = next(f for f in await owner.rows() if f["kind"] == "demo" and f["state"] == "checked")
+    await owner.ok("DELETE", f"/files/{demo['file_id']}")
+
+
+async def _packages(owner: Owner) -> list[Any]:
+    async with owner.pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT state, outbox_removed_at IS NOT NULL FROM codaf.validation_packages"
+            " ORDER BY created_at"
+        )
+        return await cur.fetchall()
+
+
+async def test_withdrawing_a_file_takes_back_a_package_a_failed_send_left(owner: Owner) -> None:
+    path = await _failed_send(owner)
+    owner.files_api.can_delete = False
+    await _withdraw(owner)  # the change itself always goes through
+    assert (await owner.ok("GET", ""))["outbox_leftover"] == path
+    assert await _packages(owner) == [("approved", False)]
+    owner.files_api.can_delete = True
+    view = await owner.ok("POST", "/items/connected.docs/claim", {"words": "We do"})
+    assert view["outbox_leftover"] is None and owner.files_api.within(OUTBOX) == {}
+    assert await _packages(owner) == [("approved", True)]
+
+
+async def test_a_package_left_in_an_older_outbox_is_taken_back_at_the_next_send(
+    owner: Owner,
+) -> None:
+    await _failed_send(owner)
+    assert await _settings(owner, PRIVATE, OUTBOX + "2") == (200, None)
+    assert await owner.refused("POST", "/package/send") == (409, "outbox_changed")
+    assert owner.files_api.within(OUTBOX) == {}
+    assert await _packages(owner) == [("approved", True)]
+
+
+async def test_a_sent_package_is_never_taken_back(owner: Owner) -> None:
+    """Its path is also that of the failed one before it, which could not be removed."""
+    path = await _failed_send(owner)
+    owner.files_api.can_delete = False
+    await owner.ok("POST", "/items/connected.docs/claim", {"words": "We do"})
+    sha256 = (await owner.ok("GET", "/package"))["manifest_sha256"]
+    await owner.ok("POST", "/package/approve", {"manifest_sha256": sha256})
+    await owner.ok("POST", "/package/send")
+    owner.files_api.can_delete = True
+    assert await _packages(owner) == [("approved", True), ("written", False)]
+    view = await owner.ok("POST", "/cycles")
+    await _withdraw(owner)
+    assert view["outbox_leftover"] is None and list(owner.files_api.within(OUTBOX)) == [path]
+
+
+async def test_a_zip_that_lands_after_its_send_lost_the_lock_is_found_again(owner: Owner) -> None:
+    await owner.ready()
+    sha256 = (await owner.ok("GET", "/package"))["manifest_sha256"]
+    await owner.ok("POST", "/package/approve", {"manifest_sha256": sha256})
+    landed = owner.files_api.files
+
+    async def lose_the_lock() -> None:
+        ((path, body),) = owner.files_api.within(OUTBOX).items()
+        del landed[path]  # not there yet
+        await owner.pool_run(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+            " WHERE state = 'idle in transaction'"
+        )
+        await _withdraw(owner)
+        assert await _packages(owner) == [("approved", True)]
+        landed[path] = body
+
+    owner.files_api.on_put = lose_the_lock
+    assert await owner.refused("POST", "/package/send") == (503, "database_unavailable")
+    assert len(owner.files_api.within(OUTBOX)) == 1
+    assert (await owner.ok("GET", ""))["outbox_leftover"]
+    await owner.ok("POST", "/items/connected.docs/claim", {"words": "We do"})
+    assert owner.files_api.within(OUTBOX) == {}
+
+
+async def test_sending_does_not_wait_for_long_behind_another_change(
+    owner: Owner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await owner.ready()
+    sha256 = (await owner.ok("GET", "/package"))["manifest_sha256"]
+    await owner.ok("POST", "/package/approve", {"manifest_sha256": sha256})
+    monkeypatch.setattr(record, "LOCK_SECONDS", 0.1)
+    async with owner.pool.connection() as conn, conn.transaction():
+        await conn.execute("SELECT 1 FROM codaf.validations FOR UPDATE")
+        assert await owner.refused("POST", "/package/send") == (409, "busy")
+        assert await owner.refused(
+            "POST", "/files", params={"kind": "other", "name": "b.pdf"}, content=pdf()
+        ) == (409, "busy")
+    assert owner.files_api.within(OUTBOX) == {}
+    assert (await owner.ok("POST", "/package/send"))["state"] == "written"
 
 
 # --- Playing back -----------------------------------------------------------------------------

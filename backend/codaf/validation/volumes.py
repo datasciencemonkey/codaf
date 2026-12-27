@@ -55,6 +55,11 @@ def private_path(volume: str, validation_id: str, file_id: str) -> str:
     return path
 
 
+def check_access(host: str, token: str) -> None:
+    """What every call here checks first: a workspace, and a token that could be one."""
+    _check_access(host, token)
+
+
 async def upload(
     chunks: AsyncIterator[bytes],
     *,

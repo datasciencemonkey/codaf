@@ -27,6 +27,18 @@ Code: `backend/codaf/api/validations.py`. Tests: `tests/test_validation_file_rou
   the thread would use a file that is already closed.
 - **For tests, replace `volumes._client`.** Every volume request goes through it, the outbox's too.
 
+- **A volume gets its role before the first byte, not with the file's row.** An upload can be refused after
+  its bytes arrived, and its clean-up can fail. So refuse whatever you can before `record.before_upload`:
+  after it, an owner who set the two volumes the wrong way round can no longer swap them.
+- **`take_back` runs in `_changed`, after each committed change.** It cannot fail the change; what it could
+  not remove shows as `outbox_leftover` and is tried again. Every package of a cycle has the same path, so
+  a sent one protects that path. A send that lost its lock may still land its zip later, so a send that
+  ends badly clears `outbox_removed_at`.
+- **`LockNotAvailable` is an `OperationalError`** in psycopg. Turn it into `busy` where the lock is taken, or
+  it reads as a lost connection.
+- **The file name is only in the query string,** which the app's request log leaves out; uvicorn's access
+  log is off. Do not turn that on. What the Databricks Apps proxy logs is not known.
+
 ## Seen live (2026-12-27, a local server on real volumes, made-up files)
 - 20 MB went up in 0.6 s, a package of the same size was sent in 1.6 s, and Chrome played and seeked the
   clip in 2 MiB parts.
