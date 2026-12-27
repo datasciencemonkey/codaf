@@ -1,0 +1,494 @@
+"""What an uploaded file must be before anything reads or packages it (#375)."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import re
+import struct
+import subprocess
+import tarfile
+import zipfile
+import zlib
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from codaf.validation import file_checks
+from codaf.validation.file_checks import MAX_BYTES, REFUSALS, CheckedFile, FileRefused
+from codaf.validation.gateway import TemporaryFailure
+
+
+def check(kind: str, name: str, content: bytes) -> CheckedFile:
+    sha256 = hashlib.sha256(content).hexdigest()
+    return file_checks.check_file(kind, name, content, size=len(content), sha256=sha256)
+
+
+def refusal(kind: str, name: str, content: bytes) -> str:
+    with pytest.raises(FileRefused) as refused:
+        check(kind, name, content)
+    assert refused.value.code in REFUSALS
+    return refused.value.code
+
+
+# --- small files, built here -----------------------------------------------------------------
+
+
+def chunk(kind: bytes, data: bytes = b"") -> bytes:
+    crc = struct.pack(">I", zlib.crc32(kind + data))
+    return struct.pack(">I", len(data)) + kind + data + crc
+
+
+PIXEL = zlib.compress(b"\0\xff\0\0")
+
+
+def png(*extra: bytes) -> bytes:
+    header = chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+    pixels = chunk(b"IDAT", PIXEL)
+    return b"\x89PNG\r\n\x1a\n" + header + b"".join(extra) + pixels + chunk(b"IEND")
+
+
+def segment(marker: int, data: bytes) -> bytes:
+    return bytes((0xFF, marker)) + struct.pack(">H", len(data) + 2) + data
+
+
+FRAME = segment(0xC0, b"\x08\0\x01\0\x01\x01\x01\x11\0")
+SCAN = segment(0xDA, b"\x01\x01\0\0\x3f\0")
+# A stuffed 0xFF, a restart marker and fill bytes, which are not the end of the picture
+PIXELS = b"\x12\xff\x00\x34\xff\xd0\x56\xff\xff"
+
+
+def jpeg(*extra: bytes) -> bytes:
+    return b"\xff\xd8" + b"".join(extra) + FRAME + SCAN + PIXELS + b"\xff\xd9"
+
+
+def pdf(*objects: bytes, end: bytes = b"%%EOF\r\n") -> bytes:
+    body = b"\n".join((b"1 0 obj\n<< /Type /Catalog >>\nendobj", *objects))
+    return b"%PDF-1.7\n" + body + b"\nstartxref\n0\n" + end
+
+
+PLAIN = b"/Type/ObjStm/N 1/First 4/Filter/FlateDecode"
+NAMES = b"1 0 << /Names << /EmbeddedFiles 5 0 R >> >>"
+
+
+def stream(entries: bytes, data: bytes, between: bytes = b"") -> bytes:
+    return b"9 0 obj\n<<" + entries + b">>" + between + b"stream\n" + data + b"\nendstream\nendobj"
+
+
+def object_stream(text: bytes, entries: bytes = PLAIN) -> bytes:
+    return stream(entries, zlib.compress(text))
+
+
+def box(kind: bytes, *parts: bytes) -> bytes:
+    data = b"".join(parts)
+    return struct.pack(">I", len(data) + 8) + kind + data
+
+
+def track(handler: bytes) -> bytes:
+    return box(b"trak", box(b"tkhd"), box(b"mdia", box(b"hdlr", bytes(8), handler, bytes(13))))
+
+
+def mvhd(duration: int, scale: int = 1000) -> bytes:
+    return box(b"mvhd", bytes(12), struct.pack(">II", scale, duration), bytes(80))
+
+
+def mp4(
+    *tracks: bytes, header: bytes | None = None, brand: bytes = b"isom", end: bytes = b""
+) -> bytes:
+    moov = box(b"moov", header or mvhd(5400), *(tracks or (track(b"vide"), track(b"soun"))))
+    return box(b"ftyp", brand, bytes(4)) + box(b"mdat", b"frames") + moov + end
+
+
+def element(name: str, *parts: bytes, size: int | None = None) -> bytes:
+    """``size`` replaces the true one, which may be ``UNKNOWN_SIZE``."""
+    data = b"".join(parts)
+    return bytes.fromhex(name) + ((1 << 56) | (size or len(data))).to_bytes(8, "big") + data
+
+
+UNKNOWN_SIZE = (1 << 56) - 1
+EBML = element("1a45dfa3", element("4282", b"webm"))
+VIDEO, SOUND = (element("ae", element("83", bytes((number,)))) for number in (1, 2))
+
+
+def info(duration: float | None = 5400.0, *extra: bytes) -> bytes:
+    length = b"" if duration is None else element("4489", struct.pack(">d", duration))
+    return element("1549a966", *extra, length)
+
+
+# A block, in a cluster whose end the recorder did not know yet
+LIVE_CLUSTER = element("1f43b675", element("a3", b"frame"), size=UNKNOWN_SIZE)
+
+
+def webm(*parts: bytes, size: int | None = None, header: bytes = EBML) -> bytes:
+    parts = parts or (info(), element("1654ae6b", VIDEO, SOUND))
+    return header + element("18538067", *parts, element("1f43b675", b"frames"), size=size)
+
+
+def zipped() -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr("client.py", "print('hello')")
+    return out.getvalue()
+
+
+def tarred() -> bytes:
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as archive:
+        archive.addfile(tarfile.TarInfo("client.py"))
+    return out.getvalue()
+
+
+def git(cwd: Path, *args: str) -> None:
+    who = ("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false")
+    subprocess.run(  # noqa: S603
+        ["git", *who, "-c", "core.hooksPath=/dev/null", *args],  # noqa: S607
+        cwd=cwd, check=True, capture_output=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def bundles(tmp_path_factory: pytest.TempPathFactory) -> dict[str, bytes]:
+    """``whole`` holds every commit; ``part`` only the last one, so it needs the one before."""
+    repo = tmp_path_factory.mktemp("repo")
+    git(repo, "init", "-q", "-b", "main")
+    for number in ("1", "2"):
+        (repo / "client.py").write_text(f"print({number})")
+        git(repo, "add", ".")
+        git(repo, "commit", "-q", "-m", number)
+    git(repo, "bundle", "create", "whole", "--all")
+    git(repo, "bundle", "create", "part", "main~1..main")
+    return {name: (repo / name).read_bytes() for name in ("whole", "part")}
+
+
+def case_id(value: object) -> str | None:
+    return "file" if isinstance(value, bytes) else None  # some of these are megabytes long
+
+
+# --- what is accepted ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("kind", "name", "content", "expected"),
+    [
+        ("demo", "Demo.MP4", mp4(), CheckedFile("video/mp4", 5.4, True)),
+        ("demo", "demo.mov", mp4(track(b"vide"), brand=b"qt  "),
+         CheckedFile("video/quicktime", 5.4, False)),
+        ("demo", "old.mov", mp4()[16:], CheckedFile("video/quicktime", 5.4, True)),  # no ftyp
+        ("demo", "long.mp4",
+         mp4(header=box(b"mvhd", b"\x01", bytes(19), struct.pack(">IQ", 1000, 5400), bytes(80))),
+         CheckedFile("video/mp4", 5.4, True)),
+        ("demo", "demo.webm", webm(), CheckedFile("video/webm", 5.4, True)),
+        ("demo", "silent.webm",
+         webm(info(54.0, element("2ad7b1", b"\x05\xf5\xe1\x00")), element("1654ae6b", VIDEO)),
+         CheckedFile("video/webm", 5.4, False)),
+        ("demo", "live.webm", webm(size=UNKNOWN_SIZE), CheckedFile("video/webm", 5.4, True)),
+        ("demo", "live.webm",
+         webm(info(), element("1654ae6b", VIDEO), LIVE_CLUSTER, LIVE_CLUSTER, size=UNKNOWN_SIZE),
+         CheckedFile("video/webm", 5.4, False)),
+        ("diagram", "a.png", png(), CheckedFile("image/png")),
+        ("diagram", "a.jpeg", jpeg(segment(0xE1, b"camera \xff\xd9")), CheckedFile("image/jpeg")),
+        ("diagram", "a.pdf", pdf(object_stream(b"1 0 << /Title (x) >>")),
+         CheckedFile("application/pdf")),
+        ("other", "clip.mp4", mp4(), CheckedFile("video/mp4", 5.4, True)),
+        ("other", "a.md", "# Title\n--- \nnaïve".encode(), CheckedFile("text/markdown")),
+        ("diagram", "a.pdf", pdf(
+            object_stream(b"1 0 <<>>", b"/Type /Obj#53tm /Filter [ /FlateDecode ] /N 1 /First 4"),
+            # Any other stream may have any filter, and its text may look like a dictionary
+            stream(b"/Filter [/ASCII85Decode /FlateDecode] /DecodeParms [null null]", b"Gb~>"),
+            b"4 0 obj << /First 5 0 R /A << /S /Named /N /NextPage >> >> endobj",  # an outline
+            stream(b"/Title (an \\( >> stream\n\\) (nested)) /ID <28> % ( <<\n", b"BT ET"),
+        ), CheckedFile("application/pdf")),
+        ("other", "a.txt", b"the diff --git header", CheckedFile("text/plain")),
+        ("other", "a.md", b"# v2 git bundle\n\nHow the format works", CheckedFile("text/markdown")),
+        ("other", "a.txt", b"LZIP is a format", CheckedFile("text/plain")),
+        ("other", "a.txt", b"070701 is a part number", CheckedFile("text/plain")),
+        ("other", "a.txt", b"x" * 257 + b"ustar", CheckedFile("text/plain")),
+    ],
+    ids=case_id,
+)
+def test_a_good_file_gets_its_type_from_its_content(
+    kind: str, name: str, content: bytes, expected: CheckedFile
+) -> None:
+    assert check(kind, name, content) == expected
+
+
+def test_a_whole_repo_bundle_is_accepted(bundles: dict[str, bytes]) -> None:
+    assert check("repo_bundle", "repo", bundles["whole"]).media_type == "application/x-git-bundle"
+
+
+# --- every kind ------------------------------------------------------------------------------
+
+
+def test_a_file_that_is_not_the_one_received_is_refused() -> None:
+    good, sha256 = png(), hashlib.sha256(png()).hexdigest()
+    for size, digest in ((len(good) + 1, sha256), (len(good), "0" * 64)):
+        with pytest.raises(FileRefused, match="file_changed"):
+            file_checks.check_file("diagram", "a.png", good, size=size, sha256=digest)
+
+
+def test_each_kind_has_its_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert MAX_BYTES == {
+        "demo": 24_000_000, "diagram": 20_000_000, "other": 24_000_000, "repo_bundle": 100_000_000,
+    }
+    monkeypatch.setitem(MAX_BYTES, "diagram", len(png()) - 1)
+    assert refusal("diagram", "a.png", png()) == "too_large"
+    assert refusal("diagram", "a.png", b"") == "empty"
+
+
+def test_every_refusal_says_what_to_do_next() -> None:
+    assert "editor" in REFUSALS["no_duration"]  # the file may already be an mp4
+    for text in REFUSALS.values():
+        assert len(re.findall(r"[.](?: |$)", text)) >= 2, text  # what is wrong, then the next step
+
+
+# --- code and archives -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("kind", "name", "content", "code"),
+    [
+        ("other", "client.py", b"print('hello')", "type_not_allowed"),
+        ("other", "schema.sql", b"SELECT 1", "type_not_allowed"),
+        ("other", "README", b"text", "type_not_allowed"),
+        ("other", "page.svg", b"<svg/>", "type_not_allowed"),
+        ("demo", "a.png", png(), "type_not_allowed"),
+        ("diagram", "a.mp4", mp4(), "type_not_allowed"),
+        ("diagram", "a.txt", b"text", "type_not_allowed"),
+        ("other", "a.txt", b"notes\r\n\r\ndiff --git a/x b/x\r\n", "patch"),
+        ("other", "a.md", b"\xef\xbb\xbfdiff --git a/x b/x\n", "patch"),
+        ("other", "a.txt", b"--- a/client.py\n+++ b/client.py\n", "patch"),
+        ("other", "a.txt", b"x\r--- a/client.py\r+++ b/client.py\r", "patch"),
+        ("other", "a.txt", b"caf\xe9", "not_text"),
+        ("other", "a.txt", b"a\0b", "not_text"),
+        ("other", "a.txt", zipped(), "archive"),
+        ("other", "a.txt", tarred(), "archive"),
+        ("other", "a.txt", b"\x1f\x8b\x08rest", "archive"),
+        ("diagram", "a.png", png() + zipped(), "archive"),
+        ("diagram", "a.png", png(chunk(b"teXt", zipped())), "archive"),
+        ("demo", "a.mp4", mp4(end=box(b"free", zipped(), bytes(70_000))), "archive"),
+    ],
+    ids=case_id,
+)
+def test_code_and_archives_are_refused(kind: str, name: str, content: bytes, code: str) -> None:
+    assert refusal(kind, name, content) == code
+
+
+def test_the_end_of_a_split_zip_is_refused_also_where_python_raises_on_it() -> None:
+    last = b"PK\x05\x06\x01" + bytes(17)  # says it is disk 1, so only ``is_zipfile`` knows it
+    assert refusal("diagram", "a.png", png() + last) == "archive"
+    split = struct.pack("<4sLQL", b"PK\x06\x07", 1, 0, 2) + last
+    assert refusal("diagram", "a.png", png() + split) in {"archive", "trailing_data"}
+
+
+@pytest.mark.parametrize(
+    ("kind", "name", "wrap"),
+    [
+        ("other", "repo.bundle", lambda bundle: bundle),
+        ("other", "repo.txt", lambda bundle: bundle),
+        ("diagram", "a.png", lambda bundle: png() + bundle),
+        ("demo", "a.mp4", lambda bundle: mp4(end=box(b"free", bundle))),
+    ],
+)
+def test_a_git_bundle_is_only_ever_a_repo_bundle(
+    bundles: dict[str, bytes], kind: str, name: str, wrap: Callable[[bytes], bytes]
+) -> None:
+    assert refusal(kind, name, wrap(bundles["whole"])) == "git_bundle"
+
+
+# --- pictures and pdf ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "code"),
+    [
+        ("a.png", jpeg(), "wrong_content"),
+        ("a.png", png() + b"\n", "trailing_data"),
+        ("a.png", png()[:-1], "broken_file"),
+        ("a.png", png()[:30], "broken_file"),
+        ("a.png", png().replace(PIXEL, bytes(len(PIXEL))), "broken_file"),  # checksum is now wrong
+        ("a.png", png(chunk(b"teXt") * file_checks.MAX_PARTS), "broken_file"),
+        ("a.png", b"\x89PNG\r\n\x1a\n" + chunk(b"IEND"), "broken_file"),
+        ("a.jpg", png(), "wrong_content"),
+        ("a.jpg", jpeg() + b"\0", "trailing_data"),
+        ("a.jpg", jpeg()[:-2], "broken_file"),
+        ("a.jpg", jpeg()[:-1], "broken_file"),
+        ("a.jpg", b"\xff\xd8\xff\xd9", "broken_file"),
+        ("a.jpg", b"\xff\xd8\xff\xe0\0\x01" + jpeg()[2:], "broken_file"),  # a length under 2
+        ("a.jpg", b"\xff\xd8\xff\xe0\xff\xff", "broken_file"),
+        ("a.jpg", jpeg(segment(0xFE, b"") * file_checks.MAX_PARTS), "broken_file"),
+        ("a.pdf", png(), "wrong_content"),
+        ("a.pdf", pdf(end=b""), "broken_file"),
+        ("a.pdf", pdf(end=b"%%EOF\nmore"), "trailing_data"),
+        ("a.pdf", pdf(b"<< /Type /EmbeddedFile >>"), "attachment"),
+        ("a.pdf", pdf(b"<< /Type /Embedded#46ile >>"), "attachment"),
+        ("a.pdf", pdf(b"<< /Type /Filespec /EF << /F 5 0 R >> >>"), "attachment"),
+        ("a.pdf", pdf(b"<< /Type /Filespec /EF 5 0 R >>"), "attachment"),
+        ("a.pdf", pdf(object_stream(NAMES)), "attachment"),
+        # No /Type, and one that nothing marks as an object stream: every stream is unpacked
+        ("a.pdf", pdf(object_stream(NAMES, b"/N 1/First 4/Filter/FlateDecode")), "attachment"),
+        ("a.pdf", pdf(object_stream(NAMES, b"/Filter/FlateDecode")), "attachment"),
+        ("a.pdf", pdf(object_stream(bytes(1 << 20) + NAMES, b"/Filter/FlateDecode")), "attachment"),
+        ("a.pdf", pdf(object_stream(bytes((1 << 20) - 25) + NAMES, b"/X/Y")), "attachment"),
+        # Inside another stream, where a reader can still be pointed to
+        ("a.pdf", pdf(stream(b"/Length 99", object_stream(NAMES))), "attachment"),
+        # Words that look like the start of the data, before the real one
+        ("a.pdf", pdf(object_stream(NAMES, PLAIN + b"/T (stream\n)")), "attachment"),
+        ("a.pdf", pdf(object_stream(NAMES, PLAIN + b"% >>stream\n")), "attachment"),
+        ("a.pdf", pdf(object_stream(NAMES, PLAIN + b"/T (>>stream\nendstream)")), "attachment"),
+        # Any filter but plain deflate
+        ("a.pdf", pdf(stream(
+            b"/Type/ObjStm/N 1/First 4/Filter[/ASCIIHexDecode/FlateDecode]",
+            zlib.compress(NAMES).hex().encode())), "pdf_unreadable"),
+        ("a.pdf", pdf(stream(
+            b"/N 1/First 4/Filter[/ASCIIHexDecode/FlateDecode]",
+            zlib.compress(NAMES).hex().encode())), "pdf_unreadable"),
+        ("a.pdf", pdf(object_stream(
+            zlib.compress(NAMES), b"/Type/ObjStm/N 1/First 4/Filter[/FlateDecode/FlateDecode]")),
+         "pdf_unreadable"),
+        ("a.pdf", pdf(object_stream(b"1 0 x", PLAIN + b"/Filter/LZWDecode")), "pdf_unreadable"),
+        ("a.pdf", pdf(object_stream(b"1 0 x", b"/Type/ObjStm/Filter 5 0 R")), "pdf_unreadable"),
+        ("a.pdf", pdf(object_stream(b"1 0 x", b"/Type/ObjStm/Filter/Fl")), "pdf_unreadable"),
+        ("a.pdf", pdf(stream(b"/Type/ObjStm/N 1/First 4", b"1 0 x")), "pdf_unreadable"),
+        ("a.pdf", pdf(object_stream(b"1 0 x", PLAIN + b"/DecodeParms<</Predictor 12>>")),
+         "pdf_unreadable"),
+        ("a.pdf", pdf(stream(PLAIN, b"not deflate")), "pdf_unreadable"),
+        ("a.pdf", pdf(stream(PLAIN, zlib.compress(b"1 0 x")[:-6])), "pdf_unreadable"),
+        ("a.pdf", pdf(object_stream(b"\x02\x01\x05")), "pdf_unreadable"),
+        ("a.pdf", pdf(stream(PLAIN, zlib.compress(b"1 0 x"), b" % note\n")), "pdf_unreadable"),
+        ("a.pdf", pdf(stream(b"/N 1/First 4/Filter/Any", b"1 0 x", b" %\n")), "pdf_unreadable"),
+        ("a.pdf", pdf(b"5 0 obj << /Type /ObjStm >>"), "pdf_unreadable"),
+        ("a.pdf", pdf(b"5 0 obj << /Title (never closed >>"), "pdf_unreadable"),
+        ("a.pdf", pdf(b"5 0 obj << /Kids [ "), "pdf_unreadable"),
+        ("a.pdf", pdf(b"<< /Root 1 0 R /Encrypt 5 0 R >>"), "pdf_locked"),
+    ],
+    ids=case_id,
+)
+def test_a_broken_or_loaded_document_is_refused(name: str, content: bytes, code: str) -> None:
+    assert refusal("diagram", name, content) == code
+
+
+def test_a_small_pdf_cannot_unpack_without_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    packed = object_stream(b"1 0 " + bytes(600))
+    assert check("diagram", "a.pdf", pdf(packed)).media_type == "application/pdf"
+    monkeypatch.setattr(file_checks, "MAX_UNPACKED_BYTES", 1000)
+    assert refusal("diagram", "a.pdf", pdf(packed, packed)) == "pdf_unreadable"  # one shared limit
+
+
+def test_dictionaries_inside_each_other_do_not_take_quadratic_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    nested = b"1 0 obj<<" * 200 + b">>" * 200
+    assert check("diagram", "a.pdf", pdf(nested)).media_type == "application/pdf"
+    monkeypatch.setattr(file_checks, "MAX_PDF_WORK", 1_000_000)
+    assert refusal("diagram", "a.pdf", pdf(nested)) == "pdf_unreadable"
+
+
+def test_the_number_of_unpacked_streams_is_limited(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(file_checks, "MAX_PARTS", 2)
+    small = object_stream(b"1 0 x")
+    assert check("diagram", "a.pdf", pdf(small, small)).media_type == "application/pdf"
+    assert refusal("diagram", "a.pdf", pdf(small, small, small)) == "pdf_unreadable"
+
+
+# --- clips -----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "code"),
+    [
+        ("a.mp4", webm(), "wrong_content"),
+        ("a.mp4", mp4()[:-1], "broken_file"),
+        ("a.mp4", mp4(end=b"\0\0\0"), "broken_file"),
+        ("a.mp4", mp4(end=b"extra bytes"), "broken_file"),
+        ("a.mp4", mp4(end=b"\0\0\0\0free"), "broken_file"),  # "to the end": hides what follows
+        ("a.mp4", mp4(end=b"\0\0\0\x01free" + bytes(8)), "broken_file"),  # a size of nothing
+        ("a.mp4", mp4(end=b"\0\0\0\x01free" + b"\xff" * 8), "broken_file"),
+        ("a.mp4", mp4(end=b"\0\0\0\x01free"), "broken_file"),
+        ("a.mp4", mp4(end=box(b"free") * file_checks.MAX_PARTS), "broken_file"),
+        ("a.mp4", mp4(end=mp4()), "broken_file"),  # two films in one file
+        ("a.mp4", mp4()[:20], "broken_file"),
+        ("a.mp4", box(b"ftyp", b"isom", bytes(4)) + box(b"mdat"), "no_duration"),
+        ("a.mp4", mp4(header=box(b"free")), "no_duration"),
+        ("a.mp4", mp4(header=box(b"mvhd")), "no_duration"),
+        ("a.mp4", mp4(header=mvhd(0)), "no_duration"),
+        ("a.mp4", mp4(header=mvhd(5400, scale=0)), "no_duration"),
+        ("a.mp4", mp4(header=mvhd(0xFFFFFFFF, scale=90_000)), "no_duration"),
+        ("a.mp4", mp4(header=mvhd(86_401, scale=1)), "no_duration"),
+        ("a.mp4", mp4(track(b"soun")), "no_video"),
+        ("a.webm", mp4(), "wrong_content"),
+        ("a.webm", webm(header=element("1a45dfa3", element("4282", b"matroska"))), "wrong_content"),
+        ("a.webm", webm() + b"\0", "trailing_data"),
+        ("a.webm", webm()[:-1], "broken_file"),
+        ("a.webm", EBML, "broken_file"),
+        ("a.webm", EBML[:9], "broken_file"),
+        ("a.webm", webm(b"\0"), "broken_file"),  # an id that never ends
+        ("a.webm", webm(b"\xec\0"), "broken_file"),  # a size that never ends
+        ("a.webm", webm(info(), element("ec") * file_checks.MAX_PARTS), "broken_file"),
+        ("a.webm", webm(element("1654ae6b", VIDEO)), "no_duration"),
+        ("a.webm", webm(info(None), element("1654ae6b", VIDEO)), "no_duration"),
+        ("a.webm", webm(info(0.0), element("1654ae6b", VIDEO)), "no_duration"),
+        ("a.webm", webm(info(-1.0), element("1654ae6b", VIDEO)), "no_duration"),
+        ("a.webm", webm(info(float("nan")), element("1654ae6b", VIDEO)), "no_duration"),
+        ("a.webm", webm(info(float("inf")), element("1654ae6b", VIDEO)), "no_duration"),
+        ("a.webm", webm(element("1549a966", element("4489", b"abc")), VIDEO), "no_duration"),
+        ("a.webm", webm(info(), element("1654ae6b", SOUND)), "no_video"),
+        ("a.webm", webm(info(), element("1654ae6b", VIDEO), LIVE_CLUSTER, element("1941a469")),
+         "attachment"),
+        ("a.webm",
+         webm(info(), element("1654ae6b", VIDEO), LIVE_CLUSTER, b"junk", size=UNKNOWN_SIZE),
+         "broken_file"),
+        # Only a cluster may leave its size open
+        ("a.webm", webm(info(), element("1654ae6b", VIDEO), element("ec", size=UNKNOWN_SIZE)),
+         "broken_file"),
+        ("a.webm", webm(info(), element("1654ae6b", VIDEO), element("1941a469")), "attachment"),
+    ],
+    ids=case_id,
+)
+def test_a_clip_that_cannot_be_trusted_is_refused(name: str, content: bytes, code: str) -> None:
+    assert refusal("demo", name, content) == code
+    assert refusal("other", name, content) == code
+
+
+# --- repo bundles ---------------------------------------------------------------------------
+
+
+def test_a_bundle_that_is_not_the_whole_repo_is_refused(bundles: dict[str, bytes]) -> None:
+    whole = bundles["whole"]
+    partial_clone = whole.replace(
+        b"# v2 git bundle\n", b"# v3 git bundle\n@object-format=sha1\n@filter=blob:none\n"
+    )
+    for content, code in (
+        (bundles["part"], "bundle_incomplete"),
+        (partial_clone, "bundle_incomplete"),
+        (zipped(), "not_a_bundle"),
+        (whole[:-1], "broken_bundle"),
+        (whole + b"\0", "broken_bundle"),
+        (whole.partition(b"\n\n")[0], "broken_bundle"),
+        (b"# v2 git bundle\n\n" + whole.partition(b"\n\n")[2], "broken_bundle"),  # no branch
+        (whole.replace(b" refs/", b"\0refs/"), "broken_bundle"),  # only git itself notices
+        (b"# v2 git bundle\n" + b"x\n" * file_checks.MAX_BUNDLE_HEADER_BYTES, "broken_bundle"),
+    ):
+        assert refusal("repo_bundle", "repo.bundle", content) == code
+
+
+def test_a_slow_or_missing_git_is_not_the_files_fault(
+    bundles: dict[str, bytes], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for error in (subprocess.TimeoutExpired("git", 1), FileNotFoundError("git")):
+
+        def fail(*args: object, _error: Exception = error, **kwargs: object) -> bytes:
+            raise _error
+
+        monkeypatch.setattr(file_checks, "_git", fail)
+        with pytest.raises(TemporaryFailure, match="git_unavailable"):
+            check("repo_bundle", "repo.bundle", bundles["whole"])
+
+
+def test_the_quarantine_is_removed(
+    bundles: dict[str, bytes], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    check("repo_bundle", "repo.bundle", bundles["whole"])
+    refusal("repo_bundle", "repo.bundle", bundles["whole"].replace(b" refs/", b"\0refs/"))
+    assert list(tmp_path.iterdir()) == []
