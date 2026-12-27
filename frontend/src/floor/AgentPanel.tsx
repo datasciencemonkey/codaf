@@ -33,6 +33,7 @@ import {
   previewText,
   SIZE_STORAGE_KEY,
   wider,
+  withoutRuns,
   type AgentSize,
 } from "./agentPanelModel";
 import { WORKING_STATES, bayNumber } from "./floorModel";
@@ -81,6 +82,11 @@ export interface AgentPanelProps {
   held?: boolean;
   onFocusRun(runId: string): void;
   onOpenSettings(): void;
+  /**
+   * False in the validation view (#378): turns show no run chip and no decision card, and Full has
+   * no rail of runs. The conversation is the same one, so a switch never remounts the panel.
+   */
+  developer?: boolean;
   /** New conversation (#303), shared with the Agent sheet: the panel reads again on each start. */
   earlier: EarlierConversationsState;
 }
@@ -125,8 +131,8 @@ function widthOf(size: AgentSize, viewport: number): number {
 
 /** The open sizes, as the header's segmented control names them (#291). */
 const OPEN_SIZES: readonly { size: Exclude<AgentSize, "pill">; word: string; title: string }[] = [
-  { size: "dock", word: "Dock", title: "Dock: beside the Floor" },
-  { size: "wide", word: "Wide", title: "Wide: over the Floor (⌘. steps wider)" },
+  { size: "dock", word: "Dock", title: "Dock: beside the page" },
+  { size: "wide", word: "Wide", title: "Wide: over the page (⌘. steps wider)" },
   { size: "full", word: "Full", title: "Full: the whole window" },
 ];
 
@@ -156,6 +162,7 @@ export function AgentPanel({
   agent,
   agentDock,
   held = false,
+  developer = true,
   onFocusRun,
   onOpenSettings,
   earlier,
@@ -489,13 +496,18 @@ export function AgentPanel({
   const preview = newest ? (newest.status === "streaming" ? (newest.activity ?? "Thinking") : previewText(newest)) : null;
   const activeRuns = runs.filter((r) => r.pr === null && WORKING_STATES.has(r.state));
 
+  // A turn from the developer view can name runs and approvals: the validation view has neither
+  const turns = useMemo(
+    () => (developer ? conversation.turns : conversation.turns.map(withoutRuns)),
+    [developer, conversation.turns]
+  );
   const empty = conversation.loaded && conversation.turns.length === 0;
 
   if (held) return null;
 
   return (
     <>
-      {size === "full" && !phone && (
+      {developer && size === "full" && !phone && (
         <nav className="fp-agent-rail" aria-label="Active runs">
           {activeRuns.map((r) => {
             const { mark, word } = runMark(r);
@@ -706,12 +718,12 @@ export function AgentPanel({
               </div>
             ) : empty ? (
               <div className="fp-agent-empty">
-                <p className="fp-agent-ask">What do you want validated?</p>
+                <p className="fp-agent-ask">{developer ? "What do you want validated?" : "What do you want to know?"}</p>
                 <p className="fp-muted">The agent remembers this conversation.</p>
               </div>
             ) : (
               <TurnList
-                turns={conversation.turns}
+                turns={turns}
                 now={now}
                 workspaceHost={session.workspaceHost}
                 runs={runs}
@@ -739,6 +751,8 @@ export function AgentPanel({
             onSend={conversation.send}
             onType={openUp}
             prefill={prefill}
+            // Chat can answer questions in the validation view; it can't validate anything itself
+            placeholder={developer ? undefined : "Ask the agent…"}
           />
         </div>
         <p className="fp-visually-hidden" aria-live="polite" data-testid="agent-live">

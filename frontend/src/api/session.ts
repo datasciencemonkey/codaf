@@ -11,6 +11,7 @@ export function parseMe(body: unknown): Me {
   return {
     csrfToken: String(b.csrf_token ?? ""),
     devMode: Boolean(b.dev_mode),
+    developerMode: b.developer_mode === true,
     ownerUser: b.owner_user ? String(b.owner_user) : null,
     appHost: b.app_host ? String(b.app_host) : null,
   };

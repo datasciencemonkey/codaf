@@ -34,7 +34,9 @@ function SaidLine({ said, lineRef }: { said: Said; lineRef: React.Ref<HTMLParagr
  * memory", which it covers), where runs go (#290: a new Sandbox for each run, or a reusable one),
  * and Advanced (#269): the install readout and sharing the built-in skills to Unity Catalog.
  * Writes go through `useAgentView` (`agentActions.ts`); the view is read again after each one, so
- * the sheet always shows what the server holds. New conversation goes through
+ * the sheet always shows what the server holds. The validation view (#378) shows the skills
+ * (read-only but for the built-in switch), what the agent has learned, and the conversations: the
+ * rest is about runs, or needs a route only developer mode has. New conversation goes through
  * `useEarlierConversations`, shared with the agent panel's menu.
  */
 export function AgentSheet({
@@ -42,6 +44,7 @@ export function AgentSheet({
   conversations,
   notifications,
   onSignIn,
+  developer = true,
 }: {
   agent: AgentState;
   /** New conversation and Earlier conversations (#303). */
@@ -49,6 +52,8 @@ export function AgentSheet({
   /** The desktop-notifications opt-in (spec §2.10); the sheet leaves it out without one. */
   notifications?: NotificationsSwitch;
   onSignIn?: () => void;
+  /** False in the validation view (#378). */
+  developer?: boolean;
 }) {
   const { view, error, act } = agent;
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
@@ -145,9 +150,9 @@ export function AgentSheet({
     // After the disclosure has opened
     window.setTimeout(() => locationInput.current?.focus(), 0);
   };
-  const reviews = view.pending_skills;
+  const reviews = developer ? view.pending_skills : [];
   // The view shows the newest 10; `pending_total` counts every one waiting (#233)
-  const waiting = Math.max(view.pending_total ?? reviews.length, reviews.length);
+  const waiting = developer ? Math.max(view.pending_total ?? reviews.length, reviews.length) : 0;
   const more = waiting - reviews.length;
 
   return (
@@ -157,7 +162,7 @@ export function AgentSheet({
           <span className="fp-label">Skills</span>
           <span className="fp-count">{view.skills.length}</span>
         </h3>
-        <p className="fp-muted">Skills the agent can use. New skills apply from the next run.</p>
+        <p className="fp-muted">Skills the agent can use.{developer && " New skills apply from the next run."}</p>
         <SkillRack skills={view.skills} />
         <SaidLine said={skillsSaid} lineRef={skillsLine} />
 
@@ -197,6 +202,7 @@ export function AgentSheet({
 
         <SkillList
           view={view}
+          developer={developer}
           packBusy={busy.has("pack")}
           packError={errors["pack"] ?? null}
           removing={[...busy].find((k) => k.startsWith("skill:"))?.slice(6) ?? null}
@@ -207,6 +213,7 @@ export function AgentSheet({
           onReload={agent.reload}
         />
 
+        {developer && (<>
         <AddSkill
           location={loc}
           maxUploadBytes={view.max_upload_bytes}
@@ -229,8 +236,10 @@ export function AgentSheet({
           onSave={(catalog) => void doAct("location", { type: "save_location", catalog }, { say: setSkillsSaid, line: skillsLine })}
           inputRef={locationInput}
         />
+        </>)}
       </section>
 
+      {developer && (<>
       <section className="fp-sheet-section" aria-labelledby="floor-agent-work">
         <h3 className="fp-sheet-head" id="floor-agent-work">
           <span className="fp-label">Work</span>
@@ -261,6 +270,7 @@ export function AgentSheet({
         />
         <SaidLine said={sandboxSaid} lineRef={sandboxLine} />
       </section>
+      </>)}
 
       <section className="fp-sheet-section" aria-labelledby="floor-agent-learned">
         <h3 className="fp-sheet-head" id="floor-agent-learned">
@@ -308,6 +318,7 @@ export function AgentSheet({
         <EarlierConversations context={conversations} />
       </section>
 
+      {developer && (
       <section className="fp-sheet-section" aria-labelledby="floor-agent-advanced">
         <h3 className="fp-sheet-head" id="floor-agent-advanced">
           <span className="fp-label">Advanced</span>
@@ -325,6 +336,7 @@ export function AgentSheet({
         />
         <SaidLine said={advancedSaid} lineRef={advancedLine} />
       </section>
+      )}
     </div>
   );
 }

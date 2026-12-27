@@ -23,6 +23,8 @@ export interface FloorRouteState extends FloorRoute {
   agentDock: boolean;
   /** Go to the route with `patch` applied (a history entry, so Back closes an overlay). */
   navigate(patch: Partial<FloorRoute>): void;
+  /** Put `route` in the address in place of the current one: no history entry (a view switch, #378). */
+  replace(route: FloorRoute): void;
 }
 
 /**
@@ -38,7 +40,9 @@ export function useFloorRoute(): FloorRouteState {
   );
 
   useLayoutEffect(() => {
-    if (hash !== parsed.canonical) window.history.replaceState(null, "", parsed.canonical);
+    // Only while the address is still the one this render read: the shell may have moved it on
+    // already (the validation view, #378), and this hook also runs in its parent
+    if (hash !== parsed.canonical && window.location.hash === hash) window.history.replaceState(null, "", parsed.canonical);
   }, [hash, parsed.canonical]);
 
   // The old Chat's hash asks for the docked agent once; the replace above must not lose that
@@ -84,5 +88,12 @@ export function useFloorRoute(): FloorRouteState {
     []
   );
 
-  return { ...route, agentDock: agentDock.current, navigate };
+  const replace = useCallback((next: FloorRoute) => {
+    const target = floorHash(next);
+    if (target === window.location.hash) return;
+    window.history.replaceState(null, "", target);
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  }, []);
+
+  return { ...route, agentDock: agentDock.current, navigate, replace };
 }

@@ -72,12 +72,15 @@ export function useFirstRun(
     runsFailed,
     pending,
     connections,
+    paused = false,
   }: {
     runs: RunsView | null;
     /** The runs view could not be read: the tutorial cannot know, so it holds nothing back. */
     runsFailed: boolean;
     pending: readonly ApprovalView[];
     connections: ConnectionsView | null;
+    /** Another view is on screen (#378): the tutorial keeps its place and reads nothing. */
+    paused?: boolean;
   }
 ): FirstRunState {
   const { api, loadState } = session;
@@ -93,8 +96,8 @@ export function useFirstRun(
   const { slice } = conversation;
   const polled = useMemo<LiveSlice>(() => ({ load: slice.load, poll: slice.load }), [slice]);
   useEffect(() => {
-    if (showing && loadState === "ready") void slice.load().then((commit) => commit());
-  }, [showing, loadState, slice]);
+    if (showing && !paused && loadState === "ready") void slice.load().then((commit) => commit());
+  }, [showing, paused, loadState, slice]);
 
   // An empty install starts the tutorial here; an install that already had runs never sees it.
   // Only ever from nothing: this effect can run after the owner already skipped (React runs a
@@ -171,7 +174,7 @@ export function useFirstRun(
   // every 2 s until the owner's turn is there, for 20 s at most (the 15 s poll after that)
   const asked = step?.stations.find((s) => s.id === "ask")?.done ?? false;
   useEffect(() => {
-    if (!awaitingTurn) return;
+    if (!awaitingTurn || paused) return;
     if (asked) {
       setAwaitingTurn(false);
       return;
@@ -185,7 +188,7 @@ export function useFirstRun(
       if (tries >= 10) window.clearInterval(id);
     }, 2000);
     return () => window.clearInterval(id);
-  }, [awaitingTurn, asked, slice]);
+  }, [awaitingTurn, asked, paused, slice]);
 
   const skip = useCallback(() => {
     remember("done");
