@@ -19,8 +19,8 @@ import httpx2
 import pytest
 from agents.tracing import TracingProcessor, set_trace_processors
 
-from codaf.evidence import tree as evidence_tree
-from codaf.evidence.tree import EvidenceTreeError, HeadTree, TreeLimits, _write_commit_tree
+from codaf.source_tree import tree as evidence_tree
+from codaf.source_tree.tree import EvidenceTreeError, HeadTree, TreeLimits, _write_commit_tree
 from codaf.validation import repo_source, review
 from codaf.validation.findings import Citation, Finding, check_finding, file_lines, tree_files
 from codaf.validation.repo_source import RepoSourceError, commit_tree, resolve_head

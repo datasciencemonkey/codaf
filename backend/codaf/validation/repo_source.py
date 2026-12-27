@@ -2,7 +2,7 @@
 
 ``source`` is a public GitHub repo (``str``) or a Git bundle the partner uploaded (``Path``).
 Both are hostile input, so git runs in a killable child process with the limits of
-``codaf.evidence.runner``: its own session, a minimal environment, an address-space limit and a
+``codaf.source_tree.child``: its own session, a minimal environment, an address-space limit and a
 wall clock. On top of those, a file-size limit bounds the download (``fetch.unpackLimit=1`` keeps
 everything received in one pack file), and only one protocol is allowed. Redirects are refused, so
 a fetch never leaves github.com, and there is no way for git to ask for a credential.
@@ -28,14 +28,20 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import codaf
-from codaf.evidence.runner import (
+from codaf.github.public_repo import repo_slug
+from codaf.source_tree.child import (
     CHILD_ADDRESS_SPACE_BYTES,
     MAX_RESULT_BYTES,
     _kill_group,
     child_env,
 )
-from codaf.evidence.tree import EvidenceTreeError, HeadTree, TreeLimits, _git, _write_commit_tree
-from codaf.github.public_repo import repo_slug
+from codaf.source_tree.tree import (
+    EvidenceTreeError,
+    HeadTree,
+    TreeLimits,
+    _git,
+    _write_commit_tree,
+)
 
 MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024
 FETCH_TIMEOUT_SECONDS = 180.0

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
+import yaml
 
 from codaf.config import ConfigurationError, PeerPolicy, load_settings
 from codaf.protocols import (
@@ -12,6 +15,8 @@ from codaf.protocols import (
     LeaderLease,
 )
 from codaf.validation import record
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_marketplace_env_boots_with_runtime_owner_binding_and_jwks_auto() -> None:
@@ -117,8 +122,16 @@ def test_developer_mode_is_refused_on_a_marketplace_build() -> None:
 
 def test_a_deploys_validation_volumes_are_checked_at_boot() -> None:
     names = ("CODAF_VALIDATION_PRIVATE_VOLUME", "CODAF_VALIDATION_OUTBOX_VOLUME")
-    empty = load_settings({"CODAF_DEV_MODE": "true", names[0]: " "})
-    assert (empty.validation_private_volume, empty.validation_outbox_volume) == (None, None)
+    # A bundle refuses an empty value, so its default is a word
+    default = yaml.safe_load((REPO_ROOT / "databricks.yml").read_text())
+    app_env = default["resources"]["apps"]["codaf_app"]["config"]["env"]
+    for name in names:
+        (value,) = [e["value"] for e in app_env if e["name"] == name]
+        unset = default["variables"][value.removeprefix("${var.").removesuffix("}")]["default"]
+        for text in (unset, " "):
+            empty = load_settings({"CODAF_DEV_MODE": "true", name: text})
+            assert unset and empty.validation_private_volume is None
+            assert empty.validation_outbox_volume is None
     cfg = load_settings({"CODAF_DEV_MODE": "true", names[0]: "/Volumes/Main/pf/Private"})
     assert (cfg.validation_private_volume, cfg.validation_outbox_volume) == (
         "/Volumes/main/pf/private", None,

@@ -24,8 +24,8 @@ from psycopg_pool import AsyncConnectionPool
 
 from codaf import tasks
 from codaf.db.leader import PostgresLeaderLease
-from codaf.evidence.tree import HeadTree
 from codaf.protocols import FakeCredentialBroker
+from codaf.source_tree.tree import HeadTree
 from codaf.terminal.ug_wiring import UgTerminalProvisioner, _default_runner
 from codaf.validation import repo_source
 from codaf.worker.loop import FactoryWorker

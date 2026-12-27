@@ -18,8 +18,8 @@ import stat
 from pathlib import Path
 from typing import Any
 
-from codaf.evidence.tree import EXCLUDED_DIRS
 from codaf.evidence.user_agent import clean_text
+from codaf.source_tree.tree import EXCLUDED_DIRS
 
 URL_SCAN_ITEM = "codaf-url-scan"
 MAX_HITS = 20

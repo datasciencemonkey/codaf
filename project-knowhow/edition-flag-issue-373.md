@@ -13,6 +13,9 @@ validation app; on needs `CODAF_BUILD_VARIANT=dev` or a local `CODAF_DEV_MODE=tr
 - **What the validation app does not have:** `app.state.worker`, `github_vault`, `sandbox_client`,
   `prepare_worker` and `omnigent_supervisor` are not set, so read them with `getattr(..., None)`.
   `DualListenerServer.path_a_app` is None. The developer part sets them (`developer/runtime.py`).
+- **Core's own views ask the part, not the flag (#394).** `/api/agent` and `/api/connections` get the
+  worker, Sandbox and sign-in rows from `editions.readouts(settings)`. Its defaults (`part.Readouts`)
+  are what the validation app says; `developer/readouts.py` fills them.
 - **The broker is OBO only there.** With the secure-code broker, a session stored before an
   upgrade would still be used, with no route left to sign it out. `bootstrap_runtime` refuses to
   start the validation app with a broker whose `uses_stored_sign_in` is true.
