@@ -1,0 +1,64 @@
+import { useEffect, useRef, useState } from "react";
+import { usePage } from "./page";
+import { Go, Outcome, Panel } from "./parts";
+import { useDoing } from "./useValidation";
+
+/**
+ * A new round of checking (#379): for newer code, or for changes after sending. It cannot be taken
+ * back, so it says first what stays and what is asked again.
+ */
+export function NewCheck() {
+  const { view, write } = usePage();
+  const [asking, setAsking] = useState(false);
+  const { busy, error, run } = useDoing();
+  const cancel = useRef<HTMLButtonElement>(null);
+  const opener = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (asking) cancel.current?.focus();
+  }, [asking]);
+  const { repo } = view.cycle;
+  const told = view.items.filter((i) => i.evidence.some((e) => e.source === "partner")).length;
+  if (!asking) {
+    return (
+      <button ref={opener} type="button" className="fp-val-quiet fp-val-start" onClick={() => setAsking(true)}>
+        {repo ? "Check my latest code" : "Start a new check"}
+      </button>
+    );
+  }
+  const close = () => {
+    setAsking(false);
+    window.setTimeout(() => opener.current?.focus(), 0);
+  };
+  return (
+    <div className="fp-val-confirm" role="group" aria-label="Start a new check" onKeyDown={(e) => e.key === "Escape" && !busy && close()}>
+      <p className="fp-val-ask-title">Start a new check{repo ? ` of the newest commit in ${repo}` : ""}?</p>
+      <p className="fp-val-note">
+        Your description, files, confirmed points and answers stay. Every item is checked again, so the score starts over.
+        {told > 0 && ` What you told us in words about ${told} ${told === 1 ? "item" : "items"} does not carry over: copy it first if you need it.`}
+        {view.next_step.code === "send_package" && " The package you approved is not sent."}
+        {view.sent_at && " What you already sent is not changed."}
+      </p>
+      <div className="fp-val-row fp-val-actions">
+        <button ref={cancel} type="button" className="fp-text-btn" disabled={busy} onClick={close}>Cancel</button>
+        <Go type="button" primary={false} busy={busy} busyLabel="Starting" onClick={() => void run(() => write((api, id) => api.startNewCheck(id))).then((ok) => ok && setAsking(false))}>Start a new check</Go>
+      </div>
+      <Outcome error={error} />
+    </div>
+  );
+}
+
+/** The code that is read, once a repository was given. */
+export function CodePanel() {
+  const { view, editable } = usePage();
+  const { repo, commit_sha } = view.cycle;
+  if (!repo) return null;
+  return (
+    <Panel title="Your code">
+      <p><span className="fp-val-mono">{repo}</span></p>
+      <p className="fp-val-note">
+        {commit_sha ? <>Read at commit <span className="fp-val-mono">{commit_sha.slice(0, 12)}</span>. Newer commits are not looked at until you ask.</> : "The newest commit is looked up when it is read."}
+      </p>
+      {editable && <NewCheck />}
+    </Panel>
+  );
+}

@@ -8,6 +8,8 @@ export interface Page {
   id: string;
   view: ValidationView;
   write: Write;
+  /** Reads the validation again: a package write answers with the package, not with this. */
+  read(): void;
   /** False once it was sent: everything is there to read, nothing to change. */
   editable: boolean;
   /** Null until read; `settingsError` says why it is still null, and `readSettings` tries again. */

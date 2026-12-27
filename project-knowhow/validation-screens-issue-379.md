@@ -7,7 +7,7 @@ Code: `frontend/src/validation/`, `frontend/src/api/validations.ts`. Tests: `scr
 `models.test.ts`, and the partner build's half of `test_floor_agent_panel_in_real_chrome`.
 
 - **See every stage:** `npm run dev:fake`, then `#validations/<id>?fake=validations`. The ids are the
-  steps: `describe upload diagram reading points type prove fix review sent`. `?fake=firstRun` is an
+  steps: `describe upload diagram reading points type prove fix review approved sent`. `?fake=firstRun` is an
   install with no volumes yet. The fake has no video to serve; route
   `**/api/validations/*/files/*/content` to a clip, with Range replies or seeking does nothing.
 - **The next step is done inside its box** (`NextStepDesk`). The server's words are its heading, and
@@ -25,5 +25,24 @@ Code: `frontend/src/validation/`, `frontend/src/api/validations.ts`. Tests: `scr
 - **Shared CSS that leaks in:** `styles.css` gives every `input` a 190 px `min-width` (radios too), and
   on phones `floor.css` puts `.fp-next-action` in a named grid area. Both are undone in
   `screens.styles.css`.
-- **Imports:** shared parts of `floor/` only (`StateMark`, `ConfirmButton`, the route). `HoldButton`
-  and `tracks.ts` belong to the developer screens.
+- **Imports:** shared parts of `floor/` only (`StateMark`, `ConfirmButton`, the route). `tracks.ts`
+  belongs to the developer screens. `HoldButton` is in `components/`, its styles in `floor.css`.
+- **The package on screen is never swapped by a read.** `PackageDesk` keeps the one that was shown and
+  approves its hash; a newer one is announced and shown on a press. A write to the package answers
+  with the package, so the validation is read again after it.
+- **A send with no clear answer is asked about, not guessed:** the package is read again, and only if
+  it is not `written` does the page say it does not know. Sending again is safe on the server.
+- **Every write about a package names the hash on screen**, and `send` asks for the package first: another
+  tab may have approved a different one while this tab's reads failed. `useReading` keeps the last good
+  view, so never let its `view` alone allow a send; look at its `error` too.
+- **"Sent" belongs to one check.** `NextStepDesk` keeps the package that went out and compares its check
+  number: the page stays open when a new check starts. If another tab's package went out first
+  (`no_open_cycle`), the server's words stay above what was sent, and nothing is offered to send.
+- **Every field `build_manifest` writes is on the page.** `packageFields.test.tsx` reads the builder's
+  source and fails on a new one. A repeated check is
+  only called that: never say why, also not under the technical details.
+- **The chat's card comes from the open page.** `useStepCard` hands it to FloorShell, which puts it in
+  AgentPanel's one `card` slot, so it reads nothing itself and the panel knows nothing of validations.
+  Its link is outside the A2UI card: the catalog's `openUrl` takes only https links to other sites.
+- **Who supplied an answer** is the last line of the partner's own claim (`colleague.ts`); the record
+  has no field for it. A new claim replaces the one before it, so the form starts from that one.

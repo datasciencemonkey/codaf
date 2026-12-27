@@ -107,8 +107,6 @@ export function HoldButton({
   };
 
   const release = () => {
-    // The click that follows this release (same task) is swallowed; a disabled button gets none
-    if (heldThrough.current) window.setTimeout(() => (heldThrough.current = false), 0);
     if (timer.current === null) return;
     stopTimer();
     setHolding(false);
@@ -122,6 +120,15 @@ export function HoldButton({
     timer.current = window.setTimeout(() => {
       timer.current = null;
       heldThrough.current = true;
+      // The click right after the pointer comes up is swallowed. It is waited for on the window:
+      // a decision that is refused at once has turned the button off and on again by then (#379)
+      const up = () => {
+        window.removeEventListener("pointerup", up, true);
+        window.removeEventListener("pointercancel", up, true);
+        window.setTimeout(() => (heldThrough.current = false), 0);
+      };
+      window.addEventListener("pointerup", up, true);
+      window.addEventListener("pointercancel", up, true);
       setHolding(false);
       confirm();
     }, ms);

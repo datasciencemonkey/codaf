@@ -31,9 +31,8 @@ Code: `backend/codaf/api/validations.py`. Tests: `tests/test_validation_file_rou
   its bytes arrived, and its clean-up can fail. So refuse whatever you can before `record.before_upload`:
   after it, an owner who set the two volumes the wrong way round can no longer swap them.
 - **`take_back` runs in `_changed`, after each committed change.** It cannot fail the change; what it could
-  not remove shows as `outbox_leftover` and is tried again. Every package of a cycle has the same path, so
-  a sent one protects that path. A send that lost its lock may still land its zip later, so a send that
-  ends badly clears `outbox_removed_at`.
+  not remove shows as `outbox_leftover` and is tried again. So does one whose write may not have ended, for
+  about six minutes: see `validation-package-issue-375.md`.
 - **`LockNotAvailable` and `DeadlockDetected` are `OperationalError`s** in psycopg, but nothing was stored.
   Treat them as `busy`, and clean up; only a lost connection leaves the outcome open.
 - **Take locks in the order written above `_claim_role`** in `record.py`: settings, validation, role. An

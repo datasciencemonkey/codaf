@@ -167,6 +167,7 @@ export function DemoPanel({ player = true }: { player?: boolean }) {
   const demos = demosOf(view);
   const [fileId, setFileId] = useState<string | null>(null);
   const file = demos.find((f) => f.file_id === fileId) ?? demos[demos.length - 1];
+  const unheard = file !== undefined && view.items.some((i) => i.evidence.some((e) => e.file_id === file.file_id && e.sound_read === false));
   const [cue, setCue] = useState<Cue | null>(null);
   const [adding, setAdding] = useState(false);
   const time = useRef(0);
@@ -195,7 +196,7 @@ export function DemoPanel({ player = true }: { player?: boolean }) {
           )}
           <DemoPlayer key={file.file_id} id={validation} file={file} cue={cue} marks={marksOf(view.points, file, null)} onTime={(s) => (time.current = s)}
             onMark={(key) => { const p = view.points.find((x) => x.point_id === key); if (p) play(p); }} />
-          {file.has_sound === false && <p className="fp-val-note" data-tone="warn">We could not hear this clip. If you explain something aloud, export it again with its sound.</p>}
+          {unheard && <p className="fp-val-note" data-tone="warn">We could not hear this clip. If you explain something aloud, export it again with its sound.</p>}
         </div>
       )}
       {confirmed.length > 0 && <ul className="fp-val-points" aria-label="What your demo shows">{confirmed.map(row)}</ul>}

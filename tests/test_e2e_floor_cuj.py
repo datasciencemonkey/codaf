@@ -43,7 +43,9 @@ workstation, Home/Launch, secure-code and v1-loop CUJs into it (Floorplan spec Â
   view goes to the Floor and back while a reply streams, and the reply lands in the same panel;
   then a build without developer mode shows no switch, no error and no failed request. There a
   partner starts a validation (#379), describes it, names the two volumes, confirms what the demo
-  shows and the partner type, and shortens the checklist, all on the real API and Postgres.
+  shows and the partner type, shortens the checklist, reads and approves the package after another
+  tab changed it, and holds to send it: exactly one zip, of what was on screen, is in the outbox.
+  All of it is on the real API and Postgres, with the volumes in memory.
 - The Agent sheet (S5, #223), signed in on an in-memory Unity Catalog (``FakeUc``): the 57
   built-in skills are in use before any catalog is chosen, and nothing of them is published
   (#264); choose where skills are stored, add a SKILL.md upload, read it as plain text and
@@ -97,6 +99,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import io
 import json
 import os
 import re
@@ -104,6 +107,7 @@ import shutil
 import socket
 import threading
 import time
+import zipfile
 import zlib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -122,6 +126,7 @@ from codaf.protocols import FakeCredentialBroker
 from codaf.runtime import bootstrap_runtime
 from codaf.server import DualListenerServer
 from codaf.validation import volumes
+from codaf.validation.checklist import load_checklist
 from codaf.validation.file_checks import check_file
 from codaf.worker import messaging
 from cuj_matrix import FULL_MATRIX, THEMES, developer_view, views
@@ -1920,6 +1925,93 @@ def _files_were_checked(pg_dsn: str, files_api: FilesApi) -> None:
             )
 
 
+def _everything_was_shown(pg_dsn: str) -> None:
+    """The readers' answers, as the background runner will store them: evidence for every item."""
+    with psycopg.connect(pg_dsn, autocommit=True) as db:
+        files = dict(db.execute("SELECT kind, file_id FROM codaf.validation_files").fetchall())
+        for item in load_checklist("connected_isv", 1)[0].items:
+            for n, group in enumerate(item.proof):
+                source = next((s for s in ("demo", "diagram", "log") if s in group), None)
+                if source is None:
+                    continue
+                evidence = {
+                    "demo": {"moments": [{"start_s": 6, "end_s": 9, "what": "x"}]},
+                    "diagram": {"labels": ["Acme"]},
+                    "log": {"user_agent": "Acme_Sync", "row_count": 3},
+                }[source]
+                db.execute(
+                    "INSERT INTO codaf.validation_observations (observation_key, work_id, cycle_id,"
+                    " team_id, launched_by, item_id, source, subject, observation, evidence)"
+                    " SELECT %s, 'cuj', cycle_id, team_id, launched_by, %s, %s, %s, 'supports', %s"
+                    " FROM codaf.validation_cycles",
+                    (f"cuj:{item.id}:{n}", item.id, source,
+                     files.get(source, "2026-12-01/2026-12-27"), json.dumps(evidence)),
+                )
+
+
+def _long_name_fits_the_step_card(page: Any, pg_dsn: str) -> None:
+    """The longest product name the server takes ends in an ellipsis inside the chat's card, and
+    pushes neither the stage nor the step out of it, at both widths."""
+    before = page.viewport_size
+    for name in ("Acme Sync " * 12, "Acme" * 30):
+        name = name.strip().ljust(120, "x")
+        with psycopg.connect(pg_dsn, autocommit=True) as db:
+            db.execute("UPDATE codaf.validations SET product_name = %s", (name,))
+        for width, height in VIEWS.values():
+            page.set_viewport_size({"width": width, "height": height})
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
+            card = page.get_by_role("region", name=f"Where {name} stands")
+            if not card.count():  # a phone's panel rests until it is written in
+                page.get_by_role("textbox", name="Message to the agent").click()
+                page.keyboard.type("Hi")
+            card.wait_for()
+            outside = card.evaluate(
+                """card => {
+                  const box = card.closest('.fp-agent-card').getBoundingClientRect();
+                  const texts = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+                  const out = [];
+                  while (texts.nextNode()) {
+                    const range = document.createRange();
+                    range.selectNodeContents(texts.currentNode);
+                    const own = texts.currentNode.parentElement;
+                    const ends = getComputedStyle(own).textOverflow === 'ellipsis';
+                    for (const r of range.getClientRects()) {
+                      const right = ends ? own.getBoundingClientRect().right : r.right;
+                      if (r.width && (r.left < box.left || right > box.right + 0.5))
+                        out.push(`${texts.currentNode.data.slice(0, 40)}: ${right} > ${box.right}`);
+                    }
+                  }
+                  return out;
+                }"""
+            )
+            assert outside == [], (width, outside)
+            assert "Sent" in card.inner_text() and "makes the final decision." in card.inner_text()
+    page.set_viewport_size(before)
+
+
+def _long_file_names_wrap(page: Any) -> None:
+    """With every part of the package open, a file name with nowhere to break stays in its own
+    column, and the page never scrolls sideways, at both widths."""
+    before = page.viewport_size
+    folds = "document.querySelectorAll('.fp-val-package details').forEach(d => d.open = %s)"
+    page.evaluate(folds % "true")
+    for width, height in VIEWS.values():
+        page.set_viewport_size({"width": width, "height": height})
+        assert page.evaluate("document.documentElement.scrollWidth") == width
+        cells = page.locator(".fp-val-package :is(dt, dd, li, p)")
+        assert "with_only_underscores" in " ".join(cells.all_inner_texts())
+        wide = cells.evaluate_all(
+            "all => all.filter(e => e.scrollWidth > e.clientWidth + 1).map(e => e.textContent)"
+        )
+        assert wide == [], (width, wide)
+    page.set_viewport_size(before)
+    page.evaluate(folds % "false")
+    page.evaluate(
+        "document.querySelectorAll('[data-part=description], [data-part=files]')"
+        ".forEach(d => d.open = true)"
+    )
+
+
 def _check_validation_screens_379(
     browser: Any, origin: str, seen: _Seen, shots: Path, pg_dsn: str, files_api: FilesApi
 ) -> None:
@@ -2003,6 +2095,19 @@ def _check_validation_screens_379(
             asked.get_by_role("button", name="Save answers").first.click()
             page.get_by_text(re.compile(r"That took \d+ items? off your list")).wait_for()
             _shot("prove")
+            # A yes taken from the description is confirmed with Space, though it is already chosen
+            page.get_by_text("taken as yes from what you showed us").click()
+            assumed = page.get_by_role("radio", name="Yes, assumed")
+            left = assumed.count()
+            assert left > 0
+            assumed.first.focus()
+            page.keyboard.press("Space")
+            page.wait_for_function(
+                "n => [...document.querySelectorAll('[data-assumed]')].length === n", arg=left - 1
+            )
+            assert page.evaluate(
+                "document.activeElement.checked && document.activeElement.parentElement.innerText"
+            ) == "Yes"
             assert page.evaluate("window.__xss") is None
             assert page.locator("main img").count() == 0
 
@@ -2019,6 +2124,44 @@ def _check_validation_screens_379(
                 ).fetchall() == [("confirmed",), ("dismissed",)]
                 facts = db.execute("SELECT value, reason FROM codaf.validation_facts").fetchall()
                 assert facts == [(False, "Our product does not do this.")]
+            _everything_was_shown(pg_dsn)
+            with psycopg.connect(pg_dsn, autocommit=True) as db:
+                db.execute(
+                    "UPDATE codaf.validation_files SET name = kind || %s || right(name, 4)",
+                    ("_customer_walkthrough_with_only_underscores_in_it_final_v2",),
+                )
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
+            _step("Read exactly what will be sent, then approve it.")
+            page.get_by_role("button", name="Approve this package").wait_for()
+            _long_file_names_wrap(page)
+            _shot("review")
+            # Another tab changes it: this one never swaps what is being read, or approves it unseen
+            other = ctx.new_page()
+            other.goto(page.url)
+            other.get_by_role("button", name=re.compile("^Describe")).click()
+            other.get_by_role("button", name="Change it").click()
+            other.get_by_role("textbox", name="What it does with Databricks").fill("Changed.")
+            other.get_by_role("button", name="Save the description").click()
+            page.get_by_role("button", name="Show what changed").click()
+            page.get_by_role("button", name="Approve this package").click()
+            hold = page.get_by_role("button", name="Hold to send")
+            hold.scroll_into_view_if_needed()
+            _shot("approved")
+            assert files_api.within("/Volumes/main/partyfact/partyfact_outbox") == {}
+            hold.hover()
+            page.mouse.down()
+            ready = "Ready for Databricks to review. A partner engineer makes the final decision."
+            _step(ready)
+            page.mouse.up()
+            _step(ready, other)  # the other tab hears of it
+            _shot("sent")
+            (sent,) = files_api.within("/Volumes/main/partyfact/partyfact_outbox").values()
+            with zipfile.ZipFile(io.BytesIO(sent)) as package:
+                assert json.loads(package.read("manifest.json"))["expectations"] == "Changed."
+                assert len(package.namelist()) == 3  # the manifest, the demo and the diagram
+            files_api.files.clear()
+            other.close()
+            _long_name_fits_the_step_card(page, pg_dsn)
             seen.csp.extend(page.evaluate("window.__csp"))
             ctx.close()
 

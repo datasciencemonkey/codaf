@@ -1200,7 +1200,9 @@ class ValidationCycleView(View):
 
     cycle_id: str
     number: int
-    origin: Literal["first", "resubmit", "renewal"]
+    origin: Literal["first", "repeated"] = Field(
+        description="repeated: every check after the first, whatever started it"
+    )
     is_open: bool = Field(description="false: it was sent, so a change needs a new cycle")
     started_at: str
     checklist: str | None = Field(description="<track>@<version>; null until a track is set")
@@ -1327,7 +1329,9 @@ class ValidationWorkView(View):
 
 class AlertView(View):
     alert_id: int
-    kind: Literal["renewal_started", "no_longer_compliant", "needs_new_evidence", "lapsed"]
+    kind: Literal[
+        "new_check_started", "no_longer_compliant", "needs_new_evidence", "time_to_check_again"
+    ]
     item_id: str | None
     created_at: str
 
@@ -1349,8 +1353,9 @@ class ValidationView(ValidationProgress):
     files: list[FileView]
     outbox_leftover: str | None = Field(
         description="A failed send may have left this package in the outbox, and it is no longer"
-        " what was approved. The app removes it at the next change or send; it can be deleted by"
-        " hand too. Null: nothing is left"
+        " what was approved. The app tries to remove it after every change and send, and shows it"
+        " here until it is sure that it is gone for good; it can be deleted by hand too. Null:"
+        " nothing is left"
     )
     work: list[ValidationWorkView]
     alerts: list[AlertView] = Field(description="Raised and not marked as seen")

@@ -364,7 +364,7 @@ async def test_an_approved_package_is_sent_once(pool: AsyncConnectionPool) -> No
     assert (row["state"], row["outbox_path"], row["zip_sha256"], row["manifest_sha256"]) == (
         "written", path, hashlib.sha256(body).hexdigest(), sha256,
     )
-    assert path == f"{OUTBOX}/{snap.cycle['cycle_id']}.zip"
+    assert path == f"{OUTBOX}/{snap.cycle['cycle_id']}-{package_id}.zip"
     assert snap.cycle["sent_at"] is not None and snap.validation["next_check_at"] is not None
     with zipfile.ZipFile(io.BytesIO(body)) as sent:
         assert sent.testzip() is None
@@ -643,7 +643,7 @@ async def test_files_that_could_collide_in_the_zip_are_refused(
 async def test_a_crash_after_the_write_neither_loses_nor_doubles_the_package(
     pool: AsyncConnectionPool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """One path per cycle and the same bytes every time, so sending again replaces the zip."""
+    """One path per approval and the same bytes every time, so sending again replaces the zip."""
     vid, volumes = await _ready(pool), Volumes()
     package_id = await _approve(pool, vid)
 
@@ -691,6 +691,84 @@ async def test_a_crash_after_the_write_neither_loses_nor_doubles_the_package(
     await volumes.send(pool, other, **elsewhere)
     assert volumes.writes[-1][0].startswith("/Volumes/main/pf/elsewhere/")
     await _refused("volume_role_conflict", record.check_volume_roles(pool, OUTBOX, None))
+
+
+@pytest.mark.parametrize(("error", "over"), [
+    (PermanentFailure("http_403"), True), (AuthExpired("http_401"), True),
+    (TemporaryFailure("connection"), False), (TemporaryFailure("http_504"), False),
+    (TimeoutError(), False),
+], ids=str)
+async def test_a_write_stays_noted_unless_the_volume_refused_it(
+    pool: AsyncConnectionPool, error: Exception, over: bool
+) -> None:
+    """Without an answer, or with one from a proxy, the zip may still land."""
+    vid, volumes = await _ready(pool), Volumes()
+    await _approve(pool, vid)
+
+    async def fail() -> None:
+        assert (await _package(pool, vid))["written_at"] is not None  # committed before the write
+        raise error
+
+    volumes.on_write = fail
+    with contextlib.suppress(Exception):
+        await volumes.send(pool, vid)
+    assert ((await _package(pool, vid))["written_at"] is None) == over
+    # A refusal says how that try ended, not how the one before it did
+    error = PermanentFailure("http_403")
+    with pytest.raises(PermanentFailure):
+        await volumes.send(pool, vid)
+    assert ((await _package(pool, vid))["written_at"] is None) == over
+
+
+async def test_a_write_that_ended_does_not_end_the_note_of_a_later_one(
+    pool: AsyncConnectionPool,
+) -> None:
+    """Two sends of one package lose their lock. The volume answers the first while the second is
+    still on its way."""
+    vid, first, second = await _ready(pool), Volumes(), Volumes()
+    await _approve(pool, vid)
+    on_its_way, lost = asyncio.Event(), asyncio.Event()
+    sending: list[asyncio.Task[str]] = []
+
+    async def write_second() -> None:
+        on_its_way.set()
+        await lost.wait()
+        raise TemporaryFailure("connection")
+
+    async def write_first() -> None:
+        await _run(pool, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+                         " WHERE state = 'idle in transaction'")
+        sending.append(asyncio.create_task(second.send(pool, vid)))
+        async with asyncio.timeout(10):
+            await on_its_way.wait()
+
+    first.on_write, second.on_write = write_first, write_second
+    with pytest.raises(psycopg.OperationalError):
+        await first.send(pool, vid)
+    began = (await _package(pool, vid))["written_at"]
+    lost.set()
+    with pytest.raises(TemporaryFailure):
+        await sending[0]
+    assert began is not None and (await _package(pool, vid))["written_at"] == began
+
+
+async def test_the_sent_time_is_when_the_package_was_there(pool: AsyncConnectionPool) -> None:
+    """Not when the write began, which can be minutes before."""
+    vid, volumes = await _ready(pool), Volumes()
+    await _approve(pool, vid)
+    landed: list[Any] = []
+
+    async def land() -> None:
+        landed.extend(await _run(
+            pool, "SELECT clock_timestamp(), clock_timestamp() + INTERVAL '1 year'"
+        ))
+
+    volumes.on_write = land
+    await volumes.send(pool, vid)
+    ((at, a_year_later),) = landed
+    now = await record.get_validation(pool, vid, owner=OWNER)
+    assert (await _package(pool, vid))["written_at"] > at and now.cycle["sent_at"] > at
+    assert now.validation["valid_until"] > a_year_later
 
 
 async def _raise() -> None:

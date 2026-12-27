@@ -63,7 +63,9 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
-    readonly code: string | null = null
+    readonly code: string | null = null,
+    /** Only with `cannot_send` (#402): everything that keeps a package from being sent. */
+    readonly stops: readonly string[] = []
   ) {
     super(message);
     this.name = "ApiError";
