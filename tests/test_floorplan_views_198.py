@@ -924,6 +924,20 @@ async def test_agent_signed_out_lists_builtin_skills_in_use_and_the_worker(
         ("lint", "one_repo", None)]
 
 
+async def test_agent_shows_a_paused_worker_and_when_it_was_last_seen(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    app = _app(db_conn)
+    app.state.worker = SimpleNamespace(paused=True)
+    await db_conn.execute(
+        "INSERT INTO codaf.heartbeat (worker_id, fencing_epoch, at, auth_state)"
+        " VALUES ('w', 1, '2026-01-02T03:04:05Z', 'RUNNING')"
+    )
+    assert (await _json(app, "/api/agent"))["worker"] == {
+        "paused": True, "online": False, "last_seen_at": "2026-01-02T03:04:05+00:00"
+    }
+
+
 async def test_agent_signed_in_lists_uc_added_and_pending_skills(
     db_conn: psycopg.AsyncConnection,
 ) -> None:

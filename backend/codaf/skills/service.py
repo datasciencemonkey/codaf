@@ -1,7 +1,7 @@
 """Who may write skills, and with which credential (issue #187, PartyFact spec §10).
 
 Every UC call from the Skills view runs as the owner through the **secure-code credential**
-(``auth/secure_code.py``'s provider; never OBO, never the app service principal), so no new app
+(the developer app's sign-in; never OBO, never the app service principal), so no new app
 scope is added. While signed out (or with no secure-code broker at all) the view is read-only and
 every write answers 403 ``sign_in_required`` with ``SIGN_IN_TO_ADD``, before any UC call.
 """
@@ -14,7 +14,7 @@ from typing import Any
 
 import httpx
 
-from codaf.auth.secure_code import sign_in_for
+from codaf.editions import readouts
 from codaf.interfaces.credentials import CredentialProvider
 from codaf.skills.builtin import builtin_names
 from codaf.skills.uc import UcSkillsClient
@@ -52,7 +52,8 @@ def skills_access(app_state: Any) -> SkillsAccess:
     override = getattr(app_state, "skills_access", None)
     if isinstance(override, SkillsAccess):
         return override
-    service = sign_in_for(getattr(app_state, "broker", None))
+    sign_in = readouts(getattr(app_state, "settings", None)).sign_in
+    service = sign_in(getattr(app_state, "broker", None))
     if service is None:
         return SkillsAccess(provider=None, workspace_host=None)
     return SkillsAccess(

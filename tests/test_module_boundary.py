@@ -71,11 +71,7 @@ CHOOSES_THE_PARTS = "editions"
 # done when it is empty.
 ALLOWED = frozenset(
     {
-        ("api.floorplan", "api.attention"),
-        ("api.floorplan", "api.sandboxes"),
-        ("api.floorplan", "auth.secure_code"),
         ("runtime", "terminal.bearer_sidecar"),
-        ("skills.service", "auth.secure_code"),
         ("validation.file_checks", "evidence"),
         ("validation.findings", "evidence"),
         ("validation.findings", "publisher.bundle_checker"),
@@ -91,16 +87,9 @@ PENDING: dict[tuple[str, str], int] = {}
 # Developer modules the validation app still loads at boot. This list only shrinks too.
 LOADED_WITH_DEVELOPER_MODE_OFF = frozenset(
     """
-    api.attention api.runs api.sandboxes auth.secure_code db.repos evidence evidence.pack
-    evidence.pwaf evidence.pwaf.validator evidence.store evidence.templates evidence.url_scan
-    evidence.user_agent evidence.validate execution execution.approvals execution.artifacts
-    execution.base execution.codaf_wrapper execution.omni execution.reusable
-    execution.run_results execution.sandbox execution.sandbox_sdk execution.worker_bootstrap
-    execution.worker_bootstrap.files execution.worker_bootstrap.preflight
-    execution.worker_bootstrap.preparer execution.worker_bootstrap.script
-    execution.worker_bootstrap.settings github github.client github.errors github.links
-    github.vault publisher publisher.bundle_checker publisher.github_publisher publisher.matters
-    terminal terminal.bearer_sidecar terminal.bearer_source worker worker.chats worker.launch
+    evidence evidence.pack evidence.pwaf evidence.pwaf.validator evidence.store
+    evidence.templates evidence.url_scan evidence.user_agent evidence.validate
+    github terminal terminal.bearer_sidecar terminal.bearer_source
     """.split()
 )
 
