@@ -24,7 +24,7 @@ import subprocess
 import tempfile
 import zipfile
 import zlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -75,8 +75,8 @@ REFUSALS = {
         "Parts of the pdf cannot be read. Print it to a new pdf and upload that one."
     ),
     "pdf_too_detailed": (
-        "The pictures in the pdf are too large once unpacked. Save it with smaller or compressed "
-        "pictures, or split it into two files. Then upload it again."
+        "The pictures in the pdf are too large once unpacked. Save its pictures as JPEG, or split "
+        "it into two files. Then upload it again."
     ),
     "no_duration": (
         "The video does not say how long it is, as is common for one recorded in a browser. Open "
@@ -267,29 +267,22 @@ def _jpeg(content: bytes) -> CheckedFile:
 
 
 def _pdf_name(name: str) -> bytes:
-    return b"/" + _pdf_letters(name)
+    """A pattern for a pdf name; any of its letters may be written as ``#`` and two hex digits."""
+    return b"/" + b"".join(b"(?:%c|(?i:#%02x))" % (letter, letter) for letter in name.encode())
 
 
-def _pdf_letters(text: str) -> bytes:
-    """A pattern for part of a pdf name; any letter may be written as ``#`` and two hex digits."""
-    return b"".join(b"(?:%c|(?i:#%02x))" % (letter, letter) for letter in text.encode())
-
-
-def _pdf_attachment_patterns() -> dict[bytes, re.Pattern[bytes]]:
-    """What names an attachment, by how it begins. Counting the beginnings is cheap, so the
-    patterns run only where there are some. One pattern for all took 30 ns for every ``/``."""
-    # /EF alone is short enough to turn up in compressed data, so what follows it must fit too
-    reference = rb"[\s\0]{0,32}(?:<<|\d{1,10}[\s\0]{1,32}\d{1,10}[\s\0]{1,32}R)"
-    after_e = b"(?:%s|%s%s)" % (_pdf_letters("mbeddedFile"), _pdf_letters("F"), reference)
-    after_f = _pdf_letters("ileAttachment")
-    return {
-        b"/E": re.compile(b"/E" + after_e),
-        b"/F": re.compile(b"/F" + after_f),
-        b"/#4": re.compile(b"/#4(?:5%s|6%s)" % (after_e, after_f)),
-    }
-
-
-_PDF_ATTACHMENT = _pdf_attachment_patterns()
+# /EF alone is short enough to turn up in compressed data, so what follows it must fit too
+_PDF_FILE_KEY = _pdf_name("EF") + rb"[\s\0]{0,32}(?:<<|\d{1,10}[\s\0]{1,32}\d{1,10}[\s\0]{1,32}R)"
+_PDF_ATTACHMENT = re.compile(
+    b"|".join((_pdf_name("EmbeddedFile"), _pdf_name("FileAttachment"), _PDF_FILE_KEY))
+)
+# Two copies of the data in which one short search finds every place worth a closer look. They turn
+# what may follow /EF into a space, and the code of a letter (#45 to #74) into "#4h" or "#44".
+_PDF_FOLLOWS = bytes.maketrans(b"\0\t\n\v\f\r<0123456789", b" " * 17)
+_PDF_CODES = bytes.maketrans(b"h670123589abcdefABCDEF", b".44" + b"h" * 19)
+_PDF_CODE = re.compile(b"#4[h4]")
+_PDF_BEGINNING = re.compile(b"/(?:[EF]|#4)")
+_PDF_LONGEST_NAME = 48  # "/FileAttachment" with every letter as a code, and some room
 _PDF_ENCRYPT = re.compile(_pdf_name("Encrypt") + rb"[\s\0]{0,32}(?:<<|\d)")
 _PDF_OVERLAP = 200  # more than the longest match, for one that crosses two pieces
 _PDF_OBJECT = re.compile(rb"(?<!end)obj[\s\0]*+(?=<<|%)")
@@ -330,12 +323,46 @@ def _pdf(content: bytes) -> CheckedFile:
 
 
 def _refuse_attachment(data: bytes, left: _Limit) -> None:
+    """Refuse ``data`` if it names an attachment.
+
+    Most of it is pictures, and a flat colour repeats three bytes millions of times. Some spell
+    the start of a name (#1b2f45 has "/E"), so only a place where the next bytes fit as well is
+    looked at closely, and only that costs more than its size.
+    """
     left.take(len(data))
-    for beginning, pattern in _PDF_ATTACHMENT.items():
-        if count := data.count(beginning):
-            left.take(600 * count)  # a near match takes up to 2 microseconds
-            if pattern.search(data):
-                raise FileRefused("attachment")
+    if b"/EmbeddedFile" in data or b"/FileAttachment" in data:
+        raise FileRefused("attachment")
+    if b"/EF" in data:
+        _look_closely(data, left, _places(data.translate(_PDF_FOLLOWS), b"/EF "))
+    if b"#" not in data:
+        return
+    # A name with a letter written as a code: start from the codes or the names, the fewer of them
+    codes = data.translate(_PDF_CODES)
+    coded = codes.count(b"#4h") + codes.count(b"#44")
+    if not coded:
+        return
+    # Few codes, as in most pictures, are looked at without counting the names first
+    if coded < 1000 or coded < sum(data.count(name) for name in (b"/E", b"/F", b"/#4")):
+        _look_closely(data, left, (
+            data.rfind(b"/", max(0, code.start() - _PDF_LONGEST_NAME), code.start())
+            for code in _PDF_CODE.finditer(codes)
+        ))
+    else:
+        _look_closely(data, left, (name.start() for name in _PDF_BEGINNING.finditer(data)))
+
+
+def _places(data: bytes, what: bytes) -> Iterator[int]:
+    at = data.find(what)
+    while at >= 0:
+        yield at
+        at = data.find(what, at + 1)
+
+
+def _look_closely(data: bytes, left: _Limit, places: Iterable[int]) -> None:
+    for at in places:
+        left.take(600)  # up to 2 microseconds, when a byte takes about 3 nanoseconds
+        if at >= 0 and _PDF_ATTACHMENT.match(data, at):
+            raise FileRefused("attachment")
 
 
 def _is_deflated(content: bytes, start: int) -> bool:

@@ -337,6 +337,11 @@ def test_a_git_bundle_is_only_ever_a_repo_bundle(
         ("a.pdf", pdf(object_stream(b"1 0 <</#45#46<</F 5 0 R>>>>")), "attachment"),
         ("a.pdf", pdf(object_stream(b"1 0 <</Subtype/#46ileAttachment>>")), "attachment"),
         ("a.pdf", pdf(object_stream(b"1 0 <</Subtype/FileAttachment>>")), "attachment"),
+        ("a.pdf", pdf(object_stream(b"1 0 <</Subtype/FileAttachmen#74>>")), "attachment"),
+        # An escaped name among many codes of letters, and among many names
+        ("a.pdf", pdf(object_stream(b"1 0 /Embedded#46ile " + b"#4a" * 50)), "attachment"),
+        ("a.pdf", pdf(object_stream(b"1 0 " + b"/E " * 50 + b"/Embedded#46ile")), "attachment"),
+        ("a.pdf", pdf(object_stream(b"1 0 " + b"/EF " * 50 + b"/EF\n5 0 R")), "attachment"),
         # Inside another stream, where a reader can still be pointed to
         ("a.pdf", pdf(stream(b"/Length 99", object_stream(NAMES))), "attachment"),
         # Words that look like the start of the data, before the real one
@@ -385,20 +390,48 @@ def test_what_a_pdf_unpacks_to_is_limited(monkeypatch: pytest.MonkeyPatch) -> No
     picture = stream(b"/Subtype/Image/Filter/FlateDecode", zlib.compress(bytes(6000)))
     monkeypatch.setattr(file_checks, "MAX_UNPACKED_BYTES", 10_000)
     assert refusal("diagram", "a.pdf", pdf(picture, picture)) == "pdf_too_detailed"  # one limit
-    assert "split it" in REFUSALS["pdf_too_detailed"]  # and that does help
+    assert "JPEG" in REFUSALS["pdf_too_detailed"]  # those are not unpacked, so it does help
     assert check("diagram", "a.pdf", pdf(picture)).media_type == "application/pdf"
+
+
+@pytest.mark.parametrize(
+    "colour",
+    [
+        "1b2f45",  # navy, where every pixel spells "/E"
+        "2f4546", "2f456d", "2f4523", "2f4669", "2f4623", "2f2334",  # "/EF", "/Em" and so on
+        "233461",  # "#4a", the code of a letter
+        "2f2f2f",
+    ],
+)
+def test_no_flat_colour_uses_up_the_limit(colour: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    pixels = bytes.fromhex(colour) * 100_000 + b"/E #45 /EF 1"  # and a few near matches
+    picture = stream(b"/Subtype/Image/Filter/FlateDecode", zlib.compress(pixels))
+    monkeypatch.setattr(file_checks, "MAX_UNPACKED_BYTES", len(pixels) + 10_000)
+    assert check("diagram", "a.pdf", pdf(picture)).media_type == "application/pdf"
+
+
+def test_a_dark_deck_is_accepted() -> None:
+    """12 screenshots in 4K, stored without a predictor, as Chrome prints them."""
+    navy = bytes.fromhex("1b2f45")
+    # The edge of a white letter: every blend of the two colours
+    edge = b"".join(bytes(c + (255 - c) * step // 40 for c in navy) for step in range(41))
+    row = (navy * 87 + edge) * 30
+    assert len(row) == 3840 * 3
+    picture = stream(b"/Subtype/Image/Filter/FlateDecode", zlib.compress(row * 2160))
+    assert check("diagram", "a.pdf", pdf(*[picture] * 12)).media_type == "application/pdf"
 
 
 def test_searching_unpacked_data_for_names_is_limited(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each near match costs far more than a byte."""
     monkeypatch.setattr(file_checks, "MAX_UNPACKED_BYTES", 100_000)
-    for data, near in ((b"/" * 50_000, False), (b"/EF 1 " * 1000, True), (b"/F" * 1000, True),
-                       (b"/#45" * 1000, True)):
-        content = pdf(stream(b"/Filter/FlateDecode", zlib.compress(data)))
-        if near:
-            assert refusal("diagram", "a.pdf", content) == "pdf_too_detailed"
-        else:
-            assert check("diagram", "a.pdf", content).media_type == "application/pdf"
+    for near in (b"/EF 1 ", b"/#45", b"/Embedded#46 "):
+        content = pdf(stream(b"/Filter/FlateDecode", zlib.compress(near * 1000)))
+        assert refusal("diagram", "a.pdf", content) == "pdf_too_detailed"
+
+
+def test_the_work_limit_fits_a_large_tagged_pdf_and_a_few_seconds() -> None:
+    # One of 22 MB with nothing packed needs 150 million; 400 million take 3 to 5 s
+    assert 300_000_000 <= file_checks.MAX_PDF_WORK <= 400_000_000
 
 
 def test_dictionaries_inside_each_other_do_not_take_quadratic_time(
