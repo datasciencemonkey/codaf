@@ -1,0 +1,103 @@
+import { describe, expect, it } from "vitest";
+import { everyStage, validationView } from "../api/fake/validations.fake";
+import { checklistGroups, waysToShow } from "./checklistModel";
+import { itemsBehind, questionsFor } from "./questions";
+import { uploadProblem } from "./uploads";
+import { readUserAgent } from "./userAgent";
+import { createStatements, namesOf, namesReady, volumePaths } from "./volumes";
+import * as words from "./words";
+
+const at = (id: string) => validationView(everyStage().find((v) => v.id === id)!);
+
+describe("the User-Agent, pasted as the product sends it", () => {
+  it.each([
+    ["Acme_Sync", "Acme_Sync"],
+    ["Acme_Sync/1.2", "Acme_Sync"],
+    ["User-Agent: Acme_Sync/1.2", "Acme_Sync"],
+    ["PyDatabricksSqlConnector/3.1.0 (Acme_Sync/1.2)", "Acme_Sync"],
+    ["databricks-sdk-py/0.40 python/3.11 os/linux upstream/Acme_Sync upstream-version/1.2", "Acme_Sync"],
+  ])("%s names %s", (pasted, product) => expect(readUserAgent(pasted)).toEqual({ product }));
+
+  it("says what is wrong, and says nothing about an empty field", () => {
+    expect(readUserAgent("  ")).toBeNull();
+    expect(readUserAgent("python-requests/2.32")).toMatchObject({ problem: expect.stringContaining("Every product on this driver") });
+    expect(readUserAgent("AcmeSync/1.2")).toMatchObject({ problem: expect.stringContaining("underscore") });
+    expect(readUserAgent("Acme_Sync/1.2 Acme_Load/2.0")).toMatchObject({ problem: expect.stringContaining("more than one") });
+  });
+});
+
+describe("the checklist, a few at a time", () => {
+  it("puts what speaks against the partner first, then what to show, and folds the rest", () => {
+    const view = at("fix");
+    const groups = checklistGroups(view.items);
+    expect(groups.map((g) => [g.id, g.first > 0])).toEqual([["fix", true], ["todo", true], ["found", false], ["databricks", false]]);
+    // Every item is in exactly one group
+    expect(groups.flatMap((g) => g.items).length).toBe(view.items.length);
+    expect(Math.max(...groups.map((g) => g.first))).toBe(3);
+  });
+
+  it("leaves out the item the next step is about, and puts items that may not apply later", () => {
+    const view = at("prove");
+    const { ask } = questionsFor(view);
+    const todo = checklistGroups(view.items, { current: view.next_step.item_id, doubtful: ask.map((f) => f.fact_id) }).find((g) => g.id === "todo")!.items;
+    expect(todo.map((i) => i.item_id)).not.toContain(view.next_step.item_id);
+    const doubtful = todo.map((i) => i.applies_when.some((f) => ask.some((q) => q.fact_id === f)));
+    expect(doubtful.indexOf(true)).toBe(doubtful.lastIndexOf(false) + 1);
+  });
+
+  it("offers the easiest way first, and never one that would not count", () => {
+    const { items } = at("prove");
+    const ways = (id: string) => waysToShow(items.find((i) => i.item_id === id)!);
+    expect(ways("connected.docs")).toEqual(["document", "tell"]);
+    expect(ways("connected.telemetry.sql")).toEqual(["log", "repo", "tell"]);
+    expect(ways("connected.uc.acceptable_use")).toEqual(["tell"]);
+    expect(ways("connected.review")).toEqual([]);
+    expect(ways("connected.demo")).toEqual([]);
+  });
+});
+
+describe("which questions are asked", () => {
+  it("asks only what could shorten the list, most first, and takes what was shown as a yes", () => {
+    const view = at("prove");
+    const { ask, mentioned } = questionsFor(view);
+    const counts = ask.map((f) => itemsBehind(f.fact_id, view.items).length);
+    expect(counts).toEqual([...counts].sort((a, b) => b - a));
+    expect(counts.every((n) => n > 0)).toBe(true);
+    expect(ask.length + mentioned.length).toBeLessThanOrEqual(view.facts.length);
+    expect(mentioned.find((m) => m.fact.fact_id === "uses_sql")).toMatchObject({ word: "SQL", at: 44 });
+    expect(ask.map((f) => f.fact_id)).toContain("uses_lakebase");
+    expect(ask.map((f) => f.fact_id)).not.toContain("uses_sql");
+  });
+
+  it("stops asking once a no changes nothing", () => {
+    const world = everyStage().find((v) => v.id === "prove")!;
+    world.facts.uses_genie = { value: false, reason: "No.", at: "2026-12-27T15:00:00Z" };
+    const view = validationView(world);
+    const { ask, answered } = questionsFor(view);
+    expect(answered.map((f) => f.fact_id)).toEqual(["uses_genie"]);
+    expect(ask.map((f) => f.fact_id)).not.toContain("uses_genie");
+  });
+});
+
+it("checks a file against the limits before anything is sent", () => {
+  expect(uploadProblem("demo", { name: "Demo.MP4", size: 24_000_000 })).toBeNull();
+  expect(uploadProblem("demo", { name: "demo.mp4", size: 61_000_000 })).toMatch(/61 MB. The limit is 24 MB. .*two clips/);
+  expect(uploadProblem("diagram", { name: "plan.svg", size: 10 })).toMatch(/png, jpeg or pdf/);
+  expect(uploadProblem("other", { name: "guide.pdf", size: 0 })).toMatch(/empty/);
+});
+
+it("writes the statements for exactly the two volumes it then saves", () => {
+  const names = { catalog: "main", schema: "partner-apps", uploads: "in", outbox: "out" };
+  expect(createStatements(names)).toBe("CREATE VOLUME IF NOT EXISTS `main`.`partner-apps`.`in`;\nCREATE VOLUME IF NOT EXISTS `main`.`partner-apps`.`out`;");
+  const paths = volumePaths(names);
+  expect(namesOf(paths.private_volume, paths.outbox_volume)).toEqual(names);
+  expect(namesReady({ ...names, outbox: "IN" })).toBe(false);
+  // A name can never close the backticks
+  expect(namesReady({ ...names, catalog: "a`; DROP" })).toBe(false);
+});
+
+it("reads and writes moments, and never says a verdict", () => {
+  expect(["0:06", "1:12", "72", "1:75", "soon"].map(words.secondsOf)).toEqual([6, 72, 72, null, null]);
+  expect(words.clock(72.9)).toBe("1:12");
+  expect([...Object.values(words.STATUS).map((s) => s.word), ...Object.values(words.WHO), ...Object.values(words.EVIDENCE_SAYS)].join(" ")).not.toMatch(/\bpass|certif|verified/i);
+});

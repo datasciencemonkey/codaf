@@ -24,7 +24,7 @@ function partnerApi(): FakeApi {
 }
 
 const settled = (api: FakeApi) => waitFor(() => expect(api.fake.requests).toContain("GET /api/conversation"));
-const PARTNER_READS = ["GET /api/agent", "GET /api/conversation", "GET /api/me"];
+const PARTNER_READS = ["GET /api/agent", "GET /api/conversation", "GET /api/me", "GET /api/validations"];
 const viewSwitch = () => screen.findByRole("group", { name: "View" });
 const pick = async (name: string) => fireEvent.click(within(await viewSwitch()).getByRole("button", { name }));
 

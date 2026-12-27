@@ -1,0 +1,86 @@
+import { useId, useState } from "react";
+import type { ChecklistItem } from "../api/validations";
+import { checklistGroups, type ItemGroup } from "./checklistModel";
+import { EvidenceList, ItemStatusLine, needs, Ways } from "./Item";
+import { usePage } from "./page";
+import { Mark, Panel, Score } from "./parts";
+import { questionsFor } from "./questions";
+import { STATUS } from "./words";
+
+function ItemRow({ item }: { item: ChecklistItem }) {
+  const { editable, view } = usePage();
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const reasons = item.status === "not_applicable" ? view.facts.filter((f) => item.applies_when.includes(f.fact_id) && f.value === false) : [];
+  return (
+    <li className="fp-val-check" data-open={open || undefined}>
+      <button type="button" className="fp-val-check-head" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
+        <Mark kind={STATUS[item.status].mark} />
+        <span className="fp-val-check-title">
+          {item.title}
+          <span className="fp-visually-hidden">. {STATUS[item.status].word}</span>
+        </span>
+        {item.must_pass && <span className="fp-val-must">Must have</span>}
+        <svg className="fp-chevron fp-val-chevron" viewBox="0 0 10 10" width="10" height="10" aria-hidden="true" focusable="false">
+          <path d="M3.5 2 6.5 5 3.5 8" fill="none" stroke="currentColor" strokeWidth="1.25" />
+        </svg>
+      </button>
+      {!open && !["verified", "not_applicable", "databricks"].includes(item.status) && <p className="fp-val-check-ask">{item.ask}</p>}
+      <div id={id} hidden={!open}>
+        {open && (
+          <div className="fp-val-check-body">
+            <ItemStatusLine item={item} />
+            <p>{item.why}</p>
+            {item.status !== "verified" && item.status !== "not_applicable" && <p className="fp-val-lede">{item.ask}</p>}
+            {needs(item) && <p className="fp-val-note">{needs(item)}</p>}
+            {reasons.map((f) => <p className="fp-val-note" key={f.fact_id}>{f.question} You said no: {f.reason}</p>)}
+            <EvidenceList item={item} />
+            {editable && <Ways item={item} primary={false} startOpen={false} />}
+            <a className="fp-link" href={item.source_url} target="_blank" rel="noreferrer">Read the requirement<span className="fp-visually-hidden"> (opens in a new tab)</span></a>
+          </div>
+        )}
+      </div>
+    </li>
+  );
+}
+
+function Group({ group }: { group: ItemGroup }) {
+  const [more, setMore] = useState(false);
+  const folded = group.first === 0;
+  const shown = more ? group.items : group.items.slice(0, group.first);
+  const rest = group.items.length - shown.length;
+  const id = useId();
+  const word = folded ? (more ? "Hide" : "Show") : more ? "Show fewer" : `Show ${rest} more`;
+  const toggle = (
+    <button type="button" className="fp-text-btn fp-val-start" aria-expanded={more} aria-label={`${word}: ${group.title}`} onClick={() => setMore(!more)}>
+      {word}
+    </button>
+  );
+  return (
+    <section className="fp-val-group" aria-labelledby={id} data-group={group.id} data-folded={folded || undefined}>
+      <div className="fp-val-group-head">
+        <h4 className="fp-val-group-title" id={id}>
+          {group.title} <span className="fp-count">{group.items.length}</span>
+        </h4>
+        {folded && toggle}
+      </div>
+      {(!folded || more) && <p className="fp-val-note">{group.note}</p>}
+      {shown.length > 0 && <ul className="fp-val-checks">{shown.map((i) => <ItemRow key={i.item_id} item={i} />)}</ul>}
+      {!folded && (rest > 0 || more) && toggle}
+    </section>
+  );
+}
+
+/** The checklist: what needs attention first, three at a time, the rest folded with a count. */
+export function ChecklistPanel() {
+  const { view } = usePage();
+  if (view.items.length === 0) {
+    return <Panel title="Your checklist" note="It opens once your partner type is confirmed. It is chosen for your type, and only what applies to your product is on it." />;
+  }
+  return (
+    <Panel title="Your checklist" note={`${view.items_verified} of ${view.items_total} items have the evidence they need.`} action={view.cycle.checklist_status === "draft" && <span className="fp-tag">Draft checklist</span>}>
+      <Score score={view.score} />
+      {checklistGroups(view.items, { current: view.next_step.item_id, doubtful: questionsFor(view).ask.map((f) => f.fact_id) }).map((g) => <Group key={g.id} group={g} />)}
+    </Panel>
+  );
+}

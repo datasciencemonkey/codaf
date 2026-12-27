@@ -1,0 +1,249 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiProvider } from "../api/context";
+import { createFakeApi, type FakeApi } from "../api/fake";
+import { FloorShell } from "../floor/FloorShell";
+
+// The validation screens (#379) on the fake backend, through the real client.
+
+const app = (api: FakeApi, path = "") => {
+  window.history.replaceState(null, "", `#validations${path}`);
+  return render(
+    <ApiProvider api={api}>
+      <FloorShell />
+    </ApiProvider>
+  );
+};
+const button = (name: string | RegExp) => screen.getByRole("button", { name });
+const press = async (name: string | RegExp) => {
+  const [found] = await screen.findAllByRole("button", { name });
+  await act(async () => fireEvent.click(found));
+};
+const type = (label: string | RegExp, value: string) => fireEvent.change(screen.getByRole("textbox", { name: label }), { target: { value } });
+const next = (name: string | RegExp) => screen.findByRole("heading", { level: 3, name });
+const clip = (name = "demo.mp4", size = 4) => {
+  const file = new File(["clip"], name);
+  Object.defineProperty(file, "size", { value: size });
+  return file;
+};
+const choose = async (label: string, file: File) => act(async () => fireEvent.change(screen.getByLabelText(label, { selector: "input" }), { target: { files: [file] } }));
+const count = (api: FakeApi, request: string) => api.fake.requests.filter((r) => r === request).length;
+const world = (api: FakeApi, id: string) => api.fake.world.validations.list.find((v) => v.id === id)!;
+const lava = () => [...document.querySelectorAll(".fp-next-action, .fp-val-lava")];
+
+beforeEach(() => window.localStorage.setItem("pf-view", "validation"));
+afterEach(() => {
+  vi.useRealTimers();
+  window.sessionStorage.clear();
+  window.history.replaceState(null, "", window.location.pathname);
+});
+
+describe("from nothing to a demo", () => {
+  it("starts one, describes it, sets up the volumes once, uploads, and confirms what was seen", async () => {
+    const api = createFakeApi("firstRun");
+    api.fake.world.me.developer_mode = false;
+    app(api);
+    fireEvent.click(await screen.findByRole("link", { name: "Start a validation" }));
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+    await screen.findByRole("heading", { name: "What are we validating?" });
+    type("Your company", "Acme");
+    type("Your product", "Acme Sync");
+    await press("Start the validation");
+
+    await next("Say in your own words what the integration should do.");
+    expect(window.location.hash).toMatch(/^#validations\/val_/);
+    const id = window.location.hash.split("/")[1];
+    type("What it does with Databricks", "A person signs in and queries tables.");
+    type("The User-Agent your product sends", "SomeDriver/3 (Acme_Sync/1.2)");
+    expect(screen.getByText(/We will look for Acme_Sync/)).toBeTruthy();
+    await press("Save the description");
+    const title = await next(/^Upload a recording/);
+    expect(world(api, id)).toMatchObject({ userAgent: "Acme_Sync", expectations: "A person signs in and queries tables." });
+    // The keyboard goes with the step
+    expect(document.activeElement).toBe(title);
+
+    // Once per install: the exact statements, then the two volumes
+    expect(screen.queryByRole("button", { name: "Choose a recording" })).toBeNull();
+    type("A catalog you can use", "main");
+    type("A schema in it", "partyfact");
+    expect(screen.getByLabelText("The SQL to run").textContent).toContain("CREATE VOLUME IF NOT EXISTS `main`.`partyfact`.`partyfact_uploads`;");
+    await press("I ran it, use these");
+    await screen.findByRole("button", { name: "Choose a recording" });
+
+    // Too large is said before anything is sent
+    await choose("Choose a recording", clip("long.mp4", 61_000_000));
+    expect(screen.getByRole("alert").textContent).toContain("The limit is 24 MB");
+    expect(count(api, `POST /api/validations/${id}/files`)).toBe(0);
+
+    await choose("Choose a recording", clip());
+    await next(/architecture diagram/);
+    await choose("Choose a diagram", clip("plan.png"));
+    await next("Your files are being checked.");
+    await act(async () => api.fake.advance(1000));
+    await next("Your demo is being read.");
+    await act(async () => api.fake.advance(1000));
+    await next("Confirm what the demo shows, or correct it.");
+
+    // One at a time: yes, other words, no
+    expect(screen.getByText("1 of 4, at 0:06")).toBeTruthy();
+    await press("Yes, that is right");
+    await screen.findByText("2 of 4, at 0:21");
+    await press("Change the words");
+    type("What it really does here", "Lists only the tables it was given");
+    await press("Save and confirm");
+    await screen.findByText("3 of 4, at 0:44");
+    await press("No, leave it out");
+    await screen.findByText("4 of 4, at 1:11");
+    await press("Yes, that is right");
+    await next(/^Confirm the partner type/);
+    expect(world(api, id).points.map((p) => [p.state, p.title.slice(0, 10)])).toEqual([
+      ["confirmed", "Signs in t"], ["confirmed", "Lists only"], ["dismissed", "Runs a SQL"], ["confirmed", "Writes the"],
+    ]);
+    fireEvent.click(screen.getByRole("radio", { name: /^Connected product/ }));
+    await press("Confirm Connected product");
+    await next(/^Show more for this item/);
+    expect(lava().length).toBe(1);
+  });
+});
+
+describe("one validation", () => {
+  const STEPS = ["describe", "upload", "diagram", "points", "type", "prove", "fix"];
+  it("shows the server's next step on every stage, with one action, and never a verdict", async () => {
+    const api = createFakeApi("validations");
+    for (const { id } of api.fake.world.validations.list) {
+      const { unmount } = app(api, `/${id}`);
+      const view = await api.validations.get(id);
+      await next(view.next_step.text);
+      await waitFor(() => expect(lava().length).toBe(STEPS.includes(id) ? 1 : 0));
+      expect(screen.getByRole("main").textContent).not.toMatch(/passed|certified|Databricks verified/i);
+      unmount();
+    }
+  });
+
+  it("asks three questions at a time, shows three items a group, and says what a no took off", async () => {
+    const api = createFakeApi("validations");
+    app(api, "/prove");
+    await next(/^Show more for this item/);
+    const questions = () => within(screen.getByRole("region", { name: "Make your list shorter" }));
+    const asked = () => questions().getAllByRole("radiogroup").filter((g) => !g.closest("details"));
+    expect(asked().length).toBe(3);
+    const rows = () => document.querySelectorAll('[data-group="todo"] .fp-val-check').length;
+    expect(rows()).toBe(3);
+    fireEvent.click(within(asked()[0]).getByRole("radio", { name: "No" }));
+    // A no needs its reason
+    expect((questions().getAllByRole("button", { name: "Save answers" })[0] as HTMLButtonElement).disabled).toBe(true);
+    await press(/^Use “Our product/);
+    await press("Save answers");
+    await questions().findByText(/^Saved. That took \d+ items? off your list\.$/);
+    expect(Object.values(world(api, "prove").facts)).toEqual([expect.objectContaining({ value: false, reason: "Our product does not do this." })]);
+    fireEvent.click(button(/^Show \d+ more: Show next$/));
+    expect(rows()).toBeGreaterThan(20);
+  });
+
+  it("opens evidence at its moment in the demo", async () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+    const api = createFakeApi("validations");
+    app(api, "/fix");
+    await press(/^Play the demo at 1:13: The save screen/);
+    const video = screen.getByLabelText("Your demo, acme-sync-demo.mp4") as HTMLVideoElement;
+    expect(video.getAttribute("src")).toBe("/api/validations/fix/files/demo1/content");
+    Object.defineProperty(video, "readyState", { value: 1 });
+    fireEvent.loadedMetadata(video);
+    expect(video.currentTime).toBe(73);
+    expect(play).toHaveBeenCalled();
+    // Playback that is not there yet is said, and is not a dead end
+    fireEvent.error(video);
+    expect(screen.getByText(/cannot be played here yet/)).toBeTruthy();
+    expect(button("Try again")).toBeTruthy();
+    play.mockRestore();
+  });
+
+  it("keeps a claim in the partner's words, and says who checks it", async () => {
+    const api = createFakeApi("validations");
+    app(api, "/prove");
+    await press("Tell us instead");
+    type("In your own words", "Our driver sets it <b>itself</b>");
+    await press("Save what you said");
+    await waitFor(() => expect(screen.getAllByText("You told us this. Databricks will check it.").length).toBeGreaterThan(0));
+    // Text, never markup
+    expect(screen.getByText("Our driver sets it <b>itself</b>")).toBeTruthy();
+  });
+
+  it("says a part that is still to come calmly, and a refusal in the server's words", async () => {
+    const api = createFakeApi("validations");
+    api.fake.world.validations.soon = true;
+    app(api, "/upload");
+    await screen.findByRole("button", { name: "Choose a recording" });
+    await choose("Choose a recording", clip());
+    expect((await screen.findByText(/not ready yet/)).getAttribute("role")).toBe("status");
+    expect(screen.queryByRole("alert")).toBeNull();
+    api.fake.world.validations.soon = false;
+    api.fake.world.validations.refuseUpload = { name: "demo.mp4", status: 409, code: "duplicate_file", message: "This file is already here. Choose another one." };
+    await choose("Choose a recording", clip());
+    expect((await screen.findByRole("alert")).textContent).toBe("This file is already here. Choose another one.");
+  });
+
+  it("says when a clip could not be heard, and nothing when the server does not say", async () => {
+    const api = createFakeApi("validations");
+    const first = app(api, "/type");
+    await screen.findByRole("region", { name: "Your demo" });
+    expect(screen.queryByText(/could not hear/)).toBeNull();
+    first.unmount();
+    world(api, "type").files[0].has_sound = false;
+    app(api, "/type");
+    expect(await screen.findByText(/We could not hear this clip/)).toBeTruthy();
+  });
+
+  it("is read-only once sent", async () => {
+    app(createFakeApi("validations"), "/sent");
+    await next(/A partner engineer makes the final decision/);
+    for (const stage of ["Describe", "Show", "Prove"]) {
+      fireEvent.click(button(new RegExp(`^${stage} ?done$`)));
+      expect(within(screen.getByRole("main")).queryAllByRole("button", { name: /^(Change|Add|Remove|Leave|Save|Upload|Skip|Tell)/ })).toEqual([]);
+    }
+  });
+
+  it("says an id that is not there, with a way back", async () => {
+    app(createFakeApi("validations"), "/nope");
+    expect((await screen.findByRole("alert")).textContent).toContain("Nothing here has that id");
+    expect(screen.getByRole("link", { name: "All validations" }).getAttribute("href")).toBe("#validations");
+  });
+});
+
+describe("staying current", () => {
+  it("holds one stream, reads on a frame, on focus and after a write, and never on a timer", async () => {
+    vi.useFakeTimers();
+    const api = createFakeApi("validations");
+    const { unmount } = app(api, "/reading");
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    const reads = () => count(api, "GET /api/validations/reading");
+    expect(count(api, "STREAM /api/validations/reading/stream")).toBe(1);
+    const before = api.fake.requests.length;
+    await act(() => vi.advanceTimersByTimeAsync(3_600_000));
+    expect(api.fake.requests.slice(before)).toEqual([]);
+
+    const n = reads();
+    await act(async () => void window.dispatchEvent(new Event("focus")));
+    expect(reads()).toBe(n + 1);
+    world(api, "reading").work = [];
+    await act(async () => void (await api.validations.setUserAgent("reading", "Acme_Stream")));
+    expect(screen.getByRole("heading", { level: 3, name: /^Confirm the partner type/ })).toBeTruthy();
+    expect(count(api, "STREAM /api/validations/reading/stream")).toBe(1);
+    unmount();
+    const after = api.fake.requests.length;
+    await act(async () => void window.dispatchEvent(new Event("focus")));
+    expect(api.fake.requests.length).toBe(after);
+  });
+
+  it("refreshes the list on focus, and puts the one that needs the partner first", async () => {
+    const api = createFakeApi("validations");
+    app(api);
+    expect((await screen.findByRole("link", { name: "Continue with Acme Sync" })).getAttribute("href")).toBe("#validations/describe");
+    expect(within(screen.getByRole("list", { name: "Validations" })).getAllByRole("article").length).toBe(10);
+    const reads = count(api, "GET /api/validations");
+    world(api, "describe").expectations = "Now described.";
+    await act(async () => void window.dispatchEvent(new Event("focus")));
+    expect(count(api, "GET /api/validations")).toBe(reads + 1);
+    expect(screen.getByRole("region", { name: /^Upload a recording/ })).toBeTruthy();
+  });
+});
