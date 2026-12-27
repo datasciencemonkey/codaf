@@ -15,6 +15,7 @@ from typing import Any
 import psycopg
 import pytest
 import pytest_asyncio
+from psycopg_pool import AsyncConnectionPool
 from tests.agentbricks_support import (
     MODEL,
     FakeGateway,
@@ -732,20 +733,20 @@ async def test_a_recovered_invocation_ends_interrupted_without_rerunning_tools(
 
 
 async def test_concurrent_turns_on_one_conversation_both_land_in_order(
-    seeded: psycopg.AsyncConnection, ab_engine: Any
+    seeded: psycopg.AsyncConnection, ab_engine: Any, pg_dsn: str
 ) -> None:
-    import asyncio
-
     gateway = FakeGateway([text("ok")])
-    agent = _agent(seeded, ab_engine, gateway)
-    try:
-        conv_id = (await _run(agent, _turn("first")))[-1].payload["conversation_id"]
-        second, third = await asyncio.gather(
-            _run(agent, _turn("second", conversation_id=conv_id)),
-            _run(agent, _turn("third", conversation_id=conv_id)),
-        )
-    finally:
-        await agent.aclose()
+    # A pool, as in the app: two turns at once must not share one connection's transaction
+    async with AsyncConnectionPool(pg_dsn, min_size=1, max_size=4, open=False) as pool:
+        agent = _agent(pool, ab_engine, gateway)
+        try:
+            conv_id = (await _run(agent, _turn("first")))[-1].payload["conversation_id"]
+            second, third = await asyncio.gather(
+                _run(agent, _turn("second", conversation_id=conv_id)),
+                _run(agent, _turn("third", conversation_id=conv_id)),
+            )
+        finally:
+            await agent.aclose()
     assert [second[-1].payload["outcome"], third[-1].payload["outcome"]] == ["ok", "ok"]
     cur = await seeded.execute("SELECT seq FROM codaf.turns ORDER BY seq")
     assert [r[0] for r in await cur.fetchall()] == [1, 2, 3, 4, 5, 6]

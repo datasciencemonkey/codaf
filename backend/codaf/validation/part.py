@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import weakref
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -23,11 +22,11 @@ NO_VALIDATION = {
 }
 # The app that uses a pool, so that the agent finds the runner on ``app.state``. The agent is
 # built before the app exists.
-_apps: weakref.WeakKeyDictionary[Any, weakref.ref[Any]] = weakref.WeakKeyDictionary()
+_apps: dict[Any, Any] = {}
 
 
 def _runner_of(pool: Any) -> Any | None:
-    app = _apps[pool]() if pool in _apps else None
+    app = _apps.get(pool)
     return getattr(app.state, "validation_runner", None) if app is not None else None
 
 
@@ -103,7 +102,10 @@ class ValidationRuntime(PartRuntime):
         self._pool = core.context.pool
 
     def attach(self, main_app: Any, path_a_app: Any | None) -> None:
-        _apps[self._pool] = weakref.ref(main_app)
+        _apps[self._pool] = main_app
+
+    async def stop(self) -> None:
+        _apps.pop(self._pool, None)
 
 
 def _agent(ctx: ComponentContext) -> ValidationAgent:

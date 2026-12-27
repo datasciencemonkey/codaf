@@ -288,7 +288,8 @@ async def test_no_tool_changes_the_record_whatever_the_model_asks(
     assert read["product"] == {"untrusted": EVIL} and read["validation_id"] == vid
     assert resumed["asked_to_continue"] is True and resumed["validation_id"] == vid
     assert proposed["created"] is False
-    assert re.fullmatch(r"<<<DATA (\w{16}) page text>>>\n[^<]*\n<<<END DATA \1>>>", looked_up["text"])
+    whole = r"<<<DATA (\w{16}) page text>>>\n[^<]*\n<<<END DATA \1>>>"
+    assert re.fullmatch(whole, looked_up["text"])
     # Links at the end of the reply, with the product as plain text
     assert f"[Open this validation](https://pf.example.com/#validations/{vid})" in got.card
     assert (
@@ -358,11 +359,13 @@ async def test_the_agent_finds_the_runner_on_the_app_it_is_part_of() -> None:
     agent = PART.agent(SimpleNamespace(pool=pool, settings=SETTINGS))  # type: ignore[arg-type]
     assert isinstance(agent, ValidationAgent) and agent._kick() is False
     app = SimpleNamespace(state=SimpleNamespace())
-    app = type("App", (), {"state": app.state})()
-    ValidationRuntime(SimpleNamespace(context=SimpleNamespace(pool=pool))).attach(app, None)  # type: ignore[arg-type]
+    runtime = ValidationRuntime(SimpleNamespace(context=SimpleNamespace(pool=pool)))  # type: ignore[arg-type]
+    runtime.attach(app, None)
     assert agent._kick() is False
     app.state.validation_runner = runner
     assert agent._kick() is True and len(runner.kicks) == 1
+    await runtime.stop()
+    assert agent._kick() is False
 
 
 # --- The words --------------------------------------------------------------------------------
