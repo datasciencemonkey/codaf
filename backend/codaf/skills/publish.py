@@ -13,29 +13,21 @@
 from __future__ import annotations
 
 import asyncio
-import re
 from collections.abc import Callable
 
 from codaf.skills.bundle import SkillBundle, bundle_from_directory
 from codaf.skills.databricks import ALL_DATABRICKS_SKILLS, DATABRICKS_SKILLS_ROOT
 from codaf.skills.partner import ALL_PARTNER_SKILLS, PARTNER_SKILLS_ROOT
+from codaf.skills.service import SCHEMA_PREFIX as SCHEMA_PREFIX
+from codaf.skills.service import skills_schema_name as skills_schema_name
+from codaf.skills.service import user_short as user_short
 from codaf.skills.uc import UcSkillsClient, UcSkillsError
 
-SCHEMA_PREFIX = "partyfact_"
 MARKER_PREFIX = "PartyFact skill, bundle sha256 "
 SCHEMA_COMMENT = "PartyFact skills (main agent Skills MCP and workers). Managed by PartyFact."
 _UPLOAD_CONCURRENCY = 8
 
 Progress = Callable[[int, int, str], None]
-
-
-def user_short(email: str) -> str:
-    local = (email or "").split("@", 1)[0].lower()
-    return re.sub(r"[^a-z0-9]", "_", local) or "owner"
-
-
-def skills_schema_name(email: str) -> str:
-    return f"{SCHEMA_PREFIX}{user_short(email)}"
 
 
 def marker_comment(bundle: SkillBundle) -> str:

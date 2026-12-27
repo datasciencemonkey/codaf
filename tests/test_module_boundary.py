@@ -68,9 +68,7 @@ CORE_INSIDE_A_PART = ("evidence.tree", "github.public_repo")
 ALLOWED = frozenset(
     {
         ("agentbricks", "agentbricks.routing"),
-        ("agentbricks", "github.vault"),
         ("agentbricks.agent", "agentbricks.routing"),
-        ("agentbricks.agent", "github.vault"),
         ("agentbricks.agent", "llm.plan_handoff"),
         ("agentbricks.agent", "llm.ticket_drafter"),
         ("agentbricks.bounded", "db.repos"),
@@ -78,6 +76,7 @@ ALLOWED = frozenset(
         ("agentbricks.bounded", "llm.ticket_drafter"),
         ("agentbricks.cards", "db.repos"),
         ("agentbricks.cards", "llm.plan_handoff"),
+        ("agentbricks.guidance", "validation.gateway"),
         ("agentbricks.tools", "db.repos"),
         ("agentbricks.tools", "evidence"),
         ("agentbricks.tools", "evidence.store"),
@@ -85,16 +84,10 @@ ALLOWED = frozenset(
         ("api.floorplan", "api.attention"),
         ("api.floorplan", "api.sandboxes"),
         ("api.floorplan", "auth.secure_code"),
-        ("api.floorplan", "github.vault"),
-        ("api.setup", "execution.sandbox_sdk"),
-        ("api.setup", "execution.worker_bootstrap"),
-        ("api.setup", "execution.worker_bootstrap.files"),
-        ("github.public_repo", "execution.sandbox"),
         ("interfaces.components", "auth.secure_code"),
         ("interfaces.components", "execution.sandbox"),
         ("interfaces.components", "execution.worker_bootstrap"),
         ("interfaces.components", "publisher.run_publisher"),
-        ("memory.conversation", "db.repos"),
         ("runtime", "execution.sandbox"),
         ("runtime", "github.vault"),
         ("runtime", "llm.ticket_drafter"),
@@ -107,21 +100,18 @@ ALLOWED = frozenset(
         ("runtime", "worker.loop"),
         ("server", "api.path_a_app"),
         ("skills.service", "auth.secure_code"),
-        ("skills.service", "skills.publish"),
+        ("validation.file_checks", "evidence"),
         ("validation.findings", "evidence"),
         ("validation.findings", "publisher.bundle_checker"),
         ("validation.repo_source", "evidence"),
         ("validation.repo_source", "evidence.runner"),
         ("validation.review", "evidence"),
+        ("validation.runner", "terminal.bearer_sidecar"),
     }
 )
 # Exceptions an open pull request brings, with its number. Each may be present or absent, so the
 # order they land in does not matter; move a landed one to ALLOWED.
-PENDING = {
-    ("agentbricks.guidance", "validation.gateway"): 399,
-    ("validation.file_checks", "evidence"): 392,
-    ("validation.runner", "terminal.bearer_sidecar"): 395,
-}
+PENDING: dict[tuple[str, str], int] = {}
 # Developer modules the validation app still loads at boot. This list only shrinks too.
 LOADED_WITH_DEVELOPER_MODE_OFF = frozenset(
     """

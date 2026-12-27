@@ -8,6 +8,7 @@ every write answers 403 ``sign_in_required`` with ``SIGN_IN_TO_ADD``, before any
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -16,10 +17,10 @@ import httpx
 from codaf.auth.secure_code import sign_in_for
 from codaf.interfaces.credentials import CredentialProvider
 from codaf.skills.builtin import builtin_names
-from codaf.skills.publish import skills_schema_name
 from codaf.skills.uc import UcSkillsClient
 
 SIGN_IN_TO_ADD = "Sign in with secure code to add skills"
+SCHEMA_PREFIX = "partyfact_"
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +58,15 @@ def skills_access(app_state: Any) -> SkillsAccess:
     return SkillsAccess(
         provider=service.credential_provider, workspace_host=service.workspace_host
     )
+
+
+def user_short(email: str) -> str:
+    local = (email or "").split("@", 1)[0].lower()
+    return re.sub(r"[^a-z0-9]", "_", local) or "owner"
+
+
+def skills_schema_name(email: str) -> str:
+    return f"{SCHEMA_PREFIX}{user_short(email)}"
 
 
 def owner_email(settings: Any) -> str:
