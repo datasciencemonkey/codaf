@@ -11,17 +11,12 @@ import { ApiError } from "./views";
 type Schemas = components["schemas"];
 
 export type ValidationSummary = Schemas["ValidationSummaryView"];
-export type ValidationView = Omit<Schemas["ValidationView"], "items"> & {
-  items: ChecklistItem[];
-  /** A package that a failed send may have left in the outbox, and that is no longer the approved one. */
-  outbox_leftover?: string | null;
-};
+export type ValidationView = Schemas["ValidationView"];
 export type ValidationStage = ValidationView["stage"];
 export type NextStep = Schemas["NextStepView"];
-export type ChecklistItem = Omit<Schemas["ChecklistItemView"], "evidence"> & { evidence: Evidence[] };
+export type ChecklistItem = Schemas["ChecklistItemView"];
 export type ItemStatus = ChecklistItem["status"];
-/** `sound_read` is absent from an older server; null and absent both mean "not known". */
-export type Evidence = Schemas["EvidenceView"] & { sound_read?: boolean | null };
+export type Evidence = Schemas["EvidenceView"];
 export type ProofSource = ChecklistItem["unmet"][number][number];
 export type Fact = Schemas["FactView"];
 export type Point = Schemas["PointView"];
@@ -29,10 +24,8 @@ export type ValidationFile = Schemas["FileView"];
 export type FileKind = ValidationFile["kind"];
 export type PartnerType = NonNullable<ValidationView["track"]>;
 /** What is optional here is absent from an older server; null also means "not known". */
-export type Manifest = Omit<Schemas["PackageManifestView"], "points" | "files" | "removed_files" | "items"> & {
-  points: (Schemas["PackagePointView"] & { source?: "demo" | "partner" | null })[];
+export type Manifest = Omit<Schemas["PackageManifestView"], "files" | "items"> & {
   files: (Schemas["PackageFileView"] & { entry?: string | null })[];
-  removed_files: (Schemas["PackageFileView"] & { contradicted?: string[] | null })[];
   items: (Schemas["PackageItemView"] & { must_pass?: boolean | null })[];
   format_version?: string | null;
   validation_id?: string | null;

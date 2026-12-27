@@ -66,7 +66,7 @@ const OTHER_ITEMS: readonly FakeItem[] = [
 
 export const noEvidence = (over: Partial<Evidence>): Evidence => ({
   source: "demo", answer: "supports", observed_at: AT, file_id: null, commit_sha: null, words: null, reasoning: null,
-  citations: [], not_read: [], moments: [], labels: [], page: null, log_window: null, log_rows: null, ...over,
+  citations: [], not_read: [], moments: [], labels: [], page: null, sound_read: null, log_window: null, log_rows: null, ...over,
 });
 
 const file = (id: string, kind: FileKind, name: string, over: Partial<ValidationFile> = {}): ValidationFile => ({
@@ -184,7 +184,7 @@ function manifestOf(v: FakeValidation, view: ValidationView): Manifest {
       .map((f) => ({ file_id: f.file_id, kind: f.kind, name: f.name, size_bytes: f.size_bytes, sha256: hex(f.file_id) }));
   return {
     partner_name: v.partner, product_name: v.product, track: v.track ?? "connected_isv", cycle_number: v.cycle, checklist: `${v.track}@1`,
-    checklist_sha256: hex("checklist"), score: view.score, expectations: v.expectations ?? "", files: files("checked").map((f) => ({ ...f, entry: `files/${f.file_id}-${f.name}` })),
+    checklist_sha256: hex("checklist"), score: view.score, expectations: v.expectations ?? "", files: files("checked").map((f) => ({ ...f, contradicted: null, entry: `files/${f.file_id}-${f.name}` })),
     removed_files: files("removed").map((f) => ({ ...f, entry: null, contradicted: ["connected.uc.managed_tables"] })),
     points: v.points.filter((p) => p.state === "confirmed").map(({ title, detail, source, file_id, start_s }) => ({ title, detail, source, file_id, start_s })),
     facts: Object.entries(v.facts).map(([fact_id, f]) => ({ fact_id, value: f.value, reason: f.value ? null : f.reason })),
