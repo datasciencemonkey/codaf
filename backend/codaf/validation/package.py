@@ -208,7 +208,8 @@ def build_manifest(
         "validation_id": validation["validation_id"],
         "cycle_id": cycle["cycle_id"],
         "cycle_number": cycle["number"],
-        "origin": cycle["origin"],
+        # The partner can read this in their own outbox: not that some checks come round every year
+        "origin": "first" if cycle["origin"] == "first" else "repeated",
         "partner_name": validation["partner_name"],
         "product_name": validation["product_name"],
         "track": validation["track"],
@@ -320,7 +321,8 @@ async def send(
     """Write the approved package to the outbox and record that it was sent. Returns its id.
 
     ``manifest_sha256`` names the package the owner is looking at. Another tab may have approved
-    another one since, so only that one is sent (``package_changed``).
+    another one since, so only that one is sent (``package_changed``), or already sent it
+    (``no_open_cycle``).
     Everything is checked three times: before any file is read, again once the zip is built, and
     again with the validation locked while the zip is written. So a change by the owner is either
     seen by the last check or waits until this ends. A reader's answer stored during the write
@@ -343,9 +345,10 @@ async def send(
         if package is None:
             raise RecordError("not_approved")
         package_id = str(package["package_id"])
+        sent = package["state"] == "written"
         if package["manifest_sha256"] != manifest_sha256:
-            raise RecordError("package_changed")
-        if package["state"] == "written":
+            raise RecordError("no_open_cycle" if sent else "package_changed")
+        if sent:
             return package_id
         manifest = _ready_to_send(held, package_id, manifest_sha256)
         files = shareable_files(held.now)

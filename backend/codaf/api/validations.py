@@ -438,7 +438,7 @@ def _manifest_view(manifest: dict[str, Any]) -> PackageManifestView:
             "partner_name", "product_name", "track", "cycle_number", "score", "expectations",
             "commit_sha", "app_version", "validation_id", "cycle_id",
         )},
-        # What started a repeated check is for Databricks; the partner is not told of a schedule
+        # Older manifests in the record also say what started a repeated check
         origin="first" if manifest["origin"] == "first" else "repeated",
         format_version=manifest["format"],
         checklist=manifest["checklist"]["id"],

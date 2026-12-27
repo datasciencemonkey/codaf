@@ -187,6 +187,39 @@ async def test_the_manifest_holds_what_the_design_lists_and_nothing_private(
     ]
 
 
+@pytest.mark.parametrize("origin", ["resubmit", "renewal"])
+async def test_a_package_says_only_that_a_check_was_repeated(
+    pool: AsyncConnectionPool, monkeypatch: pytest.MonkeyPatch, origin: str
+) -> None:
+    """The partner can open the zip in their own outbox, and is not told of a yearly check. The
+    record keeps what started it. A package approved while the manifest still said so is shown
+    for approval once more, and then goes out."""
+    vid, volumes = await _ready(pool), Volumes()
+    assert (await _manifest(pool, vid))[0]["origin"] == "first"
+    await _run(pool, "UPDATE codaf.validation_cycles SET origin = %s, number = 2", origin)
+    build = package.build_manifest
+
+    def older(now: record.Snapshot) -> tuple[dict[str, Any], str]:
+        manifest = {**build(now)[0], "origin": now.cycle["origin"]}
+        return manifest, hashlib.sha256(package.canonical_json(manifest)).hexdigest()
+
+    with monkeypatch.context() as before:
+        before.setattr(package, "build_manifest", older)
+        await _approve(pool, vid)
+    now = await record.get_validation(pool, vid, owner=OWNER)
+    assert not package.is_approved(now, OUTBOX)
+    await _refused("package_changed", volumes.send(pool, vid))
+    assert volumes.writes == []
+
+    await _approve(pool, vid)
+    await volumes.send(pool, vid)
+    with zipfile.ZipFile(io.BytesIO(volumes.writes[0][1])) as sent:
+        text = sent.read("manifest.json")
+    assert json.loads(text)["origin"] == "repeated"
+    assert b"renewal" not in text and b"resubmit" not in text
+    assert (await record.get_validation(pool, vid, owner=OWNER)).cycle["origin"] == origin
+
+
 def test_only_real_times_are_taken_from_a_readers_moments() -> None:
     good = {"start_s": 1, "end_s": 2.5}
     bad = [
@@ -491,9 +524,9 @@ async def test_only_the_package_that_was_named_is_sent(pool: AsyncConnectionPool
     await _refused("package_changed", volumes.send(pool, vid, manifest_sha256=first))
     assert volumes.writes == [] and (await _package(pool, vid))["outbox_path"] is None
     assert await volumes.send(pool, vid, manifest_sha256=second) == package_id
-    # Sent now: the same answer again for that one, and still none for the other
+    # Sent now: the same answer again for that one. For the other there is nothing left to approve
     assert await volumes.send(pool, vid, manifest_sha256=second) == package_id
-    await _refused("package_changed", volumes.send(pool, vid, manifest_sha256=first))
+    await _refused("no_open_cycle", volumes.send(pool, vid, manifest_sha256=first))
     assert len(volumes.writes) == 1
 
 

@@ -9,10 +9,11 @@ deploy from this repository and also want the coding features.
 
 ## Part 1: Install from Marketplace
 
-> **Not in this version yet:** the background checks, and the screens to review and send a package.
-> They arrive in the next releases, and this guide will describe them then. Today you can start a
-> validation, upload your files, and ask the PartyFact agent, which answers questions with
-> Genie One and reference skills. An uploaded file plays or opens in the app once it is checked.
+> **Not in this version yet:** the background checks, and with them playing your files back,
+> reviewing a package and sending it. They arrive in the next releases, and this guide will describe
+> them then. Today you can start a validation and upload your files: each one is stored in your
+> workspace and waits to be checked. You can also ask the PartyFact agent, which answers questions
+> with Genie One and reference skills.
 
 ### Who should install it
 
@@ -52,7 +53,7 @@ The app acts as you when it answers you. It requests these permissions, listed u
 | --- | --- |
 | `ai-gateway` | Runs the agent's models and reaches Genie One through Unity Gateway |
 | `genie` | Asks Genie One your questions |
-| `files` | Stores your uploads in your private volume, plays them back, and writes a package you approved to the outbox volume |
+| `files` | Stores your uploads in your private volume. Playing them back and sending a package will use it too |
 | `sql` | Not used in this version. Reserved for checks that read logs |
 | `sandbox` | Not used by the validation app. There for developer mode |
 | `workspace.workspace` | Not used by the validation app. There for developer mode |
