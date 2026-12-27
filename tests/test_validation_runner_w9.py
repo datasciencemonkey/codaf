@@ -1470,6 +1470,44 @@ async def test_an_item_another_reader_still_owes_waits_for_it(
     assert await renewal.alerts() == [("needs_new_evidence", ITEM)]
 
 
+async def test_a_failed_reader_of_a_removed_file_holds_nothing_back(renewal: Renewal) -> None:
+    await renewal.open(**VERIFIED)
+    renewal.error = PermanentFailure("http_400")
+    await renewal.answer("w1", file_id="f2")
+    renewal.error = None
+    await record.remove_file(renewal.rig.pool, renewal.vid, "f2", owner=OWNER)
+    await renewal.answer("w2", (ITEM, "not_found"))
+    assert await renewal.alerts() == [("needs_new_evidence", ITEM)]
+
+
+@pytest.mark.parametrize(
+    ("kind", "read", "changed_to"),
+    [
+        ("log_check", {"user_agent": "Acme_Sync"}, "UPDATE codaf.validations"
+         " SET user_agent_product = 'Acme_Two'"),
+        ("repo_review", {"repo": "acme/sync", "file_id": None, "commit_sha": "a" * 40},
+         "UPDATE codaf.validation_cycles SET repo = 'acme/other'"),
+        ("repo_review", {"repo": "acme/sync", "file_id": None, "commit_sha": "a" * 40},
+         "UPDATE codaf.validation_cycles SET commit_sha = repeat('b', 40)"),
+    ],
+    ids=["user agent", "repo", "commit"],
+)
+async def test_a_failed_reader_owes_nothing_once_what_it_read_was_replaced(
+    renewal: Renewal, kind: str, read: dict[str, Any], changed_to: str
+) -> None:
+    await renewal.open(**VERIFIED)
+    conn = renewal.rig.conn
+    await conn.execute("UPDATE codaf.validations SET user_agent_product = 'Acme_Sync'")
+    await conn.execute(
+        "UPDATE codaf.validation_cycles SET repo = 'acme/sync', commit_sha = repeat('a', 40)")
+    await renewal.rig.work(
+        "w1", kind, cycle_id=renewal.cycle, state="failed", error_code="http_400",
+        input=json.dumps({"target": "w1", "item_ids": [ITEM], **read}))
+    assert runner._unsettled_items(await renewal.now()) == {ITEM}
+    await conn.execute(changed_to)  # type: ignore[arg-type]
+    assert runner._unsettled_items(await renewal.now()) == set()
+
+
 async def test_work_that_is_about_to_run_holds_the_question_for_new_evidence(
     renewal: Renewal,
 ) -> None:
