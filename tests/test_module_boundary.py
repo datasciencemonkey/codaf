@@ -13,7 +13,7 @@ import json
 import re
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Set
 from functools import cache
 from pathlib import Path
 
@@ -215,15 +215,17 @@ def _crossings(sources: Mapping[str, str]) -> set[tuple[str, str]]:
     }
 
 
-def _complaints(found: set[tuple[str, str]]) -> list[str]:
+def _complaints(
+    found: Set[tuple[str, str]], allowed: Set[tuple[str, str]], pending: Set[tuple[str, str]]
+) -> list[str]:
     return [
-        *(f"{a} must not import {b}" for a, b in sorted(found - ALLOWED - PENDING.keys())),
-        *(f"{a} no longer imports {b}: delete the entry" for a, b in sorted(ALLOWED - found)),
+        *(f"{a} must not import {b}" for a, b in sorted(found - allowed - pending)),
+        *(f"{a} no longer imports {b}: delete the entry" for a, b in sorted(allowed - found)),
     ]
 
 
 def test_no_part_imports_across_the_boundary() -> None:
-    assert _complaints(_crossings(MODULES)) == []
+    assert _complaints(_crossings(MODULES), ALLOWED, PENDING.keys()) == []
 
 
 def test_every_listed_part_still_exists() -> None:
@@ -247,15 +249,20 @@ def test_every_listed_part_still_exists() -> None:
         ("worker.loop", "import codaf.validation.status", "validation.status"),
     ],
 )
-def test_a_new_crossing_is_reported(importer: str, code: str, imported: str) -> None:
-    found = _crossings({**MODULES, importer: code})
-    assert f"{importer} must not import {imported}" in _complaints(found)
+def test_a_crossing_is_found_however_it_is_written(
+    importer: str, code: str, imported: str
+) -> None:
+    empty = ("app", "genie", "genie.client", "worker", "worker.loop", "validation.status")
+    tree = {**dict.fromkeys(empty, ""), "evidence": "LIMIT = 1", "evidence.tree": ""}
+    assert _crossings({**tree, importer: code}) == {(importer, imported)}
 
 
-def test_a_stale_exception_is_reported() -> None:
-    found = _crossings({**MODULES, "server": ""})
-    assert _complaints(found) == [
-        "server no longer imports api.path_a_app: delete the entry"
+def test_new_and_stale_pairs_are_reported_and_pending_ones_may_come_and_go() -> None:
+    old, new, pending = ("app", "gate"), ("app", "worker"), ("app", "cli")
+    assert _complaints({old, pending}, {old}, {pending}) == []
+    assert _complaints({new}, {old}, {pending}) == [
+        "app must not import worker",
+        "app no longer imports gate: delete the entry",
     ]
 
 
