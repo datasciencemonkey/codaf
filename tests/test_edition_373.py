@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,7 @@ from codaf.agentbricks.prompt import MAIN_AGENT_SYSTEM_PROMPT, VALIDATION_SYSTEM
 from codaf.agentbricks.store import AGENTBRICKS_SCHEMA, build_engine
 from codaf.api.skills import SKILLS_READ_ONLY
 from codaf.app import create_main_app
+from codaf.auth.broker import OAuthTokenBundle
 from codaf.auth.secure_code import build_secure_code_broker
 from codaf.config import load_settings
 from codaf.interfaces.main_agent import DEVELOPER_TOOLS, MAIN_AGENT_TOOLS, MainAgentTurn
@@ -184,10 +186,8 @@ async def test_the_validation_app_boots_from_app_yaml_with_no_developer_componen
             assert setup["databricks_auth_state"] == "INTERACTIVE_OBO_ONLY"
 
             conn = (await http.get("/api/connections")).json()
-            # Sign-in with a secure code is the same in both editions
-            assert conn["databricks"]["background"]["state"] == "off"
-            secure_code = await http.get("/api/auth/secure-code")
-            assert secure_code.json()["state"] == "signed_out"
+            assert conn["databricks"]["background"]["state"] == "unavailable"
+            # A Genie answer links to the workspace, so its host stays known without the sign-in
             assert conn["github"]["state"] == "not_set_up"
             assert conn["workspace_host"] == "ws.cloud.databricks.com"
             assert "ws.cloud.databricks.com" in conn["allowed_link_hosts"]
@@ -208,6 +208,34 @@ async def test_the_validation_app_boots_from_app_yaml_with_no_developer_componen
     finally:
         box[0].request_shutdown()
         await asyncio.wait_for(task, 15)
+
+
+async def test_the_validation_app_never_uses_a_stored_secure_code_session(
+    pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An install that signed in before it became the validation app: the session is there, no
+    route could sign it out, and the broker neither reports nor hands out its token."""
+    monkeypatch.setattr(runtime, "COMPONENTS", runtime.build_component_registry())
+    later = time.time() + 3600
+    seen = {}
+    for edition in ("true", "false"):
+        settings = load_settings({
+            "CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": edition, "CODAF_OWNER_USER": "o",
+            "CODAF_ENABLE_TERMINAL": "false",
+            "CODAF_PATH_A_SOCKET": str(tmp_path / "s" / "a.sock"),
+        })
+        async with runtime.bootstrap_runtime(
+            settings, dsn=pg_dsn, workspace_host=WS_HOST, cred_key="v1:test-key-373"
+        ) as rt:
+            if edition == "true":
+                await rt.broker.adopt_session(OAuthTokenBundle("stored", "refresh", later, later))
+            state = await rt.broker.auth_state()
+            try:
+                seen[edition] = (state, await rt.broker.get_access_token())
+            except RuntimeError as exc:
+                seen[edition] = (state, "disabled" if "disabled" in str(exc) else str(exc))
+    assert seen["true"][1] == "stored"
+    assert seen["false"] == ("INTERACTIVE_OBO_ONLY", "disabled")
 
 
 async def test_the_validation_app_offers_no_skill_write_even_when_signed_in(
