@@ -44,7 +44,7 @@ app.yaml                # Root Databricks App runtime config (codaf.server; deve
 backend/codaf/          # Python >=3.11,<3.13 FastAPI app, domain modules, CLI
   server.py             # Custom single-process entrypoint (TCP; in developer mode also the pre-bound Unix sock)
   api/                  # Auto-registered FastAPI routers (registry.py; the developer app's are listed in editions.py) + 6-route path_a_app.py
-  auth/                 # Trust-boundary middleware (owner, JWKS, Origin, CSRF), install owner, secure-code sign-in, CredentialBroker, keyring
+  auth/                 # Trust-boundary middleware (owner, JWKS, Origin, CSRF), install owner, secure-code sign-in, CredentialBroker, keyring; obo_cache.py: the owner's newest OBO token, in memory only
   bootstrap/            # Pinned tool manifest + checksums, installed-tools probe (/api/setup/status)
   db/                   # Single-schema `codaf` migrations, LeaderLease (codaf.leader), psycopg repos
   execution/            # ExecutionTarget protocol, compiler, Sandbox target + codaf_wrapper (every run goes to a Sandbox; in_app removed in #205)
