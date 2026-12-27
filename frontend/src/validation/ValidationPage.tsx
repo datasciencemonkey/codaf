@@ -1,0 +1,128 @@
+import { useEffect, useMemo, useState } from "react";
+import type { ValidationStage } from "../api/validations";
+import { ChecklistPanel } from "./Checklist";
+import { DescribePanel } from "./Describe";
+import { FilesPanel } from "./Files";
+import { NextStepDesk } from "./NextStepDesk";
+import { PageContext, usePage, type Page } from "./page";
+import { Outcome, Panel, StageTrack } from "./parts";
+import { PartnerTypePanel } from "./PartnerType";
+import { DemoPanel } from "./Points";
+import { QuestionsPanel } from "./QuestionSet";
+import { useDoing, useSettings, useValidation } from "./useValidation";
+import { ALERT, typeName } from "./words";
+
+/** One validation, `#validations/<id>` (#379): where it stands, the one next step, and its stage. */
+export function ValidationPage({ id, listHref }: { id: string; listHref: string }) {
+  const { view, error, read, write, live } = useValidation(id);
+  const settings = useSettings();
+  const page = useMemo<Page | null>(
+    () => view && { id, view, write, editable: view.cycle.is_open, settings: settings.view, settingsError: settings.error, readSettings: settings.read, onSettings: settings.put },
+    [id, view, write, settings.view, settings.error, settings.read, settings.put]
+  );
+  const back = (
+    <a className="fp-val-back" href={listHref}>
+      <svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true" focusable="false"><path d="M6.5 2 3.5 5l3 3" fill="none" stroke="currentColor" strokeWidth="1.25" /></svg>
+      All validations
+    </a>
+  );
+  if (!page) {
+    return (
+      <main className="fp-val-page" aria-busy={!error} aria-label="Validation" data-testid="validation-page">
+        <div className="fp-val-col">
+          {back}
+          {!error && <p className="fp-val-note">Reading this validation…</p>}
+          {error && (
+            <div className="fp-val-desk">
+              <h2 className="fp-val-desk-title">{error.status === 404 ? "This validation is not here." : "This validation could not be read."}</h2>
+              <p className="fp-val-error" role="alert">{error.message}</p>
+              {error.status !== 404 && <button type="button" className="fp-val-quiet fp-val-start" onClick={read}>Try again</button>}
+            </div>
+          )}
+        </div>
+      </main>
+    );
+  }
+  return (
+    <PageContext.Provider value={page}>
+      <main className="fp-val-page" aria-labelledby="val-name" data-testid="validation-page">
+        <div className="fp-val-col">
+          {back}
+          {(error || !live) && (
+            <p className="fp-toast fp-val-toast" data-tone={error ? "err" : "warn"} role="status">
+              <span>{error ? `${error.message} This is what we last read.` : "This page may be out of date."}</span>
+              <button type="button" className="fp-text-btn" onClick={read}>Read it again</button>
+            </p>
+          )}
+          <Body />
+        </div>
+      </main>
+    </PageContext.Provider>
+  );
+}
+
+function Alerts() {
+  const { view, write } = usePage();
+  const { busy, error, run } = useDoing();
+  return (
+    <>
+      {view.alerts.map((a) => (
+        <p className="fp-toast fp-val-toast" data-tone="warn" key={a.alert_id}>
+          <span>
+            {ALERT[a.kind]}
+            {a.item_id && ` ${view.items.find((i) => i.item_id === a.item_id)?.title ?? ""}`}
+          </span>
+          <button type="button" className="fp-text-btn" disabled={busy} onClick={() => void run(() => write((api, id) => api.markAlertSeen(id, a.alert_id)))}>Got it</button>
+        </p>
+      ))}
+      <Outcome error={error} />
+    </>
+  );
+}
+
+function Body() {
+  const { view } = usePage();
+  const [picked, setPicked] = useState<ValidationStage | null>(null);
+  const [answers, setAnswers] = useState(false);
+  // Moving on shows the new stage
+  useEffect(() => setPicked(null), [view.stage]);
+  const shown = picked ?? view.stage;
+  const step = view.next_step.code;
+  return (
+    <>
+      <header className="fp-val-top">
+        <h2 className="fp-val-name-big" id="val-name">{view.product_name}</h2>
+        <p className="fp-val-sub">{view.partner_name}, {typeName(view.track).toLowerCase()}</p>
+      </header>
+      <Alerts />
+      <StageTrack stage={view.stage} shown={shown} sent={view.sent_at !== null} onShow={setPicked} />
+      <NextStepDesk onShowAnswers={() => { setPicked("prove"); setAnswers(true); }} />
+      {shown === "describe" && step !== "describe_expectations" && <DescribePanel />}
+      {shown === "show" && (
+        <>
+          {/* While points are confirmed, the demo plays in the step above */}
+          <DemoPanel player={step !== "confirm_points"} />
+          <PartnerTypePanel />
+          <FilesPanel />
+          {view.files.every((f) => f.state === "removed") && step !== "upload_demo" && <Panel title="Your demo" note="Your demo and your diagram go here, once you have described what they show." />}
+        </>
+      )}
+      {shown === "prove" && (
+        <>
+          <QuestionsPanel key={String(answers)} open={answers} />
+          <ChecklistPanel />
+        </>
+      )}
+      {(shown === "review" || shown === "send") && (
+        <Panel
+          title={shown === "review" ? "Before anything is sent" : view.sent_at ? "What was sent" : "Sending"}
+          note={
+            view.sent_at
+              ? "A Databricks partner engineer reads your package and makes the final decision."
+              : "You read the exact package first: your description, your demo and files, your answers and each item's evidence. Your code never goes in. Nothing is sent until you approve it."
+          }
+        />
+      )}
+    </>
+  );
+}

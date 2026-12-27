@@ -1,6 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createConnectionsApi } from "./connections";
-import { createHttp, RESTARTED_MESSAGE, type Transport } from "./http";
+import { createHttp, liveTransport, RESTARTED_MESSAGE, type Transport } from "./http";
 
 // #336: a restart used to change the server's CSRF secret, so every open page's next write got
 // a 403 that named the header. Every write through `Http` now re-reads /api/me and tries once
@@ -130,5 +130,81 @@ describe("a write after a restart (#336)", () => {
 
     expect((await secure.start()).ok).toBe(true);
     expect(b.sent.slice(1).map((s) => `${s.method} ${s.csrf}`)).toEqual(["POST before", "GET null", "POST after"]);
+  });
+});
+
+describe("an upload (#379)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const file = new Blob(["clip"]);
+
+  it("carries the CSRF header and the file as it is, and is sent once more after a restart", async () => {
+    const { transport, sent, state } = backend();
+    const heard: number[] = [];
+    // The body goes through `upload`, never `fetch`, which could not say how far it is
+    const uploads: Transport["upload"] = (path, init, onSent) => {
+      onSent(4);
+      return transport.fetch(path, init);
+    };
+    const http = createHttp({ ...transport, upload: uploads });
+    const send = (csrf: string) => http.upload("/api/validations/v1/files", csrf, file, { onSent: (n) => heard.push(n) });
+    expect((await send("before")).status).toBe(200);
+    expect(sent).toEqual([{ method: "POST", path: "/api/validations/v1/files", csrf: "before", body: file, type: "application/octet-stream" }]);
+
+    state.token = "after";
+    expect((await send("before")).status).toBe(200);
+    expect(sent.slice(1).map((r) => [r.method, r.csrf])).toEqual([["POST", "before"], ["GET", null], ["POST", "after"]]);
+    expect(sent[3].body).toBe(file);
+    expect(heard).toEqual([4, 4, 4]);
+
+    // Refused with the fresh one too: once more, not for ever
+    state.meToken = "stale";
+    state.token = "newest";
+    const refused = await send("after");
+    expect((await refused.json()).detail).toBe(RESTARTED_MESSAGE);
+    expect(sent.slice(4).map((r) => r.method)).toEqual(["POST", "GET", "POST"]);
+  });
+
+  /** An XMLHttpRequest that answers `status` with an empty body as soon as it is sent. */
+  function answering(status: number) {
+    class Xhr {
+      upload: { onprogress?: (e: { loaded: number }) => void } = {};
+      status = status;
+      responseText = "";
+      onload?: () => void;
+      onabort?: () => void;
+      headers: string[] = [];
+      open() {}
+      setRequestHeader(name: string, value: string) {
+        this.headers.push(`${name}: ${value}`);
+      }
+      getResponseHeader() {
+        return null;
+      }
+      send() {
+        this.upload.onprogress?.({ loaded: 4 });
+        queueMicrotask(() => this.onload?.());
+      }
+      abort() {
+        this.onabort?.();
+      }
+    }
+    vi.stubGlobal("XMLHttpRequest", Xhr);
+  }
+
+  it.each([200, 204, 304])("settles on HTTP %i in the browser", async (status) => {
+    answering(status);
+    const onSent = vi.fn();
+    const resp = await liveTransport.upload!("/x", { method: "POST", body: file }, onSent);
+    expect(resp.status).toBe(status);
+    expect(await resp.text()).toBe("");
+    expect(onSent).toHaveBeenCalledWith(4);
+  });
+
+  it("stops when it is told to", async () => {
+    answering(200);
+    const stop = new AbortController();
+    const sending = liveTransport.upload!("/x", { method: "POST", body: file, signal: stop.signal }, () => {});
+    stop.abort();
+    await expect(sending).rejects.toMatchObject({ name: "AbortError" });
   });
 });

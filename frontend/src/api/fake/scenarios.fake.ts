@@ -1,3 +1,4 @@
+import { everyStage, seedValidations, type ValidationsWorld } from "./validations.fake";
 import type {
   ApprovalView,
   AttentionItem,
@@ -38,6 +39,7 @@ export const SCENARIOS = [
   "statusWeek",
   "chatOpen",
   "openTerminal",
+  "validations",
 ] as const;
 
 export type ScenarioName = (typeof SCENARIOS)[number];
@@ -88,6 +90,8 @@ export interface World {
   /** When the scenario started (scripts count from here). */
   start: number;
   csrf: string;
+  /** The validation view's record (#379). */
+  validations: ValidationsWorld;
   /** `developer_mode` false is the validation app (#373). */
   me: { dev_mode: boolean; developer_mode: boolean; owner_user: string; app_host: string };
   /** `CODAF_ENABLE_RUN_TERMINAL` (#348, #349): Open terminal on runs; unset: off, as the default build. */
@@ -292,6 +296,7 @@ function baseWorld(now: number): World {
   return {
     now,
     start: now,
+    validations: seedValidations(),
     csrf: "fake-csrf",
     me: { dev_mode: false, developer_mode: true, owner_user: "you@partner.com", app_host: "partner.cloud.databricks.com" },
     authState: "INTERACTIVE_OBO_ONLY",
@@ -1099,5 +1104,9 @@ export function seedWorld(name: ScenarioName, now: number): World {
       return chatOpen(now);
     case "openTerminal":
       return openTerminal(now);
+    case "validations": {
+      const w = baseWorld(now);
+      return { ...w, me: { ...w.me, developer_mode: false }, validations: seedValidations(everyStage()) };
+    }
   }
 }
