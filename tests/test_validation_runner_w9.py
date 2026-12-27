@@ -38,6 +38,11 @@ DAY = 86400.0
 Do = Callable[[Work, str, Store], Awaitable[None]]
 
 
+def about(seconds: float) -> Any:
+    """Seconds until a date in the database, whose own clock goes on while a test runs."""
+    return pytest.approx(seconds, abs=30)
+
+
 class FakeClock:
     """Time moves only when a test says so."""
 
@@ -250,7 +255,7 @@ async def test_a_date_fires_once(rig: Rig) -> None:
     await rig.conn.execute("UPDATE codaf.validation_cycles SET sent_at = NOW()")
     await rig.make().start()
     await rig.settled(1)
-    assert rig.clock.pending == [10 * DAY]
+    assert rig.clock.pending == [about(10 * DAY)]
 
     async def alerts() -> list[Any]:
         cur = await rig.conn.execute(
@@ -261,13 +266,13 @@ async def test_a_date_fires_once(rig: Rig) -> None:
     # The database's clock decides, so a timer that is early only sets itself again
     rig.clock.advance(10 * DAY)
     await rig.settled(2)
-    assert await alerts() == [] and rig.clock.pending == [10 * DAY]
+    assert await alerts() == [] and rig.clock.pending == [about(10 * DAY)]
 
     await rig.conn.execute("UPDATE codaf.validations SET next_check_at = NOW()")
     rig.clock.advance(10 * DAY)
     await rig.settled(3)
     assert await alerts() == [("renewal_started", False)]
-    assert rig.clock.pending == [40 * DAY]
+    assert rig.clock.pending == [about(40 * DAY)]
 
     await rig.conn.execute("UPDATE codaf.validations SET valid_until = NOW()")
     rig.clock.advance(40 * DAY)
@@ -354,7 +359,7 @@ async def test_what_a_pass_that_gave_up_waits_for(rig: Rig, when: str) -> None:
     rig.clock.advance(900)
     await fail(passes + 1)
     # One late try, not a poll: after it only a known date is left
-    left = [known[0] - 155 - 900 - 155] if when == "ahead" else []
+    left = [about(known[0] - 155 - 900 - 155)] if when == "ahead" else []
     assert rig.clock.pending == left
     made.kick("owner")
     await fail(passes + 2)
@@ -406,7 +411,7 @@ async def test_a_date_sooner_than_the_late_try_is_waited_for_instead(rig: Rig) -
         await rig.until(lambda delay=delay: delay in rig.clock.pending)
         rig.clock.advance(delay)
     await rig.settled(2)
-    assert rig.clock.pending == [600 - 155]
+    assert rig.clock.pending == [about(600 - 155)]
 
 
 async def test_a_cancellation_nobody_asked_for_is_a_failed_pass(
@@ -437,7 +442,7 @@ async def test_a_new_date_replaces_the_timer(rig: Rig) -> None:
         "UPDATE codaf.validation_work SET due_at = NOW() + INTERVAL '1 day'")
     made.kick("test")
     await rig.settled(2)
-    assert rig.clock.pending == [DAY]
+    assert rig.clock.pending == [about(DAY)]
 
 
 async def test_a_date_that_comes_during_a_pass_is_asked_about_a_second_later(rig: Rig) -> None:
@@ -486,7 +491,7 @@ async def test_one_bad_renewal_stops_no_other_date(
     await rig.settled(3)
     made.kick("test")
     await rig.settled(4)
-    assert rig.clock.pending == [30 * DAY]
+    assert rig.clock.pending == [about(30 * DAY)]
 
 
 # --- What a row can end in -------------------------------------------------------------------
@@ -922,7 +927,7 @@ async def test_a_temporary_error_waits_1_5_and_15_minutes_then_fails(rig: Rig) -
         await rig.settled(n)
         row = await rig.row()
         assert (row["waiting_for"], row["minutes"], row["retries"]) == ("time", minutes, n)
-        assert rig.clock.pending == [minutes * 60]
+        assert rig.clock.pending == [about(minutes * 60)]
         await rig.make_due()
         rig.clock.advance(minutes * 60)
     await rig.settled(4)
@@ -1157,10 +1162,12 @@ async def test_losing_the_lease_in_a_pass_writes_nothing_more(rig: Rig, how: str
     await rig.validation()
     await rig.work()
     refused: list[str] = []
+    looked = asyncio.Event()
 
     async def do(work: Work, token: str, store: Store) -> None:
         if refused:
             return
+        await looked.wait()
         if how == "new epoch":
             await rig.conn.execute("UPDATE codaf.validation_leader SET epoch = epoch + 1")
         else:
@@ -1172,7 +1179,17 @@ async def test_losing_the_lease_in_a_pass_writes_nothing_more(rig: Rig, how: str
         except FencingLostError:
             refused.append(work.work_id)  # and a handler that swallows it still cannot finish
 
-    await rig.make(do).start()
+    made = rig.make(do)
+    claim = made._claim
+
+    async def claimed(fence: Any) -> Any:
+        work = await claim(fence)
+        if work is None:  # so that the pass does not notice the loss before the handler does
+            looked.set()
+        return work
+
+    made._claim = claimed  # type: ignore[method-assign]
+    await made.start()
     await rig.until(lambda: rig.clock.pending == [5])
     assert refused == ["w1"]
     assert await rig.scalar("SELECT count(*) FROM codaf.validation_observations") == 0
@@ -1451,6 +1468,20 @@ async def test_an_item_another_reader_still_owes_waits_for_it(
     renewal.rig.runners[0].kick("test")
     await renewal.settle()
     assert await renewal.alerts() == [("needs_new_evidence", ITEM)]
+
+
+async def test_work_that_is_about_to_run_holds_the_question_for_new_evidence(
+    renewal: Renewal,
+) -> None:
+    await renewal.open(**VERIFIED)
+    await renewal.answer("w1")
+    await renewal.rig.work("w2", "read_demo", cycle_id=renewal.cycle)  # added, not run yet
+    await record.add_observation(
+        renewal.rig.pool, cycle_id=renewal.cycle, work_id="w1", item_id=ITEM, source="demo",
+        subject="f1", observation="not_found", evidence={})
+    assert not await runner._alert_on_changes(renewal.rig.conn, renewal.vid, OWNER)
+    await renewal.rig.conn.execute("DELETE FROM codaf.validation_work WHERE work_id = 'w2'")
+    assert await runner._alert_on_changes(renewal.rig.conn, renewal.vid, OWNER)
 
 
 async def test_a_renewal_that_cannot_be_compared_stops_nothing(renewal: Renewal) -> None:
