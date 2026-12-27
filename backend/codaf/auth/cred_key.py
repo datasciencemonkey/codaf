@@ -36,7 +36,9 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
+from codaf.auth import setup_help
 from codaf.auth.cred_store import CredentialStoreError, _parse_key_spec, derive_key_checks
+from codaf.auth.setup_help import SetupHelp
 from codaf.db.pool import DbTarget, acquire_connection
 
 logger = logging.getLogger(__name__)
@@ -61,11 +63,15 @@ _ADMIN_FIX = (
 
 
 class CredKeyUnavailableError(RuntimeError):
-    """No usable credential-encryption key. ``reason`` is admin-readable and key-free."""
+    """No usable credential-encryption key.
 
-    def __init__(self, reason: str) -> None:
+    ``reason`` is the technical detail (key-free); ``help`` is what the claim screen says.
+    """
+
+    def __init__(self, reason: str, help: SetupHelp = setup_help.UNKNOWN) -> None:
         super().__init__(reason)
         self.reason = reason
+        self.help = help
 
 
 class SecretNotFound(LookupError):
@@ -117,9 +123,10 @@ def _app_key_spec(raw: bytes, scope: str) -> str:
     if len(raw) != KEY_BYTES:
         raise CredKeyUnavailableError(
             f"The secret '{APP_SCOPE_KEY}' in scope '{scope}' is not a {KEY_BYTES}-byte key. "
-            "CoDAF never overwrites an existing key, because that would make its encrypted data "
-            f"unreadable. Delete that secret only if nothing was encrypted with it, or bind a "
-            f"secret resource '{CRED_KEY_RESOURCE}'. Then restart the app."
+            "PartyFact never overwrites an existing key, because that would make its encrypted "
+            "data unreadable. Delete that secret only if nothing was encrypted with it, then "
+            "restart the app.",
+            setup_help.KEY_MALFORMED,
         )
     return f"{APP_KEY_ID}:{raw.hex()}"
 
@@ -183,9 +190,10 @@ async def resolve_cred_key(
         return ResolvedCredKey(secrets.token_hex(32), "dev")
     if backend is None or not app_name:
         raise CredKeyUnavailableError(
-            "CODAF_CRED_KEY is not set and CoDAF is not running as a Databricks App (no "
+            "CODAF_CRED_KEY is not set and PartyFact is not running as a Databricks App (no "
             "DATABRICKS_APP_NAME or service principal credentials), so it cannot set up its "
-            "credential-encryption key. " + _ADMIN_FIX
+            "credential-encryption key. " + _ADMIN_FIX,
+            setup_help.NOT_IDENTIFIED,
         )
 
     # 2. A bound resource always wins.
@@ -193,9 +201,10 @@ async def resolve_cred_key(
         bound = await backend.bound_resource(CRED_KEY_RESOURCE)
     except Exception as exc:
         raise CredKeyUnavailableError(
-            f"CoDAF could not ask the Apps API whether a secret resource '{CRED_KEY_RESOURCE}' "
+            f"PartyFact could not ask the Apps API whether a secret resource '{CRED_KEY_RESOURCE}' "
             f"is bound to app '{app_name}' ({_describe(exc)}). A workspace admin can give the "
-            "app's service principal Can use on this app, then restart it."
+            "app's service principal Can use on this app, then restart it.",
+            setup_help.KEY_LOOKUP_FAILED,
         ) from exc
     if bound is not None:
         b_scope, b_key = bound
@@ -205,10 +214,12 @@ async def resolve_cred_key(
             _parse_key_spec(bound_spec)
         except Exception as exc:
             raise CredKeyUnavailableError(
-                f"The secret resource '{CRED_KEY_RESOURCE}' is bound to this app, but CoDAF could "
-                f"not read a key from it ({_describe(exc)}). Give the app's service principal Can "
-                "read on that secret and check it is not empty, then restart the app. CoDAF does "
-                "not use another key while one is bound, so no encrypted data is lost."
+                f"The secret resource '{CRED_KEY_RESOURCE}' is bound to this app, but PartyFact "
+                f"could not read a key from it ({_describe(exc)}). Give the app's service "
+                "principal Can read on that secret and check it is not empty, then restart the "
+                "app. PartyFact does not use another key while one is bound, so no encrypted data "
+                "is lost.",
+                setup_help.KEY_RESOURCE_UNREADABLE,
             ) from exc
         logger.info("Credential key: bound secret resource %s", CRED_KEY_RESOURCE)
         spec = await _with_app_scope_key(bound_spec, backend, app_name)
@@ -230,17 +241,19 @@ async def resolve_cred_key(
                 await backend.put_secret(scope, APP_SCOPE_KEY, secrets.token_bytes(KEY_BYTES))
             except Exception as exc:
                 raise CredKeyUnavailableError(
-                    f"CoDAF has no credential-encryption key. Its service principal could not "
-                    f"create the secret scope '{scope}' and generate a key there "
+                    f"PartyFact has no credential-encryption key. Its service principal could "
+                    f"not create the secret scope '{scope}' and generate a key there "
                     f"({_describe(exc)}), and no secret resource named '{CRED_KEY_RESOURCE}' is "
-                    f"bound to the app. {_ADMIN_FIX}"
+                    f"bound to the app. {_ADMIN_FIX}",
+                    setup_help.KEY_NOT_CREATED,
                 ) from exc
             # Read back: the stored value, not our copy, is the key.
             existing = await _read_app_scope(backend, scope, retry_delays_s, sleep)
             if existing is None:
                 raise CredKeyUnavailableError(
-                    f"CoDAF wrote a key to secret scope '{scope}' but could not read it back. "
-                    f"Restart the app. If this repeats: {_ADMIN_FIX}"
+                    f"PartyFact wrote a key to secret scope '{scope}' but could not read it back. "
+                    f"Restart the app. If this repeats: {_ADMIN_FIX}",
+                    setup_help.KEY_NOT_READ_BACK,
                 )
             logger.info("Credential key: created app secret scope %s", scope)
     return ResolvedCredKey(_app_key_spec(existing, scope), "app_scope")
@@ -259,10 +272,11 @@ async def _read_app_scope(
         return None
     except Exception as exc:
         raise CredKeyUnavailableError(
-            f"CoDAF could not read its credential-encryption key from secret scope '{scope}' "
+            f"PartyFact could not read its credential-encryption key from secret scope '{scope}' "
             f"({_describe(exc)}). It will not generate a new key, because that would make its "
-            "encrypted data unreadable. Give the app's service principal Can read on that scope "
-            f"(or bind a secret resource '{CRED_KEY_RESOURCE}'), then restart the app."
+            f"encrypted data unreadable. Give the app's service principal Can read on '{scope}' "
+            f"(its key is '{APP_SCOPE_KEY}'), then restart the app.",
+            setup_help.KEY_NOT_READABLE,
         ) from exc
 
 
@@ -304,11 +318,11 @@ def _raise_on_mismatch(checks: dict[str, str], recorded: dict[str, str]) -> None
         raise CredKeyUnavailableError(
             f"The credential-encryption key for key id {ids} is missing or is not the key that "
             "sealed this install's data: a secret was replaced, or the "
-            f"'{CRED_KEY_RESOURCE}' binding was added, changed or removed. CoDAF stays locked "
+            f"'{CRED_KEY_RESOURCE}' binding was added, changed or removed. PartyFact stays locked "
             "rather than lose that data. Restore the original key and restart the app. If it is "
-            "gone for good, an admin can accept the loss (the owner signs in with the secure "
-            "code again and pending MCP write approvals are proposed again) by deleting those "
-            "rows from codaf.cred_key_checks as the app's service principal, then restarting."
+            "gone for good, support can accept the loss of what it sealed by deleting those rows "
+            "from codaf.cred_key_checks as the app's service principal, then restarting.",
+            setup_help.KEY_CHANGED,
         )
 
 

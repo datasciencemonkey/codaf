@@ -30,6 +30,45 @@
     return list;
   }
 
+  // Who can fix it and what to do. `developer` is null outside developer mode.
+  function steps(help) {
+    const box = [
+      el("p", {}, [el("strong", { text: "Who can fix it: " }), help.who]),
+      el("ol", { class: "claim-steps" }, help.steps.map((step) => el("li", { text: step }))),
+    ];
+    if (help.developer) {
+      box.push(
+        el("p", { class: "claim-developer" }, [
+          el("strong", { text: "Developer install: " }),
+          help.developer,
+        ]),
+      );
+    }
+    return box;
+  }
+
+  function details(text) {
+    return el("details", { class: "claim-details" }, [
+      el("summary", { text: "Details for support" }),
+      el("p", { text: text }),
+    ]);
+  }
+
+  function fixBox(heading, children) {
+    return el("section", { class: "claim-admin", "aria-labelledby": "claim-admin-h" }, [
+      el("h2", { id: "claim-admin-h", text: heading }),
+      ...children,
+    ]);
+  }
+
+  // Used only when a reply carries no words of its own
+  const NO_HELP = {
+    title: "This install can't be claimed yet",
+    problem: "Something PartyFact needs is not set up, so it stays locked.",
+    who: "Someone who can manage this app in Databricks, or a workspace admin.",
+    steps: ["On the app's Overview page in Databricks, select Stop, then Start."],
+  };
+
   function openLink() {
     return el("a", { class: "claim-button", href: "/", text: "Open PartyFact" });
   }
@@ -67,8 +106,8 @@
         children: [
           el("p", {
             text:
-              "You created this app, so you can claim it. Claiming makes you its only owner: " +
-              "nobody else will be able to open it.",
+              "Nobody has claimed this copy of PartyFact yet. You created it, so you can. " +
+              "Claiming makes you its only owner: nobody else will be able to open it.",
           }),
           who([
             ["Created by", status.creator],
@@ -110,51 +149,89 @@
         children: [
           el("p", {
             text: status.owner
-              ? "This install belongs to someone else, and only they can open it."
-              : "Only the person who created this app can claim it.",
+              ? "This copy of PartyFact belongs to someone else. Only they can open it, and it " +
+                "can't be handed over."
+              : "Nobody has claimed this copy of PartyFact yet, and only the person who created " +
+                "it can.",
           }),
           who([
             [status.owner ? "Owner" : "Created by", owner],
             ["Signed in as", you],
           ]),
-          el("p", {
-            class: "claim-note",
-            text: "Each engineer installs their own copy. Ask your workspace admin how to get one.",
-          }),
-        ],
-      });
-      return;
-    }
-    if (status.state === "unavailable") {
-      render("unavailable", {
-        eyebrow: "Locked",
-        title: "This install can't be claimed yet",
-        children: [
-          el("p", {
-            text:
-              "Something the app needs isn't set up, so it stays locked. Nobody can open it " +
-              "until this is fixed.",
-          }),
-          el("section", { class: "claim-admin", "aria-labelledby": "claim-admin-h" }, [
-            el("h2", { id: "claim-admin-h", text: "For your workspace admin" }),
-            el("p", { text: status.reason || "No reason was given." }),
+          fixBox("What you can do", [
+            el("ol", { class: "claim-steps" }, [
+              el("li", {
+                text:
+                  "To get your own copy, open the PartyFact listing in Databricks Marketplace and " +
+                  "install it. If you're not allowed to, ask a workspace admin for permission to " +
+                  "install it yourself: whoever installs it is the only one who can claim it.",
+              }),
+              el("li", {
+                text:
+                  "If this copy is yours, you're signed in with another account. Sign in to " +
+                  "Databricks with the account you installed it with, then open the app again.",
+              }),
+            ]),
           ]),
         ],
       });
       return;
     }
+    if (status.state === "unavailable") {
+      const help = status.help || NO_HELP;
+      render("unavailable", {
+        eyebrow: "Locked",
+        title: help.title,
+        children: [
+          el("p", { text: help.problem }),
+          el("p", { text: "Nobody can open PartyFact until this is fixed." }),
+          fixBox("For your workspace admin", [
+            ...steps(help),
+            details(status.reason || "No reason was given."),
+          ]),
+        ],
+      });
+      return;
+    }
+    const silent = !status.detail;
     render("error", {
       eyebrow: "Can't check",
-      title: "Couldn't check who you are",
+      title: silent ? "PartyFact didn't answer" : "Couldn't check who you are",
       children: [
         el("p", {
-          text:
-            (status && status.detail) ||
-            "The app couldn't verify your identity. Reload the page to try again.",
+          text: silent
+            ? "The app may be starting, or it may have stopped."
+            : "PartyFact couldn't confirm your Databricks sign-in, so it stays closed to you.",
         }),
+        fixBox(
+          "What to do",
+          [
+            ...steps(silent ? NO_ANSWER : NO_SIGN_IN),
+            details(status.detail || status.code || "No reply from the app."),
+          ],
+        ),
       ],
     });
   }
+
+  const NO_ANSWER = {
+    who: "You, or someone who can manage this app in Databricks.",
+    steps: [
+      "Wait a minute, then reload this page.",
+      "If it still doesn't answer, open the app's Overview page in Databricks and check that it " +
+        "is running. If it has stopped, select Start. If it stops again, its log says why.",
+    ],
+  };
+  const NO_SIGN_IN = {
+    who: "You. If the steps don't help, a workspace admin.",
+    steps: [
+      "Reload this page. If Databricks asks you to allow PartyFact to act for you, accept.",
+      "If that doesn't help, sign out of Databricks, sign in again, and open PartyFact from the " +
+        "Apps page of the workspace it's installed in.",
+      "Still stuck? Ask a workspace admin to open Settings > Development and check that user " +
+        "authorization for apps isn't set to None.",
+    ],
+  };
 
   async function claim(status, button, error) {
     button.disabled = true;
@@ -182,12 +259,15 @@
       return;
     }
     if (code === "unavailable") {
-      show({ ...status, state: "unavailable", reason: data.error.message });
+      show({ ...status, state: "unavailable", reason: data.error.message, help: data.error.help });
       return;
     }
     button.disabled = false;
     button.textContent = "Claim this install";
-    error.textContent = "The claim didn't go through. Try again.";
+    error.textContent =
+      "PartyFact couldn't confirm the claim. Reload this page to see whether it worked, then try " +
+      "again if it didn't. If it keeps failing, ask a workspace admin to check that the app's " +
+      "Lakebase database is running.";
   }
 
   async function load() {
@@ -199,7 +279,10 @@
       return;
     }
     const data = await readJson(resp);
-    show(resp.ok ? data : { state: "error", detail: data.detail });
+    if (resp.ok) return show(data);
+    // A 5xx is the app failing, not a refused sign-in
+    const detail = resp.status < 500 ? data.detail : null;
+    show({ state: "error", detail, code: `HTTP ${resp.status}` });
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", load);
