@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useRef, type ReactNode } from "react";
 import { CloseIcon } from "../components/Icons";
 import { InteractiveGrid } from "../floor/InteractiveGrid";
 import { floorHash } from "../floor/floorRoute";
@@ -28,6 +28,8 @@ export interface ValidationHomeProps {
   onDismissNotice(): void;
   /** Opens the agent's composer. */
   onAskAgent(): void;
+  /** The chat's card for the open validation; null when none is open. Must be stable. */
+  onCard(card: ReactNode): void;
 }
 
 /** A screen with a play mark, and two boxes joined by a line: drawn like the Floor's marks. */
@@ -60,7 +62,7 @@ export function ValidationHome(props: ValidationHomeProps) {
       />
     );
   }
-  if (route.validation) return <ValidationPage key={route.validation} id={route.validation} listHref={hrefOf()} />;
+  if (route.validation) return <ValidationPage key={route.validation} id={route.validation} listHref={hrefOf()} onCard={props.onCard} />;
   return <List {...props} hrefOf={hrefOf} />;
 }
 

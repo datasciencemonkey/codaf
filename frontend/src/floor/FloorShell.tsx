@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CommandPalette, type PaletteCommand } from "../components/CommandPalette";
 import { CloseIcon } from "../components/Icons";
 import { useAttentionNotifications, useNotificationPreference } from "../hooks/useAttentionNotifications";
@@ -124,6 +124,8 @@ export function FloorShell() {
     if (next === "developer") setReturns((n) => n + 1);
   };
   const { theme, toggleTheme } = useThemeMode();
+  // The open validation's card in the chat (#379): the page that is open puts it there
+  const [stepCard, setStepCard] = useState<ReactNode>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
 
   useEffect(() => {
@@ -328,6 +330,7 @@ export function FloorShell() {
             notice={session.notice}
             onDismissNotice={session.dismissNotice}
             onAskAgent={askAgent}
+            onCard={setStepCard}
           />
         ) : view === null ? (
           <main className="fp-floor" aria-label="PartyFact" aria-busy="true" />
@@ -439,6 +442,7 @@ export function FloorShell() {
         agentDock={route.agentDock}
         held={held}
         developer={view !== "validation"}
+        card={stepCard}
         onFocusRun={(runId) => navigate({ focusedRunId: runId })}
         onOpenSettings={() => navigate({ overlay: "agent" })}
         earlier={earlier}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { ValidationStage } from "../api/validations";
 import { ChecklistPanel } from "./Checklist";
 import { DescribePanel } from "./Describe";
@@ -12,12 +12,14 @@ import { Stops } from "./PackageContents";
 import { PartnerTypePanel } from "./PartnerType";
 import { DemoPanel } from "./Points";
 import { QuestionsPanel } from "./QuestionSet";
+import { useStepCard } from "./StepCard";
 import { useDoing, useSettings, useValidation } from "./useValidation";
 import { ALERT, typeName } from "./words";
 
 /** One validation, `#validations/<id>` (#379): where it stands, the one next step, and its stage. */
-export function ValidationPage({ id, listHref }: { id: string; listHref: string }) {
+export function ValidationPage({ id, listHref, onCard }: { id: string; listHref: string; onCard(card: ReactNode): void }) {
   const { view, error, read, write, live } = useValidation(id);
+  useStepCard(view, onCard);
   const settings = useSettings();
   const page = useMemo<Page | null>(
     () => view && { id, view, write, read, editable: view.cycle.is_open, settings: settings.view, settingsError: settings.error, readSettings: settings.read, onSettings: settings.put },

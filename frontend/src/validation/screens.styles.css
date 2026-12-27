@@ -1463,6 +1463,33 @@ span.fp-val-time {
   line-height: 20px;
 }
 
+/* ---------------------------------------------------------------- the card in the chat */
+
+/* The chat's own card, quieter than a reply: the page has the button */
+.fp-val-stepcard {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-1);
+}
+
+.fp-val-stepcard .codaf-a2ui-surface {
+  width: 100%;
+}
+
+.fp-val-stepcard .codaf-card-head > span {
+  flex: none;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+@media (max-width: 640px) {
+  .fp-val-stepcard > .fp-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+}
+
 /* ---------------------------------------------------------------- breakpoints */
 
 @media (max-width: 1179px) {
