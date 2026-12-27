@@ -24,7 +24,7 @@ import subprocess
 import tempfile
 import zipfile
 import zlib
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -41,8 +41,10 @@ MAX_BYTES = {
 MAX_PARTS = 100_000  # boxes, chunks, segments or elements in one file
 # From all the streams of one pdf, a little at a time: room for some 85 screenshots in 4K
 MAX_UNPACKED_BYTES = 2 * 1024 * 1024 * 1024
+# For looking closely at what was unpacked, in bytes passed over once more; see _refuse_attachment
+MAX_PDF_SEARCH = 2 * 1024 * 1024 * 1024
 # For reading dictionaries, in bytes passed over (about 10 ns); slower steps count as more
-MAX_PDF_WORK = 400_000_000
+MAX_PDF_WORK = 300_000_000
 MAX_PDF_READS = 4  # how many times over the packed data of one pdf may be read
 MAX_PDF_DICTIONARY_BYTES = 4 * 1024 * 1024
 MAX_BUNDLE_HEADER_BYTES = 4 * 1024 * 1024
@@ -276,13 +278,7 @@ _PDF_FILE_KEY = _pdf_name("EF") + rb"[\s\0]{0,32}(?:<<|\d{1,10}[\s\0]{1,32}\d{1,
 _PDF_ATTACHMENT = re.compile(
     b"|".join((_pdf_name("EmbeddedFile"), _pdf_name("FileAttachment"), _PDF_FILE_KEY))
 )
-# Two copies of the data in which one short search finds every place worth a closer look. They turn
-# what may follow /EF into a space, and the code of a letter (#45 to #74) into "#4h" or "#44".
-_PDF_FOLLOWS = bytes.maketrans(b"\0\t\n\v\f\r<0123456789", b" " * 17)
-_PDF_CODES = bytes.maketrans(b"h670123589abcdefABCDEF", b".44" + b"h" * 19)
-_PDF_CODE = re.compile(b"#4[h4]")
-_PDF_BEGINNING = re.compile(b"/(?:[EF]|#4)")
-_PDF_LONGEST_NAME = 48  # "/FileAttachment" with every letter as a code, and some room
+_PDF_FOLLOWS = bytes.maketrans(b"\0\t\n\v\f\r<0123456789", b" " * 17)  # what may follow /EF
 _PDF_ENCRYPT = re.compile(_pdf_name("Encrypt") + rb"[\s\0]{0,32}(?:<<|\d)")
 _PDF_OVERLAP = 200  # more than the longest match, for one that crosses two pieces
 _PDF_OBJECT = re.compile(rb"(?<!end)obj[\s\0]*+(?=<<|%)")
@@ -306,9 +302,11 @@ def _pdf(content: bytes) -> CheckedFile:
         raise FileRefused("trailing_data")
     if _PDF_ENCRYPT.search(content):
         raise FileRefused("pdf_locked")
-    left = _Limit(MAX_UNPACKED_BYTES, "pdf_too_detailed")
-    _refuse_attachment(content, left)
+    if _PDF_ATTACHMENT.search(content):
+        raise FileRefused("attachment")
     packed = _object_streams(content)
+    left = _Limit(MAX_UNPACKED_BYTES, "pdf_too_detailed")
+    search = _Limit(MAX_PDF_SEARCH, "pdf_too_detailed")
     streams = _Limit(MAX_PARTS, "pdf_unreadable")
     # Streams can lie inside each other, so what goes in is limited as well as what comes out
     reads = _Limit(MAX_PDF_READS * len(content) + (1 << 20), "pdf_unreadable")
@@ -316,53 +314,38 @@ def _pdf(content: bytes) -> CheckedFile:
     for start in sorted(packed | {match.end() for match in _PDF_STREAM.finditer(content)}):
         if _is_deflated(content, start):
             streams.take()
-            _scan_stream(content, start, left, reads, packed=start in packed)
+            _scan_stream(content, start, left, search, reads, packed=start in packed)
         elif start in packed:
             raise FileRefused("pdf_unreadable")
     return CheckedFile("application/pdf")
 
 
-def _refuse_attachment(data: bytes, left: _Limit) -> None:
-    """Refuse ``data`` if it names an attachment.
+def _refuse_attachment(data: bytes, search: _Limit, *, packed: bool) -> None:
+    """Refuse unpacked ``data`` if it names an attachment.
 
-    Most of it is pictures, and a flat colour repeats three bytes millions of times. Some spell
-    the start of a name (#1b2f45 has "/E"), so only a place where the next bytes fit as well is
-    looked at closely, and only that costs more than its size.
+    An object stream (``packed``) is text, so the whole pattern runs over it. Everything else is
+    nearly always a picture, where one flat colour can spell the start of a name in every pixel.
+    There only the plain names are looked for: no tool writes their letters as codes.
+
+    ``search`` is charged for what costs more than one look at each byte.
     """
-    left.take(len(data))
+    if packed:
+        search.take(64 * data.count(b"/") + 1000 * (data.count(b"#") + data.count(b"/EF")))
+        if _PDF_ATTACHMENT.search(data):
+            raise FileRefused("attachment")
+        return
     if b"/EmbeddedFile" in data or b"/FileAttachment" in data:
         raise FileRefused("attachment")
-    if b"/EF" in data:
-        _look_closely(data, left, _places(data.translate(_PDF_FOLLOWS), b"/EF "))
-    if b"#" not in data:
+    if b"/EF" not in data:
         return
-    # A name with a letter written as a code: start from the codes or the names, the fewer of them
-    codes = data.translate(_PDF_CODES)
-    coded = codes.count(b"#4h") + codes.count(b"#44")
-    if not coded:
-        return
-    # Few codes, as in most pictures, are looked at without counting the names first
-    if coded < 1000 or coded < sum(data.count(name) for name in (b"/E", b"/F", b"/#4")):
-        _look_closely(data, left, (
-            data.rfind(b"/", max(0, code.start() - _PDF_LONGEST_NAME), code.start())
-            for code in _PDF_CODE.finditer(codes)
-        ))
-    else:
-        _look_closely(data, left, (name.start() for name in _PDF_BEGINNING.finditer(data)))
-
-
-def _places(data: bytes, what: bytes) -> Iterator[int]:
-    at = data.find(what)
+    search.take(len(data))
+    follows = data.translate(_PDF_FOLLOWS)
+    at = follows.find(b"/EF ")
     while at >= 0:
-        yield at
-        at = data.find(what, at + 1)
-
-
-def _look_closely(data: bytes, left: _Limit, places: Iterable[int]) -> None:
-    for at in places:
-        left.take(600)  # up to 2 microseconds, when a byte takes about 3 nanoseconds
-        if at >= 0 and _PDF_ATTACHMENT.match(data, at):
+        search.take(1000)  # up to 2 microseconds
+        if _PDF_ATTACHMENT.match(data, at):
             raise FileRefused("attachment")
+        at = follows.find(b"/EF ", at + 4)
 
 
 def _is_deflated(content: bytes, start: int) -> bool:
@@ -371,7 +354,7 @@ def _is_deflated(content: bytes, start: int) -> bool:
 
 
 def _scan_stream(
-    content: bytes, start: int, left: _Limit, reads: _Limit, *, packed: bool
+    content: bytes, start: int, left: _Limit, search: _Limit, reads: _Limit, *, packed: bool
 ) -> None:
     """Look for an attachment in what the stream unpacks to, a piece at a time.
 
@@ -394,8 +377,9 @@ def _scan_stream(
         if packed and first and piece and not _PDF_PACKED_START.match(piece):
             raise FileRefused("pdf_unreadable")
         first = first and not piece
+        left.take(len(piece))
         joined = tail + piece
-        _refuse_attachment(joined, left)
+        _refuse_attachment(joined, search, packed=packed)
         tail = joined[-_PDF_OVERLAP:]
     if packed and not inflater.eof:
         raise FileRefused("pdf_unreadable")
@@ -410,6 +394,7 @@ def _object_streams(content: bytes) -> set[int]:
     found = set()
     work = _Limit(MAX_PDF_WORK, "pdf_unreadable")
     for match in _PDF_OBJECT.finditer(content):
+        work.take(200)
         text, end = _dictionary(content, match.end(), work)
         data = _PDF_DATA.match(content, end)
         if not any(mark in text for mark in (b"/First", b"/ObjStm", b"#")):

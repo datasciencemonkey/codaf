@@ -387,51 +387,72 @@ def test_a_broken_or_loaded_document_is_refused(name: str, content: bytes, code:
 
 def test_what_a_pdf_unpacks_to_is_limited(monkeypatch: pytest.MonkeyPatch) -> None:
     assert file_checks.MAX_UNPACKED_BYTES > 80 * 3840 * 2160 * 3  # a deck of 80 4K screenshots
-    picture = stream(b"/Subtype/Image/Filter/FlateDecode", zlib.compress(bytes(6000)))
+    page = picture(bytes(6000))
     monkeypatch.setattr(file_checks, "MAX_UNPACKED_BYTES", 10_000)
-    assert refusal("diagram", "a.pdf", pdf(picture, picture)) == "pdf_too_detailed"  # one limit
+    assert refusal("diagram", "a.pdf", pdf(page, page)) == "pdf_too_detailed"  # one limit
     assert "JPEG" in REFUSALS["pdf_too_detailed"]  # those are not unpacked, so it does help
-    assert check("diagram", "a.pdf", pdf(picture)).media_type == "application/pdf"
+    assert check("diagram", "a.pdf", pdf(page)).media_type == "application/pdf"
+
+
+def picture(pixels: bytes) -> bytes:
+    return stream(b"/Subtype/Image/Filter/FlateDecode", zlib.compress(pixels))
 
 
 @pytest.mark.parametrize(
-    "colour",
+    "pixels",
     [
-        "1b2f45",  # navy, where every pixel spells "/E"
-        "2f4546", "2f456d", "2f4523", "2f4669", "2f4623", "2f2334",  # "/EF", "/Em" and so on
-        "233461",  # "#4a", the code of a letter
-        "2f2f2f",
+        b"/" * 300_000,  # #2f2f2f
+        # Every pixel spells the start of a name: "/E" in navy, "/EF", "/Em", "/#4" and so on
+        *(bytes.fromhex(colour) * 100_000
+          for colour in ("1b2f45", "2f4546", "2f456d", "2f4523", "2f4669", "2f4623", "2f2334")),
+        bytes.fromhex("233645" * 50_000 + "1b2f45" * 50_000),  # codes of letters next to names
+        (b"/#" * 522 + b"#45") * 280,
     ],
+    ids=case_id,
 )
-def test_no_flat_colour_uses_up_the_limit(colour: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    pixels = bytes.fromhex(colour) * 100_000 + b"/E #45 /EF 1"  # and a few near matches
-    picture = stream(b"/Subtype/Image/Filter/FlateDecode", zlib.compress(pixels))
-    monkeypatch.setattr(file_checks, "MAX_UNPACKED_BYTES", len(pixels) + 10_000)
-    assert check("diagram", "a.pdf", pdf(picture)).media_type == "application/pdf"
+def test_no_colour_uses_up_the_limits(pixels: bytes, monkeypatch: pytest.MonkeyPatch) -> None:
+    content = pdf(picture(pixels + b"/EF 1"))  # with one near match
+    monkeypatch.setattr(file_checks, "MAX_UNPACKED_BYTES", len(pixels) + 1000)
+    monkeypatch.setattr(file_checks, "MAX_PDF_SEARCH", len(pixels) + 2000)
+    assert check("diagram", "a.pdf", content).media_type == "application/pdf"
 
 
-def test_a_dark_deck_is_accepted() -> None:
+def test_a_dark_deck_of_two_colours_is_accepted() -> None:
     """12 screenshots in 4K, stored without a predictor, as Chrome prints them."""
-    navy = bytes.fromhex("1b2f45")
+    navy, slate = bytes.fromhex("1b2f45"), bytes.fromhex("233645")
     # The edge of a white letter: every blend of the two colours
     edge = b"".join(bytes(c + (255 - c) * step // 40 for c in navy) for step in range(41))
-    row = (navy * 87 + edge) * 30
+    row = (navy * 47 + slate * 40 + edge) * 30
     assert len(row) == 3840 * 3
-    picture = stream(b"/Subtype/Image/Filter/FlateDecode", zlib.compress(row * 2160))
-    assert check("diagram", "a.pdf", pdf(*[picture] * 12)).media_type == "application/pdf"
+    page = picture(row * 2160)
+    assert check("diagram", "a.pdf", pdf(*[page] * 12)).media_type == "application/pdf"
 
 
-def test_searching_unpacked_data_for_names_is_limited(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each near match costs far more than a byte."""
-    monkeypatch.setattr(file_checks, "MAX_UNPACKED_BYTES", 100_000)
-    for near in (b"/EF 1 ", b"/#45", b"/Embedded#46 "):
-        content = pdf(stream(b"/Filter/FlateDecode", zlib.compress(near * 1000)))
-        assert refusal("diagram", "a.pdf", content) == "pdf_too_detailed"
+@pytest.mark.parametrize(
+    ("wrap", "data"),
+    [
+        (picture, b"/EF 1 " * 2000),
+        (picture, b"/EF " * 2000),  # also a flat colour in CMYK: a limit named in the note
+        (picture, b"/EF" * 400_000),  # one more pass over everything
+        (object_stream, b"/EF 1 " * 2000),
+        (object_stream, (b"/#" * 522 + b"#45") * 5),
+        (object_stream, b"/FileAttachmen" * 20_000),
+    ],
+    ids=case_id,
+)
+def test_every_search_that_is_slow_counts(
+    wrap: Callable[[bytes], bytes], data: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The limit is reached by the work, long before the size."""
+    content = pdf(wrap(b"1 0 " + data))
+    assert check("diagram", "a.pdf", content).media_type == "application/pdf"
+    monkeypatch.setattr(file_checks, "MAX_PDF_SEARCH", 1_000_000)
+    assert refusal("diagram", "a.pdf", content) == "pdf_too_detailed"
 
 
 def test_the_work_limit_fits_a_large_tagged_pdf_and_a_few_seconds() -> None:
-    # One of 22 MB with nothing packed needs 150 million; 400 million take 3 to 5 s
-    assert 300_000_000 <= file_checks.MAX_PDF_WORK <= 400_000_000
+    # One of 22 MB with nothing packed needs 190 million; 300 million take 3 to 4 s
+    assert file_checks.MAX_PDF_WORK == 300_000_000
 
 
 def test_dictionaries_inside_each_other_do_not_take_quadratic_time(
