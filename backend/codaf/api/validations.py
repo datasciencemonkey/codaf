@@ -436,8 +436,10 @@ def _manifest_view(manifest: dict[str, Any]) -> PackageManifestView:
     return PackageManifestView(
         **{k: manifest[k] for k in (
             "partner_name", "product_name", "track", "cycle_number", "score", "expectations",
-            "commit_sha", "app_version", "validation_id", "cycle_id", "origin",
+            "commit_sha", "app_version", "validation_id", "cycle_id",
         )},
+        # What started a repeated check is for Databricks; the partner is not told of a schedule
+        origin="first" if manifest["origin"] == "first" else "repeated",
         format_version=manifest["format"],
         checklist=manifest["checklist"]["id"],
         checklist_sha256=manifest["checklist"]["sha256"],

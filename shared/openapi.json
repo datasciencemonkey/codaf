@@ -8667,8 +8667,7 @@
                 "type": "string",
                 "enum": [
                   "first",
-                  "resubmit",
-                  "renewal"
+                  "repeated"
                 ]
               },
               {
@@ -8676,7 +8675,7 @@
               }
             ],
             "title": "Origin",
-            "description": "first: the first check; resubmit: checked again; renewal: the yearly check"
+            "description": "repeated: every check after the first, whatever started it"
           },
           "partner_name": {
             "type": "string",

@@ -1416,8 +1416,8 @@ class PackageManifestView(View):
     format_version: str | None = Field(description="How the package is laid out, for its reader")
     validation_id: str | None
     cycle_id: str | None
-    origin: Literal["first", "resubmit", "renewal"] | None = Field(
-        description="first: the first check; resubmit: checked again; renewal: the yearly check"
+    origin: Literal["first", "repeated"] | None = Field(
+        description="repeated: every check after the first, whatever started it"
     )
     partner_name: str
     product_name: str
