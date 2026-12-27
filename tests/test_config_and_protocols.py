@@ -11,6 +11,7 @@ from codaf.protocols import (
     FakeLeaderLease,
     LeaderLease,
 )
+from codaf.validation import record
 
 
 def test_marketplace_env_boots_with_runtime_owner_binding_and_jwks_auto() -> None:
@@ -122,6 +123,20 @@ def test_a_deploys_validation_volumes_are_checked_at_boot() -> None:
     assert (cfg.validation_private_volume, cfg.validation_outbox_volume) == (
         "/Volumes/main/pf/private", None,
     )
+    for text in ("/Volumes/Main/p_f/a-1", "/Volumes/a/b", "/Volumes/a/b/c/", "/Volumes/a/b/c/d",
+                 "/volumes/a/b/c", "/Volumes/a/../c", "/Volumes/a/b/c.d", "/Volumes/a/b/\u00e9"):
+        parsed: list[str | None] = []
+        for parse in (
+            lambda t: load_settings(
+                {"CODAF_DEV_MODE": "true", names[1]: t}
+            ).validation_outbox_volume,
+            record.parse_volume,
+        ):
+            try:
+                parsed.append(parse(text))
+            except (ConfigurationError, record.RecordError):
+                parsed.append(None)
+        assert parsed[0] == parsed[1], text
     for private, outbox in (
         ("/Volumes/main/pf", ""), ("/Volumes/main/pf/a/..", ""), ("", "main.pf.outbox"),
         ("/Volumes/main/pf/one", "/Volumes/Main/PF/One"),

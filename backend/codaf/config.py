@@ -14,6 +14,8 @@ from urllib.parse import urlparse
 
 _APP_HOST_WS_ID_RE = re.compile(r"-(\d+)\.[a-z0-9-]+\.databricksapps\.com$", re.IGNORECASE)
 
+_VOLUME_RE = re.compile(r"/Volumes/([A-Za-z0-9_-]+/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+)")
+
 IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
 
@@ -107,18 +109,17 @@ class Settings:
 
 
 def _parse_validation_volumes(source: Mapping[str, Any]) -> tuple[str | None, str | None]:
-    # Imported here: the record's imports lead back to this module
-    from codaf.validation.record import RecordError, parse_volume
-
+    """In the form of ``validation.record.parse_volume``, which core may not import (a test
+    compares the two)."""
     found: list[str | None] = []
     for name in ("CODAF_VALIDATION_PRIVATE_VOLUME", "CODAF_VALIDATION_OUTBOX_VOLUME"):
         raw = (source.get(name) or "").strip()
-        try:
-            found.append(parse_volume(raw) if raw else None)
-        except RecordError:
+        match = _VOLUME_RE.fullmatch(raw)
+        if raw and match is None:
             raise ConfigurationError(
                 f"{name} must be /Volumes/<catalog>/<schema>/<volume> (got {raw!r})"
-            ) from None
+            )
+        found.append("/Volumes/" + match[1].lower() if match else None)
     private, outbox = found
     if private is not None and private == outbox:
         raise ConfigurationError(
