@@ -1,0 +1,124 @@
+import type { ChecklistItem, Evidence, FileKind, ItemStatus, PartnerType, ProofSource, ValidationStage, ValidationView } from "../api/validations";
+import type { MarkKind } from "../floor/StateMark";
+
+/**
+ * Every word the validation screens say about a state (#379). Nothing here may read as a verdict:
+ * only a Databricks partner engineer decides, so no "passed", "certified" or "verified".
+ */
+
+export const STAGES: readonly { id: ValidationStage; name: string }[] = [
+  { id: "describe", name: "Describe" },
+  { id: "show", name: "Show" },
+  { id: "prove", name: "Prove" },
+  { id: "review", name: "Review" },
+  { id: "send", name: "Send" },
+];
+
+export const PARTNER_TYPES: readonly { id: PartnerType; name: string; what: string }[] = [
+  { id: "connected_isv", name: "Connected product", what: "Your product runs outside Databricks and connects to a customer's workspace." },
+  { id: "built_on", name: "Built on Databricks", what: "Your product runs on Databricks, in a workspace you manage." },
+  { id: "delta_sharing", name: "Data sharing", what: "You share data with customers through OpenSharing." },
+  { id: "mcpm", name: "MCP server", what: "You offer an MCP server that customers add from the Marketplace." },
+];
+
+export const typeName = (track: PartnerType | null) => PARTNER_TYPES.find((t) => t.id === track)?.name ?? "Type not set yet";
+
+export const isPartnerType = (value: string | undefined): value is PartnerType => PARTNER_TYPES.some((t) => t.id === value);
+
+export const STATUS: Readonly<Record<ItemStatus, { word: string; mark: MarkKind }>> = {
+  failed: { word: "Evidence speaks against it", mark: "stopped" },
+  conflict: { word: "Your evidence disagrees", mark: "stopped" },
+  open: { word: "Nothing shown yet", mark: "queued" },
+  unclear: { word: "We looked and did not find it", mark: "queued" },
+  shown: { word: "Seen, but it needs another kind of proof", mark: "starting" },
+  partly: { word: "Partly shown", mark: "publishing" },
+  claimed: { word: "You told us this. Databricks will check it.", mark: "waiting" },
+  verified: { word: "Evidence found", mark: "shipped" },
+  not_applicable: { word: "Does not apply", mark: "cancelled" },
+  databricks: { word: "Later, with Databricks", mark: "queued" },
+};
+
+export const WHO: Readonly<Record<ChecklistItem["who"], string>> = {
+  app: "PartyFact checks this",
+  partner_proof: "You show this",
+  partner_confirms: "You confirm this",
+  databricks: "Databricks does this",
+};
+
+/** What a proof source is, as the end of "Show it with …". */
+export const SOURCE: Readonly<Record<ProofSource, string>> = {
+  demo: "a clip",
+  document: "a document",
+  diagram: "a diagram",
+  log: "your logs",
+  repo: "your code",
+};
+
+export const EVIDENCE_FROM: Readonly<Record<Evidence["source"], string>> = {
+  demo: "Your demo",
+  document: "Your document",
+  diagram: "Your diagram",
+  log: "Your logs",
+  repo: "Your code",
+  partner: "You",
+};
+
+export const EVIDENCE_SAYS: Readonly<Record<Evidence["answer"], string>> = {
+  supports: "shows this",
+  contradicts: "speaks against this",
+  not_found: "does not show this",
+};
+
+export const FILE_NAME: Readonly<Record<FileKind, string>> = {
+  demo: "Demo",
+  diagram: "Diagram",
+  other: "Document",
+  repo_bundle: "Code bundle",
+};
+
+/** Why a file could not be used, and what to do. The contract gives only the code. */
+const REJECTED: Readonly<Record<string, string>> = {
+  file_changed: "The stored file is not the one you uploaded. Upload it again.",
+  empty: "The file is empty. Choose another one.",
+  too_large: "The file is too large. Upload a shorter or smaller one.",
+  type_not_allowed: "This type of file is not accepted here.",
+  wrong_content: "The content does not match the file's ending. Export it again in the format you want.",
+  broken_file: "The file is damaged or cut off. Export it again.",
+  trailing_data: "The file has extra data after its end. Export it again.",
+  git_bundle: "This is a git bundle, not a document.",
+  archive: "This is an archive, or has one inside. Upload each file by itself.",
+  patch: "This text is a code change. Describe the change in words instead.",
+  not_text: "This is not plain text. Save it as UTF-8 text.",
+  attachment: "Another file is attached inside this one. Remove it first.",
+  pdf_locked: "The PDF has a password. Save it without one.",
+  pdf_unreadable: "Parts of the PDF cannot be read. Print it to a new PDF and upload that one.",
+  no_duration: "The video does not say how long it is. Export it again as mp4.",
+  no_video: "The file has sound but no picture. Upload a screen recording.",
+};
+export const rejectedWords = (code: string | null) => REJECTED[code ?? ""] ?? "This file could not be opened. Export it again and upload the new one.";
+
+export const ALERT: Readonly<Record<ValidationView["alerts"][number]["kind"], string>> = {
+  renewal_started: "It is time to check this again.",
+  no_longer_compliant: "Something you showed before no longer holds.",
+  needs_new_evidence: "This needs newer evidence.",
+  lapsed: "This needs to be checked again before it counts.",
+};
+
+/** "1:12": a moment in a clip. */
+export function clock(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+/** "1:12" or "72" as seconds; null when it is neither. */
+export function secondsOf(text: string): number | null {
+  const match = /^\s*(?:(\d{1,3}):)?(\d{1,4})\s*$/.exec(text);
+  if (!match || (match[1] !== undefined && Number(match[2]) > 59)) return null;
+  return Number(match[1] ?? 0) * 60 + Number(match[2]);
+}
+
+export const megabytes = (bytes: number) => (bytes < 100_000 ? "under 0.1 MB" : `${(bytes / 1_000_000).toFixed(bytes < 10_000_000 ? 1 : 0)} MB`);
+
+/** "a clip, a document or your logs". */
+export const either = (words: readonly string[]) =>
+  words.length < 2 ? (words[0] ?? "") : `${words.slice(0, -1).join(", ")} or ${words[words.length - 1]}`;

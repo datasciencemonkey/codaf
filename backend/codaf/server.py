@@ -266,9 +266,13 @@ async def serve_app(
 
     Without a credential-encryption key (#195) the server still starts, but locked: every route
     except health and the claim screen answers 403, a configured owner included, and the claim
-    screen shows the admin-readable reason. It never serves without the key.
+    screen says what to do. It never serves without the key. A database that cannot be used stops
+    the boot, so there is no screen: the log says what to do, and the error goes on.
     """
+    import psycopg
+
     from codaf.auth.cred_key import CredKeyUnavailableError
+    from codaf.auth.setup_help import DATABASE_UNREACHABLE_LOG
     from codaf.runtime import bootstrap_runtime
 
     async def _serve(server: DualListenerServer) -> None:
@@ -293,13 +297,16 @@ async def serve_app(
             )
         except CredKeyUnavailableError as exc:
             logger.error("Install locked: %s", exc.reason)
-            locked = InstallOwnerBinding.locked(exc.reason, settings)
+            locked = InstallOwnerBinding.locked(exc.reason, settings, exc.help)
             await _serve(
                 DualListenerServer(
                     settings=settings, jwks_verifier=jwks_verifier, install_owner=locked
                 )
             )
             return
+        except (psycopg.OperationalError, psycopg.errors.InsufficientPrivilege) as exc:
+            logger.error("%s (%s)", DATABASE_UNREACHABLE_LOG, type(exc).__name__)
+            raise
         server = DualListenerServer(
             settings=rt.settings,
             broker=rt.broker,

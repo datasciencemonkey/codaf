@@ -16,6 +16,7 @@ import { chatBacklog, chatLive, chatRoutes, stepChats, type ChatSend } from "./c
 import { sandboxRoutes } from "./sandboxes.fake";
 import { fakeRelay, type FakeTerminalSocket } from "./terminal.fake";
 import { earlierRoutes, seedEarlier } from "./earlier.fake";
+import { stepValidations, validationRoutes } from "./validations.fake";
 import { approvalLookup, approvalsView, connectionsView, floorStatsView, runsView, runView, signInHolds } from "./views.fake";
 
 /**
@@ -190,6 +191,10 @@ export function createFakeBackend(
     world.runs.unshift(run);
     return run;
   }
+
+  const validationChanged = (id: string) => {
+    for (const es of streams) if (es.url === `/api/validations/${id}/stream`) es.emit("changed", JSON.stringify({ validation_id: id }));
+  };
 
   const routes: Route[] = [
     // The Floorplan views (#198)
@@ -467,6 +472,8 @@ export function createFakeBackend(
     ...sandboxRoutes(world),
     // Close a worker chat and message the worker (#312)
     ...chatRoutes(world, sendChat),
+    // Partner validations (#379)
+    ...validationRoutes(world.validations, validationChanged, nextId),
     // Take control's ticket (#350)
     ...relay.routes,
   ];
@@ -518,6 +525,8 @@ export function createFakeBackend(
           const turn = agentTurn(world, decodeURIComponent(turnId));
           return turn ? es.emit("turn", JSON.stringify(turn)) : es.fail();
         }
+        const validationId = url.match(/^\/api\/validations\/([^/]+)\/stream$/)?.[1];
+        if (validationId) return es.emit("changed", JSON.stringify({ validation_id: validationId }));
         // The contract run stream (#220): frames with their SSE ids; a missing run ends at once
         const floorRunId = floorStreamOf(url);
         if (floorRunId) {
@@ -591,6 +600,7 @@ export function createFakeBackend(
           }
         }
       }
+      stepValidations(world.validations, validationChanged);
       relay.step();
     },
   };
