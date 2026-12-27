@@ -1,0 +1,194 @@
+import { describe, expect, it } from "vitest";
+
+// #394: the validation screens and the developer screens are separate parts over a shared core.
+// Both may import core. Core imports neither, and they never import each other. The backend half
+// of the rule is tests/test_module_boundary.py.
+
+type Pair = string; // "<importer> -> <imported>", paths under src/
+
+// Vite reads every source file as text; a stylesheet only needs to exist
+const TEXT = import.meta.glob<string>("./**/*.{ts,tsx}", { query: "?raw", import: "default", eager: true });
+const SHEETS = import.meta.glob("./**/*.css");
+const SOURCES: Record<string, string> = Object.fromEntries(
+  [...Object.entries(TEXT), ...Object.keys(SHEETS).map((path) => [path, ""] as const)]
+    .filter(([path]) => !/\.test\.tsx?$/.test(path) && !path.startsWith("./api/fake/"))
+    .map(([path, text]) => [path.slice(2), text])
+);
+
+/** The folders and files of each part. Anything on no list is core. */
+const VALIDATION = ["validation/"];
+const DEVELOPER = [
+  "cell/",
+  "floor/",
+  "runs/",
+  "terminal/",
+  "hooks/useAttentionNotifications.ts",
+  "hooks/useAttentionTitle.ts",
+  "state/approvalDecisions.ts",
+  "state/useApprovals.ts",
+  "state/useFloorStatsView.ts",
+  "state/useRunTerminal.ts",
+  "state/useRunsView.ts",
+  "state/useTerminal.ts",
+];
+/** In `floor/` but shared: the frame, the agent panel and sheet, and Connections (`/api/connections` is core too). */
+const CORE_IN_FLOOR = [
+  "floor/AgentComposer.tsx",
+  "floor/AgentMenu.tsx",
+  "floor/AgentPanel.tsx",
+  "floor/AgentSheet.tsx",
+  "floor/AgentText.tsx",
+  "floor/ConfirmButton.tsx",
+  "floor/ConnectionsPopover.tsx",
+  "floor/DeviceCodeCard.tsx",
+  "floor/EarlierConversations.tsx",
+  "floor/FloorRoot.tsx",
+  "floor/FloorShell.tsx",
+  "floor/LearnedList.tsx",
+  "floor/NewConversation.tsx",
+  "floor/Overlay.tsx",
+  "floor/RestartNotice.tsx",
+  "floor/Section.tsx",
+  "floor/SkillList.tsx",
+  "floor/StateMark.tsx",
+  "floor/TopBar.tsx",
+  "floor/TurnList.tsx",
+  "floor/agent.styles.css",
+  "floor/agentHandoff.ts",
+  "floor/agentPanel.styles.css",
+  "floor/agentPanelModel.ts",
+  "floor/agentSheetText.ts",
+  "floor/approvalText.ts",
+  "floor/composerSpot.ts",
+  "floor/connections.styles.css",
+  "floor/connectionsText.ts",
+  "floor/conversation.styles.css",
+  "floor/earlier.styles.css",
+  "floor/floor.css",
+  "floor/floorRoute.ts",
+  "floor/restart.styles.css",
+  "floor/theme.ts",
+  "floor/turn.styles.css",
+  "floor/useComposerSpot.ts",
+  "floor/useFloorRoute.ts",
+];
+
+function partOf(path: string): "core" | "developer" | "validation" {
+  if (CORE_IN_FLOOR.includes(path)) return "core";
+  if (VALIDATION.some((p) => path.startsWith(p))) return "validation";
+  return DEVELOPER.some((p) => path.startsWith(p)) ? "developer" : "core";
+}
+
+/** Today's exceptions. Never add one: this list only shrinks, and #394 is done when it is empty. */
+const ALLOWED: readonly Pair[] = [
+  "api/types.ts -> runs/evidence.ts",
+  "api/types.ts -> terminal/TerminalView.tsx",
+  "floor/AgentPanel.tsx -> floor/TurnApproval.tsx",
+  "floor/AgentPanel.tsx -> floor/floorModel.ts",
+  "floor/AgentPanel.tsx -> floor/runsModel.ts",
+  "floor/AgentPanel.tsx -> state/approvalDecisions.ts",
+  "floor/AgentPanel.tsx -> state/useApprovals.ts",
+  "floor/AgentSheet.tsx -> floor/AddSkill.tsx",
+  "floor/AgentSheet.tsx -> floor/AgentAdvanced.tsx",
+  "floor/AgentSheet.tsx -> floor/ApprovalCard.tsx",
+  "floor/AgentSheet.tsx -> floor/SandboxSettings.tsx",
+  "floor/AgentSheet.tsx -> floor/SkillReview.tsx",
+  "floor/AgentSheet.tsx -> floor/SkillsLocation.tsx",
+  "floor/AgentSheet.tsx -> floor/WorkSwitch.tsx",
+  "floor/EarlierConversations.tsx -> floor/TurnApproval.tsx",
+  "floor/EarlierConversations.tsx -> state/approvalDecisions.ts",
+  "floor/EarlierConversations.tsx -> state/useApprovals.ts",
+  "floor/FloorShell.tsx -> floor/ArchivePage.tsx",
+  "floor/FloorShell.tsx -> floor/FirstRun.tsx",
+  "floor/FloorShell.tsx -> floor/Floor.tsx",
+  "floor/FloorShell.tsx -> floor/GuardrailsSheet.tsx",
+  "floor/FloorShell.tsx -> floor/Home.tsx",
+  "floor/FloorShell.tsx -> floor/NeedsYou.tsx",
+  "floor/FloorShell.tsx -> floor/NextLine.tsx",
+  "floor/FloorShell.tsx -> floor/StatusChart.tsx",
+  "floor/FloorShell.tsx -> floor/floorModel.ts",
+  "floor/FloorShell.tsx -> floor/floorNotices.ts",
+  "floor/FloorShell.tsx -> floor/homeModel.ts",
+  "floor/FloorShell.tsx -> floor/nextLine.ts",
+  "floor/FloorShell.tsx -> floor/runsModel.ts",
+  "floor/FloorShell.tsx -> floor/statusChartModel.ts",
+  "floor/FloorShell.tsx -> floor/useFirstRun.ts",
+  "floor/FloorShell.tsx -> hooks/useAttentionNotifications.ts",
+  "floor/FloorShell.tsx -> hooks/useAttentionTitle.ts",
+  "floor/FloorShell.tsx -> state/useApprovals.ts",
+  "floor/FloorShell.tsx -> state/useFloorStatsView.ts",
+  "floor/FloorShell.tsx -> state/useRunsView.ts",
+  "floor/LearnedList.tsx -> floor/ApprovalCard.tsx",
+  "floor/NewConversation.tsx -> floor/ApprovalCard.tsx",
+  "floor/SkillList.tsx -> floor/ApprovalCard.tsx",
+  "floor/TurnList.tsx -> floor/floorModel.ts",
+  "floor/approvalText.ts -> state/approvalDecisions.ts",
+];
+/** Exceptions an open pull request brings: each may be present or absent, so merge order is free. */
+const PENDING: readonly Pair[] = [
+  // #393
+  "floor/FloorShell.tsx -> validation/ValidationHome.tsx",
+  "validation/ValidationHome.tsx -> floor/InteractiveGrid.tsx",
+  "validation/ValidationHome.tsx -> floor/home.styles.css",
+];
+
+/**
+ * The source files `importer` names. Any quoted relative path that is a source file counts, so a
+ * static, side-effect, type-only, re-exported or lazy import is found the same way.
+ */
+function importsOf(importer: string, sources: Record<string, string>): string[] {
+  const found = new Set<string>();
+  for (const [, path] of sources[importer].matchAll(/["'`](\.\.?\/[^"'`\s?]+)(?:\?\w+)?["'`]/g)) {
+    const base = new URL(path, `file:///${importer}`).pathname.slice(1);
+    const file = ["", ".ts", ".tsx", "/index.ts", "/index.tsx"].map((end) => base + end).find((f) => f in sources);
+    if (file) found.add(file);
+  }
+  return [...found];
+}
+
+function crossings(sources: Record<string, string>): Pair[] {
+  return Object.keys(sources)
+    .flatMap((from) =>
+      importsOf(from, sources)
+        .filter((to) => partOf(to) !== "core" && partOf(to) !== partOf(from))
+        .map((to) => `${from} -> ${to}`)
+    )
+    .sort();
+}
+
+const complaints = (found: readonly Pair[], allowed: readonly Pair[], pending: readonly Pair[]) => ({
+  forbidden: found.filter((p) => !allowed.includes(p) && !pending.includes(p)),
+  stale: allowed.filter((p) => !found.includes(p)),
+});
+
+describe("the boundary between the validation and developer screens", () => {
+  it("has no import across it beyond today's exceptions", () => {
+    expect(Object.keys(SOURCES).length).toBeGreaterThan(100);
+    expect(complaints(crossings(SOURCES), ALLOWED, PENDING)).toEqual({ forbidden: [], stale: [] });
+  });
+
+  it("lists only parts that exist, so a rename never turns a file into core unseen", () => {
+    const missing = [...DEVELOPER, ...CORE_IN_FLOOR].filter((p) => !Object.keys(SOURCES).some((f) => f.startsWith(p)));
+    expect(missing).toEqual([]);
+  });
+
+  it.each([
+    ["static", "main.tsx", 'import { LiveCell } from "./cell/LiveCell";', "cell/LiveCell.tsx"],
+    ["type-only", "main.tsx", 'import type { X } from "./cell/LiveCell";', "cell/LiveCell.tsx"],
+    ["lazy", "main.tsx", 'const load = () => import("./cell/LiveCell");', "cell/LiveCell.tsx"],
+    ["re-export", "main.tsx", 'export * from "./cell/LiveCell";', "cell/LiveCell.tsx"],
+    ["held as a string", "main.tsx", 'const PAGE = "./cell/LiveCell.tsx";', "cell/LiveCell.tsx"],
+    ["stylesheet", "state/a.ts", 'import "../floor/home.styles.css";', "floor/home.styles.css"],
+    ["core to validation", "main.tsx", 'import "./validation/Home";', "validation/Home.tsx"],
+    ["validation to developer", "validation/Home.tsx", 'import "../cell/LiveCell";', "cell/LiveCell.tsx"],
+    ["developer to validation", "cell/LiveCell.tsx", 'import "../validation/Home";', "validation/Home.tsx"],
+  ])("finds a crossing: %s", (_how, from, code, to) => {
+    const tree = { "main.tsx": "", "cell/LiveCell.tsx": "", "floor/home.styles.css": "", "validation/Home.tsx": "" };
+    expect(crossings({ ...tree, [from]: code })).toEqual([`${from} -> ${to}`]);
+  });
+
+  it("reports a new pair and a stale one, and lets a pending one come and go", () => {
+    expect(complaints(["old", "pending"], ["old"], ["pending"])).toEqual({ forbidden: [], stale: [] });
+    expect(complaints(["new"], ["old"], ["pending"])).toEqual({ forbidden: ["new"], stale: ["old"] });
+  });
+});
