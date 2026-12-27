@@ -7,7 +7,9 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from codaf.publisher.bundle_checker import BundleChecker, BundleCheckPolicy
+import pytest
+
+from codaf.publisher.bundle_checker import SECRET_PATTERNS, BundleChecker, BundleCheckPolicy
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -312,3 +314,17 @@ async def test_bundle_checker_async_offloads_to_thread(tmp_path: Path) -> None:
     )
     assert res.passed is True
     assert {c.path for c in res.file_changes} == {"src/app.py"}
+
+
+@pytest.mark.parametrize(
+    ("name", "secret"),
+    [
+        # Split, so no scanner takes this file for a leak. The other two are committed above.
+        ("github_fine_grained", "github_" + "pat_" + "A1b2" * 6),
+        ("aws_access_key", "AK" + "IA" + "ABCD1234" * 2),
+        ("private_key_pem", "-----BEGIN " + "RSA PRIVATE KEY-----"),
+        ("openai_or_anthropic_key", "sk-" + "ant-" + "a1B2" * 7),
+    ],
+)
+def test_each_secret_shape_is_known(name: str, secret: str) -> None:
+    assert [n for n, pattern in SECRET_PATTERNS if pattern.search(f"key = {secret}")] == [name]

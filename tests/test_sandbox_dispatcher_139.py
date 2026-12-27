@@ -228,6 +228,8 @@ def test_public_clone_url_accepts_slugs_and_plain_github_https_only() -> None:
         "http://github.com/acme/c",
         "git@github.com:acme/c.git",
         "acme/../c",
+        "acme/..",
+        "https://github.com/acme/..",
         "--upload-pack=x/y",
         "https://github.com/acme/c?x=1",
     ):
