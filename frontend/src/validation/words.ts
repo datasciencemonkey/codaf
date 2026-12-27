@@ -1,3 +1,4 @@
+import { revealHidden } from "../floor/approvalText";
 import type { ChecklistItem, Evidence, FileKind, ItemStatus, PartnerType, ProofSource, Stop, ValidationStage, ValidationView } from "../api/validations";
 import type { MarkKind } from "../floor/StateMark";
 
@@ -137,3 +138,20 @@ export const megabytes = (bytes: number) => (bytes < 100_000 ? "under 0.1 MB" : 
 /** "a clip, a document or your logs". */
 export const either = (words: readonly string[]) =>
   words.length < 2 ? (words[0] ?? "") : `${words.slice(0, -1).join(", ")} or ${words[words.length - 1]}`;
+
+// Persian and Indic names and joined emoji are written with these two (U+200C, U+200D)
+const JOINER = /^[\u200c\u200d]$/;
+const JOINS_AFTER = /^[\p{L}\p{M}\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f]$/u;
+const JOINS_BEFORE = /^[\p{L}\p{Extended_Pictographic}]$/u;
+
+/**
+ * A partner's, product's or file's name as it is read: a character that would hide or turn around
+ * the text shows as its code point ("U+202E"), as it does in the rest of the app. A joiner between
+ * letters or emoji belongs to the name, and stays. Only for the screen: what is saved and sent is
+ * not touched.
+ */
+export function nameText(name: string): string {
+  const chars = [...name];
+  const joins = (c: string, i: number) => JOINER.test(c) && JOINS_AFTER.test(chars[i - 1] ?? "") && JOINS_BEFORE.test(chars[i + 1] ?? "");
+  return chars.map((c, i) => (joins(c, i) ? c : revealHidden(c).map((part) => part.text).join(""))).join("");
+}

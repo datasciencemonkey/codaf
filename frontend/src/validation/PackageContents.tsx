@@ -1,7 +1,7 @@
 import { Fragment, type ReactNode } from "react";
 import type { Fact, Manifest, Stop } from "../api/validations";
 import { Said } from "./parts";
-import { clock, EVIDENCE_FROM, EVIDENCE_SAYS, FILE_NAME, megabytes, STATUS, STOP, typeName } from "./words";
+import { clock, EVIDENCE_FROM, EVIDENCE_SAYS, FILE_NAME, megabytes, nameText, STATUS, STOP, typeName } from "./words";
 
 /** Every reason nothing can be sent yet, in words. A code this build does not know is left out. */
 export function Stops({ stops }: { stops: readonly string[] }) {
@@ -64,18 +64,19 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
   // Every file something came from is named, and one that is not sent with it is said to be missing
   const nameOf = (id: string) => {
     const gone = m.removed_files.find((f) => f.file_id === id);
-    return m.files.find((f) => f.file_id === id)?.name ?? (gone ? `${gone.name}, which you withdrew` : "a file that is not in this package");
+    const file = m.files.find((f) => f.file_id === id);
+    return file ? nameText(file.name) : gone ? `${nameText(gone.name)}, which you withdrew` : "a file that is not in this package";
   };
   const told = m.items.filter((i) => i.claim !== null);
   const size = m.files.reduce((sum, f) => sum + f.size_bytes, 0);
   return (
     <div className="fp-val-package">
       <Fold part="description" title="Your description" count={typeName(m.track)} changed={changed} open>
-        <p>{m.product_name}, by {m.partner_name}</p>
+        <p>{nameText(m.product_name)}, by {nameText(m.partner_name)}</p>
         <Said by="partner">{m.expectations}</Said>
       </Fold>
       <Fold part="files" title="Your files" count={`${many(m.files.length, "file")}, ${megabytes(size)}`} changed={changed} open>
-        <ul className="fp-val-plain">{m.files.map((f) => <li key={f.file_id}>{f.name} <span className="fp-val-note">{FILE_NAME[f.kind]}, {megabytes(f.size_bytes)}</span></li>)}</ul>
+        <ul className="fp-val-plain">{m.files.map((f) => <li key={f.file_id}>{nameText(f.name)} <span className="fp-val-note">{FILE_NAME[f.kind]}, {megabytes(f.size_bytes)}</span></li>)}</ul>
       </Fold>
       <Fold part="points" title="What your demo shows" count={many(m.points.length, "point")} changed={changed}>
         {AUTHORS.map(({ by, source }) => {
@@ -136,7 +137,7 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
           <p className="fp-val-note">Only their names and fingerprints are sent, not the files. They are listed because something in them spoke against an item.</p>
           <ul className="fp-val-plain">{m.removed_files.map((f) => (
             <li key={f.file_id}>
-              {f.name} <span className="fp-val-note">{FILE_NAME[f.kind]}, {megabytes(f.size_bytes)}</span>
+              {nameText(f.name)} <span className="fp-val-note">{FILE_NAME[f.kind]}, {megabytes(f.size_bytes)}</span>
               {(f.contradicted ?? []).length > 0 && (
                 <span className="fp-val-seen">It spoke against: {f.contradicted!.map((id) => m.items.find((i) => i.item_id === id)?.title ?? id).join(", ")}</span>
               )}
@@ -156,8 +157,8 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
           <dt>App version</dt><dd className="fp-val-mono">{m.app_version}</dd>
           {[...m.files, ...m.removed_files].map((f) => (
             <Fragment key={f.file_id}>
-              <dt>{f.name}</dt>
-              <dd className="fp-val-mono">{f.entry ? <>{f.entry}<br /></> : null}{f.file_id}<br />{f.sha256}</dd>
+              <dt>{nameText(f.name)}</dt>
+              <dd className="fp-val-mono">{f.entry ? <>{nameText(f.entry)}<br /></> : null}{f.file_id}<br />{f.sha256}</dd>
             </Fragment>
           ))}
         </dl>
