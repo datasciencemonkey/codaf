@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from scripts.export_openapi import REGENERATE, render_contract
+from scripts.export_openapi import _EXPORT_ENV, REGENERATE, render_contract
 
 from codaf.app import create_main_app
 from codaf.config import load_settings
@@ -19,6 +19,12 @@ def test_committed_contract_matches_the_code() -> None:
     for rel, text in render_contract().items():
         committed = (ROOT / rel).read_text(encoding="utf-8")
         assert committed == text, f"{rel} is stale: run `{REGENERATE}`"
+
+
+def test_the_export_turns_every_feature_on() -> None:
+    # #369: the contract describes the whole app, whichever features a build turns off
+    assert _EXPORT_ENV.get("CODAF_DEVELOPER_MODE") == "true"
+    assert _EXPORT_ENV.get("CODAF_BUILD_VARIANT") == "dev"
 
 
 def test_contract_carries_every_floorplan_view() -> None:

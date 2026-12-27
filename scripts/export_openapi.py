@@ -33,8 +33,12 @@ ROOT = Path(__file__).resolve().parents[1]
 OPENAPI = "shared/openapi.json"
 EVENTS = "shared/events.schema.json"
 REGENERATE = "uv run --no-sync python scripts/export_openapi.py"
+# Every feature is on: the contract describes the whole app, and a build with a feature off
+# serves a subset of it (#369).
 _EXPORT_ENV = {
     "CODAF_DEV_MODE": "false",
+    "CODAF_DEVELOPER_MODE": "true",
+    "CODAF_BUILD_VARIANT": "dev",
     "CODAF_OWNER_USER": "openapi-export",
     "CODAF_APP_HOST": "codaf.example.invalid",
     "CODAF_CSRF_SECRET": "openapi-export-not-a-secret-0000",
