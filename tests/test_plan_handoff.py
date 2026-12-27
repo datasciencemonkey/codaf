@@ -17,13 +17,12 @@ import httpx
 import httpx2
 import psycopg
 import pytest
-from tests.agentbricks_support import FakeGateway, text, tool_call
+from tests.agentbricks_support import FakeGateway, main_agent, text, tool_call
 
 from codaf.a2ui.engine import ALLOWED_ACTIONS, A2UIEngine, A2UIValidationError
-from codaf.agentbricks.agent import AgentBricksMainAgent
-from codaf.agentbricks.prompt import MAIN_AGENT_SYSTEM_PROMPT
 from codaf.agentbricks.store import AGENTBRICKS_SCHEMA, build_engine
 from codaf.db.repos import FactoryConfig, FactoryRepo
+from codaf.developer.agent.prompt import MAIN_AGENT_SYSTEM_PROMPT
 from codaf.github.client import GitHubClient
 from codaf.github.links import MAX_PREFILLED_URL_CHARS, trusted_new_issue_url
 from codaf.github.parser import parse_declared_paths, parse_depends_on
@@ -139,8 +138,7 @@ async def _planner_turn(
         workspace_host=f"https://{WS_HOST}",
         transport=httpx2.MockTransport(_drafter_reply(TICKETS if drafts is None else drafts)),
     )
-    agent = AgentBricksMainAgent(
-        developer_mode=True,
+    agent = main_agent(
         conn=db_conn,
         ticket_drafter=drafter,
         a2ui_engine=a2ui,

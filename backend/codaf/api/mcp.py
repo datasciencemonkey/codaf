@@ -47,7 +47,6 @@ from fastapi.responses import JSONResponse, Response
 from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from codaf.agentbricks.tools import dispatch_run
 from codaf.api import floor_views
 from codaf.api.run_chat import MAX_MESSAGE_CHARS, post_worker_message
 from codaf.api.views import ApprovalView, RunState, RunView
@@ -343,6 +342,9 @@ async def _list_needs_you(request: Request, _args: NoArgs, _client: str | None) 
 
 
 async def _start_run(request: Request, args: StartRunArgs, client: str | None) -> ToolResult:
+    # Here, not above: the registry imports this file even with developer mode off (#394)
+    from codaf.developer.agent.tools import dispatch_run
+
     lookup = getattr(request.app.state, "repo_lookup", None) or lookup_public_repo
     res = await dispatch_run(
         _db(request), owner_user=_owner(request), repo=args.repo, intent=args.intent,

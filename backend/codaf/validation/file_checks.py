@@ -92,6 +92,10 @@ REFUSALS = {
         "The bundle does not hold the whole repository. From a full clone, run: "
         "git bundle create repo.bundle HEAD --all."
     ),
+    "bundle_no_head": (
+        "The bundle does not say which commit is the current one. From a full clone, run: "
+        "git bundle create repo.bundle HEAD --all."
+    ),
     "broken_bundle": (
         "Git cannot read this bundle. Make it again with: "
         "git bundle create repo.bundle HEAD --all."
@@ -668,6 +672,8 @@ def _repo_bundle(content: bytes) -> CheckedFile:
         or hashlib.sha1(pack[:-20], usedforsecurity=False).digest() != pack[-20:]
     ):
         raise FileRefused("broken_bundle")
+    if not any(line.endswith(b" HEAD") for line in lines):
+        raise FileRefused("bundle_no_head")
     try:
         with tempfile.TemporaryDirectory(prefix="codaf_bundle_") as folder:
             home, bare = Path(folder, "home"), Path(folder, "repo.git")

@@ -10,8 +10,8 @@ import psycopg
 import pytest
 import pytest_asyncio
 
-from codaf.agentbricks.tools import read_evidence, run_status
 from codaf.db.repos import FactoryConfig, FactoryRepo
+from codaf.developer.agent.tools import read_evidence, run_status
 from codaf.worker.launch import enqueue_approved_ticket_run
 
 OWNER = "owner-42"

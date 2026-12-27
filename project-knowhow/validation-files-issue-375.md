@@ -16,7 +16,7 @@ Code: `backend/codaf/validation/{volumes,file_checks}.py`. Tests: `tests/test_va
 - **Give every upload a new file id.** After any failure except 409, the path is deleted.
 - **State the range `read_range` really returned.** It stops at 2 MiB, so `Content-Range` comes from the length of the answer. A player asks for the rest by itself. Turn a suffix range (`bytes=-500`) into numbers with the recorded size.
 - **Call `check_file` in a thread.** About 55 kinds of hostile pdf up to 24 MB were tried: the slowest took 14 to 15 s of CPU on a busy machine, and the hungriest about 480 MB. A deck of 80 screenshots in 4K took about 5 s, and 11 s in the slowest flat colour (`#2f4546`), a paper of 7 MB 1.5 s.
-- **`has_sound` has no column yet.** `mark_file_checked` does not take it.
+- **Pass `has_sound` to `mark_file_checked`,** and read it with `record.clip_has_sound`.
 
 ## Files that look fine and are refused
 - **Screen recordings made in a browser** (`MediaRecorder`) and fragmented mp4 carry no length: `no_duration`.

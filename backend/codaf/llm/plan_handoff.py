@@ -13,9 +13,9 @@ from __future__ import annotations
 from typing import Any
 
 from codaf.a2ui.engine import is_allowed_open_url
+from codaf.agentbricks.cards import HANDOFF_ID_PREFIX
 from codaf.github.links import MAX_PREFILLED_URL_CHARS, trusted_new_issue_url
 
-HANDOFF_ID_PREFIX = "handoff-"
 FILE_ON_GITHUB_LABEL = "File on GitHub ↗"
 
 
