@@ -1385,6 +1385,40 @@
       "title": "UpdateSummary",
       "type": "object"
     },
+    "ValidationChangedFrame": {
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "const": "changed",
+          "title": "Event",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/ValidationChangedView"
+        }
+      },
+      "required": [
+        "event",
+        "data"
+      ],
+      "title": "ValidationChangedFrame",
+      "type": "object"
+    },
+    "ValidationChangedView": {
+      "additionalProperties": false,
+      "description": "This validation changed, or the stream has just (re)connected: read it again.",
+      "properties": {
+        "validation_id": {
+          "title": "Validation Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "validation_id"
+      ],
+      "title": "ValidationChangedView",
+      "type": "object"
+    },
     "WorkerMessageFrame": {
       "additionalProperties": false,
       "description": "A message to the worker changed state (sent, delivered, failed).",
@@ -1540,6 +1574,7 @@
   "discriminator": {
     "mapping": {
       "approval": "#/$defs/ApprovalFrame",
+      "changed": "#/$defs/ValidationChangedFrame",
       "chat_closed": "#/$defs/ChatClosedFrame",
       "pr_updated": "#/$defs/PrUpdatedFrame",
       "run_end": "#/$defs/RunEndFrame",
@@ -1594,6 +1629,9 @@
     },
     {
       "$ref": "#/$defs/TerminalControlFrame"
+    },
+    {
+      "$ref": "#/$defs/ValidationChangedFrame"
     }
   ]
 }

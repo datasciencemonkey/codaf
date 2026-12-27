@@ -139,7 +139,9 @@ async def connections(request: Request) -> ConnectionsView:
     settings = request.app.state.settings
     bound = await request.app.state.install_owner.owner()
     service = sign_in_for(request.app.state.broker)
-    workspace_host = _hostname(service.workspace_host) if service else settings.app_host
+    # #373: without the sign-in service, the host the runtime was booted with
+    known_host = getattr(request.app.state, "workspace_host", None) or settings.app_host
+    workspace_host = _hostname(service.workspace_host if service else known_host)
     background = await _background(service)
     vault = getattr(request.app.state, "github_vault", None)
     gh = vault.status() if vault is not None else {}
