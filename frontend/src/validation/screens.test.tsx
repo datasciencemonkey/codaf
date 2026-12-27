@@ -232,6 +232,22 @@ describe("one validation", () => {
     expect(await screen.findByRole("button", { name: "Choose a recording" })).toBeTruthy();
   });
 
+  it("says when the next step is a must-have", async () => {
+    app(createFakeApi("validations"), "/prove");
+    const title = await next(/^Show more for this item/);
+    expect(within(title.closest("section")!).getByText("Must have.")).toBeTruthy();
+  });
+
+  it("names a changed answer's button for what it does", async () => {
+    const api = createFakeApi("validations");
+    app(api, "/review");
+    await press(/^Prove/);
+    const [change] = await screen.findAllByRole("button", { name: /^Change: /, hidden: true });
+    fireEvent.click(change);
+    expect(change.textContent).toBe("Close");
+    expect(change.getAttribute("aria-label")).toMatch(/^Close: /);
+  });
+
   it("opens evidence at its moment in the demo", async () => {
     const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
     const api = createFakeApi("validations");
@@ -297,6 +313,21 @@ describe("one validation", () => {
       expect(screen.queryByText("Show next")).toBeNull();
       expect(within(screen.getByRole("main")).queryAllByRole("button", { name: /^(Change|Add|Remove|Leave|Save|Upload|Skip|Tell|Ask)/ })).toEqual([]);
     }
+  });
+
+  it("asks for nothing on a sent checklist, not even in a row", async () => {
+    const api = createFakeApi("validations");
+    const v = world(api, "sent");
+    v.facts = {};
+    v.evidence = {};
+    app(api, "/sent");
+    await next(/A partner engineer makes the final decision/);
+    await press(/^Prove ?done$/);
+    const asks = (await api.validations.get("sent")).items.map((i) => i.ask);
+    const rows = document.querySelectorAll<HTMLElement>('[data-group="todo"] .fp-val-check');
+    expect(rows.length).toBe(3);
+    fireEvent.click(within(rows[0]).getByRole("button"));
+    for (const ask of asks) expect(screen.getByRole("main").textContent).not.toContain(ask);
   });
 
   it("says an id that is not there, with a way back", async () => {
