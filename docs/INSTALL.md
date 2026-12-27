@@ -74,11 +74,13 @@ If you see something else:
 
 - **Not your install:** you did not create this app, or someone already claimed it. Install your
   own copy.
-- **This install can't be claimed yet:** something the app needs is missing. The box "For your
-  workspace admin" says what, for example the database or the encryption key. Fix it and restart the
-  app. Nobody can open it until then.
-- **The same screen, saying the encryption key is missing or changed:** put the original key back and
-  restart. The box also says how to accept the loss if the key is gone for good.
+- **This install can't be claimed yet:** something the app needs is missing. The box under it
+  says who can fix it and how. It is headed "For your workspace admin", or "For the person who will
+  use PartyFact" when that person has to install their own copy. Nobody can open the app until then.
+- **PartyFact is locked:** the encryption key is missing or changed. Put the original key back and
+  restart. If the key is gone for good, "Details for support" in the box says how to accept the loss.
+- **No PartyFact screen at all:** the app may not have started. If it can't reach its database, only
+  the app's log says so. Open the app in Databricks and read its log.
 
 ### Where your files and messages stay
 
