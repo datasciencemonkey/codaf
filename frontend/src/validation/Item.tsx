@@ -6,7 +6,7 @@ import { UserAgentForm } from "./Describe";
 import { usePage } from "./page";
 import { Go, Mark, Outcome, Said } from "./parts";
 import { UploadBox } from "./UploadBox";
-import { useDoing } from "./useValidation";
+import { useDoing, useDraft } from "./useValidation";
 import { clock, either, EVIDENCE_FROM, EVIDENCE_SAYS, SOURCE, STATUS, WHO } from "./words";
 
 // --- What was found ------------------------------------------------------------------------------
@@ -129,12 +129,13 @@ function Repo({ primary }: { primary: boolean }) {
 }
 
 function Tell({ item, primary, onDone }: { item: ChecklistItem; primary: boolean; onDone(): void }) {
-  const { write } = usePage();
-  const [words, setWords] = useState("");
+  const { id: validation, write } = usePage();
+  // Kept while a check that finishes moves the page on to another item
+  const [words, setWords, saved] = useDraft(`${validation}:${item.item_id}`, "");
   const { busy, error, run } = useDoing();
   const id = useId();
   return (
-    <form className="fp-val-form" onSubmit={(e) => { e.preventDefault(); if (words.trim()) void run(() => write((api, v) => api.claim(v, item.item_id, words))).then((ok) => ok && onDone()); }}>
+    <form className="fp-val-form" onSubmit={(e) => { e.preventDefault(); if (words.trim()) void run(() => write((api, v) => api.claim(v, item.item_id, words))).then((ok) => { if (ok) { saved(); onDone(); } }); }}>
       <div className="fp-val-field">
         <label htmlFor={id}>In your own words</label>
         <textarea id={id} className="fp-val-input fp-val-area" rows={3} maxLength={4000} value={words} onChange={(e) => setWords(e.target.value)} />

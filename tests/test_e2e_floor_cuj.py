@@ -1872,9 +1872,8 @@ def _demo_was_read(pg_dsn: str) -> None:
                 (f"cuj-{kind}", kind, name, media, digit * 64, 96 if kind == "demo" else None,
                  f"/Volumes/main/partyfact/partyfact_uploads/{kind}"),
             )
-        for n, (start, title) in enumerate(
-            ((6, "Signs in with OAuth <img src=x onerror=window.__xss=1>"), (44, "Runs a SQL query"))
-        ):
+        seen = ((6, "Signs in <img src=x onerror=window.__xss=1>"), (44, "Runs a SQL query"))
+        for n, (start, title) in enumerate(seen):
             db.execute(
                 "INSERT INTO codaf.validation_points (point_id, cycle_id, team_id, launched_by,"
                 " title, source, file_id, start_s, state)"
@@ -1884,17 +1883,22 @@ def _demo_was_read(pg_dsn: str) -> None:
             )
 
 
+def _not_yet(route: Any) -> None:
+    detail = {"code": "not_available_yet", "message": "Not available yet."}
+    route.fulfill(status=503, json={"detail": detail})
+
+
 def _check_validation_screens_379(
     browser: Any, origin: str, seen: _Seen, shots: Path, pg_dsn: str
 ) -> None:
     """From nothing to a shorter checklist, one next step at a time."""
-    tables = "codaf.validations, codaf.validation_settings"
     for theme in THEMES:
         for name, size in views(VIEWS).items():
             with psycopg.connect(pg_dsn, autocommit=True) as db:
                 db.execute("TRUNCATE codaf.validations CASCADE")
                 db.execute(
-                    "UPDATE codaf.validation_settings SET private_volume = NULL, outbox_volume = NULL"
+                    "UPDATE codaf.validation_settings"
+                    " SET private_volume = NULL, outbox_volume = NULL"
                 )
             logged = _Seen()
             ctx, page = _open_page(browser, origin, logged, size, theme, "/")
@@ -1927,6 +1931,12 @@ def _check_validation_screens_379(
             # Saved: a reload comes back to the same step
             page.reload()
             page.get_by_role("button", name="Choose a recording").wait_for()
+            # The file goes out as it is, and a part that is still to come is said calmly
+            page.route(re.compile(r"/files\?"), _not_yet)
+            page.locator("input[type=file]").set_input_files(
+                {"name": "demo.mp4", "mimeType": "video/mp4", "buffer": b"clip" * 100_000}
+            )
+            page.get_by_text("This part of the app is not ready yet.").wait_for()
             _shot("upload")
 
             _demo_was_read(pg_dsn)
@@ -1958,7 +1968,8 @@ def _check_validation_screens_379(
 
             with psycopg.connect(pg_dsn) as db:
                 assert db.execute(
-                    "SELECT product_name, track, user_agent_product, private_volume FROM " + tables
+                    "SELECT product_name, track, user_agent_product, private_volume"
+                    " FROM codaf.validations, codaf.validation_settings"
                 ).fetchall() == [
                     ("Acme Sync", "connected_isv", "Acme_Sync",
                      "/Volumes/main/partyfact/partyfact_uploads")
@@ -1966,9 +1977,8 @@ def _check_validation_screens_379(
                 assert db.execute(
                     "SELECT state FROM codaf.validation_points ORDER BY start_s"
                 ).fetchall() == [("confirmed",), ("dismissed",)]
-                assert db.execute("SELECT value, reason FROM codaf.validation_facts").fetchall() == [
-                    (False, "Our product does not do this.")
-                ]
+                facts = db.execute("SELECT value, reason FROM codaf.validation_facts").fetchall()
+                assert facts == [(False, "Our product does not do this.")]
             # Playback is not served yet, so the made-up demo cannot load: nothing else may fail
             playing = re.compile(r"media-src|status of 503")
             seen.console.extend(m for m in logged.console if not playing.search(m))
