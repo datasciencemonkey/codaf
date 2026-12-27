@@ -40,6 +40,7 @@ from codaf.execution.sandbox import WORK_ROOT
 from codaf.interfaces.credentials import CredentialUnavailableError
 from codaf.interfaces.sandbox import SandboxClientError, SandboxState
 from codaf.interfaces.worker import WORKER_USER
+from codaf.tasks import stop_tasks
 
 if TYPE_CHECKING:
     from codaf.api.views import Via
@@ -700,11 +701,7 @@ class MessageWatcher:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     async def stop(self) -> None:
-        tasks = [t for t in self._polls.values() if not t.done()]
-        for task in tasks:
-            task.cancel()
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+        await stop_tasks(self._polls.values())
         self._polls.clear()
         self._reach.clear()
 

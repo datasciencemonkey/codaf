@@ -65,6 +65,7 @@ from codaf.publisher.github_publisher import (
     ChatPushState,
     PushOutcome,
 )
+from codaf.tasks import stop_tasks
 
 if TYPE_CHECKING:
     from codaf.worker.loop import FactoryWorker, _ActiveExecution
@@ -422,11 +423,7 @@ class ChatKeeper:
 
     async def stop(self) -> None:
         """Leave every open chat running; a close in progress is finished by the next leader."""
-        tasks = [t for t in (*self._polls.values(), *self._closing.values()) if not t.done()]
-        for task in tasks:
-            task.cancel()
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+        await stop_tasks([*self._polls.values(), *self._closing.values()])
         self._polls.clear()
         self._closing.clear()
 
