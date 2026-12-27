@@ -18,8 +18,8 @@ Rules for every view:
 * Unknown fields are rejected (``extra="forbid"``), so a view never leaks a column by accident.
 
 This module holds models only. It is owned by the contract lane (AGENTS.md, "Two factories, one
-contract"); the routes that fill these views live in ``api/floorplan.py``, and the launch
-replies are filled in ``api/attention.py``.
+contract"); the routes that fill these views live in ``api/floorplan.py``, the launch replies are
+filled in ``api/attention.py``, and the validation views in ``api/validations.py``.
 """
 
 from __future__ import annotations
@@ -1107,6 +1107,327 @@ class RunDeleteReply(View):
     deleted_at: str
 
 
+# --- Validations (#374) ----------------------------------------------------------------------
+# A status, a stage and a score are always computed by the server from stored evidence; nothing
+# a client or a model sends sets one. The score is a guide to completeness, never a verdict.
+
+ValidationStage = Literal["describe", "show", "prove", "review", "send"]
+ValidationStatus = Literal[
+    "not_applicable", "databricks", "conflict", "failed", "verified", "partly", "shown",
+    "claimed", "unclear", "open",
+]
+ValidationStop = Literal[
+    "track_not_confirmed", "expectations_not_confirmed", "no_demo", "no_diagram",
+    "must_pass_failed", "must_pass_conflict", "score_too_low", "already_sent",
+]
+ValidationFileKind = Literal["demo", "diagram", "repo_bundle", "other"]
+EvidenceSource = Literal["repo", "log", "demo", "diagram", "document", "partner"]
+EvidenceAnswer = Literal["supports", "contradicts", "not_found"]
+
+
+class ValidationErrorDetail(View):
+    code: str = Field(description="Stable; switch on this")
+    message: str = Field(description="What went wrong and what to do next, in plain words")
+
+
+class ValidationErrorView(View):
+    """The body of every refusal by a ``/api/validations`` route."""
+
+    detail: ValidationErrorDetail
+
+
+class ValidationSettingsView(View):
+    """Where uploads and packages go. Each is ``/Volumes/<catalog>/<schema>/<volume>``."""
+
+    private_volume: str | None = Field(description="Uploads land here and stay here")
+    outbox_volume: str | None = Field(description="Only an approved package is written here")
+    warehouse_id: str | None = Field(description="Runs the log checks; null: not chosen")
+    set_by_deploy: list[Literal["private_volume", "outbox_volume"]] = Field(
+        description="Set by the deployment, so they cannot be changed on the screen"
+    )
+    ready: bool = Field(description="Both volumes are set; until then nothing can be uploaded")
+
+
+class NextStepView(View):
+    """The one thing to do now, computed together with the stage."""
+
+    code: Literal[
+        "describe_expectations", "upload_demo", "upload_diagram", "wait_for_files",
+        "wait_for_demo", "confirm_points", "confirm_track", "fix_item", "prove_item",
+        "wait_for_checks", "check_again", "review_facts", "review_package", "send_package",
+        "wait_for_databricks",
+    ] = Field(
+        description="check_again: a check failed or never ran, and only the owner's Check starts it"
+    )
+    text: str
+    who: Literal["you", "app", "databricks"] = Field(description="Who acts next")
+    item_id: str | None = Field(description="The checklist item, for fix_item and prove_item")
+
+
+class ValidationProgress(View):
+    """What a task card and the page itself both show."""
+
+    validation_id: str
+    partner_name: str
+    product_name: str
+    created_at: str
+    track: Track | None = Field(description="null until the owner confirms it")
+    stage: ValidationStage
+    next_step: NextStepView
+    score: int = Field(description="0 to 100: how complete the evidence is, not a verdict")
+    can_send: bool
+    items_verified: int = Field(description="Of items_total")
+    items_total: int = Field(description="Items that count toward the score")
+    cycle_number: int
+    sent_at: str | None = Field(description="When the newest cycle's package was sent")
+
+
+class ValidationSummaryView(ValidationProgress):
+    """One card of the task list."""
+
+    open_alerts: int
+
+
+class ValidationsView(View):
+    validations: list[ValidationSummaryView] = Field(description="Newest first")
+
+
+class ValidationCycleView(View):
+    """One round of checking, from the first demo to the package that was sent."""
+
+    cycle_id: str
+    number: int
+    origin: Literal["first", "resubmit", "renewal"]
+    is_open: bool = Field(description="false: it was sent, so a change needs a new cycle")
+    started_at: str
+    checklist: str | None = Field(description="<track>@<version>; null until a track is set")
+    checklist_status: Literal["draft", "approved"] | None
+    checklist_changed: bool = Field(
+        description="The checklist file is no longer the one this cycle started with"
+    )
+    repo: str | None = Field(description="owner/name of the public repo that is reviewed")
+    source_file_id: str | None = Field(description="Or the uploaded git bundle")
+    commit_sha: str | None = Field(
+        description="The commit under review; null until a review has looked it up"
+    )
+
+
+class CitationView(View):
+    """Untrusted: a line of the partner's code."""
+
+    path: str
+    line: int
+    text: str
+
+
+class MomentView(View):
+    """Untrusted: what a model saw in the demo."""
+
+    start_s: float
+    end_s: float | None
+    what: str
+    on_screen: str | None
+
+
+class EvidenceView(View):
+    """One answer an item's status rests on. An answer about a removed file, an older commit or
+    another User-Agent does not count, so it is not listed. Every text in it is untrusted."""
+
+    source: EvidenceSource
+    answer: EvidenceAnswer
+    observed_at: str
+    file_id: str | None = Field(description="demo, diagram, document: the file")
+    commit_sha: str | None = Field(description="repo: the commit")
+    words: str | None = Field(description="partner: the claim. Databricks will check it")
+    reasoning: str | None = Field(description="repo")
+    citations: list[CitationView] = Field(description="repo")
+    not_read: list[str] = Field(description="repo: paths the review could not read")
+    moments: list[MomentView] = Field(description="demo: open the video at start_s")
+    labels: list[str] = Field(description="diagram, document: the words it was found by")
+    page: int | None = Field(description="diagram, document")
+    log_window: str | None = Field(description="log: <from>/<to>, ISO dates")
+    log_rows: int | None = Field(description="log: how many rows matched")
+
+
+class ChecklistItemView(View):
+    item_id: str
+    title: str
+    why: str
+    ask: str = Field(description="What to show or upload")
+    source_url: str = Field(description="The public page the requirement comes from")
+    must_pass: bool
+    who: Literal["app", "partner_proof", "partner_confirms", "databricks"] = Field(
+        description="Who proves it"
+    )
+    status: ValidationStatus
+    applies_when: list[str] = Field(description="fact_id values that must all be true")
+    unmet: list[list[Literal["repo", "log", "demo", "diagram", "document"]]] = Field(
+        description="What is still missing: one source from each group"
+    )
+    evidence: list[EvidenceView]
+
+
+class FactView(View):
+    """A yes/no question that decides which items apply. Unanswered counts as yes."""
+
+    fact_id: str
+    question: str
+    value: bool | None = Field(description="null: not answered")
+    reason: str | None = Field(description="Needed for a no; it goes to the partner engineer")
+    answered_at: str | None
+
+
+class PointView(View):
+    """An integration point: something the product does with Databricks."""
+
+    point_id: str
+    title: str = Field(description="Untrusted when source is demo")
+    detail: str | None = Field(description="Untrusted when source is demo")
+    source: Literal["demo", "partner"]
+    state: Literal["proposed", "confirmed", "dismissed"]
+    file_id: str | None
+    start_s: float | None = Field(description="Where the demo shows it")
+    evidence_text: str | None = Field(description="Untrusted: what was seen or said")
+
+
+class FileView(View):
+    file_id: str
+    kind: ValidationFileKind
+    name: str
+    media_type: str | None
+    size_bytes: int
+    duration_s: float | None
+    state: Literal["received", "checked", "rejected", "removed"]
+    reject_code: str | None
+    received_at: str
+
+
+class ValidationWorkView(View):
+    """One piece of background work of this cycle."""
+
+    work_id: str
+    kind: Literal[
+        "check_file", "read_demo", "propose_track", "match_evidence", "read_diagram",
+        "repo_review", "log_check",
+    ]
+    state: Literal["waiting", "ready", "running", "done", "failed", "cancelled"]
+    waiting_for: Literal["owner", "time"] | None = Field(
+        description="owner: it goes on once the owner is back in the app"
+    )
+    file_id: str | None
+    error_code: str | None
+    updated_at: str
+
+
+class AlertView(View):
+    alert_id: int
+    kind: Literal["renewal_started", "no_longer_compliant", "needs_new_evidence", "lapsed"]
+    item_id: str | None
+    created_at: str
+
+
+class ValidationView(ValidationProgress):
+    """One validation, with its newest cycle. The reply of every write to it."""
+
+    track_confirmed_at: str | None
+    proposed_track: Track | None = Field(description="A suggestion; the owner confirms a track")
+    proposed_track_reason: str | None = Field(description="Untrusted: model-written")
+    expectations: str | None = Field(description="The partner's own words")
+    expectations_confirmed_at: str | None
+    user_agent_product: str | None = Field(description="What the logs are searched for")
+    stops: list[ValidationStop] = Field(description="Everything that keeps can_send false")
+    cycle: ValidationCycleView
+    items: list[ChecklistItemView] = Field(description="Empty until a track is confirmed")
+    facts: list[FactView]
+    points: list[PointView]
+    files: list[FileView]
+    work: list[ValidationWorkView]
+    alerts: list[AlertView] = Field(description="Raised and not marked as seen")
+
+
+class PackageFileView(View):
+    file_id: str
+    kind: ValidationFileKind
+    name: str
+    size_bytes: int
+    sha256: str
+
+
+class PackagePointView(View):
+    title: str
+    detail: str | None
+    file_id: str | None
+    start_s: float | None
+
+
+class PackageFactView(View):
+    fact_id: str
+    value: bool
+    reason: str | None
+
+
+class PackageMomentView(View):
+    start_s: float
+    end_s: float | None
+
+
+class PackageEvidenceView(View):
+    """Only where an answer came from: no code, repo path or reasoning leaves the install."""
+
+    source: EvidenceSource
+    answer: EvidenceAnswer
+    file_id: str | None
+    moments: list[PackageMomentView]
+
+
+class PackageItemView(View):
+    item_id: str
+    title: str
+    status: ValidationStatus
+    claim: str | None = Field(description="The partner's words. Databricks will check it")
+    evidence: list[PackageEvidenceView]
+
+
+class PackageManifestView(View):
+    """Exactly what is sent."""
+
+    partner_name: str
+    product_name: str
+    track: Track
+    cycle_number: int
+    checklist: str
+    checklist_sha256: str
+    score: int
+    expectations: str
+    files: list[PackageFileView]
+    removed_files: list[PackageFileView] = Field(
+        description="Withdrawn files that had contradicted an item. Listed, not included"
+    )
+    points: list[PackagePointView]
+    facts: list[PackageFactView]
+    items: list[PackageItemView]
+    commit_sha: str | None
+    app_version: str
+
+
+class PackageView(View):
+    """The package as it would be sent now."""
+
+    state: Literal["draft", "approved", "written"]
+    manifest: PackageManifestView
+    manifest_sha256: str = Field(description="Approve sends this back, to approve what was shown")
+    can_send: bool
+    stops: list[ValidationStop]
+    approved_at: str | None
+    written_at: str | None
+
+
+class ValidationChangedView(View):
+    """This validation changed, or the stream has just (re)connected: read it again."""
+
+    validation_id: str
+
+
 # --- Live event frames (shared/events.schema.json) -------------------------------------------
 # Server-sent events: `event: <event>` then `data: <JSON of data>`; the `id:` line carries the
 # resume cursor (Last-Event-ID). These are the Floorplan streams' frames (#220): `run_event` and
@@ -1353,6 +1674,11 @@ class WorkerReplyFrame(View):
     data: WorkerReplyView
 
 
+class ValidationChangedFrame(View):
+    event: Literal["changed"]
+    data: ValidationChangedView
+
+
 # New frames go at the end: the compat check takes a union that gains a member at its end as
 # additive (#312), and anything else as breaking
 EventFrame = Annotated[
@@ -1368,7 +1694,8 @@ EventFrame = Annotated[
     | TerminalPingFrame
     | TerminalClosedFrame
     | TerminalStateFrame
-    | TerminalControlFrame,
+    | TerminalControlFrame
+    | ValidationChangedFrame,
     Field(discriminator="event"),
 ]
 
