@@ -16,6 +16,7 @@ from codaf.validation.checklist import TRACKS, current_version, load_checklist
 from codaf.validation.log_checks import (
     CHECKS,
     NOT_DECIDED,
+    USER_AGENT_HELP,
     AuthExpired,
     NeedsGrant,
     NoRowsYet,
@@ -195,6 +196,8 @@ async def test_a_user_agent_is_matched_literally_as_a_whole_word():
         "acme_syncxio/1.2": False,
         "acme_sync.iot/1.2": False,
         "databricks-sdk-py/1 cmd/acme_sync.io": False,  # a value, not a product
+        "databricks-sdk-py/1 upstream/acme_sync.io upstream-version/1.2": True,
+        "databricks-sdk-py/1 not-upstream/acme_sync.io": False,
     }.items():
         assert bool(re.search(values["ua_word"], sent)) == matches, sent
 
@@ -330,6 +333,30 @@ async def test_a_query_nobody_waits_for_is_cancelled(monkeypatch):
         assert workspace.requests[-1].url.path == "/api/2.0/sql/statements/q-1/cancel"
 
 
+async def _cancel_while(answer, reached: asyncio.Event, how: str) -> None:
+    """Start a check, cancel it once ``reached`` is set, and expect the cancellation to surface."""
+
+    async def check():
+        await run_log_check(
+            [{"id": SQL_ITEM}], user_agent="Acme_Sync", warehouse_id=WAREHOUSE, host=HOST,
+            token="owner-token", transport=httpx.MockTransport(answer),  # noqa: S106
+        )
+
+    if how == "scope":
+        async with anyio.create_task_group() as group:
+            group.start_soon(check)
+            await reached.wait()
+            group.cancel_scope.cancel()
+        return
+    task = asyncio.create_task(check())
+    await reached.wait()
+    task.cancel()
+    await asyncio.sleep(0.005)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
 @pytest.mark.parametrize("how", ["task", "scope"])
 async def test_the_cancel_request_survives_the_cancellation(how, monkeypatch):
     monkeypatch.setattr(log_checks, "POLL_SECONDS", 0)
@@ -345,26 +372,55 @@ async def test_the_cancel_request_survives_the_cancellation(how, monkeypatch):
             polling.set()
         return workspace(request)
 
-    async def check():
-        await run_log_check(
-            [{"id": SQL_ITEM}], user_agent="Acme_Sync", warehouse_id=WAREHOUSE, host=HOST,
-            token="owner-token", transport=httpx.MockTransport(answer),  # noqa: S106
-        )
-
-    if how == "task":
-        task = asyncio.create_task(check())
-        await polling.wait()
-        task.cancel()
-        await asyncio.sleep(0.005)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-    else:
-        async with anyio.create_task_group() as group:
-            group.start_soon(check)
-            await polling.wait()
-            group.cancel_scope.cancel()
+    await _cancel_while(answer, polling, how)
     assert cancelled.is_set()
+
+
+@pytest.mark.parametrize("how", ["task", "scope"])
+async def test_a_statement_accepted_after_the_cancellation_is_cancelled(how):
+    workspace = Workspace({CHECKS[SQL_ITEM].sql: {"state": "PENDING"}})
+    submitted, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def answer(request):
+        if request.url.path.endswith("/cancel"):
+            cancelled.set()
+        elif request.method == "POST":
+            submitted.set()
+            await asyncio.sleep(0.02)  # the workspace has it, the id is on its way
+        return workspace(request)
+
+    await _cancel_while(answer, submitted, how)
+    assert cancelled.is_set()
+
+
+async def test_a_submit_that_never_answers_does_not_hold_up_the_cancellation(monkeypatch):
+    monkeypatch.setattr(log_checks, "CANCEL_GRACE_SECONDS", 0.01)
+    submitted = asyncio.Event()
+
+    async def answer(request):
+        if request.method == "POST":
+            submitted.set()
+            await asyncio.sleep(60)
+        return Workspace()(request)
+
+    async with asyncio.timeout(5):
+        await _cancel_while(answer, submitted, "task")
+
+
+async def test_a_cancellation_during_the_cancel_request_is_not_lost(monkeypatch):
+    monkeypatch.setattr(log_checks, "POLL_SECONDS", 0)
+    monkeypatch.setattr(log_checks, "QUERY_SECONDS", 0)  # the check itself gives up first
+    workspace = Workspace({CHECKS[SQL_ITEM].sql: {"state": "RUNNING"}})
+    workspace.polls = [{"state": "RUNNING"}]
+    cancelling = asyncio.Event()
+
+    async def answer(request):
+        if request.url.path.endswith("/cancel"):
+            cancelling.set()
+            await asyncio.sleep(0.01)
+        return workspace(request)
+
+    await _cancel_while(answer, cancelling, "task")
 
 
 async def test_a_refused_sharing_view_offers_no_grant():
@@ -405,11 +461,16 @@ def test_only_a_partner_product_name_is_credited():
         "sql_endpoint": generic, "bundle_deploy": generic, "SPARK_CONNECT": generic,
         "Editor": form, "SQL": form, "537.36": form, "10_15_7": form, "pat": form,
         "AcmeSync/1.2": form, "Acme_/1": form, "_Sync": form, "Acme_Sync/": form,
-        "Acme_Sync/1.2 extra": form, "Ac%me_O'Sync": form, "Acme_" + "x" * 124: form,
+        "Acme_Sync.": form, "Acme_Sync-/1": form, "Acme_Sync_": form,
+        "Ac%me_O'Sync": form, "Acme_O'Sync": form, "Acme_" + "x" * 124: form,
+        "sql_query": generic, "instance_pool": generic, "service_principal": generic,
+        "x86_64-linux-gnu": generic, "linux_amd64": generic,
+        "Acme_Sync/1.2 Acme_Load/2.0": "user_agent_several_products",
     }.items():
         with pytest.raises(PermanentFailure) as raised:
             parse_user_agent(text)
         assert raised.value.code == code, text
+        assert USER_AGENT_HELP[code]
     for text, parsed in {
         " Acme_Sync/1.2 ": ("Acme_Sync", "1.2"), "Acme_Sync": ("Acme_Sync", None),
         "Go_Daddy/v3": ("Go_Daddy", "v3"), "Python_Tools": ("Python_Tools", None),
@@ -417,6 +478,24 @@ def test_only_a_partner_product_name_is_credited():
         "1Password_Connect": ("1Password_Connect", None),
     }.items():
         assert parse_user_agent(text) == parsed
+
+
+def test_a_user_agent_pasted_as_sent_gives_the_partners_product():
+    sdk = "databricks-sdk-py/0.38.0 python/3.11.9 os/linux auth/oauth-m2m cmd/bundle_deploy"
+    for text in (
+        f"Acme_Sync/1.2 {sdk}",
+        "PyDatabricksSqlConnector/3.1.0 (Acme_Sync/1.2)",
+        "DatabricksJDBCDriverOSS/2.6.40 Acme_Sync/1.2",
+        "Acme_Sync/1.2 (Linux; x86_64)",
+        "User-Agent: Acme_Sync/1.2",
+        '"Acme_Sync/1.2"',
+        f"'user-agent': '{sdk} Acme_Sync/1.2',",
+        f"acme_sync/1.1 Acme_Sync/1.2 {sdk}",
+    ):
+        product, version = parse_user_agent(text)
+        assert (product.lower(), version[:2]) == ("acme_sync", "1."), text
+    # The SDK sends its own upstream setting without the version
+    assert parse_user_agent(f"{sdk} upstream/Acme_Sync upstream-version/1.2")[0] == "Acme_Sync"
 
 
 async def test_a_refused_user_agent_runs_no_query():
@@ -430,7 +509,7 @@ async def test_a_refused_user_agent_runs_no_query():
 async def test_a_pasted_version_finds_the_product_and_only_the_product_is_stored():
     item = "connected.telemetry.format"
     workspace = Workspace({CHECKS[item].sql: [1, 1, 0]})
-    found = await workspace.check(item, user_agent=" Acme_Sync/1.2 ")
+    found = await workspace.check(item, user_agent="python/3 (Acme_Sync/1.2)")
     assert (found[item][0], found[item][1]["user_agent"]) == ("supports", "Acme_Sync")
     values = {p["name"]: p["value"] for p in workspace.statements()[0]["parameters"]}
     assert values["ua_like"] == "%acme!_sync%"

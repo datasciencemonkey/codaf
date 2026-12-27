@@ -21,7 +21,7 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Coroutine, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -32,7 +32,9 @@ logger = logging.getLogger(__name__)
 
 WINDOW = timedelta(days=14)
 MAX_ROWS = 1000
-QUERY_SECONDS = 60.0  # then the statement is cancelled
+# Then the statement is cancelled. A 14-day scan of a very busy account's audit log took 67 seconds.
+QUERY_SECONDS = 120.0
+CANCEL_GRACE_SECONDS = 5.0  # how long a cancelled task waits for a request it must not drop
 POLL_SECONDS = 1.0
 HTTP_TIMEOUT_SECONDS = 15.0
 
@@ -216,6 +218,7 @@ _COST_TAGS = (
 
 # OpenSharing is set up by a person, not by the product, so these four look for the names and the
 # recipient that the validation page prescribes, not for the User-Agent. They read what exists now.
+# https://isvpartners.databricks.com/docs/data-collaboration/delta-sharing-validation
 _SHARE = r"lower(share_name) LIKE '%!_databricks!_validation!_share' ESCAPE '!'"
 _RECIPIENT = (
     "data_recipient_global_metastore_id = 'aws:us-west-2:63ebf222-f5ee-4748-a349-9880b2aa3518'"
@@ -287,20 +290,28 @@ WHO_AM_I = "SELECT current_user()"
 
 # --- Running it ----------------------------------------------------------------------------------
 
+_STATEMENTS = "/api/2.0/sql/statements"
 _WAREHOUSE_ID = re.compile(r"[A-Za-z0-9]{1,64}")
 # partner_product: a letter on each side of an underscore. Anything else can be a word that other
 # traffic carries too, such as "Editor" or "10_15_7", and would credit the product with it.
-_PRODUCT = r"[A-Za-z0-9.-]*[A-Za-z][A-Za-z0-9.-]*_[A-Za-z0-9._-]*[A-Za-z][A-Za-z0-9._-]*"
+_PRODUCT = (
+    r"(?=[A-Za-z0-9])[A-Za-z0-9.-]*[A-Za-z][A-Za-z0-9.-]*_"
+    r"[A-Za-z0-9._-]*[A-Za-z](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
+)
 _USER_AGENT = re.compile(rf"({_PRODUCT})(?:/([A-Za-z0-9][A-Za-z0-9.+_-]*))?")
 MAX_PRODUCT_CHARS = 128
+MAX_PASTED_CHARS = 2048
+_HEADER_NAME = re.compile(r"[\"'`]?user-agent[\"'`]?\s*[:=]", re.IGNORECASE)
+_UPSTREAM = "upstream/"  # how the Databricks SDKs send a product set through their environment
 # Second layer: what browsers, languages, drivers and Databricks tools send on their own.
 _GENERIC_USER_AGENT = re.compile(
     r"(databricks|pydatabricks|mozilla|applewebkit|khtml|gecko|chrome|chromium|safari|firefox|"
     r"python|pip|urllib3?|aiohttp|httpx|requests|curl|wget|java|jdbc|odbc|okhttp|"
     r"apache-httpclient|armeria|go|go-http-client|node|node-fetch|nodejs|axios|undici|ruby|php|"
     r"dotnet|postman|postmanruntime|simba|spark|pyspark|dbt|terraform|mlflow)([^a-z0-9_][^_]*)?|"
-    r"(py)?databricks.*|python_(requests|httpx|urllib3?)|(local_)?spark_connect|x86_64|"
-    r"sql_(endpoint|warehouse|connector|editor)|bundle_[a-z_]+"
+    r"(py)?databricks.*|python_(requests|httpx|urllib3?)|(local_)?spark_connect|"
+    r"x86_64(-.*)?|[a-z0-9_]+_(x86_64|amd64|arm64|aarch64)|bundle_[a-z_]+|"
+    r"sql_(endpoint|warehouse|connector|editor|query)|instance_pool|service_principal"
 )
 _RETRY_CODES = {
     "ABORTED",
@@ -314,24 +325,48 @@ _RETRY_CODES = {
 }
 
 
-def parse_user_agent(text: str | None) -> tuple[str, str | None]:
-    """``Acme_Sync/1.2``, as the partner pastes it, is ``("Acme_Sync", "1.2")``.
+# What to tell the partner for each code of ``parse_user_agent``.
+USER_AGENT_HELP: Mapping[str, str] = {
+    "needs_user_agent": "Paste the User-Agent your product sends to Databricks.",
+    "generic_user_agent": "This is what a driver or tool sends for everyone. Paste the one that "
+    "names your product, such as Acme_Sync/1.2.",
+    "user_agent_not_partner_product": "The User-Agent must name your company and your product with "
+    "an underscore between them, then the version, such as Acme_Sync/1.2.",
+    "user_agent_several_products": "This names more than one product. Paste only yours, such as "
+    "Acme_Sync/1.2.",
+}
 
-    Store the product only: query history drops the version, and a new release changes it. Raises
-    ``PermanentFailure``: ``needs_user_agent`` when there is none, ``generic_user_agent`` for one
-    that other software sends, and ``user_agent_not_partner_product`` when it is not
-    ``partner_product`` or ``partner_product/version``.
+
+def parse_user_agent(text: str | None) -> tuple[str, str | None]:
+    """The partner's product and version in a User-Agent pasted as the product sends it.
+
+    ``Acme_Sync/1.2`` and ``PyDatabricksSqlConnector/3.1.0 (Acme_Sync/1.2)`` both give
+    ``("Acme_Sync", "1.2")``. Store the product only: query history drops the version, and a new
+    release changes it. Raises ``PermanentFailure`` with a code of ``USER_AGENT_HELP``.
     """
-    text = (text or "").strip()
+    text = (text or "")[: MAX_PASTED_CHARS + 1].strip(" \t\r\n\"'`,;")
+    if header := _HEADER_NAME.match(text):
+        text = text[header.end() :].strip(" \t\r\n\"'`,;")
     if not text:
         raise PermanentFailure("needs_user_agent")
-    if len(text) <= 2 * MAX_PRODUCT_CHARS:
-        if _GENERIC_USER_AGENT.fullmatch(text.lower()):
+    if len(text) > MAX_PASTED_CHARS:
+        raise PermanentFailure("user_agent_not_partner_product")
+    words = [word.removeprefix(_UPSTREAM) for word in re.split(r"[\s();,]+", text) if word]
+    named = [
+        match
+        for word in words
+        if len(word) <= 2 * MAX_PRODUCT_CHARS
+        and not _GENERIC_USER_AGENT.fullmatch(word.lower())
+        and (match := _USER_AGENT.fullmatch(word))
+        and len(match[1]) <= MAX_PRODUCT_CHARS
+    ]
+    if not named:
+        if words and _GENERIC_USER_AGENT.fullmatch(words[0].lower()):
             raise PermanentFailure("generic_user_agent")
-        match = _USER_AGENT.fullmatch(text)
-        if match and len(match[1]) <= MAX_PRODUCT_CHARS:
-            return match[1], match[2]
-    raise PermanentFailure("user_agent_not_partner_product")
+        raise PermanentFailure("user_agent_not_partner_product")
+    if len({match[1].lower() for match in named}) > 1:
+        raise PermanentFailure("user_agent_several_products")
+    return named[0][1], named[0][2]
 
 
 async def run_log_check(
@@ -432,8 +467,8 @@ def _parameters(product: str, since: datetime, until: datetime) -> list[dict[str
     name = product.lower()
     like = re.sub(r"([!%_])", r"!\1", name)
     # Whole word, so Acme_Sync does not take credit for Acme_SyncPro. A version follows a "/", but
-    # a word after one is a value, as in "cmd/bundle_deploy".
-    start = f"(^|[^a-z0-9._/-]){re.escape(name)}"
+    # a word after one is a value, as in "cmd/bundle_deploy". Only "upstream/" names a product.
+    start = f"(^|[^a-z0-9._/-])({_UPSTREAM})?{re.escape(name)}"
     word = f"{start}($|[^a-z0-9._-])"
     form = f"{start}/v?[0-9]"
     return [
@@ -468,10 +503,8 @@ async def _run(
         found = await _request(client, "GET", f"/api/2.0/sql/warehouses/{warehouse}")
         if found.get("state") != "RUNNING":
             raise TemporaryFailure("warehouse_not_running")
-        reply = await _request(
+        reply = await _submit(
             client,
-            "POST",
-            "/api/2.0/sql/statements",
             {
                 "warehouse_id": warehouse,
                 "statement": sql,
@@ -490,7 +523,7 @@ async def _run(
             "needs_warehouse_access",
         ) from None
     query_id = str(reply.get("statement_id"))
-    path = f"/api/2.0/sql/statements/{query_id}"
+    path = f"{_STATEMENTS}/{query_id}"
     try:
         deadline = time.monotonic() + QUERY_SECONDS
         while _state(reply) in ("PENDING", "RUNNING"):
@@ -513,19 +546,46 @@ async def _run(
         raise TemporaryFailure("unreadable_reply") from None
 
 
-async def _cancel(client: httpx.AsyncClient, path: str) -> None:
-    """Stop the statement, best effort, even while this task is itself being cancelled.
+async def _outlive(
+    request: Coroutine[Any, Any, dict[str, Any]],
+) -> tuple[asyncio.Task[dict[str, Any]], asyncio.CancelledError | None]:
+    """Let ``request`` finish even if this task is cancelled, and return that cancellation.
 
-    The request runs in its own task, which neither ``Task.cancel`` nor an anyio scope reaches.
+    It runs in its own task, which neither ``Task.cancel`` nor an anyio scope reaches. Once this
+    task is cancelled it gets ``CANCEL_GRACE_SECONDS`` more.
     """
-    request = asyncio.create_task(_request(client, "POST", f"{path}/cancel"))
+    task = asyncio.create_task(request)
     cancelled: asyncio.CancelledError | None = None
-    while not request.done():
+    deadline = 0.0
+    while not task.done():
+        left = max(0.0, deadline - time.monotonic()) if cancelled else None
+        if left == 0:
+            task.cancel()
+            break
         try:
-            await asyncio.wait({request})
+            await asyncio.wait({task}, timeout=left)
         except asyncio.CancelledError as error:
+            if cancelled is None:
+                deadline = time.monotonic() + CANCEL_GRACE_SECONDS
             cancelled = error
-    request.exception()  # read it, so asyncio does not report it
+    return task, cancelled
+
+
+async def _submit(client: httpx.AsyncClient, body: dict[str, Any]) -> dict[str, Any]:
+    """Start the statement. If this task is cancelled meanwhile, stop what was accepted."""
+    task, cancelled = await _outlive(_request(client, "POST", _STATEMENTS, body))
+    if cancelled is None:
+        return task.result()
+    if task.done() and task.exception() is None:
+        await _cancel(client, f"{_STATEMENTS}/{task.result().get('statement_id')}")
+    raise cancelled
+
+
+async def _cancel(client: httpx.AsyncClient, path: str) -> None:
+    """Stop the statement, best effort, even while this task is itself being cancelled."""
+    task, cancelled = await _outlive(_request(client, "POST", f"{path}/cancel"))
+    if task.done():
+        task.exception()  # read it, so asyncio does not report it
     if cancelled:
         raise cancelled
 
