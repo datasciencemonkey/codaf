@@ -118,6 +118,7 @@ ALLOWED = frozenset(
 # Exceptions an open pull request brings, with its number. Each may be present or absent, so the
 # order they land in does not matter; move a landed one to ALLOWED.
 PENDING = {
+    ("agentbricks.guidance", "validation.gateway"): 399,
     ("validation.file_checks", "evidence"): 392,
     ("validation.runner", "terminal.bearer_sidecar"): 395,
 }
