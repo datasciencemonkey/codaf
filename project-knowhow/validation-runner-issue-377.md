@@ -1,0 +1,29 @@
+---
+description: The validation runner (#377) - how to write a handler for it, who wakes each kind of row, and the traps in event-driven work without polling
+---
+
+# The validation runner (#377)
+
+Code: `backend/codaf/validation/runner.py`. Tests: `tests/test_validation_runner_w9.py` (real Postgres, fake clock).
+
+## Writing a handler
+- Signature: `async handler(work, token, store)`. Return means `done`. `token` is the owner's; never store or log it.
+- **Raise the classes of `validation/gateway.py`.** `AuthExpired` waits for the owner, `TemporaryFailure` (or `TimeoutError`) waits 1, 5, then 15 minutes, `AccessDenied` ends the row `failed` with `needs_grant` and keeps the token, any other `GatewayError` or `RecordError` ends the row `failed` with its code. An unknown exception ends it with `reader_error`, so translate the errors of other libraries. A database error (`OperationalError`) counts as temporary.
+- **`raise NotYet`** when there is nothing to read yet (logs). At `work.last_poll`, store `not_found` instead.
+- **Write only through `store`.** `await store(record.<function>, ...)` for anything in the record, `await store.observe(...)` for one item's answer. Observe each item as soon as it is answered and skip what `store.has(...)`: a crash then repeats at most one item.
+- A handler is stopped after 30 minutes and tried again later. What it observed is kept. One that does not stop within 10 s (2 s at shutdown) is left behind: every `store` call then raises `WorkEnded`. It still uses memory, so do not swallow `CancelledError` or wait without a limit in a `finally`.
+- **Kick after the commit, not before.** A row created without a kick waits for the next reason.
+
+## Traps
+- **A replaced token is no new sign-in.** `OboTokenCache` calls its listeners only when it had no valid token. If a call fails with 401 while a newer token is already cached, nobody is told, so the runner kicks itself.
+- **Remember more than one refused token.** Two old tabs taking turns with two dead tokens would each look new to a cache that remembers one.
+- **Dates are judged by the database's clock**, and the timer is a number of seconds that the database returns. Comparing them with the app's clock would loop when the two differ. The timer is never under 1 second.
+- **A passed `valid_until` stays in the row**, so the next date leaves out validations already marked `lapsed`. Otherwise the timer would fire for ever.
+- **Reset `retries` only on a new answer.** Resetting on any write retries a handler that writes, then fails, for ever.
+- **Cancelling is a request.** `asyncio.timeout` and `await task` last as long as a handler that ignores it, so a handler is a task of its own, waited for with `asyncio.wait(timeout=...)`. `asyncio.run` waits for such a task again at process exit, after the lease is free.
+- **A left-behind handler is refused by the row, not only by a flag:** `store` locks the work row and needs it `running` with this pass's epoch, and the row has moved on.
+- **A handler stuck inside a `store` call holds its transaction:** the work row, the validation and the epoch row, which would block the next leader too. `Store.abort` closes that connection and gives it to the pool, which replaces it. Wait for the connection's own lock before closing: a socket closed under a waiting statement can have its number reused.
+- **A pass that gives up sets one late try**, 15 minutes later or at the next date if that is sooner. The row that kicked it would otherwise wait for the owner after a short outage. A late try gets no other.
+- **A date that cannot be handled is tried again after 15 minutes, then twice as long each time, up to a day.** Its date has passed, so arming the timer from it would try every second.
+- **A `CancelledError` from inside a handler is not a shutdown.** Check `current_task().cancelling()`, or one library's cancelled call ends the runner silently.
+- **To prove "no statements", count `psycopg.AsyncConnection.wait` and `connect`.** Every query, `BEGIN` and `COMMIT` goes through `wait`, whichever cursor sent it.
