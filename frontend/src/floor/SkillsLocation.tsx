@@ -1,6 +1,6 @@
 import { useId, useState, type Ref } from "react";
 import type { AgentView } from "../api/types";
-import { AgentText } from "./ApprovalCard";
+import { AgentText } from "./AgentText";
 
 /**
  * "Where skills are stored" (spec §2.7, §6.8), behind a disclosure: the catalog PartyFact makes

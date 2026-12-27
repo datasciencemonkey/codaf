@@ -16,25 +16,27 @@ from codaf.developer.agent.routing import AiDecideRouter, is_ambiguous, route_hi
 from codaf.developer.agent.tools import RepoLookup, build_new_tools
 from codaf.genie.client import GenieOneClient
 from codaf.github.public_repo import DEFAULT_GITHUB_HOST, lookup_public_repo
-from codaf.interfaces.main_agent import DEVELOPER_TOOLS, MainAgentTurn
+from codaf.interfaces.main_agent import MainAgentTurn
 from codaf.llm.ticket_drafter import TicketDrafter
-from codaf.part import AgentPart
+from codaf.part import AgentPart, ToolWords
 from codaf.protocols import CredentialBroker
 
 
 class DeveloperAgent(AgentPart):
     system_prompt = MAIN_AGENT_SYSTEM_PROMPT
-    tool_names = DEVELOPER_TOOLS - {"validate_pwaf"}  # allowed by the spec, not built yet
-    tool_labels = {
-        "list_factories": "Checking your repos…",
-        "list_sandboxes": "Checking Databricks Sandboxes…",
-        "query_runs": "Checking recent runs…",
-        "get_run": "Reading run report…",
-        "run_status": "Checking run status…",
-        "invoke_mcp_tool": "Calling workspace MCP tool…",
-        "draft_tickets": "Drafting grounded coding tickets…",
-        "dispatch_run": "Recording a pending launch…",
-        "read_evidence": "Reading run evidence…",
+    # Every name in DEVELOPER_TOOLS but `validate_pwaf`, which the spec allows and nobody built
+    tools = {
+        "list_factories": ToolWords(10, "Checking your repos…", "Checking your repos"),
+        "list_sandboxes": ToolWords(20, "Checking Databricks Sandboxes…", "Checking Sandboxes"),
+        "query_runs": ToolWords(30, "Checking recent runs…", "Checking runs"),
+        "get_run": ToolWords(40, "Reading run report…", "Reading a run"),
+        "invoke_mcp_tool": ToolWords(
+            50, "Calling workspace MCP tool…", "Using a workspace tool"
+        ),
+        "draft_tickets": ToolWords(60, "Drafting grounded coding tickets…", "Planning the work"),
+        "dispatch_run": ToolWords(90, "Recording a pending launch…", "Proposing a run"),
+        "run_status": ToolWords(100, "Checking run status…", "Checking a run"),
+        "read_evidence": ToolWords(110, "Reading run evidence…", "Reading the evidence"),
     }
 
     def __init__(

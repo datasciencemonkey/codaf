@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { RunView } from "../api/types";
-import { chatLink, chatLive } from "./chatModel";
+import { chatLink } from "./chatModel";
+import { chatLive } from "./runState";
 import { OutLink, OutputLinks, PrState, safeUrl } from "./RunLinks";
 import { bayLabel, clockTime } from "./runsModel";
 import "./chat.styles.css";

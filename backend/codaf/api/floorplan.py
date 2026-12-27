@@ -25,8 +25,6 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from codaf.api.attention import latest_worker_heartbeat
-from codaf.api.sandboxes import settings_view
 from codaf.api.setup import injection_judge, sandbox_reachability
 from codaf.api.skills import SKILLS_READ_ONLY
 from codaf.api.views import (
@@ -54,9 +52,9 @@ from codaf.api.views import (
     TurnView,
     WorkerView,
 )
-from codaf.auth.secure_code import SecureCodeError, sign_in_for
 from codaf.bootstrap.verifier import inspect_installed_tools
 from codaf.db.pool import request_db_connection
+from codaf.editions import readouts
 from codaf.github.public_repo import DEFAULT_GITHUB_HOST
 from codaf.memory.conversation import (
     ConversationScope,
@@ -117,32 +115,22 @@ def _device_flow(flow: dict[str, Any] | None, step: str) -> DeviceFlowView | Non
     )
 
 
-async def _background(service: Any) -> DatabricksBackground:
-    if service is None:
-        return DatabricksBackground(
-            state="unavailable", expires_at=None, unavailable_reason=SECURE_CODE_UNAVAILABLE
-        )
-    try:
-        status = await service.status()
-    except SecureCodeError as exc:
-        return DatabricksBackground(state="unavailable", expires_at=None,
-                                    unavailable_reason=exc.message)
-    if status["state"] == "signed_in":
-        expires = datetime.fromtimestamp(float(status["renews_until"]), UTC).isoformat()
-        return DatabricksBackground(state="on", expires_at=expires, unavailable_reason=None)
-    state = "expired" if status["state"] == "sign_in_again" else "off"
-    return DatabricksBackground(state=state, expires_at=None, unavailable_reason=None)
-
-
 @router.get("/api/connections", response_model=ConnectionsView)
 async def connections(request: Request) -> ConnectionsView:
     settings = request.app.state.settings
     bound = await request.app.state.install_owner.owner()
-    service = sign_in_for(request.app.state.broker)
+    app_readouts = readouts(settings)
+    service = app_readouts.sign_in(request.app.state.broker)
     # #373: without the sign-in service, the host the runtime was booted with
     known_host = getattr(request.app.state, "workspace_host", None) or settings.app_host
     workspace_host = _hostname(service.workspace_host if service else known_host)
-    background = await _background(service)
+    background = (
+        await app_readouts.background(service)
+        if service is not None
+        else DatabricksBackground(
+            state="unavailable", expires_at=None, unavailable_reason=SECURE_CODE_UNAVAILABLE
+        )
+    )
     vault = getattr(request.app.state, "github_vault", None)
     gh = vault.status() if vault is not None else {}
     github_flow: DeviceFlowView | None = None
@@ -237,7 +225,7 @@ async def _install(state: Any) -> InstallReadout | None:
 async def agent(request: Request) -> AgentView:
     owner = _owner(request)
     # #373: the validation app has no worker, no Sandboxes and no route that adds a skill
-    developer_mode = request.app.state.settings.developer_mode
+    app_readouts = readouts(request.app.state.settings)
     # Started first: a cold Sandboxes cache waits for one probe (at most 4 s), which then overlaps
     # the reads below instead of adding to them. ``_install`` never raises.
     install = asyncio.ensure_future(_install(request.app.state))
@@ -257,8 +245,8 @@ async def agent(request: Request) -> AgentView:
         prefs = await PreferenceStore(conn).list_preferences(owner=owner)
         cur = await conn.execute("SELECT factory_id, config ->> 'repo' FROM codaf.factories")
         repos = {str(r[0]): r[1] for r in await cur.fetchall()}
-        heartbeat = await latest_worker_heartbeat(conn) if developer_mode else None
-        sandboxes = await settings_view(request, conn, owner) if developer_mode else None  # #290
+        worker = await app_readouts.worker(request, conn)
+        sandboxes = await app_readouts.sandboxes(request, conn, owner)  # #290
     published, list_failed = (
         await _published_skills(access, settings) if signed_in else ([], None)
     )
@@ -305,10 +293,9 @@ async def agent(request: Request) -> AgentView:
                 source="added",
                 status={"published": "in_use", "failed": "failed"}.get(a["status"], "off"),
                 status_reason=a["failure_reason"] if a["status"] == "failed" else None,
-                can_remove=developer_mode and a["status"] == "published",
+                can_remove=app_readouts.can_change_skills and a["status"] == "published",
             )
         )
-    worker = getattr(request.app.state, "worker", None)
     main_agent = getattr(request.app.state, "main_agent", None)
     ready = main_agent is not None
     return AgentView(
@@ -336,9 +323,10 @@ async def agent(request: Request) -> AgentView:
         skills_location=SkillsLocation(
             catalog=settings["catalog"] if settings else None,
             schema=settings["schema"] if settings else None,
-            can_write=developer_mode and signed_in,
+            can_write=app_readouts.can_change_skills and signed_in,
             blocked_reason=(
-                SKILLS_READ_ONLY if not developer_mode else None if signed_in else SIGN_IN_FIRST
+                SKILLS_READ_ONLY if not app_readouts.can_change_skills
+                else None if signed_in else SIGN_IN_FIRST
             ),
             default_catalog=default_catalog,
             list_failed_reason=list_failed,
@@ -362,11 +350,7 @@ async def agent(request: Request) -> AgentView:
             )
             for r in reviews
         ],
-        worker=WorkerView(
-            paused=bool(getattr(worker, "paused", False)),
-            online=heartbeat.online if heartbeat else None,
-            last_seen_at=_iso(heartbeat.last_seen) if heartbeat else None,
-        ),
+        worker=worker or WorkerView(paused=False, online=None, last_seen_at=None),
         preferences=[
             PreferenceView(
                 preference_id=str(p["pref_id"]),

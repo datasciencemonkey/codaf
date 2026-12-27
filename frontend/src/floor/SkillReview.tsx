@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useId, useRef, useState, type Ref } from "react";
 import type { SkillAdditionView } from "../api/types";
 import { checkShownBundle, type BundleCheck } from "../state/agentActions";
-import { AgentText } from "./ApprovalCard";
+import { AgentText } from "./AgentText";
 import { textSize } from "./approvalText";
 import { SOURCE_KIND_LABEL, hiddenCount, revealFile, size } from "./agentSheetText";
 

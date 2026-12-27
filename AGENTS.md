@@ -48,7 +48,7 @@ app.yaml                # Root Databricks App runtime config (codaf.server; deve
 .github/workflows/release.yml # Release: full CI, commits frontend/dist on release/<version>, tag-tree audit, tag release-<version> (docs/INSTALL.md)
 backend/codaf/          # Python >=3.11,<3.13 FastAPI app, domain modules, CLI
   server.py             # Custom single-process entrypoint (TCP; in developer mode also the pre-bound Unix sock)
-  api/                  # Auto-registered FastAPI routers (registry.py; MOUNTED_WHEN = developer mode only) + 6-route path_a_app.py
+  api/                  # Auto-registered FastAPI routers (registry.py; the developer app's are listed in editions.py) + 6-route path_a_app.py
   auth/                 # Trust-boundary middleware (owner, JWKS, Origin, CSRF), install owner, secure-code sign-in, CredentialBroker, keyring
   bootstrap/            # Pinned tool manifest + checksums, installed-tools probe (/api/setup/status)
   db/                   # Single-schema `codaf` migrations, LeaderLease (codaf.leader), psycopg repos
@@ -58,13 +58,14 @@ backend/codaf/          # Python >=3.11,<3.13 FastAPI app, domain modules, CLI
   github/               # In-memory GitHubTokenVault, in-process httpx REST + Git Data API, parser
   a2ui/                 # Custom-catalog A2UI v1.0 validator & SSE envelope streamer
   agentbricks/          # The embedded Agent Bricks main agent, the ONLY main agent (#182, #257): shared tools, cards, memory
-  developer/            # The developer app's part (#394): its agent tools, instructions and ai_decide routing
+  developer/            # The developer app's part (#394): what it starts and stops (runtime.py), its rows in core's views (readouts.py), its agent tools, instructions and ai_decide routing
   llm/                  # Ticket drafter, plan hand-off, pricing, shared Unity Gateway LLMClient + mock test adapter
   memory/               # Anti-injection PreferenceStore (partial-unique active, 800-token cap)
   omnigent/             # Opt-in advisory-locked omni host supervisor (spike-gated)
   publisher/            # Hardened bare-repo BundleChecker, in-process GitHubPublisher, `publisher` slot (RunPublisher)
   skills/               # Track -> skills mapping and the worker skills archive (#181)
-  evidence/             # Evidence pack: hostile-safe head tree, vendored validate_pwaf, track templates (#181)
+  evidence/             # Evidence pack: vendored validate_pwaf, track templates (#181)
+  source_tree/          # A commit of someone else's code as plain files, read as hostile input, and the limits of the child that reads it (#181, #371)
   terminal/             # Deny-by-default PTY env builder, cgroup guard, WS PTY manager (off by default; OBO only); run_relay.py: Open terminal's relay from Omnigent's attach (#348, labs only); control.py: Take control's ticket, writer lease and input gate (#350)
   worker/               # Single-writer fenced advisory-locked background loop
 shared/                 # The frontend/backend contract: a2ui-catalog.json; openapi.json + events.schema.json (generated, #198)
@@ -79,7 +80,7 @@ docs/superpowers/specs/ # Approved design specification(s)
 tests/                  # pytest suites (real pgserver==0.1.4 Postgres + bare git repos)
 ```
 
-**Two parts over a shared core (#394).** Developer code and validation code may import core. Core imports neither, and they never import each other. Only `backend/codaf/editions.py` imports both: it loads the developer part when developer mode is on, and never otherwise. `part.py` says what a part can add. A new file is core unless `tests/test_module_boundary.py` lists it as developer or validation, so list it there. That test counts lazy and type-only imports and module names in strings. Its list of today's exceptions only shrinks: fix the import, do not add an entry. `frontend/src/boundary.test.ts` holds the same rule for the screens.
+**Two parts over a shared core (#394).** Developer code and validation code may import core. Core imports neither, and they never import each other. Only `backend/codaf/editions.py` imports both: it loads the developer part when developer mode is on, and never otherwise. `part.py` says what a part can add and when it starts and stops. A new developer route module also goes in `editions.py`, or it is mounted in both apps. A new file is core unless `tests/test_module_boundary.py` lists it as developer or validation, so list it there. That test counts lazy and type-only imports and module names in strings. Its list of today's exceptions only shrinks: fix the import, do not add an entry. `frontend/src/boundary.test.ts` holds the same rule for the screens.
 
 ---
 

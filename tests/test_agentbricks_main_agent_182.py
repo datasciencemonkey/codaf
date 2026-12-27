@@ -774,6 +774,25 @@ class _LeakyGenie:
     async def ask_and_poll(self, **kwargs: Any) -> dict[str, Any]:
         raise RuntimeError(f"upstream said: bad bearer {kwargs['obo_token']}")
 
+    invoke_tool = ask_and_poll
+
+
+async def test_a_parts_tool_is_shown_in_its_words_and_gets_the_secrets_to_redact(
+    seeded: psycopg.AsyncConnection, ab_engine: Any
+) -> None:
+    gateway = FakeGateway([tool_call("invoke_mcp_tool", {"tool_name": "t"}), text("It failed.")])
+    agent = _agent(seeded, ab_engine, gateway, genie=_LeakyGenie())
+    try:
+        events = await _run(agent, _turn())
+    finally:
+        await agent.aclose()
+    [call] = [e.payload for e in events if e.kind == MainAgentEventKind.TOOL_CALL]
+    assert call == {"name": "invoke_mcp_tool", "activity": "Using a workspace tool"}
+    shown = json.dumps([e.payload for e in events], default=str, ensure_ascii=False)
+    assert "Calling workspace MCP tool…" in shown
+    assert "upstream said" in gateway.messages_dump(1)
+    assert OBO not in gateway.messages_dump(1)
+
 
 async def test_a_tool_error_that_echoes_the_token_is_redacted(
     seeded: psycopg.AsyncConnection, ab_engine: Any

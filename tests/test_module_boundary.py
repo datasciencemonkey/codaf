@@ -20,6 +20,8 @@ from pathlib import Path
 
 import pytest
 
+from codaf.editions import DEVELOPER_ROUTES
+
 BACKEND = Path(__file__).resolve().parent.parent / "backend"
 
 # A name covers the module and everything under it; the longest match wins. A module that is on
@@ -61,7 +63,7 @@ DEVELOPER = (
     "worker",
 )
 VALIDATION = ("api._validation_signals", "api.validations", "validation")
-CORE_INSIDE_A_PART = ("evidence.tree", "github.public_repo")
+CORE_INSIDE_A_PART = ("github.public_repo",)
 # The one module that may import both parts: it decides which of them loads
 CHOOSES_THE_PARTS = "editions"
 
@@ -69,31 +71,7 @@ CHOOSES_THE_PARTS = "editions"
 # done when it is empty.
 ALLOWED = frozenset(
     {
-        ("api.floorplan", "api.attention"),
-        ("api.floorplan", "api.sandboxes"),
-        ("api.floorplan", "auth.secure_code"),
-        ("interfaces.components", "auth.secure_code"),
-        ("interfaces.components", "execution.sandbox"),
-        ("interfaces.components", "execution.worker_bootstrap"),
-        ("interfaces.components", "publisher.run_publisher"),
-        ("runtime", "execution.sandbox"),
-        ("runtime", "github.vault"),
-        ("runtime", "llm.ticket_drafter"),
-        ("runtime", "omnigent.supervisor"),
         ("runtime", "terminal.bearer_sidecar"),
-        ("runtime", "terminal.bearer_source"),
-        ("runtime", "terminal.manager"),
-        ("runtime", "terminal.metadata_service"),
-        ("runtime", "terminal.ug_wiring"),
-        ("runtime", "worker.loop"),
-        ("server", "api.path_a_app"),
-        ("skills.service", "auth.secure_code"),
-        ("validation.file_checks", "evidence"),
-        ("validation.findings", "evidence"),
-        ("validation.findings", "publisher.bundle_checker"),
-        ("validation.repo_source", "evidence"),
-        ("validation.repo_source", "evidence.runner"),
-        ("validation.review", "evidence"),
         ("validation.runner", "terminal.bearer_sidecar"),
     }
 )
@@ -103,25 +81,7 @@ PENDING: dict[tuple[str, str], int] = {}
 # Developer modules the validation app still loads at boot. This list only shrinks too.
 LOADED_WITH_DEVELOPER_MODE_OFF = frozenset(
     """
-    api.attention api.auth_secure_code api.factories api.floor_stream api.floor_views api.github
-    api.mcp api.omnigent api.path_a_app api.run_archive api.run_chat api.run_terminal
-    api.run_terminal_control api.runs api.sandboxes api.skills_write api.terminal
-    auth.secure_code db.repos evidence evidence.pack evidence.pwaf evidence.pwaf.validator
-    evidence.runner evidence.store evidence.templates evidence.url_scan evidence.user_agent
-    evidence.validate execution execution.approvals execution.artifacts execution.base
-    execution.codaf_wrapper execution.compiler execution.omni execution.reusable
-    execution.run_results execution.sandbox execution.sandbox_sdk execution.worker_bootstrap
-    execution.worker_bootstrap.files execution.worker_bootstrap.preflight
-    execution.worker_bootstrap.preparer execution.worker_bootstrap.script
-    execution.worker_bootstrap.settings gate gate.evaluator gate.holds github github.client
-    github.errors github.links github.parser github.service github.vault llm.client
-    llm.ticket_drafter omnigent omnigent.supervisor publisher publisher.bundle_checker
-    publisher.github_publisher publisher.matters publisher.run_publisher skills.publish
-    skills.sources terminal terminal.backends terminal.bearer_sidecar terminal.bearer_source
-    terminal.capacity terminal.control terminal.env terminal.manager terminal.metadata_service
-    terminal.run_relay terminal.sandbox_bridge terminal.setup_errors terminal.tool_install
-    terminal.ug_wiring worker worker.boxes worker.chats worker.launch worker.loop
-    worker.messaging
+    github terminal terminal.bearer_sidecar terminal.bearer_source
     """.split()
 )
 
@@ -272,7 +232,7 @@ def test_every_listed_part_still_exists() -> None:
         ("app", 'PROVIDERS = ("codaf.worker.loop",)', "worker.loop"),
         ("app", 'CMD = "python -m  codaf.worker.loop --once"', "worker.loop"),
         ("app", 'CMD = "python -mcodaf.worker.loop"', "worker.loop"),
-        ("app", "from codaf.evidence.tree import HeadTree", "evidence"),  # the package's own code
+        ("app", "from codaf.github.public_repo import repo_slug", "github"),  # the package's own
         ("app", "from codaf.validation import status", "validation.status"),
         ("validation.status", "import codaf.worker.loop", "worker.loop"),
         ("worker.loop", "import codaf.validation.status", "validation.status"),
@@ -282,8 +242,8 @@ def test_a_crossing_is_found_however_it_is_written(
     importer: str, code: str, imported: str
 ) -> None:
     empty = ("app", "genie", "genie.client", "worker", "worker.loop", "validation.status")
-    tree = {**dict.fromkeys(empty, ""), "evidence": "LIMIT = 1", "evidence.tree": ""}
-    packages = {"claim_page", "evidence", "genie", "worker"}
+    tree = {**dict.fromkeys(empty, ""), "github": "LIMIT = 1", "github.public_repo": ""}
+    packages = {"claim_page", "genie", "github", "worker"}
     assert _crossings({**tree, importer: code}, packages) == {(importer, imported)}
 
 
@@ -305,10 +265,15 @@ from types import SimpleNamespace
 import codaf.server, codaf.runtime
 from codaf.api.registry import discover_builtin_routers
 discover_builtin_routers(SimpleNamespace(developer_mode=False))
-codaf.runtime.build_component_registry().load_providers()
-# Building the main agent slot loads these
-import codaf.agentbricks.agent, codaf.editions
-codaf.editions.load_parts(SimpleNamespace(developer_mode=False))
+import codaf.agentbricks.agent  # what building the main agent slot loads
+import codaf.validation
+for info in pkgutil.iter_modules(codaf.validation.__path__):  # the runner and every handler
+    importlib.import_module(f"codaf.validation.{info.name}")
+from codaf.editions import load_parts
+parts = load_parts(SimpleNamespace(developer_mode=False))
+codaf.runtime.build_component_registry().load_providers(
+    (*(m for part in parts for m in part.providers), *codaf.runtime.COMPONENT_PROVIDER_MODULES)
+)
 loaded = [m for m in sys.modules if m.startswith("codaf.")]
 
 # Every route module's real flag, and whether that flag can be on with developer mode off
@@ -349,6 +314,11 @@ def boot(tmp_path_factory: pytest.TempPathFactory) -> tuple[set[str], set[str]]:
     assert done.returncode == 0, done.stderr
     loaded, developer_only = json.loads(done.stdout.splitlines()[-1])
     return {m.removeprefix("codaf.") for m in loaded}, set(developer_only)
+
+
+def test_the_registry_leaves_out_exactly_the_developer_routes() -> None:
+    listed = {m.removeprefix("api.") for m in DEVELOPER if m.startswith("api.")}
+    assert listed - {"path_a_app"} == DEVELOPER_ROUTES
 
 
 def test_every_developer_only_route_is_listed_as_developer(

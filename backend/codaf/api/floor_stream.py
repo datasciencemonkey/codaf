@@ -62,7 +62,6 @@ from codaf.execution.run_results import JUDGE_FLAG_OUTCOMES
 from codaf.worker import messaging
 
 logger = logging.getLogger(__name__)
-MOUNTED_WHEN = "developer_mode"  # #373: these routes do not exist in the validation app
 router = APIRouter(tags=["floorplan"])
 
 TEXT_CHARS = 2000

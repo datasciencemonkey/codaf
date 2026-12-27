@@ -9,7 +9,6 @@ from fastapi import APIRouter, HTTPException, Request
 from codaf.db.leader import OMNIGENT_ADVISORY_LOCK_KEY
 from codaf.omnigent.supervisor import OmnigentHostSupervisor
 
-MOUNTED_WHEN = "developer_mode"  # #373: these routes do not exist in the validation app
 router = APIRouter(prefix="/api/omnigent", tags=["omnigent"])
 
 

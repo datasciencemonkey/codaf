@@ -16,7 +16,6 @@ from codaf.terminal.capacity import CapacityExceededError
 from codaf.terminal.manager import PtySessionManager
 from codaf.terminal.ug_wiring import UgTerminalProvisioner, disabled_terminal_status
 
-MOUNTED_WHEN = "developer_mode"  # #373: these routes do not exist in the validation app
 router = APIRouter(tags=["terminal"])
 
 

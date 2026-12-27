@@ -9,8 +9,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from codaf.evidence.tree import HeadTree, unread_kind
-from codaf.publisher.bundle_checker import LFS_POINTER_HEADER, SECRET_PATTERNS
+from codaf.security.secret_patterns import SECRET_PATTERNS
+from codaf.source_tree.tree import LFS_POINTER_HEADER, HeadTree, unread_kind
 
 MAX_CITED_LINE_CHARS = 2000
 # A repo can name tens of thousands of long paths, and this is stored for every item.

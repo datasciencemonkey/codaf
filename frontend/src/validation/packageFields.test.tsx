@@ -27,7 +27,7 @@ describe("what the package shows", () => {
     points: [{ title: "Point X", detail: "Detail X", source: "demo" as const, file_id: "fid-1", start_s: 61 }], facts: [{ fact_id: "fact.id.x", value: false, reason: "Reason X" }],
     items: [{ item_id: "item.id.x", title: "Item X", must_pass: true, status: "partly" as const, claim: "Claim X",
       evidence: [{ source: "demo" as const, answer: "contradicts" as const, file_id: "fid-1", moments: [{ start_s: 61, end_s: 69 }] }] }],
-    files: [{ ...file, contradicted: null, entry: "files/fid-1-file-x.mp4" }], removed_files: [{ ...file, file_id: "fid-2", kind: "diagram" as const, name: "gone-x.png", contradicted: ["item.id.x"] }],
+    files: [{ ...file, contradicted: null, entry: "files/fid-1-file-x.mp4" }], removed_files: [{ ...file, file_id: "fid-2", kind: "diagram" as const, name: "gone-x.png", entry: null, contradicted: ["item.id.x"] }],
   };
 
   it("has every field the server's builder writes, so a new one there fails here", () => {
@@ -37,7 +37,18 @@ describe("what the package shows", () => {
     expect([...new Set([...keys, ...evidence])].sort()).toEqual(Object.keys(FIELDS).sort());
     const shown = textOf(manifest);
     for (const [field, text] of Object.entries(FIELDS)) expect(shown, field).toContain(text);
-    expect(shown).not.toContain("not shown here");
+  });
+
+  it("names the file of every point and piece of evidence, and says when it is not in the package", () => {
+    const at = (file_id: string | null, start_s: number | null) =>
+      textOf({ ...manifest, points: [{ ...manifest.points[0], file_id, start_s }], items: [{ ...manifest.items[0], evidence: [{ source: "document", answer: "supports", file_id, moments: [] }] }] });
+    expect(at("fid-1", null)).toContain("In file-x.mp4");
+    expect(at("fid-1", null)).not.toContain("Not in a demo");
+    expect(at("fid-2", 61)).toContain("At 1:01 in gone-x.png, which you withdrew");
+    expect(at("fid-9", null)).toContain("In a file that is not in this package");
+    expect(at("fid-9", 61)).toContain("Your document shows this (a file that is not in this package).");
+    expect(at(null, null)).toContain("Not in a demo");
+    expect(at(null, null)).toContain("Your document shows this.");
   });
 
   it("never says why a check is repeated", () => {
@@ -47,11 +58,5 @@ describe("what the package shows", () => {
       expect(shown).toContain("Repeated check");
       expect(shown).not.toMatch(/renew|resubmit|year/i);
     }
-  });
-
-  it("names what an older server leaves out", () => {
-    const { origin: _o, validation_id: _v, ...older } = manifest;
-    const shown = textOf({ ...older, items: older.items.map(({ must_pass: _, ...i }) => i) });
-    for (const words of ["not shown here", "the ids of this validation and of this check", "whether it is a first or a repeated check", "which items are must-have"]) expect(shown).toContain(words);
   });
 });

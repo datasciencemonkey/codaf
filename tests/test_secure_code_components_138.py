@@ -132,7 +132,7 @@ async def test_real_bootstrap_wires_the_secure_code_broker_everywhere(
         assert rt.broker._credential_key == "secure_code_user"
         assert rt.broker._client_id == "databricks-cli"
         assert rt.broker._store is rt.cred_store
-        assert rt.worker.broker is rt.broker and rt.genie._broker is rt.broker
+        assert rt.parts["developer"].worker.broker is rt.broker and rt.genie._broker is rt.broker
         service = secure_code.sign_in_for(rt.broker)
         assert service is not None
         assert (await service.status())["state"] == "signed_out"

@@ -1,7 +1,7 @@
 import { useId, useRef, useState } from "react";
 import type { AgentView, SkillView } from "../api/types";
 import { CloseIcon } from "../components/Icons";
-import { AgentText } from "./ApprovalCard";
+import { AgentText } from "./AgentText";
 import { ConfirmButton } from "./ConfirmButton";
 import {
   BUILTIN_NOTE,

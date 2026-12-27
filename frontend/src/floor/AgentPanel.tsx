@@ -37,9 +37,8 @@ import {
   withoutRuns,
   type AgentSize,
 } from "./agentPanelModel";
-import { WORKING_STATES, bayNumber } from "./floorModel";
+import { WORKING_STATES, bayNumber, runMark } from "./runState";
 import { StateMark } from "./StateMark";
-import { runMark } from "./runsModel";
 import { NewConversationAsk } from "./NewConversation";
 import { TurnApproval } from "./TurnApproval";
 import { TurnList } from "./TurnList";

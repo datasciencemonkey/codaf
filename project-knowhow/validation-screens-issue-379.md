@@ -35,8 +35,11 @@ Code: `frontend/src/validation/`, `frontend/src/api/validations.ts`. Tests: `scr
 - **Every write about a package names the hash on screen**, and `send` asks for the package first: another
   tab may have approved a different one while this tab's reads failed. `useReading` keeps the last good
   view, so never let its `view` alone allow a send; look at its `error` too.
+- **"Sent" belongs to one check.** `NextStepDesk` keeps the package that went out and compares its check
+  number: the page stays open when a new check starts. If another tab's package went out first
+  (`no_open_cycle`), the server's words stay above what was sent, and nothing is offered to send.
 - **Every field `build_manifest` writes is on the page.** `packageFields.test.tsx` reads the builder's
-  source and fails on a new one. `notShown` names what an older server leaves out. A repeated check is
+  source and fails on a new one. A repeated check is
   only called that: never say why, also not under the technical details.
 - **The chat's card comes from the open page.** `useStepCard` hands it to FloorShell, which puts it in
   AgentPanel's one `card` slot, so it reads nothing itself and the panel knows nothing of validations.

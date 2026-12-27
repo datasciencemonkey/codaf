@@ -8,7 +8,7 @@ import { allowedHref } from "./approvalText";
 import { databricksCard, githubCard } from "./ConnectionsPopover";
 import { DeviceCodeCard } from "./DeviceCodeCard";
 import type { Station, StationId } from "./firstRunStep";
-import { bayNumber } from "./floorModel";
+import { bayNumber } from "./runState";
 import { StartComposer } from "./StartComposer";
 import type { FirstRunState } from "./useFirstRun";
 import "./firstRun.styles.css";

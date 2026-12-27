@@ -25,7 +25,6 @@ from codaf.evidence.store import EvidenceUnavailableError, evidence_summary, loa
 from codaf.execution.artifacts import ArtifactSecurityError, safe_iter_event_lines
 from codaf.execution.worker_bootstrap.files import INJECTION_BLOCK_THRESHOLD
 
-MOUNTED_WHEN = "developer_mode"  # #373: these routes do not exist in the validation app
 router = APIRouter(prefix="/api/runs", tags=["runs"])
 
 TERMINAL_STREAM_STATES = frozenset(
