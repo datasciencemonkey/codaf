@@ -196,6 +196,8 @@ def _terminal_app(db: psycopg.AsyncConnection, fake: _Omnigent, owner: _Owner | 
 class _Browser:
     """The owner's tab: an ASGI WebSocket client in the test's own loop."""
 
+    opened: list[_Browser] = []  # this test's tabs; ``run_a`` closes them
+
     def __init__(self, app: Any, run_id: str = "run-a", *, token: str | None = None,
                  slow: bool = False) -> None:
         self.inbox: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
@@ -212,6 +214,7 @@ class _Browser:
                  "client": ("203.0.113.5", 44444), "server": ("localhost", 8000),
                  "subprotocols": [], "app": app}
         self.task = asyncio.create_task(app(scope, self.inbox.get, self._send))
+        self.opened.append(self)
 
     async def _send(self, message: dict[str, Any]) -> None:
         if self.slow and message["type"] == "websocket.send":
@@ -262,10 +265,19 @@ async def _live_run(db: psycopg.AsyncConnection, run_id: str = "run-a", issue: i
 
 
 @pytest_asyncio.fixture
-async def run_a(db_conn: psycopg.AsyncConnection) -> psycopg.AsyncConnection:
+async def run_a(db_conn: psycopg.AsyncConnection) -> AsyncIterator[psycopg.AsyncConnection]:
+    _Browser.opened.clear()
     await _factory(db_conn)
     await _live_run(db_conn)
-    return db_conn
+    yield db_conn
+    # Close every tab the test left open. A socket still open when the test's loop goes away ends
+    # only when it is garbage collected, and then writes its audit record into a later test
+    tabs = [tab for tab in _Browser.opened if not tab.task.done()]
+    for tab in tabs:
+        tab.leave()
+    if tabs:
+        _, open_still = await asyncio.wait([tab.task for tab in tabs], timeout=10)
+        assert not open_still
 
 
 async def test_the_terminal_relays_the_runs_own_pane_read_only_on_the_secure_code_token(

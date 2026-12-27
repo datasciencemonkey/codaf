@@ -427,6 +427,21 @@ def test_the_pane_ending_ends_the_bridge(box: Box, bridges: Callable[..., Bridge
     assert bridge.event("ended") == {"event": "ended", "reason": "pane_exited"}
 
 
+def test_the_pane_ending_before_the_seed_is_read_is_the_pane_ending_too(
+    box: Box, bridges: Callable[..., Bridge],
+) -> None:
+    """The pane goes after the bridge attaches and before tmux runs its first commands, which
+    then fail. A window outside the run's dir keeps the tmux server and the bridge's client."""
+    sock = box.omni_terminal()
+    box.tmux(sock, "new-window", "-d", "-c", "/", "exec sleep 60")
+    pane = box.tmux(sock, "display-message", "-p", "-t", "main", "#{pane_id}").strip()
+    box.tmux(sock, "set-hook", "-g", "client-attached", f"kill-pane -t {pane}")
+    bridge = bridges(box, "view")
+    assert bridge.wait() == 0
+    bridge.pump(lambda: bridge.event("ended") is not None)
+    assert bridge.event("ended") == {"event": "ended", "reason": "pane_exited"}
+
+
 def test_bad_arguments_are_refused_before_any_tmux_call(
     box: Box, bridges: Callable[..., Bridge],
 ) -> None:
