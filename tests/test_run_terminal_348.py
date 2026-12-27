@@ -175,7 +175,8 @@ class _Bridge:
 def _terminal_app(db: psycopg.AsyncConnection, fake: _Omnigent, owner: _Owner | None = None,
                   *, sandbox: Any = "running", timing: Timing = FAST,
                   bridge: _Bridge | None = None) -> Any:
-    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": OWNER,
+    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+                              "CODAF_OWNER_USER": OWNER,
                               "CODAF_BUILD_VARIANT": "dev", "CODAF_ENABLE_RUN_TERMINAL": "true"})
     app = create_main_app(settings=settings, broker=FakeCredentialBroker())
     app.state.db_conn = db
@@ -606,7 +607,8 @@ async def test_the_run_view_says_whether_the_terminal_can_open(
         "sandbox_id": "sbx-1"}
     assert (await terminal("run-b"))["blocked_reason"] == CLOSES["no_terminal"].reason  # headless
     off = _terminal_app(run_a, omnigent, owner)
-    off.state.settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": OWNER})
+    off.state.settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+                                        "CODAF_OWNER_USER": OWNER})
     assert await _json(off, "/api/floor/runs/run-a") is not None
     assert (await _json(off, "/api/floor/runs/run-a"))["terminal"] is None  # flag off: no button
 

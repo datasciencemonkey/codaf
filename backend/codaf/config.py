@@ -83,6 +83,9 @@ class Settings:
     bind_host: str = "0.0.0.0"  # noqa: S104
     bind_port: int = 8000
     build_variant: str = "marketplace"
+    # #373: the edition. Off (the default, and every Marketplace build) is the validation app:
+    # the developer routes, agent tools, worker and loopback listener do not exist.
+    developer_mode: bool = False
     max_body_bytes: int = 1_048_576
     jwks_url: str | None = None
     jwks_issuer: str | None = None
@@ -166,6 +169,13 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
     if build_variant not in {"marketplace", "dev"}:
         raise ConfigurationError(f"Invalid CODAF_BUILD_VARIANT: {build_variant!r}")
 
+    developer_mode = _parse_bool(source.get("CODAF_DEVELOPER_MODE"), default=False)
+    if developer_mode and build_variant == "marketplace" and not dev_mode:
+        raise ConfigurationError(
+            "CODAF_DEVELOPER_MODE=true is forbidden in Marketplace builds: developer mode is on "
+            "in labs only."
+        )
+
     pinned_csrf_secret = (source.get("CODAF_CSRF_SECRET") or "").strip()
     csrf_secret = pinned_csrf_secret or secrets.token_hex(32)
     path_a_socket = (
@@ -236,6 +246,9 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
             f"(got {worker_mode!r})"
         )
 
+    if not developer_mode:  # one switch: no developer feature's own flag survives it
+        enable_terminal = enable_run_terminal = enable_omnigent_host = False
+
     if in_databricks_apps and not dev_mode and not jwks_url and not allow_unverified_proxy:
         raise ConfigurationError(
             "CODAF_JWKS_URL must be configured in Databricks Apps production so "
@@ -259,6 +272,7 @@ def load_settings(env: Mapping[str, Any] | None = None) -> Settings:
         path_a_socket=path_a_socket,
         bind_port=bind_port,
         build_variant=build_variant,
+        developer_mode=developer_mode,
         jwks_url=jwks_url,
         jwks_issuer=jwks_issuer,
         jwks_audience=jwks_audience,

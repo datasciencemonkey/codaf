@@ -301,7 +301,8 @@ async def test_api_status_shape_and_session_creation_retries_deferred_configure(
     assert (await prov.status())["phase"] == "awaiting_bearer"
 
     settings = load_settings(
-        {"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42", "CODAF_ENABLE_TERMINAL": "true"}
+        {"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+         "CODAF_OWNER_USER": "owner-42", "CODAF_ENABLE_TERMINAL": "true"}
     )
     app = create_main_app(
         settings=settings, broker=FakeCredentialBroker()
@@ -365,7 +366,8 @@ async def test_session_creation_kicks_pending_configure_when_broker_bearer_appea
     broker_ready = True  # e.g. owner finished device-code login; no OBO cache update
 
     settings = load_settings(
-        {"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42", "CODAF_ENABLE_TERMINAL": "true"}
+        {"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+         "CODAF_OWNER_USER": "owner-42", "CODAF_ENABLE_TERMINAL": "true"}
     )
     app = create_main_app(
         settings=settings, broker=FakeCredentialBroker()

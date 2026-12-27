@@ -102,7 +102,8 @@ async def _rows(db: psycopg.AsyncConnection, sql: str) -> list[tuple[Any, ...]]:
 
 
 def _app(db: psycopg.AsyncConnection) -> Any:
-    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": PUB_OWNER})
+    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+                              "CODAF_OWNER_USER": PUB_OWNER})
     app = create_main_app(settings=settings, broker=FakeCredentialBroker())
     app.state.db_conn = db
     return app

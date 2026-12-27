@@ -173,11 +173,12 @@ class BootstrappedRuntime:
     install_owner: InstallOwnerBinding
     cred_store: EncryptedCredentialStore
     broker: CredentialBroker
-    github_vault: GitHubTokenVault
+    # #373: None in the validation app (developer mode off), as is every slot built for runs
+    github_vault: GitHubTokenVault | None
     genie: GenieOneClient
     a2ui_engine: A2UIEngine
     ticket_drafter: TicketDrafter
-    worker: FactoryWorker
+    worker: FactoryWorker | None
     omnigent_supervisor: OmnigentHostSupervisor | None
     obo_token_cache: OboTokenCache | None = None
     bearer_sidecar: TerminalBearerSidecar | None = None
@@ -189,9 +190,11 @@ class BootstrappedRuntime:
     prepare_worker: PrepareWorker | None = None
     main_agent: MainAgent | None = None
 
-    def attach_to(self, main_app: Any, path_a_app: Any) -> None:
-        """Attach all live services to both the main TCP app and Path A Unix-socket app."""
+    def attach_to(self, main_app: Any, path_a_app: Any | None) -> None:
+        """Attach all live services to the main TCP app and, in developer mode, the Path A app."""
         for app in (main_app, path_a_app):
+            if app is None:  # #373: the validation app serves no Path A
+                continue
             app.state.db_pool = self.pool
             app.state.broker = self.broker
             app.state.a2ui_engine = self.a2ui_engine
@@ -226,6 +229,8 @@ class BootstrappedRuntime:
         retry_backoff_seconds: float = 1.0,
     ) -> None:
         """Supervised worker + Omnigent loop with standby, backoff & automatic lease recovery."""
+        if self.worker is None:
+            raise RuntimeError("this build has no worker (developer mode is off)")
         backoff = max(0.02, retry_backoff_seconds)
         max_backoff = max(backoff, min(tick_interval_seconds, 10.0))
 
@@ -436,7 +441,7 @@ async def bootstrap_runtime(
             SLOT_BROKER, component_ctx
         )
         component_ctx = replace(component_ctx, broker=broker)
-        github_vault = GitHubTokenVault(client_id=gh_client_id)
+        github_vault = GitHubTokenVault(client_id=gh_client_id) if settings.developer_mode else None
         component_ctx = replace(component_ctx, github_vault=github_vault)
         a2ui_engine = A2UIEngine(workspace_host=settings.app_host, db=pool)
         genie = GenieOneClient(
@@ -456,25 +461,31 @@ async def bootstrap_runtime(
             model=orchestrator_model,
             transport=anthropic_transport,
         )
-        sandbox_client = components.build(SLOT_SANDBOX_CLIENT, component_ctx)
-        component_ctx = replace(component_ctx, sandbox_client=sandbox_client)
-        prepare_worker = components.build(SLOT_PREPARE_WORKER, component_ctx)
-        component_ctx = replace(component_ctx, prepare_worker=prepare_worker)
-        target_resolver = components.build(SLOT_TARGET_RESOLVER, component_ctx)
-        worker = FactoryWorker(
-            conn=pool,
-            lease=PostgresLeaderLease(dsn_source),
-            broker=broker,
-            target_resolver=target_resolver,
-            publisher=components.build(SLOT_PUBLISHER, component_ctx),
-        )
+        sandbox_client: SandboxClient | None = None
+        prepare_worker: PrepareWorker | None = None
+        worker: FactoryWorker | None = None
+        if settings.developer_mode:
+            sandbox_client = components.build(SLOT_SANDBOX_CLIENT, component_ctx)
+            component_ctx = replace(component_ctx, sandbox_client=sandbox_client)
+            prepare_worker = components.build(SLOT_PREPARE_WORKER, component_ctx)
+            component_ctx = replace(component_ctx, prepare_worker=prepare_worker)
+            target_resolver = components.build(SLOT_TARGET_RESOLVER, component_ctx)
+            worker = FactoryWorker(
+                conn=pool,
+                lease=PostgresLeaderLease(dsn_source),
+                broker=broker,
+                target_resolver=target_resolver,
+                publisher=components.build(SLOT_PUBLISHER, component_ctx),
+            )
         main_agent = components.build(
             SLOT_MAIN_AGENT,
             replace(
                 component_ctx, a2ui_engine=a2ui_engine, genie=genie, ticket_drafter=ticket_drafter
             ),
         )
-        omni_enabled = bool(enable_omnigent_host or settings.enable_omnigent_host)
+        omni_enabled = settings.developer_mode and bool(
+            enable_omnigent_host or settings.enable_omnigent_host
+        )
         omni_server_url = (
             os.environ.get("OMNIGENT_SERVER_URL")
             or os.environ.get("CODAF_OMNIGENT_SERVER_URL")

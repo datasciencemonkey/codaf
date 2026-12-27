@@ -74,7 +74,11 @@ class _NoSignalUvicornServer(uvicorn.Server):
 
 
 class DualListenerServer:
-    """Runs the main TCP app, 6-route Path A Unix-socket app, and worker on one asyncio loop."""
+    """Runs the main TCP app, 6-route Path A Unix-socket app, and worker on one asyncio loop.
+
+    Without ``settings.developer_mode`` (the validation app, #373) there is only the TCP app:
+    ``path_a_app`` is None, no socket is bound, and ``serve_app`` passes no worker.
+    """
 
     def __init__(
         self,
@@ -95,8 +99,10 @@ class DualListenerServer:
             jwks_verifier=jwks_verifier,
             install_owner=binding,
         )
-        self.path_a_app = create_path_a_app(
-            settings=self.settings, broker=broker, install_owner=binding
+        self.path_a_app = (
+            create_path_a_app(settings=self.settings, broker=broker, install_owner=binding)
+            if self.settings.developer_mode
+            else None
         )
         self._worker_coro = worker_coro
         self._stop_event = asyncio.Event()
@@ -112,19 +118,24 @@ class DualListenerServer:
                 log_level="warning",
             )
         )
-        self._uds_server = _NoSignalUvicornServer(
-            uvicorn.Config(
-                self.path_a_app,
-                proxy_headers=False,
-                timeout_graceful_shutdown=8,
-                log_level="warning",
+        self._uds_server = (
+            _NoSignalUvicornServer(
+                uvicorn.Config(
+                    self.path_a_app,
+                    proxy_headers=False,
+                    timeout_graceful_shutdown=8,
+                    log_level="warning",
+                )
             )
+            if self.path_a_app is not None
+            else None
         )
 
     def request_shutdown(self) -> None:
         """Signal both ASGI servers and the background worker to shut down cleanly."""
         self._tcp_server.should_exit = True
-        self._uds_server.should_exit = True
+        if self._uds_server is not None:
+            self._uds_server.should_exit = True
         self._stop_event.set()
 
     async def serve(self) -> None:
@@ -140,7 +151,7 @@ class DualListenerServer:
                 non_root,
             )
         sock_path = Path(self.settings.path_a_socket)
-        unix_sock = bind_path_a_socket(sock_path)
+        unix_sock = bind_path_a_socket(sock_path) if self._uds_server is not None else None
 
         async def _supervised_worker() -> None:
             assert self._worker_coro is not None
@@ -163,10 +174,15 @@ class DualListenerServer:
                     backoff = min(backoff * 2.0, 5.0)
 
         tcp_task = asyncio.create_task(self._tcp_server.serve(), name="codaf-tcp")
-        uds_task = asyncio.create_task(
-            self._uds_server.serve(sockets=[unix_sock]),
-            name="codaf-path-a-uds",
-        )
+        servers = [self._tcp_server]
+        asgi_tasks: list[asyncio.Task[object]] = [tcp_task]
+        if self._uds_server is not None and unix_sock is not None:
+            servers.append(self._uds_server)
+            asgi_tasks.append(
+                asyncio.create_task(
+                    self._uds_server.serve(sockets=[unix_sock]), name="codaf-path-a-uds"
+                )
+            )
         worker_task = (
             asyncio.create_task(_supervised_worker(), name="codaf-worker")
             if self._worker_coro is not None
@@ -174,14 +190,13 @@ class DualListenerServer:
         )
 
         async def _wait_ready() -> None:
-            while not (self._tcp_server.started and self._uds_server.started):
-                if tcp_task.done() or uds_task.done() or self._stop_event.is_set():
+            while not all(server.started for server in servers):
+                if any(task.done() for task in asgi_tasks) or self._stop_event.is_set():
                     return
                 await asyncio.sleep(0.02)
             self.ready.set()
 
         ready_task = asyncio.create_task(_wait_ready(), name="codaf-ready")
-        asgi_tasks: list[asyncio.Task[object]] = [tcp_task, uds_task]
 
         shutdown_deadline: float | None = None
         try:
@@ -240,10 +255,11 @@ class DualListenerServer:
                         asyncio.gather(*list(a2ui_tasks), return_exceptions=True),
                         timeout=min(1.0, rem),
                     )
-            unix_sock.close()
-            if sock_path.exists():
-                with contextlib.suppress(OSError):
-                    sock_path.unlink()
+            if unix_sock is not None:
+                unix_sock.close()
+                if sock_path.exists():
+                    with contextlib.suppress(OSError):
+                        sock_path.unlink()
 
 
 async def serve_app(
@@ -272,14 +288,14 @@ async def serve_app(
     if not dsn:
         await _serve(DualListenerServer(settings=settings, jwks_verifier=jwks_verifier))
         return
-    enable_omni = os.environ.get("CODAF_ENABLE_OMNIGENT_HOST", "").lower() in {"1", "true", "yes"}
     async with contextlib.AsyncExitStack() as stack:
         try:
             rt = await stack.enter_async_context(
                 bootstrap_runtime(
                     settings,
                     dsn=dsn,
-                    enable_omnigent_host=enable_omni,
+                    # The setting, not the raw variable: developer mode off turns it off (#373)
+                    enable_omnigent_host=settings.enable_omnigent_host,
                     creator_lookup=creator_lookup,
                     secrets_backend=secrets_backend,
                 )
@@ -297,7 +313,7 @@ async def serve_app(
             settings=rt.settings,
             broker=rt.broker,
             jwks_verifier=jwks_verifier,
-            worker_coro=rt.run_worker_loop,
+            worker_coro=rt.run_worker_loop if rt.worker is not None else None,
             install_owner=rt.install_owner,
         )
         rt.attach_to(server.main_app, server.path_a_app)

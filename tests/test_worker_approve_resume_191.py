@@ -200,7 +200,8 @@ async def _cycle(worker: FactoryWorker) -> None:
 async def _api(
     db: psycopg.AsyncConnection, rig: _Rig, method: str, path: str, body: Any = None
 ) -> httpx.Response:
-    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": OWNER})
+    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+                              "CODAF_OWNER_USER": OWNER})
     app = create_main_app(
         settings=settings, broker=rig.broker
     )

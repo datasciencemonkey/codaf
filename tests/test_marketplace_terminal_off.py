@@ -21,6 +21,7 @@ def _settings_off(tmp_path: Path) -> object:
     return load_settings(
         {
             "CODAF_DEV_MODE": "true",
+            "CODAF_DEVELOPER_MODE": "true",
             "CODAF_OWNER_USER": "owner-121",
             "CODAF_APP_HOST": "127.0.0.1:1",
             "CODAF_PATH_A_SOCKET": str(tmp_path / "sock" / "a.sock"),
@@ -54,6 +55,7 @@ async def test_disabled_terminal_reports_phase_disabled_without_probing(tmp_path
     settings = load_settings(
         {
             "CODAF_DEV_MODE": "true",
+            "CODAF_DEVELOPER_MODE": "true",
             "CODAF_OWNER_USER": "owner-128",
             "CODAF_ENABLE_TERMINAL": "false",
         }

@@ -17,6 +17,8 @@ Invariants every implementation keeps:
   #221 it is how the agent itself answers data questions (one input, no modes: ``mode`` is
   metadata from older clients).
   ``invoke_mcp_tool`` keeps the read-only allowlist; writes wait for the owner's approval.
+  In the validation app (developer mode off, #373) none of ``DEVELOPER_TOOLS`` is offered, and
+  the instructions name none of them.
 * **The Gate is never skipped.** ``dispatch_run(repo, intent)`` (#221) only creates a pending
   launch row naming one **unapproved** chat ticket (plus the repo's factory when the owner has
   none); the owner approves in the UI and the 6-check Gate runs as today. No tool can approve,
@@ -62,6 +64,22 @@ MAIN_AGENT_TOOLS: frozenset[str] = frozenset(
         "list_skills",
         "load_skill",
         "read_skill_files",
+    }
+)
+
+# #373: offered only in developer mode; the validation app's agent does not have them.
+DEVELOPER_TOOLS: frozenset[str] = frozenset(
+    {
+        "draft_tickets",
+        "list_factories",
+        "query_runs",
+        "get_run",
+        "list_sandboxes",
+        "invoke_mcp_tool",
+        "dispatch_run",
+        "run_status",
+        "read_evidence",
+        "validate_pwaf",
     }
 )
 

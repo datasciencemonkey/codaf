@@ -158,7 +158,8 @@ async def test_the_card_shows_the_service_and_approval_must_name_it(
     calls: list[str] = []
     client = _recording_client(db_conn, calls)
     queued = await _queue(client)
-    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": OWNER})
+    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+                              "CODAF_OWNER_USER": OWNER})
     app = create_main_app(
         settings=settings,
         broker=FakeCredentialBroker(),

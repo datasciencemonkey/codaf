@@ -104,7 +104,8 @@ async def test_concurrent_20_retries_create_exactly_one_child_and_emit_event(
             )
             await conn.execute("UPDATE codaf.runs SET state = 'failed' WHERE run_id = 'run-fail-1'")
 
-        settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
+        settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+                                  "CODAF_OWNER_USER": "owner-42"})
         app = create_main_app(
             settings=settings,
             broker=FakeCredentialBroker(),
@@ -185,7 +186,8 @@ async def test_atomic_cancel_answer_and_idempotency_key_422_mismatch(
         "UPDATE codaf.runs SET state = 'awaiting_input' WHERE run_id = 'run-await'"
     )
 
-    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
+    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+                              "CODAF_OWNER_USER": "owner-42"})
     app = create_main_app(
         settings=settings,
         broker=FakeCredentialBroker(),
@@ -369,7 +371,8 @@ async def test_mcp_approval_execute_and_reject_write_codaf_events(
         owner_user="owner-42",
         factory_id="f1",
     )
-    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
+    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+                              "CODAF_OWNER_USER": "owner-42"})
     app = create_main_app(
         settings=settings,
         broker=FakeCredentialBroker(),

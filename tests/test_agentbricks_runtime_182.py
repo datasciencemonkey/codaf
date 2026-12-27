@@ -29,6 +29,7 @@ async def test_the_runtime_builds_the_main_agent_and_only_the_main_app_gets_it(
     settings = load_settings(
         {
             "CODAF_DEV_MODE": "true",
+            "CODAF_DEVELOPER_MODE": "true",
             "CODAF_OWNER_USER": "owner-182@example.com",
             "CODAF_APP_HOST": "127.0.0.1:1",
             "CODAF_PATH_A_SOCKET": str(tmp_path / "sock" / "a.sock"),

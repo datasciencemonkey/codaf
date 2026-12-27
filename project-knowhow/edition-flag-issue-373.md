@@ -1,0 +1,26 @@
+---
+description: The edition flag (#373). How a feature is kept out of the validation app, what reads None there, and how to write a test for either edition.
+---
+# One codebase, two editions (`CODAF_DEVELOPER_MODE`, #373)
+
+`Settings.developer_mode` is read once in `config.load_settings`. Off (the default) is the
+validation app; on needs `CODAF_BUILD_VARIANT=dev` or a local `CODAF_DEV_MODE=true`.
+
+- **A new developer route** goes in a module with `MOUNTED_WHEN = "developer_mode"`, and on
+  `DEVELOPER_ROUTES` in `tests/test_app_and_route_audit.py`. A module holding both kinds is split:
+  `floor_views` (from `floorplan`), `skills_write` (from `skills`). Paths and shapes stay, so only the order of `shared/openapi.json` moves.
+- **What is None in the validation app:** `app.state.worker`, `github_vault`, `sandbox_client`,
+  `prepare_worker` and `omnigent_supervisor`, and `DualListenerServer.path_a_app`. `attach_to`
+  takes the None.
+- **Secure-code sign-in is the same in both editions:** its routes, broker and stored session. So
+  "signed in" does not mean "can write skills": those routes are developer mode only, and
+  `/api/agent` and `/api/skills` say so whether or not the owner is signed in.
+- **`ai_decide`'s route hint names developer mode's kinds of message**, so the validation agent
+  does not ask it. An agent instruction is more than the system prompt: check the tool
+  descriptions and the per-turn hints too (`tests/test_edition_373.py`).
+- **Forcing a flag off must reach every reader.** `serve_app` read `CODAF_ENABLE_OMNIGENT_HOST`
+  from the environment itself, which would have skipped the flag.
+- **Tests:** a settings dict without the flag is the validation app. For a developer feature add
+  `"CODAF_DEVELOPER_MODE": "true"` (and `"CODAF_BUILD_VARIANT": "dev"` when `CODAF_DEV_MODE` is
+  false). `AgentBricksMainAgent(developer_mode=True)` is separate from the settings when a test
+  builds the agent itself.

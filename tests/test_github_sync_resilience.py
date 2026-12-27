@@ -86,7 +86,8 @@ def _app_client(
     transport: httpx.MockTransport | None = None,
     worker: object | None = None,
 ) -> tuple[httpx.AsyncClient, dict[str, str]]:
-    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
+    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+                              "CODAF_OWNER_USER": "owner-42"})
     app = create_main_app(
         settings=settings,
         broker=FakeCredentialBroker(),

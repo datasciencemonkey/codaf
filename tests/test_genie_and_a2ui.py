@@ -273,7 +273,8 @@ async def test_genie_read_only_allowlist_and_hash_bound_fresh_obo_write_approval
         factory_id="f1",
         obo_token="obo-fresh-1",
     )
-    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
+    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+                              "CODAF_OWNER_USER": "owner-42"})
     app = create_main_app(
         settings=settings,
         broker=FakeCredentialBroker(),
@@ -456,6 +457,7 @@ async def test_a2ui_sse_envelope_seq_conflict_and_llm_suggested_preference(
     settings = load_settings(
         {
             "CODAF_DEV_MODE": "true",
+            "CODAF_DEVELOPER_MODE": "true",
             "CODAF_OWNER_USER": "owner-42",
             "CODAF_APP_HOST": "ws.cloud.databricks.com",
         }

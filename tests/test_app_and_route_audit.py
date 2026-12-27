@@ -13,6 +13,7 @@ from collections.abc import Iterator
 
 import httpx
 import psycopg
+import pytest
 from fastapi import APIRouter, FastAPI
 from starlette.middleware import Middleware
 from starlette.responses import JSONResponse
@@ -42,6 +43,7 @@ OPEN_CLAIM_PAGE = frozenset(
     {("GET", "/claim"), ("GET", "/claim/claim.js"), ("GET", "/claim/claim.css")}
 )
 OPEN_CLAIM_API = frozenset({("GET", "/api/install/status"), ("POST", "/api/install/claim")})
+DEVELOPER = {"CODAF_BUILD_VARIANT": "dev", "CODAF_DEVELOPER_MODE": "true"}  # #373
 WS_REFUSED = 4403  # TrustBoundaryMiddleware's close code
 WS_REACHED = 4999  # the sentinel's close code
 # #344: the one route whose POST needs no CSRF token. Pinned here, like the claim routes.
@@ -64,6 +66,120 @@ MCP_REFUSALS = {
     "same-site fetch": {**MCP_CLIENT, "Sec-Fetch-Site": "same-site"},
     "a cookie": {**MCP_CLIENT, "Cookie": "session=1"},
 }
+
+
+def _pinned(text: str) -> frozenset[tuple[str, str]]:
+    return frozenset((m, p) for m, p in (line.split() for line in text.strip().splitlines()))
+
+
+# #373: every route of the validation app (developer mode off), exactly. A new route is added to
+# one of these two lists on purpose.
+VALIDATION_ROUTES = _pinned("""
+GET /
+GET /api/a2ui/conversations
+GET /api/a2ui/conversations/{conversation_id}
+POST /api/a2ui/event
+GET /api/a2ui/stream/{surface_id}
+POST /api/a2ui/turn
+GET /api/agent
+PUT /api/agent/builtin-skills
+GET /api/agentbricks/invocations/{invocation_id}
+GET /api/agentbricks/invocations/{invocation_id}/events
+GET /api/auth/secure-code
+POST /api/auth/secure-code/confirm
+POST /api/auth/secure-code/sign-out
+POST /api/auth/secure-code/start
+GET /api/auth/status
+GET /api/connections
+GET /api/conversation
+GET /api/conversation/earlier
+GET /api/conversation/earlier/{conversation_id}
+POST /api/conversation/memory/reset
+POST /api/conversation/new
+GET /api/health
+GET /api/health/ready
+POST /api/install/claim
+GET /api/install/status
+GET /api/me
+GET /api/preferences
+POST /api/preferences/suggest
+DELETE /api/preferences/{pref_id}
+POST /api/preferences/{pref_id}/activate
+POST /api/preferences/{pref_id}/promote
+GET /api/setup/status
+GET /api/skills
+GET /api/skills/additions/{addition_id}
+GET /assets/{asset_path:path}
+GET /claim
+GET /claim/claim.css
+GET /claim/claim.js
+GET /favicon.ico
+""")
+# ... and what developer mode adds: with it off, none of these exist
+DEVELOPER_ROUTES = _pinned("""
+GET /api/approvals
+GET /api/approvals/{approval_id}
+GET /api/attention
+GET /api/factories
+POST /api/factories
+GET /api/floor
+GET /api/floor/archive
+GET /api/floor/runs/{run_id}
+GET /api/floor/runs/{run_id}/stream
+GET /api/floor/stats
+POST /api/github/auth/logout
+POST /api/github/auth/poll
+POST /api/github/auth/start
+GET /api/github/auth/status
+POST /api/github/factories/{factory_id}/sync
+POST /api/mcp-approvals/{approval_id}/approve
+POST /api/mcp-approvals/{approval_id}/reject
+POST /api/omnigent/start
+GET /api/omnigent/status
+POST /api/omnigent/stop
+POST /api/proposals/{intake_id}/approve
+POST /api/proposals/{intake_id}/dismiss
+GET /api/runs
+DELETE /api/runs/{run_id}
+GET /api/runs/{run_id}
+POST /api/runs/{run_id}/approvals/{request_id}/approve
+POST /api/runs/{run_id}/approvals/{request_id}/reject
+POST /api/runs/{run_id}/archive
+POST /api/runs/{run_id}/cancel
+POST /api/runs/{run_id}/close
+GET /api/runs/{run_id}/evidence.zip
+GET /api/runs/{run_id}/evidence/{index}
+POST /api/runs/{run_id}/flags/dismiss
+POST /api/runs/{run_id}/input
+POST /api/runs/{run_id}/messages
+POST /api/runs/{run_id}/restore
+POST /api/runs/{run_id}/retry
+GET /api/runs/{run_id}/stream
+POST /api/runs/{run_id}/terminal/control
+POST /api/sandboxes
+PUT /api/sandboxes/setting
+DELETE /api/sandboxes/{name}
+POST /api/sandboxes/{name}/stop
+POST /api/skills/additions
+POST /api/skills/additions/{addition_id}/approve
+POST /api/skills/additions/{addition_id}/reject
+POST /api/skills/additions/{addition_id}/remove
+POST /api/skills/publish-vendored
+PUT /api/skills/settings
+GET /api/terminal/sessions
+POST /api/terminal/sessions
+DELETE /api/terminal/sessions/{session_id}
+POST /api/terminal/ug/setup
+GET /api/terminal/ug/status
+POST /api/tickets/draft
+POST /api/tickets/{factory_id}/{issue_number}/approve
+POST /api/worker/pause
+POST /api/worker/resume
+GET /api/worker/status
+POST /mcp
+WEBSOCKET /ws/runs/{run_id}/terminal
+WEBSOCKET /ws/terminal/{session_id}
+""")
 
 
 def _prod_settings(**overrides: str):
@@ -117,10 +233,17 @@ class _Sentinel:
             await self.app(scope, receive, send)
 
 
-def _audited_app(install_owner: InstallOwnerBinding | None = None) -> FastAPI:
+# Both editions (#373). The full one mounts every route the app has (every MOUNTED_WHEN flag on)
+EDITIONS = {
+    "developer": {**DEVELOPER, "CODAF_ENABLE_RUN_TERMINAL": "true"},
+    "validation": {},
+}
+both_editions = pytest.mark.parametrize("edition", EDITIONS)
+
+
+def _audited_app(edition: str, install_owner: InstallOwnerBinding | None = None) -> FastAPI:
     app = create_main_app(
-        # Every route the app can mount: a flagged router (#348, MOUNTED_WHEN) too
-        settings=_prod_settings(CODAF_BUILD_VARIANT="dev", CODAF_ENABLE_RUN_TERMINAL="true"),
+        settings=_prod_settings(**EDITIONS[edition]),
         broker=FakeCredentialBroker(),
         jwks_verifier=_fake_jwks,
         install_owner=install_owner,
@@ -222,7 +345,7 @@ async def test_health_and_me_return_the_owner_and_csrf_token() -> None:
         assert me.status_code == 200
         data = me.json()
         assert (data["owner_user"], data["principal"]) == (OWNER, "owner_browser")
-        assert data["build_variant"] == "marketplace"
+        assert (data["build_variant"], data["developer_mode"]) == ("marketplace", False)
         assert data["csrf_token"] == issue_csrf_token(settings.csrf_secret, OWNER)
 
 
@@ -231,11 +354,28 @@ def test_a_flagged_router_is_mounted_only_while_its_flag_is_on() -> None:
     route = ("/ws/runs/{run_id}/terminal", {"WEBSOCKET"})
     off = create_main_app(settings=_prod_settings(), broker=FakeCredentialBroker())
     on = create_main_app(
-        settings=_prod_settings(CODAF_BUILD_VARIANT="dev", CODAF_ENABLE_RUN_TERMINAL="true"),
+        settings=_prod_settings(**DEVELOPER, CODAF_ENABLE_RUN_TERMINAL="true"),
         broker=FakeCredentialBroker(),
     )
     assert route not in list(_iter_routes(off.routes))
     assert route in list(_iter_routes(on.routes))
+
+
+@pytest.mark.parametrize(
+    ("edition", "routes"),
+    [
+        ("validation", VALIDATION_ROUTES),
+        ("developer", VALIDATION_ROUTES | DEVELOPER_ROUTES),
+    ],
+)
+def test_each_edition_mounts_exactly_its_pinned_routes(
+    edition: str, routes: frozenset[tuple[str, str]]
+) -> None:
+    """#373: off means a developer route does not exist, not that it is hidden."""
+    app = create_main_app(
+        settings=_prod_settings(**EDITIONS[edition]), broker=FakeCredentialBroker()
+    )
+    assert set(_routes(app)) == routes
 
 
 def test_the_middleware_opens_exactly_the_pinned_claim_routes() -> None:
@@ -243,13 +383,14 @@ def test_the_middleware_opens_exactly_the_pinned_claim_routes() -> None:
     assert CLAIM_API_ROUTES == OPEN_CLAIM_API
 
 
-async def test_every_mutating_route_requires_owner_jwks_origin_and_csrf() -> None:
+@both_editions
+async def test_every_mutating_route_requires_owner_jwks_origin_and_csrf(edition: str) -> None:
     """The claimed-install boundary, for every registered route and WS upgrade.
 
     Mutating routes need owner + JWKS + Origin + CSRF; reads need owner + JWKS. ``POST /mcp``
     (#344) needs owner + JWKS + the MCP checks in place of CSRF (``mcp_refusal``).
     """
-    app = _audited_app()
+    app = _audited_app(edition)
     owner_csrf = issue_csrf_token(CSRF_SECRET, OWNER)
     refusals = {
         "no X-Forwarded-User": _identity(user=None, csrf=owner_csrf),
@@ -327,25 +468,18 @@ async def test_every_mutating_route_requires_owner_jwks_origin_and_csrf() -> Non
                 assert resp.json() != {"reached": True}, (case, method, path)
             checked.add((method, path))
 
-    for must in (
-        ("POST", "/api/test-unguarded-mutation"),
-        ("DELETE", "/api/sub/item"),
-        ("POST", "/api/tickets/{factory_id}/{issue_number}/approve"),
-        ("POST", "/api/github/factories/{factory_id}/sync"),
-        ("POST", "/api/auth/secure-code/start"),
-        ("POST", "/api/install/claim"),
-        ("WEBSOCKET", "/ws/terminal/{session_id}"),
-        ("WEBSOCKET", "/ws/runs/{run_id}/terminal"),  # #348: foreign or missing Origin refused
-        MCP_ROUTE,
-    ):
-        assert must in checked, must
-    assert len(checked) > 40
-    assert {("GET", "/api/me"), ("GET", "/api/attention"), ("GET", "/api/runs")} <= reads
+    must = {("POST", "/api/test-unguarded-mutation"), ("DELETE", "/api/sub/item")}
+    must |= VALIDATION_ROUTES | (DEVELOPER_ROUTES if edition == "developer" else set())
+    # Every registered route was asked, except the ones that are open on purpose
+    opened = HEALTH_ROUTES | OPEN_CLAIM_PAGE | {("GET", "/api/install/status")}
+    assert must - opened <= checked | reads
     # Nothing left from WebAuthn: no passkey route is registered
     assert not [p for _m, p in checked if "webauthn" in p or "device-code" in p]
 
 
+@both_editions
 async def test_before_the_claim_every_route_but_health_and_the_claim_screen_is_403(
+    edition: str,
     db_conn: psycopg.AsyncConnection,
 ) -> None:
     """Closed until claimed (#189), for every registered route, even for the creator."""
@@ -363,7 +497,7 @@ async def test_before_the_claim_every_route_but_health_and_the_claim_screen_is_4
     )
     binding = await InstallOwnerBinding.boot(settings, db=db_conn, creator_lookup=lookup)
     assert binding.state == "unclaimed"
-    app = _audited_app(install_owner=binding)
+    app = _audited_app(edition, install_owner=binding)
     open_routes = HEALTH_ROUTES | OPEN_CLAIM_PAGE | OPEN_CLAIM_API
     # Even the creator, verified, with an owner CSRF token for its own proxy id
     headers = _identity(
@@ -385,7 +519,7 @@ async def test_before_the_claim_every_route_but_health_and_the_claim_screen_is_4
             checked += 1
         for method, path in sorted(HEALTH_ROUTES | OPEN_CLAIM_PAGE):
             assert (await client.request(method, path)).json() == {"reached": True}, path
-    assert checked > 50
+    assert checked > 20
 
 
 async def test_path_a_app_exposes_only_6_routes_and_ignores_forwarded_headers() -> None:

@@ -119,6 +119,7 @@ async def test_real_bootstrap_wires_the_secure_code_broker_everywhere(
     settings = load_settings(
         {
             "CODAF_DEV_MODE": "true",
+            "CODAF_DEVELOPER_MODE": "true",
             "CODAF_OWNER_USER": "owner-138@example.com",
             "CODAF_APP_HOST": "127.0.0.1:1",
             "CODAF_PATH_A_SOCKET": str(tmp_path / "sock" / "a.sock"),

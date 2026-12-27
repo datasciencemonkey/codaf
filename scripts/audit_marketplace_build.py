@@ -49,9 +49,9 @@ STAGED_TEXT_SUFFIXES = frozenset(
 )
 
 
-# enable_terminal is covered by OFF_ON_EVERY_TARGET below; enable_run_terminal (#348) is also
-# checked as a LABS_ONLY_FLAGS entry (default false, wired once, absent from app.yaml).
-MARKETPLACE_OPT_IN_VARIABLES = ("auto_install_ug", "enable_run_terminal")
+# enable_terminal is covered by OFF_ON_EVERY_TARGET below; enable_run_terminal (#348) and
+# developer_mode (#373) are also checked as LABS_ONLY_FLAGS entries (default false, wired once).
+MARKETPLACE_OPT_IN_VARIABLES = ("auto_install_ug", "enable_run_terminal", "developer_mode")
 MARKETPLACE_PINNED_VARIABLES = {"build_variant": "marketplace"}
 # #257: the packages the Agent Bricks main agent imports at boot. They must be unconditional
 # [project].dependencies (no environment marker), not a dependency group or an extra.
@@ -67,7 +67,13 @@ OFF_ON_EVERY_TARGET = {
 # #348: on for labs (the dev target), "false" by default and on the marketplace target
 # (MARKETPLACE_OPT_IN_VARIABLES), each wired to its env var exactly once; the app refuses it on a
 # marketplace build variant.
-LABS_ONLY_FLAGS = {"enable_run_terminal": "CODAF_ENABLE_RUN_TERMINAL"}
+LABS_ONLY_FLAGS = {
+    "enable_run_terminal": "CODAF_ENABLE_RUN_TERMINAL",
+    "developer_mode": "CODAF_DEVELOPER_MODE",
+}
+LABS_TARGET = "dev"
+# #373: a listing boots from app.yaml, so the edition is written there, exactly once and "false"
+OFF_IN_APP_YAML = "CODAF_DEVELOPER_MODE"
 # #348: a Marketplace listing boots from app.yaml, so these never appear there, not even "false"
 ABSENT_FROM_APP_YAML = ("CODAF_ENABLE_RUN_TERMINAL", "CODAF_ENABLE_LOCAL_TERMINAL")
 
@@ -215,6 +221,13 @@ def _audit_labs_only_flags(dab: dict[str, Any]) -> list[str]:
         default = spec.get("default") if isinstance(spec, dict) else None
         if str(default).strip().lower() != "false":
             errors.append(f'databricks.yml variables.{var_name}.default must be "false"')
+        for target_name, target in (dab.get("targets") or {}).items():
+            override = ((target or {}).get("variables") or {}).get(var_name, "false")
+            if target_name != LABS_TARGET and str(override).strip().lower() != "false":
+                errors.append(
+                    f'databricks.yml targets.{target_name}.variables.{var_name} must be "false" '
+                    f"(labs only: the {LABS_TARGET} target)"
+                )
         for app_name, app in ((dab.get("resources") or {}).get("apps") or {}).items():
             env = [
                 e
@@ -240,6 +253,9 @@ def _audit_app_yaml_flags(app_yaml: dict[str, Any]) -> list[str]:
     for e in env:
         if e.get("name") in ABSENT_FROM_APP_YAML:
             errors.append(f"app.yaml env must not set {e.get('name')}")
+    edition = [e for e in env if e.get("name") == OFF_IN_APP_YAML]
+    if len(edition) != 1 or str(edition[0].get("value")).strip().lower() != "false":
+        errors.append(f'app.yaml env must set {OFF_IN_APP_YAML} exactly once, to "false"')
     variants = [e for e in env if e.get("name") == "CODAF_BUILD_VARIANT"]
     if len(variants) != 1 or str(variants[0].get("value")).strip().lower() != "marketplace":
         errors.append('app.yaml env must set CODAF_BUILD_VARIANT exactly once, to "marketplace"')
