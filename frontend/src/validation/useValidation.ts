@@ -30,7 +30,7 @@ export interface Reading<T> {
 }
 
 /** One view with at most one read in the air: asked for again meanwhile, it reads once more after. */
-function useReading<T>(fetchIt: () => Promise<T>) {
+export function useReading<T>(fetchIt: () => Promise<T>) {
   const [view, setView] = useState<T | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const flight = useRef({ reading: false, again: false, writes: 0, gone: false });

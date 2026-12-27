@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReusableSandboxView, SandboxSettingsView } from "../api/sandboxes";
 import type { AgentAction } from "../state/agentActions";
-import { HoldButton } from "./HoldButton";
+import { HoldButton } from "../components/HoldButton";
 import "./needsYou.styles.css";
 import "./sandboxes.styles.css";
 

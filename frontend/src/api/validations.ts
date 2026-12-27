@@ -11,19 +11,22 @@ import { ApiError } from "./views";
 type Schemas = components["schemas"];
 
 export type ValidationSummary = Schemas["ValidationSummaryView"];
-export type ValidationView = Schemas["ValidationView"];
+export type ValidationView = Omit<Schemas["ValidationView"], "items"> & { items: ChecklistItem[] };
 export type ValidationStage = ValidationView["stage"];
 export type NextStep = Schemas["NextStepView"];
-export type ChecklistItem = Schemas["ChecklistItemView"];
+export type ChecklistItem = Omit<Schemas["ChecklistItemView"], "evidence"> & { evidence: Evidence[] };
 export type ItemStatus = ChecklistItem["status"];
-export type Evidence = Schemas["EvidenceView"];
+/** `sound_read` is absent from an older server; null and absent both mean "not known". */
+export type Evidence = Schemas["EvidenceView"] & { sound_read?: boolean | null };
 export type ProofSource = ChecklistItem["unmet"][number][number];
 export type Fact = Schemas["FactView"];
 export type Point = Schemas["PointView"];
-/** `has_sound` is not in the contract yet: absent and null both mean "not known". */
-export type ValidationFile = Schemas["FileView"] & { has_sound?: boolean | null };
+export type ValidationFile = Schemas["FileView"];
 export type FileKind = ValidationFile["kind"];
 export type PartnerType = NonNullable<ValidationView["track"]>;
+export type PackageView = Schemas["PackageView"];
+export type Manifest = PackageView["manifest"];
+export type Stop = ValidationView["stops"][number];
 export type ValidationSettings = Schemas["ValidationSettingsView"];
 
 /** What the server says for a part of the app that is still to come. */
@@ -46,6 +49,14 @@ export interface ValidationsApi {
   claim(id: string, itemId: string, words: string): Promise<ValidationView>;
   check(id: string): Promise<ValidationView>;
   markAlertSeen(id: string, alertId: number): Promise<ValidationView>;
+  /** A new round of checking: files, points and answers stay, every item is checked again. */
+  startNewCheck(id: string): Promise<ValidationView>;
+  /** The package as it would be sent now; after sending, the one that was sent. */
+  getPackage(id: string): Promise<PackageView>;
+  /** Approves the package with this hash, and is refused if it is no longer the same. */
+  approvePackage(id: string, manifestSha256: string): Promise<PackageView>;
+  /** Can take minutes. Sending the same package again changes nothing. */
+  sendPackage(id: string): Promise<PackageView>;
   /** `onProgress` hears 0 to 1. Aborting `signal` stops the upload. */
   upload(
     id: string,
@@ -66,7 +77,10 @@ const UNREACHABLE = "Couldn't reach PartyFact. Try again.";
 async function refusal(resp: Response): Promise<ApiError> {
   const detail = record(await resp.json().catch(() => null))?.detail;
   const said = record(detail);
-  if (typeof said?.message === "string") return new ApiError(resp.status, said.message, String(said.code ?? ""));
+  if (typeof said?.message === "string") {
+    const stops = Array.isArray(said.stops) ? said.stops.filter((s): s is string => typeof s === "string") : [];
+    return new ApiError(resp.status, said.message, String(said.code ?? ""), stops);
+  }
   const words = typeof detail === "string" ? detail : resp.status >= 500 ? UNREACHABLE : "That didn't work. Try again.";
   return new ApiError(resp.status, words);
 }
@@ -113,6 +127,10 @@ export function createValidationsApi(http: Http, session: SessionApi): Validatio
     claim: (id, itemId, words) => write("POST", at(id, `/items/${enc(itemId)}/claim`), { words }),
     check: (id) => write("POST", at(id, "/check")),
     markAlertSeen: (id, alertId) => write("POST", at(id, `/alerts/${alertId}/seen`)),
+    startNewCheck: (id) => write("POST", at(id, "/cycles")),
+    getPackage: (id) => read(at(id, "/package")),
+    approvePackage: (id, manifestSha256) => write("POST", at(id, "/package/approve"), { manifest_sha256: manifestSha256 }),
+    sendPackage: (id) => write("POST", at(id, "/package/send")),
     upload: (id, kind, file, { onProgress, signal } = {}) =>
       answer(
         csrf().then((t) =>

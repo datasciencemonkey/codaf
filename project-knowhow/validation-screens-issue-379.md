@@ -7,7 +7,7 @@ Code: `frontend/src/validation/`, `frontend/src/api/validations.ts`. Tests: `scr
 `models.test.ts`, and the partner build's half of `test_floor_agent_panel_in_real_chrome`.
 
 - **See every stage:** `npm run dev:fake`, then `#validations/<id>?fake=validations`. The ids are the
-  steps: `describe upload diagram reading points type prove fix review sent`. `?fake=firstRun` is an
+  steps: `describe upload diagram reading points type prove fix review approved sent`. `?fake=firstRun` is an
   install with no volumes yet. The fake has no video to serve; route
   `**/api/validations/*/files/*/content` to a clip, with Range replies or seeking does nothing.
 - **The next step is done inside its box** (`NextStepDesk`). The server's words are its heading, and
@@ -25,5 +25,14 @@ Code: `frontend/src/validation/`, `frontend/src/api/validations.ts`. Tests: `scr
 - **Shared CSS that leaks in:** `styles.css` gives every `input` a 190 px `min-width` (radios too), and
   on phones `floor.css` puts `.fp-next-action` in a named grid area. Both are undone in
   `screens.styles.css`.
-- **Imports:** shared parts of `floor/` only (`StateMark`, `ConfirmButton`, the route). `HoldButton`
-  and `tracks.ts` belong to the developer screens.
+- **Imports:** shared parts of `floor/` only (`StateMark`, `ConfirmButton`, the route). `tracks.ts`
+  belongs to the developer screens. `HoldButton` is in `components/`, its styles in `floor.css`.
+- **The package on screen is never swapped by a read.** `PackageDesk` keeps the one that was shown and
+  approves its hash; a newer one is announced and shown on a press. A write to the package answers
+  with the package, so the validation is read again after it.
+- **A send with no clear answer is asked about, not guessed:** the package is read again, and only if
+  it is not `written` does the page say it does not know. Sending again is safe on the server.
+- **`NOT_SHOWN` in `PackageContents.tsx`** lists what `package.build_manifest` sends and `PackageView`
+  leaves out. When the view gains one of them, show it and take its line away.
+- **Who supplied an answer** is the last line of the partner's own claim (`colleague.ts`); the record
+  has no field for it. A new claim replaces the one before it, so the form starts from that one.

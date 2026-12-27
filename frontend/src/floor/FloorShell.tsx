@@ -97,6 +97,8 @@ export function FloorShell() {
   // The address follows the view: `#validations`, or where the owner was on the developer side
   const { replace } = route;
   const developerRoute = useRef<FloorRoute | null>(null);
+  // The validation that was open when the owner left for the developer side (#379)
+  const openValidation = useRef<string | undefined>(undefined);
   const routeNow = useRef<FloorRoute>(route);
   routeNow.current = route;
   const onValidations = route.validations === true;
@@ -105,8 +107,9 @@ export function FloorShell() {
     const blank = { focusedRunId: null, repoFilter: null, group: "status", fake } as const;
     if (view === "validation" && !onValidations) {
       developerRoute.current = { ...rest, fake, overlay };
-      replace({ ...blank, overlay: overlay === "agent" ? "agent" : null, validations: true });
+      replace({ ...blank, overlay: overlay === "agent" ? "agent" : null, validations: true, validation: openValidation.current });
     } else if (view === "developer" && onValidations) {
+      openValidation.current = rest.validation;
       replace(developerRoute.current ?? { ...blank, overlay: null, home: true });
     }
   }, [view, onValidations, replace]);
@@ -302,7 +305,7 @@ export function FloorShell() {
     <div className="fp-shell" data-testid="floor-shell">
       <TopBar
         home={route.home === true || onValidations}
-        homeHref={view !== "validation" ? homeHref : floorHash({ ...route, validations: true, overlay: null })}
+        homeHref={view !== "validation" ? homeHref : floorHash({ ...route, validations: true, validation: undefined, overlay: null })}
         connections={developer ? summary : null}
         view={session.developerMode ? view : null}
         onChooseView={chooseView}

@@ -4,6 +4,7 @@ import { DescribeForm } from "./Describe";
 import { CheckAgain, EvidenceList, ItemStatusLine, needs, Ways } from "./Item";
 import { usePage } from "./page";
 import { Go, Mark } from "./parts";
+import { PackageDesk } from "./PackageDesk";
 import { PartnerTypeForm } from "./PartnerType";
 import { PointReview } from "./Points";
 import { UploadBox } from "./UploadBox";
@@ -41,7 +42,8 @@ export function NextStepDesk({ onShowAnswers }: { onShowAnswers(): void }) {
         {step.text}
       </h3>
       <p className="fp-visually-hidden" role="status">{step.text}</p>
-      <Task key={key} step={step} onShowAnswers={onShowAnswers} />
+      {/* Approving and sending are about one package: what was on screen stays there between them */}
+      <Task key={["review_package", "send_package"].includes(step.code) ? "package" : key} step={step} onShowAnswers={onShowAnswers} />
     </section>
   );
 }
@@ -112,13 +114,8 @@ function Task({ step, onShowAnswers }: { step: NextStep; onShowAnswers(): void }
       );
     case "review_package":
     case "send_package":
-      return (
-        <p className="fp-val-lede">
-          You will read everything here before it goes anywhere. This part of the app is not ready yet. Your work is saved, and nothing
-          has been sent.
-        </p>
-      );
+      return <PackageDesk />;
     case "wait_for_databricks":
-      return <p className="fp-val-lede">Nothing more to do for now. Everything you sent stays here to read.</p>;
+      return <p className="fp-val-lede">Nothing more to do for now. What you sent stays here to read.</p>;
   }
 }

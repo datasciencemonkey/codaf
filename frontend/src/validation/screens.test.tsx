@@ -252,12 +252,15 @@ describe("one validation", () => {
 
   it("says when a clip could not be heard, and nothing when the server does not say", async () => {
     const api = createFakeApi("validations");
-    const first = app(api, "/type");
+    const show = () => press(/^Show ?done$/);
+    const first = app(api, "/prove");
+    await show();
     await screen.findByRole("region", { name: "Your demo" });
     expect(screen.queryByText(/could not hear/)).toBeNull();
     first.unmount();
-    world(api, "type").files[0].has_sound = false;
-    app(api, "/type");
+    world(api, "prove").evidence["connected.demo"][0].sound_read = false;
+    app(api, "/prove");
+    await show();
     expect(await screen.findByText(/We could not hear this clip/)).toBeTruthy();
   });
 
@@ -267,7 +270,7 @@ describe("one validation", () => {
     for (const stage of ["Describe", "Show", "Prove"]) {
       fireEvent.click(button(new RegExp(`^${stage} ?done$`)));
       expect(screen.queryByText("Show next")).toBeNull();
-      expect(within(screen.getByRole("main")).queryAllByRole("button", { name: /^(Change|Add|Remove|Leave|Save|Upload|Skip|Tell)/ })).toEqual([]);
+      expect(within(screen.getByRole("main")).queryAllByRole("button", { name: /^(Change|Add|Remove|Leave|Save|Upload|Skip|Tell|Ask)/ })).toEqual([]);
     }
   });
 
@@ -307,7 +310,7 @@ describe("staying current", () => {
     const api = createFakeApi("validations");
     app(api);
     expect((await screen.findByRole("link", { name: "Continue with Acme Sync" })).getAttribute("href")).toBe("#validations/describe");
-    expect(within(screen.getByRole("list", { name: "Validations" })).getAllByRole("article").length).toBe(10);
+    expect(within(screen.getByRole("list", { name: "Validations" })).getAllByRole("article").length).toBe(11);
     const reads = count(api, "GET /api/validations");
     world(api, "describe").expectations = "Now described.";
     await act(async () => void window.dispatchEvent(new Event("focus")));

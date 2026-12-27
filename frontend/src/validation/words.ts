@@ -1,4 +1,4 @@
-import type { ChecklistItem, Evidence, FileKind, ItemStatus, PartnerType, ProofSource, ValidationStage, ValidationView } from "../api/validations";
+import type { ChecklistItem, Evidence, FileKind, ItemStatus, PartnerType, ProofSource, Stop, ValidationStage, ValidationView } from "../api/validations";
 import type { MarkKind } from "../floor/StateMark";
 
 /**
@@ -102,6 +102,18 @@ export const ALERT: Readonly<Record<ValidationView["alerts"][number]["kind"], st
   no_longer_compliant: "Something you showed before no longer holds.",
   needs_new_evidence: "This needs newer evidence.",
   lapsed: "This needs to be checked again before it counts.",
+};
+
+/** What keeps a package from being sent, and where to do something about it. */
+export const STOP: Readonly<Record<Stop, string>> = {
+  track_not_confirmed: "The partner type is not confirmed yet.",
+  expectations_not_confirmed: "The description is not written yet.",
+  no_demo: "There is no demo that could be opened yet.",
+  no_diagram: "There is no diagram that could be opened yet.",
+  must_pass_failed: "Something you showed speaks against a must-have item.",
+  must_pass_conflict: "Your evidence disagrees about a must-have item.",
+  score_too_low: "The score is under 60.",
+  already_sent: "This was already sent.",
 };
 
 /** "1:12": a moment in a clip. */
