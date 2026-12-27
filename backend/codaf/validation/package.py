@@ -95,11 +95,14 @@ def shareable_files(snapshot: Snapshot) -> list[Row]:
 
 def _moments(evidence: Any) -> list[dict[str, float]]:
     """Only the times. What was seen at them is the reader's reasoning, which stays."""
+    moments = evidence.get("moments")
     times = []
-    for moment in evidence.get("moments") or ():
-        start, end = moment.get("start_s"), moment.get("end_s")
-        if all(isinstance(t, int | float) and math.isfinite(t) for t in (start, end)):
-            times.append({"start_s": float(start), "end_s": float(end)})
+    for moment in moments if isinstance(moments, list) else ():
+        # A model's answer: anything that is not a pair of times is left out
+        with contextlib.suppress(AttributeError, KeyError, TypeError, ValueError, OverflowError):
+            start, end = float(moment["start_s"]), float(moment["end_s"])
+            if math.isfinite(start) and math.isfinite(end):
+                times.append({"start_s": start, "end_s": end})
     return times
 
 
@@ -140,7 +143,8 @@ def _withdrawn(snapshot: Snapshot) -> list[Row]:
     return [
         {"name": _last_part(f["name"]), "kind": f["kind"], "sha256": f["sha256"],
          "contradicted": sorted(against[f["file_id"]])}
-        for f in snapshot.files if f["state"] == "removed" and f["file_id"] in against
+        for f in snapshot.files
+        if f["kind"] in SHAREABLE_KINDS and f["state"] == "removed" and f["file_id"] in against
     ]
 
 
@@ -218,6 +222,9 @@ def _check(now: Snapshot, approved_sha256: str) -> dict[str, Any]:
     files = shareable_files(now)
     if any(_FILE_ID_RE.fullmatch(f["file_id"]) is None for f in files):
         raise RecordError("bad_file_id")
+    # Without case, which some systems ignore when they unpack
+    if len({entry_name(f["file_id"], f["name"]).lower() for f in files}) != len(files):
+        raise RecordError("duplicate_entry")
     if sum(f["size_bytes"] for f in files) > MAX_PACKAGE_BYTES:
         raise RecordError("package_too_large")
     manifest, sha256 = build_manifest(now)
@@ -264,8 +271,10 @@ async def send(
     """Write the approved package to the outbox and record that it was sent. Returns its id.
 
     Everything is checked three times: before any file is read, again once the zip is built, and
-    again with the validation locked while the zip is written. So nothing the owner or the runner
-    changes in between can be missed. Sending a package that was already sent changes nothing.
+    again with the validation locked while the zip is written. So a change by the owner is either
+    seen by the last check or waits until this ends. A reader's answer stored during the write
+    itself does not wait, and is not in the package. Sending a package that was already sent
+    changes nothing.
     ``db`` is the pool, never a connection: the first two checks must commit before the write.
     """
 

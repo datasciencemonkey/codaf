@@ -21,9 +21,11 @@ Code: `backend/codaf/validation/package.py`, and "Packages" in `record.py`. Test
   one. Until then a zip can be in the outbox while the record says `approved` with an `outbox_path`:
   read that as "maybe there". An app update in between changes `app_version` in the manifest, so the
   owner approves again.
-- **The write to the outbox holds the validation's row** (at most `WRITE_SECONDS`), so nothing can
-  change between the last check and "sent". Reads are not blocked; the runner's writes to that one
-  validation wait.
+- **The write to the outbox holds the validation's row** (at most `WRITE_SECONDS`), so the
+  owner's changes, and the runner's that take that lock, wait until it is recorded. Reads are not
+  blocked. **`add_observation` takes no lock**: a reader's answer can be stored between the last check
+  and "sent", so a sent cycle can hold an answer that its package does not. A lost database connection
+  also ends the lock; the send is then not recorded, and sending again is the recovery.
 - **Lock order: the settings row, then the validation**, as in `receive_file`.
 - **The manifest names every field it holds.** A new column in the record never leaves by itself.
   Reader reasoning, citations, on-screen text, the repo's name and folder names in a file's name stay.

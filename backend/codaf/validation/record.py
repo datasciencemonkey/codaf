@@ -867,7 +867,7 @@ def _snapshot(
     observations: list[Row],
     work: list[Row],
     alerts: list[Row],
-    package: Row | None,
+    package: Row | None = None,
 ) -> Snapshot:
     checklist, sha256 = load_ref(cycle["checklist"]) if cycle["checklist"] else (None, None)
     checked = [f for f in files if f["state"] == "checked"]
@@ -916,7 +916,8 @@ async def request_check(db: DbTarget, validation_id: str, *, owner: str) -> list
 
 @dataclass(frozen=True, slots=True)
 class HeldForPackage:
-    """The owner's validation, locked: nothing in ``now`` can change until the block ends."""
+    """The owner's validation, locked: the owner's changes wait until the block ends. An answer
+    from a reader (``add_observation``) takes no lock, so it can still be stored meanwhile."""
 
     conn: psycopg.AsyncConnection
     now: Snapshot

@@ -37,7 +37,7 @@ async def _add_file(
 ) -> None:
     content = _bytes(file_id)
     await record.receive_file(
-        db, vid, file_id=file_id, kind=kind, name=name or f"{file_id}.bin", media_type=None,
+        db, vid, file_id=file_id, kind=kind, name=name or f"LEAK/{file_id}.bin", media_type=None,
         size_bytes=len(content), sha256=hashlib.sha256(content).hexdigest(),
         volume_path=f"{PRIVATE}/{vid}/{file_id}", owner=OWNER,
     )
@@ -128,10 +128,13 @@ async def test_the_manifest_holds_what_the_design_lists_and_nothing_private(
     await _observe(
         db_conn, vid, "connected.public_apis", "log", "x", "contradicts", user_agent="OldAgent"
     )
-    await _add_file(db_conn, vid, "bad1", "demo", name="old.mp4")
+    await _add_file(db_conn, vid, "bad1", "demo", name="LEAK\\src/old.mp4")
     await _observe(db_conn, vid, "connected.demo", "demo", "bad1", "contradicts")
     await record.remove_file(db_conn, vid, "bad1", owner=OWNER)
     await _add_file(db_conn, vid, "fine1", "demo", state="removed")  # contradicted nothing
+    await _add_file(db_conn, vid, "code1", "repo_bundle", name="leak.bundle")
+    await _observe(db_conn, vid, "connected.docs", "document", "code1", "contradicts")
+    await record.remove_file(db_conn, vid, "code1", owner=OWNER)
 
     manifest, sha256 = await _manifest(db_conn, vid)
     text = package.canonical_json(manifest)
@@ -150,9 +153,9 @@ async def test_the_manifest_holds_what_the_design_lists_and_nothing_private(
         "id": "connected_isv@1", "sha256": snap.cycle["checklist_sha256"],
     }
     assert manifest["app_version"]
-    assert [(f["file_id"], f["kind"], f["size_bytes"]) for f in manifest["files"]] == [
-        (f, k, len(_bytes(f))) for f, k in FILES.items()
-    ]
+    assert [
+        (f["file_id"], f["name"], f["kind"], f["size_bytes"]) for f in manifest["files"]
+    ] == [(f, f"{f}.bin", k, len(_bytes(f))) for f, k in FILES.items()]
     assert manifest["points"] == [{
         "title": "Writes a table", "detail": None, "source": "partner", "file_id": "demo1",
         "start_s": 2.0,
@@ -178,6 +181,18 @@ async def test_the_manifest_holds_what_the_design_lists_and_nothing_private(
         {"source": "document", "observation": "supports", "file_id": "doc1"},
         {"source": "repo", "observation": "supports"},
     ]
+
+
+def test_only_real_times_are_taken_from_a_readers_moments() -> None:
+    good = {"start_s": 1, "end_s": 2.5}
+    bad = [
+        None, "x", 3, [1, 2], {}, {"start_s": 1}, {"start_s": None, "end_s": 1},
+        {"start_s": "LEAK", "end_s": 1}, {"start_s": 10**400, "end_s": 1},
+        {"start_s": 1, "end_s": float("nan")}, {"start_s": 1, "end_s": [2]},
+    ]
+    assert package._moments({"moments": [*bad, good]}) == [{"start_s": 1.0, "end_s": 2.5}]
+    for shape in (None, "text", 5, good):
+        assert package._moments({"moments": shape}) == []
 
 
 async def test_only_checked_shareable_files_are_listed(db_conn: psycopg.AsyncConnection) -> None:
@@ -410,27 +425,44 @@ async def test_a_stale_approval_is_refused(pool: AsyncConnectionPool) -> None:
     assert volumes.writes == []
 
 
-@pytest.mark.parametrize("before_check", [2, 3], ids=["zip being built", "about to write"])
-async def test_a_file_withdrawn_while_sending_does_not_leave(
-    pool: AsyncConnectionPool, monkeypatch: pytest.MonkeyPatch, before_check: int
+def _before_check(
+    monkeypatch: pytest.MonkeyPatch, number: int, change: Callable[[], Awaitable[Any]]
 ) -> None:
-    vid, volumes = await _ready(pool), Volumes()
-    await _prove_twice(pool, vid)
-    await _approve(pool, vid)
+    """Run ``change`` just before the given one of the three checks that ``send`` makes."""
     hold, checks = record.hold_for_package, 0
 
     @contextlib.asynccontextmanager
     async def counted(*args: Any, **given: Any) -> AsyncIterator[record.HeldForPackage]:
         nonlocal checks
         checks += 1
-        if checks == before_check:
-            await record.remove_file(pool, vid, "doc1", owner=OWNER)
+        if checks == number:
+            await change()
         async with hold(*args, **given) as held:
             yield held
 
     monkeypatch.setattr(record, "hold_for_package", counted)
+
+
+@pytest.mark.parametrize("number", [2, 3], ids=["zip being built", "about to write"])
+@pytest.mark.parametrize("change", ["file withdrawn", "another package approved"])
+async def test_a_change_while_sending_stops_it(
+    pool: AsyncConnectionPool, monkeypatch: pytest.MonkeyPatch, number: int, change: str
+) -> None:
+    vid, volumes = await _ready(pool), Volumes()
+    await _prove_twice(pool, vid)
+    await _approve(pool, vid)
+
+    async def withdraw() -> None:
+        await record.remove_file(pool, vid, "doc1", owner=OWNER)
+
+    async def approve_another() -> None:
+        monkeypatch.undo()  # approving holds the validation too
+        await record.add_claim(pool, vid, "connected.docs", "One more thing", owner=OWNER)
+        await _approve(pool, vid)
+
+    _before_check(monkeypatch, number, withdraw if change == "file withdrawn" else approve_another)
     await _refused("package_changed", volumes.send(pool, vid))
-    assert (checks, volumes.writes) == (before_check, [])
+    assert volumes.writes == []
 
 
 async def _prove_twice(db: AsyncConnectionPool, vid: str) -> None:
@@ -491,6 +523,37 @@ def test_a_path_outside_the_outbox_is_refused() -> None:
     ):
         with pytest.raises(record.RecordError, match="outside_outbox"):
             package.check_outbox_path(path, OUTBOX)
+
+
+async def test_send_looks_at_the_path_just_before_the_write(
+    pool: AsyncConnectionPool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vid, volumes = await _ready(pool), Volumes()
+    await _approve(pool, vid)
+    monkeypatch.setattr(package, "_outbox_path", lambda held: "/Volumes/main/pf/third/a.zip")
+    await _refused("outside_outbox", volumes.send(pool, vid))
+    assert volumes.writes == []
+
+
+@pytest.mark.parametrize(("files", "code"), [
+    ({"a.b": "x.pdf"}, "bad_file_id"),
+    ({"a": "b-c.pdf", "a-b": "c.pdf"}, "duplicate_entry"),
+    ({"a": "x.pdf", "A": "X.pdf"}, "duplicate_entry"),
+])
+async def test_files_that_could_collide_in_the_zip_are_refused(
+    pool: AsyncConnectionPool, files: dict[str, str], code: str
+) -> None:
+    vid, volumes = await _ready(pool), Volumes()
+    package_id = await _approve(pool, vid)
+    for file_id, name in files.items():
+        await _add_file(pool, vid, file_id, "other", name=name)
+    await _refused(code, _approve(pool, vid))
+    await _run(
+        pool, "UPDATE codaf.validation_packages SET manifest_sha256 = %s WHERE package_id = %s",
+        (await _manifest(pool, vid))[1], package_id,
+    )
+    await _refused(code, volumes.send(pool, vid))
+    assert volumes.writes == []
 
 
 async def test_a_crash_after_the_write_neither_loses_nor_doubles_the_package(
