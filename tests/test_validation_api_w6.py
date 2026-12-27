@@ -24,7 +24,7 @@ from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
 from codaf.protocols import FakeCredentialBroker
-from codaf.validation import record
+from codaf.validation import package, record
 from codaf.validation.checklist import load_ref
 
 NOW = datetime(2026, 12, 27, tzinfo=UTC)
@@ -482,8 +482,9 @@ async def test_text_postgres_cannot_hold_is_refused_in_every_field(
 
 
 def test_every_code_the_record_can_refuse_with_has_an_answer() -> None:
-    source = inspect.getsource(record)
-    codes = set(re.findall(r'RecordError\("([a-z_]+)"\)', source))
+    source = inspect.getsource(record) + inspect.getsource(package)
+    codes = set(re.findall(r'(?:RecordError|super\(\).__init__)\("([a-z_]+)"\)', source))
+    assert "cannot_send" in codes
     for field in re.findall(r'_text\("([a-z_]+)"', source):
         codes |= {f"{field}_{end}" for end in ("empty", "too_long", "invalid")}
     assert len(codes) > 40
