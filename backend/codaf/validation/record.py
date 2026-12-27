@@ -65,6 +65,7 @@ class Snapshot:
     validation: Row
     cycle: Row
     checklist: Checklist | None  # None until the track is confirmed
+    checklist_sha256: str | None  # of the file as it is now
     checklist_changed: bool  # the file is not the one this cycle started with
     facts: dict[str, Row]
     files: list[Row]
@@ -72,6 +73,8 @@ class Snapshot:
     observations: list[Row]
     work: list[Row]
     alerts: list[Row]  # raised and not seen yet
+    package: Row | None  # the newest one approved in this cycle, without its manifest
+    basis: Basis
     results: list[ItemResult]
     score: int
     can_send: bool
@@ -836,11 +839,19 @@ async def _snapshots(
         " AND seen_at IS NULL ORDER BY alert_id",
         ids,
     )
+    packages = await by(
+        "cycle_id",
+        "SELECT DISTINCT ON (cycle_id) package_id, cycle_id, manifest_sha256, state, approved_at,"
+        " written_at, outbox_path, zip_sha256, created_at FROM codaf.validation_packages"
+        " WHERE cycle_id = ANY(%s) ORDER BY cycle_id, created_at DESC, package_id",
+        cycle_ids,
+    )
     return [
         _snapshot(
             v, c, facts.get(c["cycle_id"], []), files.get(c["cycle_id"], []),
             points.get(c["cycle_id"], []), observations.get(c["cycle_id"], []),
             work.get(c["cycle_id"], []), alerts.get(v["validation_id"], []),
+            next(iter(packages.get(c["cycle_id"], [])), None),
         )
         for v in validations
         if (c := cycles.get(v["validation_id"])) is not None
@@ -856,9 +867,16 @@ def _snapshot(
     observations: list[Row],
     work: list[Row],
     alerts: list[Row],
+    package: Row | None = None,
 ) -> Snapshot:
     checklist, sha256 = load_ref(cycle["checklist"]) if cycle["checklist"] else (None, None)
     checked = [f for f in files if f["state"] == "checked"]
+    basis = Basis(
+        facts={f["fact_id"]: f["value"] for f in facts},
+        checked_files=frozenset(f["file_id"] for f in checked),
+        commit_sha=cycle["commit_sha"],
+        user_agent_product=validation["user_agent_product"],
+    )
     results = evaluate(
         checklist.items if checklist else (),
         [
@@ -868,12 +886,7 @@ def _snapshot(
             )
             for o in observations
         ],
-        Basis(
-            facts={f["fact_id"]: f["value"] for f in facts},
-            checked_files=frozenset(f["file_id"] for f in checked),
-            commit_sha=cycle["commit_sha"],
-            user_agent_product=validation["user_agent_product"],
-        ),
+        basis,
     )
     sendable, stops = can_send(
         results,
@@ -883,10 +896,10 @@ def _snapshot(
     )
     return Snapshot(
         validation=validation, cycle=cycle, checklist=checklist,
-        checklist_changed=sha256 != cycle["checklist_sha256"],
+        checklist_sha256=sha256, checklist_changed=sha256 != cycle["checklist_sha256"],
         facts={f["fact_id"]: f for f in facts}, files=files, points=points,
-        observations=observations, work=work, alerts=alerts, results=results,
-        score=score(results), can_send=sendable, stops=stops,
+        observations=observations, work=work, alerts=alerts, package=package,
+        basis=basis, results=results, score=score(results), can_send=sendable, stops=stops,
     )
 
 
@@ -895,6 +908,94 @@ async def request_check(db: DbTarget, validation_id: str, *, owner: str) -> list
     async with _tx(db) as conn:
         _, cycle = await _lock_open(conn, validation_id, owner)
         return await create_work_for(conn, "check", cycle_id=cycle["cycle_id"])
+
+
+# --- Packages ---------------------------------------------------------------------------------
+# For ``package.py`` only, which decides what may be approved and sent.
+
+
+@dataclass(frozen=True, slots=True)
+class HeldForPackage:
+    """The owner's validation, locked: the owner's changes wait until the block ends. An answer
+    from a reader (``add_observation``) takes no lock, so it can still be stored meanwhile."""
+
+    conn: psycopg.AsyncConnection
+    now: Snapshot
+    outbox: str  # the volume in use
+
+
+@contextlib.asynccontextmanager
+async def hold_for_package(
+    db: DbTarget,
+    validation_id: str,
+    *,
+    owner: str,
+    private_override: str | None = None,
+    outbox_override: str | None = None,
+) -> AsyncIterator[HeldForPackage]:
+    """One transaction with the owner's validation and the volume settings held.
+
+    The volumes in use (the deploy's overrides, else the saved settings) are checked too: neither
+    may ever have had the other's role.
+    """
+    async with _tx(db) as conn:
+        # The settings first, as in receive_file, so that the two cannot deadlock
+        await conn.execute("SELECT 1 FROM codaf.validation_settings WHERE id = 1 FOR SHARE")
+        validation = await _lock(conn, validation_id, owner)
+        settings = await get_settings(conn)
+        private = private_override or settings["private_volume"]
+        outbox = outbox_override or settings["outbox_volume"]
+        if not private or not outbox:
+            raise RecordError("volumes_not_set")
+        await check_volume_roles(conn, private, outbox)
+        now = (await _snapshots(conn, [validation], evidence=True))[0]
+        yield HeldForPackage(conn, now, parse_volume(outbox))
+
+
+async def approve_package(
+    held: HeldForPackage, manifest: Mapping[str, Any], manifest_sha256: str
+) -> str:
+    """Record what the owner approved. An earlier approval stays as a row, and no longer counts."""
+    if not held.now.is_open:
+        raise RecordError("no_open_cycle")
+    package_id = _new_id()
+    # Not NOW(), which is when this transaction began, maybe before one it then waited for: the
+    # newest approval must be the one that was made last
+    clock = await _one(held.conn, "SELECT clock_timestamp() AS now")
+    when = clock["now"] if clock else None
+    await _insert(
+        held.conn, "validation_packages", held.now.validation, package_id=package_id,
+        cycle_id=held.now.cycle["cycle_id"], manifest=Jsonb(dict(manifest)),
+        manifest_sha256=manifest_sha256, state="approved", approved_at=when, created_at=when,
+    )
+    return package_id
+
+
+async def set_package_path(held: HeldForPackage, outbox_path: str, zip_sha256: str) -> None:
+    """Record where the approved package is about to go. Commit this before writing there, so a
+    crash cannot make the record forget that the volume was an outbox."""
+    await _change_approved(
+        held, "outbox_path = %s, zip_sha256 = %s", outbox_path, zip_sha256
+    )
+
+
+async def mark_package_written(held: HeldForPackage) -> None:
+    """The package is in the outbox: record that, and that its cycle was sent, as one change."""
+    await _change_approved(held, "state = 'written', written_at = NOW()")
+    if not await mark_sent(
+        held.conn, held.now.cycle["cycle_id"], owner=held.now.validation["launched_by"]
+    ):
+        raise RecordError("no_open_cycle")
+
+
+async def _change_approved(held: HeldForPackage, change: str, *args: Any) -> None:
+    done = await held.conn.execute(
+        "UPDATE codaf.validation_packages SET "  # noqa: S608 - fixed text from this file
+        + change + " WHERE package_id = %s AND state = 'approved'",
+        (*args, held.now.package["package_id"] if held.now.package else None),
+    )
+    if done.rowcount == 0:
+        raise RecordError("not_approved")
 
 
 # --- Which background work ----------------------------------------------------------------------
