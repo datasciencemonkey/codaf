@@ -69,8 +69,9 @@ are retired (`agentbricks-only-257.md`). Lines below that mention the orchestrat
   `RunConfig(tracing_disabled=True)`.
 - **Parity by construction (until #257):** the eight carried-over tools were the orchestrator's
   own `@beta_async_tool` closures, bridged into `FunctionTool`s with the same JSON schemas; since
-  #257 they are native in `agentbricks/bounded.py`, and the conversation rows, alerts, plan
-  hand-off and final-card merge live in `memory/conversation.py` and `agentbricks/cards.py`
+  #257 they are native (since #394 in `developer/agent/bounded.py`), and the conversation rows, alerts, plan
+  hand-off and final-card merge live in `memory/conversation.py`, `developer/agent/handoff.py`
+  and `agentbricks/cards.py`
   (`agentbricks-only-257.md`). Usage goes to `codaf.llm_calls` (Gate #5 spend).
 - **New tools:** `dispatch_run` writes one `codaf.intake` row (`source='main_agent'`, reused when an
   identical one is queued). It never touches runs, an approved ticket, an existing factory config

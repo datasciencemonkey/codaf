@@ -24,6 +24,7 @@ from codaf.auth.middleware import JwksVerifier
 from codaf.config import Settings, load_settings
 from codaf.editions import load_parts
 from codaf.protocols import CredentialBroker
+from codaf.tasks import stop_tasks
 
 logger = logging.getLogger(__name__)
 
@@ -208,20 +209,15 @@ class DualListenerServer:
                 async with asyncio.timeout(min(8.5, remaining)):
                     await asyncio.gather(*all_tasks, return_exceptions=True)
             except TimeoutError:
-                for t in all_tasks:
-                    if not t.done():
-                        t.cancel()
                 with contextlib.suppress(TimeoutError):
                     async with asyncio.timeout(max(0.2, shutdown_deadline - time.monotonic())):
-                        await asyncio.gather(*all_tasks, return_exceptions=True)
+                        await stop_tasks(all_tasks)
             for finished in done:
                 exc = finished.exception()
                 if exc is not None:
                     raise exc
         finally:
-            ready_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await ready_task
+            await stop_tasks([ready_task])
             deadline = shutdown_deadline or (time.monotonic() + 10.0)
             # Cleanly terminate active PTYs, Omnigent & A2UI tasks within single 10s budget (B6)
             term_mgr = getattr(self.main_app.state, "terminal_manager", None)
@@ -240,12 +236,10 @@ class DualListenerServer:
                         await omni_sup.stop()
             a2ui_tasks = getattr(self.main_app.state, "a2ui_turn_tasks", None)
             if a2ui_tasks:
-                for t in list(a2ui_tasks):
-                    t.cancel()
                 rem = max(0.1, deadline - time.monotonic())
                 with contextlib.suppress(Exception):
                     async with asyncio.timeout(min(1.0, rem)):
-                        await asyncio.gather(*list(a2ui_tasks), return_exceptions=True)
+                        await stop_tasks(list(a2ui_tasks))
             if unix_sock is not None:
                 unix_sock.close()
                 if sock_path.exists():

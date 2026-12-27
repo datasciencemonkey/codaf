@@ -46,6 +46,7 @@ from codaf.interfaces.components import ComponentContext
 from codaf.interfaces.main_agent import DEVELOPER_TOOLS, MAIN_AGENT_TOOLS, MainAgentTurn
 from codaf.llm.ticket_drafter import TicketDrafter
 from codaf.omnigent.supervisor import OmnigentHostSupervisor
+from codaf.part import ToolWords
 from codaf.protocols import FakeCredentialBroker
 from codaf.server import serve_app
 from codaf.skills.service import SkillsAccess
@@ -54,6 +55,12 @@ from codaf.validation.prompt import VALIDATION_SYSTEM_PROMPT
 from codaf.worker.loop import FactoryWorker
 
 WS_HOST = "https://ws.cloud.databricks.com"
+INSTRUCTIONS = Path(__file__).parent / "fixtures" / "agent-instructions"
+TOOL_ORDER = (
+    "list_factories", "list_sandboxes", "query_runs", "get_run", "invoke_mcp_tool",
+    "draft_tickets", "render_surface", "genie_ask", "dispatch_run", "run_status",
+    "read_evidence", "list_skills", "load_skill", "read_skill_files",
+)
 VALIDATION_TOOLS = {"render_surface", "genie_ask", "list_skills", "load_skill", "read_skill_files"}
 
 
@@ -115,8 +122,12 @@ async def test_the_agents_tools_and_instructions_agree_in_each_edition(
     )
     body: dict[str, Any] = gateway.requests[0]["body"]
     system = body["messages"][0]["content"]
-    # The whole text: nothing else asked for a preference block or a route hint
-    assert system == (MAIN_AGENT_SYSTEM_PROMPT if developer_mode else VALIDATION_SYSTEM_PROMPT)
+    # The whole text and the order of the tools, as reviewed: a change to either shows in the diff
+    edition = "developer" if developer_mode else "validation"
+    assert f"{system}\n" == (INSTRUCTIONS / f"{edition}.md").read_text(encoding="utf-8")
+    assert [t["function"]["name"] for t in body["tools"]] == [
+        name for name in TOOL_ORDER if developer_mode or name in VALIDATION_TOOLS
+    ]
     assert _named_tools(json.dumps(system)) == offered
     # read_evidence's description names the validate_pwaf validator, which is no tool of its own
     assert _named_tools(json.dumps(body["tools"])) - {"validate_pwaf"} == offered
@@ -131,7 +142,7 @@ async def test_an_agent_whose_tools_are_not_the_named_ones_runs_no_turn(pg_dsn: 
     turn = MainAgentTurn(owner_user="o", prompt="p", mode="m", obo_token="tok")
     for named, built in (({"run_status"}, []), (set(), ["run_status"]), (set(), ["genie_ask"])):
         part = ValidationAgent()
-        part.tool_names = frozenset(named)
+        part.tools = {name: ToolWords(1, "", "") for name in named}
         part.build_tools = lambda *_a, _b=built, **_k: [  # type: ignore[method-assign]
             SimpleNamespace(name=n) for n in _b
         ]
