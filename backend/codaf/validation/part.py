@@ -41,7 +41,7 @@ class ValidationAgent(AgentPart):
         self._conn = conn
         self._settings = settings
         self._runner = runner
-        self._told: dict[str, frozenset[str]] = {}  # per owner, what the last answer could know
+        self._told: dict[str, frozenset[str]] = {}  # per owner, the ended work it was told about
         self._has_some: set[str] = set()  # the owners whose last read found a validation
 
     def _kick(self) -> bool:
@@ -64,7 +64,7 @@ class ValidationAgent(AgentPart):
         notes["quiet_if_unread"] = developer and turn.owner_user not in self._has_some
         self._kick()
         state = await self._read(turn.owner_user)
-        notes["told"] = (turn.owner_user, state.finished)
+        notes["owner"], notes["told"] = turn.owner_user, state.finished
         if state.told is None:
             self._has_some.discard(turn.owner_user)
             return "" if developer else json.dumps(NO_VALIDATION)
@@ -75,7 +75,10 @@ class ValidationAgent(AgentPart):
         self, turn: MainAgentTurn, *, secrets: tuple[str, ...], notes: dict[str, Any]
     ) -> list[FunctionTool]:
         async def read(validation_id: str | None) -> dict[str, Any]:
-            return (await self._read(turn.owner_user, validation_id)).told or NO_VALIDATION
+            state = await self._read(turn.owner_user, validation_id)
+            notes["owner"] = turn.owner_user
+            notes["told"] = notes.get("told", frozenset()) | state.finished
+            return state.told or NO_VALIDATION
 
         return build_validation_tools(
             read=read, kick=self._kick, secrets=secrets, cards=notes.setdefault("cards", []),
@@ -85,8 +88,9 @@ class ValidationAgent(AgentPart):
     async def closing_blocks(self, notes: Mapping[str, Any]) -> list[dict[str, Any]]:
         """The turn was answered: what it told is no news next time. Then its links."""
         if "told" in notes:
-            owner, finished = notes["told"]
-            self._told[owner] = finished
+            # Added to: a turn that started before the last one ended knows less
+            owner = notes["owner"]
+            self._told[owner] = self._told.get(owner, frozenset()) | notes["told"]
         blocks: list[dict[str, Any]] = []
         for n, card in enumerate(notes.get("cards", ())[:3]):
             where = f"[{card['label']}]({card['link']})" if card["link"] else (

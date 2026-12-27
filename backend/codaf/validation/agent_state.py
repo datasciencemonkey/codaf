@@ -75,7 +75,7 @@ _ALERTS: Final[dict[str, str]] = {
 
 class State(NamedTuple):
     told: dict[str, Any] | None  # None: the owner has no validation
-    finished: frozenset[str]  # every row that has ended, for the next turn's "since"
+    finished: frozenset[str]  # the ended rows that are no news any more once this is answered
 
 
 def untrusted(text: Any, limit: int = MAX_NAME_CHARS) -> dict[str, str]:
@@ -107,7 +107,7 @@ async def read_state(
     """The validation with ``validation_id``, else the open one that something happened in last,
     and one line about each of a few others.
 
-    ``running``: this app has a runner. ``told_before``: the ``finished`` of the last turn that was
+    ``running``: this app has a runner. ``told_before``: the ``finished`` of the turns that were
     answered. None after a restart: then the time of the newest stored turn decides.
     """
     async with acquire_connection(db) as conn, conn.transaction():
@@ -127,27 +127,31 @@ async def read_state(
             (now, await _is_approved(conn, now, owner, settings))
             for now in (main, *others[:MAX_OTHERS])
         ]
-    finished = frozenset(w["work_id"] for now in found for w in now.work if w["state"] in _ENDED)
-
     def is_news(work: Row) -> bool:
         if work["state"] not in _ENDED:
             return False
         if told_before is not None:
             return work["work_id"] not in told_before
-        return since is not None and work["updated_at"] > since
+        return since is None or work["updated_at"] > since
 
     host = str(getattr(settings, "app_host", "") or "")
     told = _in_full(*shown[0], running=running, host=host, is_news=is_news)
     told["other_validations"] = [
         {
             **_in_short(now, approved, running=running, host=host),
-            "finished_since_last_message": sum(map(is_news, now.work)),
+            "finished_not_told_yet": sum(map(is_news, now.work)),
         }
         for now, approved in shown[1:]
     ]
     if len(others) > MAX_OTHERS:
         told["other_validations_not_listed"] = len(others) - MAX_OTHERS
-    return State(_fit(told), finished)
+    told = _fit(told)
+    # A row that is only counted, or that did not fit, stays news
+    listed = _newest(main.work, is_news)[: len(told["finished_since_last_message"])]
+    ended = [w for now in found for w in now.work if w["state"] in _ENDED]
+    return State(told, frozenset(
+        w["work_id"] for w in ended if w in listed or not is_news(w)
+    ))
 
 
 async def _newest_turn(conn: psycopg.AsyncConnection, owner: str) -> datetime | None:

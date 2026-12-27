@@ -200,6 +200,57 @@ async def test_a_failed_read_is_no_news_to_a_developer_without_a_validation(
     assert await quiet(_agent(db_conn)) is False  # the validation app always says so
 
 
+async def test_what_was_left_out_of_the_state_is_told_the_next_time(
+    db_conn: psycopg.AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    part = _agent(db_conn)
+    turn = MainAgentTurn(owner_user=OWNER, prompt="p", mode="m")
+    other = await _new(db_conn, "Other")
+    vid = await _new(db_conn)
+
+    async def answered() -> dict[str, Any]:
+        notes: dict[str, Any] = {}
+        told = json.loads(await part.turn_context(turn, notes=notes))
+        await part.closing_blocks(notes)
+        return told
+
+    await db_conn.execute(
+        "UPDATE codaf.validation_settings SET private_volume = '/Volumes/main/pf/private',"
+        " outbox_volume = '/Volumes/main/pf/outbox'"
+    )
+    await answered()
+    await _work(db_conn, other, "o", "read_demo", "done")
+    names = [f"file {n:02}" for n in range(14)]
+    for n, name in enumerate(names):
+        await _add_file(db_conn, vid, f"f{n}", "other", name=name)
+        await _work(db_conn, vid, f"w{n}", "read_diagram", "done",
+                    input=json.dumps({"file_id": f"f{n}", "target": name}))
+    await db_conn.execute("DELETE FROM codaf.validation_work WHERE kind = 'check_file'")
+    monkeypatch.setattr(agent_state, "MAX_STATE_BYTES", 3000)
+    seen: list[str] = []
+    shortened = turns = 0
+    while len(seen) < len(names):
+        told = await answered()
+        new = [w["file"]["untrusted"] for w in told["finished_since_last_message"]]
+        assert new
+        shortened += "lines_left_out" in told
+        # Only counted, so still to be told in full
+        assert [o["finished_not_told_yet"] for o in told["other_validations"]] == [1]
+        seen += new
+        turns += 1
+    assert sorted(seen) == names and turns > 1 and shortened  # each once
+    assert (await answered())["finished_since_last_message"] == []
+
+    # The other one's news is told when the agent reads it, and counts from then on
+    notes: dict[str, Any] = {}
+    await part.turn_context(turn, notes=notes)
+    read = {t.name: t for t in part.build_tools(turn, secrets=(), notes=notes)}["get_validation"]
+    got = await read.on_invoke_tool(None, json.dumps({"validation_id": other}))  # type: ignore[arg-type]
+    assert len(json.loads(got)["finished_since_last_message"]) == 1
+    await part.closing_blocks(notes)
+    assert [o["finished_not_told_yet"] for o in (await answered())["other_validations"]] == [0]
+
+
 async def test_it_says_why_something_waits_and_that_nothing_runs_without_a_runner(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
