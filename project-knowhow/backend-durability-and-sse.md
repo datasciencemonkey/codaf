@@ -14,7 +14,7 @@ Verified lessons captured during Cycle 5B (`#56`, `#58`, `#60`, `#61`) against r
 
 ## Worker Supervision & Lease Recovery (`#56`)
 - `FactoryWorker.stop()` MUST reset `self._epoch = 0`; otherwise `worker.is_leader` (`self._epoch > 0`) remains `True` after a `lease_lost` stop and the supervised loop never re-acquires the advisory lock.
-- Isolate `worker_coro` from the `asyncio.wait([tcp_task, uds_task], return_when=FIRST_COMPLETED)` lifecycle in `DualListenerServer.serve()` so transient worker crashes or `LeaderAcquisitionError` standby retries never bring down the ASGI listeners.
+- Isolate the background work (`background`, each part's `run`) from the `asyncio.wait([tcp_task, uds_task], return_when=FIRST_COMPLETED)` lifecycle in `DualListenerServer.serve()` so transient worker crashes or `LeaderAcquisitionError` standby retries never bring down the ASGI listeners.
 - Set `timeout_graceful_shutdown=8` on both `uvicorn.Config` instances and terminate active PTYs, Omnigent host, and tracked A2UI tasks within 10s so Databricks Apps' 15s `SIGTERM` budget is always honored.
 
 ## Live Durable SSE & Async `202` A2UI Turns (`#60`)

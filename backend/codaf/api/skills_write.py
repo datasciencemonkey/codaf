@@ -54,7 +54,6 @@ from codaf.skills.sources import fetch_github_skill, fetch_uc_skill
 from codaf.skills.uc import UC_NAME_PART, SchemaNotOwnedError, UcSkillsError
 
 logger = logging.getLogger(__name__)
-MOUNTED_WHEN = "developer_mode"  # #373: these routes do not exist in the validation app
 router = APIRouter(prefix="/api/skills", tags=["skills"])
 
 _TEAM = "default"

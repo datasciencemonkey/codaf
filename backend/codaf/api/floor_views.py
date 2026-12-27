@@ -72,7 +72,6 @@ from codaf.gate.holds import GateHold, auth_runway_hold
 from codaf.github.links import _trusted_repo_base, trusted_issue_url
 from codaf.worker import messaging
 
-MOUNTED_WHEN = "developer_mode"  # #373: these routes do not exist in the validation app
 router = APIRouter(tags=["floorplan"])
 
 SHIPPED_PAGE = 20

@@ -51,12 +51,12 @@ from codaf.api import floor_views
 from codaf.api.run_chat import MAX_MESSAGE_CHARS, post_worker_message
 from codaf.api.views import ApprovalView, RunState, RunView
 from codaf.db.pool import DbTarget
+from codaf.developer.agent.tools import dispatch_run
 from codaf.github.public_repo import lookup_public_repo
 from codaf.observability import emit_security_audit
 
 logger = logging.getLogger(__name__)
 
-MOUNTED_WHEN = "developer_mode"  # #373: these routes do not exist in the validation app
 router = APIRouter(tags=["mcp"])
 
 # The newest first; an unknown version asked for gets the newest (MCP lifecycle rules)

@@ -6,13 +6,13 @@ description: The edition flag (#373). How a feature is kept out of the validatio
 `Settings.developer_mode` is read once in `config.load_settings`. Off (the default) is the
 validation app; on needs `CODAF_BUILD_VARIANT=dev` or a local `CODAF_DEV_MODE=true`.
 
-- **A new developer route** goes in a module with `MOUNTED_WHEN = "developer_mode"`, and on
+- **A new developer route** goes in a module named in `DEVELOPER_ROUTES` in `editions.py`, and on
   `DEVELOPER_ROUTES` in `tests/test_app_and_route_audit.py`. A module holding both kinds is split:
   `floor_views` (from `floorplan`), `auth_secure_code` (from `auth`), `skills_write` (from
   `skills`). Paths and shapes stay, so only the order of `shared/openapi.json` moves.
-- **What is None in the validation app:** `app.state.worker`, `github_vault`, `sandbox_client`,
-  `prepare_worker` and `omnigent_supervisor`, and `DualListenerServer.path_a_app`. `attach_to`
-  takes the None.
+- **What the validation app does not have:** `app.state.worker`, `github_vault`, `sandbox_client`,
+  `prepare_worker` and `omnigent_supervisor` are not set, so read them with `getattr(..., None)`.
+  `DualListenerServer.path_a_app` is None. The developer part sets them (`developer/runtime.py`).
 - **The broker is OBO only there.** With the secure-code broker, a session stored before an
   upgrade would still be used, with no route left to sign it out. `bootstrap_runtime` refuses to
   start the validation app with a broker whose `uses_stored_sign_in` is true.

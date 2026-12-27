@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import APIRouter, FastAPI
 
 import codaf.api as api_pkg
+from codaf.editions import routes_left_out
 
 EXCLUDED_MODULES = frozenset({"registry", "path_a_app", "__init__"})
 
@@ -16,11 +17,13 @@ EXCLUDED_MODULES = frozenset({"registry", "path_a_app", "__init__"})
 def discover_builtin_routers(settings: Any = None) -> list[tuple[str, APIRouter]]:
     """Discover every APIRouter exported as `router` in codaf.api.* modules.
 
-    A module that names a settings flag in ``MOUNTED_WHEN`` (#348) is mounted only while that flag
-    is on: with it off its routes do not exist."""
+    With developer mode off, the developer app's modules are not imported, so their routes do not
+    exist (#373, #394). A module that names a settings flag in ``MOUNTED_WHEN`` (#348) is mounted
+    only while that flag is on."""
+    left_out = EXCLUDED_MODULES | routes_left_out(settings)
     found: list[tuple[str, APIRouter]] = []
     for mod_info in sorted(pkgutil.iter_modules(api_pkg.__path__), key=lambda m: m.name):
-        if mod_info.name in EXCLUDED_MODULES or mod_info.name.startswith("_"):
+        if mod_info.name in left_out or mod_info.name.startswith("_"):
             continue
         mod = importlib.import_module(f"codaf.api.{mod_info.name}")
         router = getattr(mod, "router", None)

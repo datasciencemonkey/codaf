@@ -39,14 +39,15 @@ async def test_the_runtime_builds_the_main_agent_and_only_the_main_app_gets_it(
     async with runtime.bootstrap_runtime(
         settings, dsn=pg_dsn, workspace_host=WS, cred_key="v1:test-key-182"
     ) as rt:
+        dev = rt.parts["developer"]
         rt.attach_to(main_app, path_a_app)
         assert isinstance(rt.main_agent, AgentBricksMainAgent)
         assert main_app.state.main_agent is rt.main_agent
         assert not hasattr(path_a_app.state, "main_agent")
         # Path A drafts tickets through the same drafter, never through the agent
-        assert path_a_app.state.ticket_drafter is rt.ticket_drafter
-        assert rt.main_agent._parts[-1]._drafter is rt.ticket_drafter
-        assert rt.main_agent._model == rt.ticket_drafter.model == "system.ai.claude-sonnet-5-5"
+        assert path_a_app.state.ticket_drafter is dev.ticket_drafter
+        assert rt.main_agent._parts[-1]._drafter is dev.ticket_drafter
+        assert rt.main_agent._model == dev.ticket_drafter.model == "system.ai.claude-sonnet-5-5"
         assert rt.main_agent._refusal_fallback_model == "system.ai.claude-haiku-5-5"
         assert rt.main_agent._a2ui is rt.a2ui_engine
         assert rt.main_agent._genie is rt.genie

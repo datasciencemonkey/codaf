@@ -96,7 +96,7 @@ the SDK), `backend/codaf/execution/sandbox.py` (dispatcher, target, reaper, comp
 - `register_components` skips a slot that is already overridden, so tests that pre-register
   `sandbox_client`/`target_resolver` keep theirs (otherwise `ComponentConflictError` at boot).
 - Bootstrapping now loads this provider, so a default boot has an `SdkSandboxClient` and a
-  `SandboxDispatcher`; `build_default_target_resolver` keeps its signature for `runtime.py`.
+  `SandboxDispatcher`.
 - The loop used to call `target_resolver(factory_id, factory)`; it now passes the factory's
   `execution_target`, which is what the resolver contract says.
 - A fake `sleep` in polling tests must `await asyncio.sleep(0)`: `InMemorySandboxClient` never
