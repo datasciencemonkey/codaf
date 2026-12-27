@@ -3,7 +3,7 @@ import type { RunView } from "../api/types";
 import { AgentText } from "./AgentText";
 import { clock } from "./approvalText";
 import { Conveyor } from "./Conveyor";
-import { bayNumber } from "./floorModel";
+import { bayNumber } from "./runState";
 import type { RowModel } from "./rowModel";
 import { formatRelativeTime } from "./runText";
 import { StateMark } from "./StateMark";

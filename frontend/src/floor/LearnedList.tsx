@@ -1,5 +1,5 @@
 import type { PreferenceView } from "../api/types";
-import { AgentText } from "./ApprovalCard";
+import { AgentText } from "./AgentText";
 import { ConfirmButton } from "./ConfirmButton";
 import { ORIGIN_LABEL, PREFERENCE_STATUS } from "./agentSheetText";
 

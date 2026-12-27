@@ -4,7 +4,7 @@ import type { AgentAction, AgentOutcome } from "../state/agentActions";
 import type { AgentState } from "../state/useAgentView";
 import { AddSkill } from "./AddSkill";
 import { InstallReadout, ShareBuiltin } from "./AgentAdvanced";
-import { AgentText } from "./ApprovalCard";
+import { AgentText } from "./AgentText";
 import { LearnedList } from "./LearnedList";
 import { EarlierConversations, type ConversationsContext } from "./EarlierConversations";
 import { NewConversation } from "./NewConversation";
