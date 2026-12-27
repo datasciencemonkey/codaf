@@ -1308,7 +1308,17 @@ span.fp-val-time {
 }
 
 .fp-val-stale {
+  grid-template-columns: minmax(0, 1fr);
   border-color: var(--warn-border);
+}
+
+.fp-val-stale.fp-val-toast {
+  margin-bottom: var(--space-5);
+}
+
+.fp-val-stale .fp-val-mono {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .fp-val-send {
