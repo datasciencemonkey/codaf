@@ -41,5 +41,8 @@ Code: `frontend/src/validation/`, `frontend/src/api/validations.ts`. Tests: `scr
 - **Every field `build_manifest` writes is on the page.** `packageFields.test.tsx` reads the builder's
   source and fails on a new one. A repeated check is
   only called that: never say why, also not under the technical details.
+- **The chat's card comes from the open page.** `useStepCard` hands it to FloorShell, which puts it in
+  AgentPanel's one `card` slot, so it reads nothing itself and the panel knows nothing of validations.
+  Its link is outside the A2UI card: the catalog's `openUrl` takes only https links to other sites.
 - **Who supplied an answer** is the last line of the partner's own claim (`colleague.ts`); the record
   has no field for it. A new claim replaces the one before it, so the form starts from that one.

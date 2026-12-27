@@ -9,6 +9,7 @@ import {
   useState,
   useSyncExternalStore,
   type CSSProperties,
+  type ReactNode,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { preferredWidth, type A2UIEnvelope } from "../a2ui/A2UISurface";
@@ -86,6 +87,8 @@ export interface AgentPanelProps {
    * no rail of runs. The conversation is the same one, so a switch never remounts the panel.
    */
   developer?: boolean;
+  /** A card between the conversation and the composer (#379). Following a link in it uncovers the page. */
+  card?: ReactNode;
   /** New conversation (#303), shared with the Agent sheet: the panel reads again on each start. */
   earlier: EarlierConversationsState;
 }
@@ -162,6 +165,7 @@ export function AgentPanel({
   agentDock,
   held = false,
   developer = true,
+  card,
   onFocusRun,
   onOpenSettings,
   earlier,
@@ -739,6 +743,12 @@ export function AgentPanel({
                 )}
               />
             )}
+          </div>
+        )}
+
+        {open && card && (
+          <div className="fp-agent-card" onClick={(e) => (e.target as Element).closest("a") && uncover()}>
+            {card}
           </div>
         )}
 

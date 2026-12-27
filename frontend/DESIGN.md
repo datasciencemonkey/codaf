@@ -231,6 +231,7 @@ Every Floor button is skinned through the **`--fp-btn-*` contract**: the base is
   - **Checklist:** hairline rows, three to a group, the rest behind a count; settled groups fold to one line. Status is a state mark and a word.
   - **Package** (`.fp-val-package`): parts as folds with a count at the right. A part that changed since it was shown carries "Changed" in an ink fill and opens by itself. Sending is the hold button in ink, never Lava. Ids, hashes and zip names are under Technical details.
   - **Quoted text:** the quotation rule with "Agent-written text", "Your words", or "Written by the agent or by you" where the server does not say.
+  - **In the chat** (`.fp-val-stepcard`): while a validation is open, one card stands between the conversation and the composer, split off by hairlines: product, stage and next step as a reply's own card, then a text link to the step. No button, and nothing at the resting size.
   - **On phones** the resting composer stands at the end of these pages, in the flow, so it never covers the next step's button.
 - **Outline buttons** (`.fp-agent-btn`, `.fp-conn`): 32 px, Rule border, Surface Subtle hover with Rule Strong border; borderless 44 px on phones.
 - **Icon button** (`.fp-icon-btn`): 32 px square (44 px on phones), Ink Secondary to Ink on hover.

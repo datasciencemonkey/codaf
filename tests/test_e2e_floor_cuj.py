@@ -1949,6 +1949,46 @@ def _everything_was_shown(pg_dsn: str) -> None:
                 )
 
 
+def _long_name_fits_the_step_card(page: Any, pg_dsn: str) -> None:
+    """The longest product name the server takes ends in an ellipsis inside the chat's card, and
+    pushes neither the stage nor the step out of it, at both widths."""
+    before = page.viewport_size
+    for name in ("Acme Sync " * 12, "Acme" * 30):
+        name = name.strip().ljust(120, "x")
+        with psycopg.connect(pg_dsn, autocommit=True) as db:
+            db.execute("UPDATE codaf.validations SET product_name = %s", (name,))
+        for width, height in VIEWS.values():
+            page.set_viewport_size({"width": width, "height": height})
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
+            card = page.get_by_role("region", name=f"Where {name} stands")
+            if not card.count():  # a phone's panel rests until it is written in
+                page.get_by_role("textbox", name="Message to the agent").click()
+                page.keyboard.type("Hi")
+            card.wait_for()
+            outside = card.evaluate(
+                """card => {
+                  const box = card.closest('.fp-agent-card').getBoundingClientRect();
+                  const texts = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+                  const out = [];
+                  while (texts.nextNode()) {
+                    const range = document.createRange();
+                    range.selectNodeContents(texts.currentNode);
+                    const own = texts.currentNode.parentElement;
+                    const ends = getComputedStyle(own).textOverflow === 'ellipsis';
+                    for (const r of range.getClientRects()) {
+                      const right = ends ? own.getBoundingClientRect().right : r.right;
+                      if (r.width && (r.left < box.left || right > box.right + 0.5))
+                        out.push(`${texts.currentNode.data.slice(0, 40)}: ${right} > ${box.right}`);
+                    }
+                  }
+                  return out;
+                }"""
+            )
+            assert outside == [], (width, outside)
+            assert "Sent" in card.inner_text() and "makes the final decision." in card.inner_text()
+    page.set_viewport_size(before)
+
+
 def _long_file_names_wrap(page: Any) -> None:
     """With every part of the package open, a file name with nowhere to break stays in its own
     column, and the page never scrolls sideways, at both widths."""
@@ -2120,6 +2160,8 @@ def _check_validation_screens_379(
                 assert json.loads(package.read("manifest.json"))["expectations"] == "Changed."
                 assert len(package.namelist()) == 3  # the manifest, the demo and the diagram
             files_api.files.clear()
+            other.close()
+            _long_name_fits_the_step_card(page, pg_dsn)
             seen.csp.extend(page.evaluate("window.__csp"))
             ctx.close()
 
