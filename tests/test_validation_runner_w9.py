@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
@@ -35,6 +36,11 @@ from codaf.validation.runner import NotYet, Store, ValidationRunner, Work, WorkE
 OWNER = "owner@example.com"
 DAY = 86400.0
 Do = Callable[[Work, str, Store], Awaitable[None]]
+
+
+def about(seconds: float) -> Any:
+    """Seconds until a date in the database, whose own clock goes on while a test runs."""
+    return pytest.approx(seconds, abs=30)
 
 
 class FakeClock:
@@ -249,7 +255,7 @@ async def test_a_date_fires_once(rig: Rig) -> None:
     await rig.conn.execute("UPDATE codaf.validation_cycles SET sent_at = NOW()")
     await rig.make().start()
     await rig.settled(1)
-    assert rig.clock.pending == [10 * DAY]
+    assert rig.clock.pending == [about(10 * DAY)]
 
     async def alerts() -> list[Any]:
         cur = await rig.conn.execute(
@@ -260,13 +266,13 @@ async def test_a_date_fires_once(rig: Rig) -> None:
     # The database's clock decides, so a timer that is early only sets itself again
     rig.clock.advance(10 * DAY)
     await rig.settled(2)
-    assert await alerts() == [] and rig.clock.pending == [10 * DAY]
+    assert await alerts() == [] and rig.clock.pending == [about(10 * DAY)]
 
     await rig.conn.execute("UPDATE codaf.validations SET next_check_at = NOW()")
     rig.clock.advance(10 * DAY)
     await rig.settled(3)
     assert await alerts() == [("renewal_started", False)]
-    assert rig.clock.pending == [40 * DAY]
+    assert rig.clock.pending == [about(40 * DAY)]
 
     await rig.conn.execute("UPDATE codaf.validations SET valid_until = NOW()")
     rig.clock.advance(40 * DAY)
@@ -353,7 +359,7 @@ async def test_what_a_pass_that_gave_up_waits_for(rig: Rig, when: str) -> None:
     rig.clock.advance(900)
     await fail(passes + 1)
     # One late try, not a poll: after it only a known date is left
-    left = [known[0] - 155 - 900 - 155] if when == "ahead" else []
+    left = [about(known[0] - 155 - 900 - 155)] if when == "ahead" else []
     assert rig.clock.pending == left
     made.kick("owner")
     await fail(passes + 2)
@@ -365,6 +371,30 @@ async def test_what_a_pass_that_gave_up_waits_for(rig: Rig, when: str) -> None:
     rig.clock.advance(900)
     await rig.settled(passes + 3)
     assert rig.clock.pending == [] and (await rig.row("w2"))["state"] == "done"
+
+
+async def test_an_old_late_timer_does_not_take_the_late_try_of_a_newer_kick(rig: Rig) -> None:
+    await rig.validation()
+    made = rig.make()
+    made._lease_dsn = "host=/nonexistent connect_timeout=2"
+
+    async def wait_out(*delays: int) -> None:
+        for delay in delays:
+            await rig.until(lambda delay=delay: delay in rig.clock.pending)
+            rig.clock.advance(delay)
+
+    await made.start()
+    await wait_out(5, 30, 120)
+    await rig.settled(1)
+    assert rig.clock.pending == [900]
+    rig.clock.advance(800)
+    made.kick("owner")
+    await wait_out(5, 30)
+    await rig.until(lambda: rig.clock.pending == [65, 120])
+    rig.clock.advance(65)  # the old timer ends while the owner's pass waits to try again
+    await wait_out(5, 30, 120)
+    await rig.settled(3)
+    assert rig.clock.pending == [900]
 
 
 async def test_a_date_sooner_than_the_late_try_is_waited_for_instead(rig: Rig) -> None:
@@ -381,7 +411,7 @@ async def test_a_date_sooner_than_the_late_try_is_waited_for_instead(rig: Rig) -
         await rig.until(lambda delay=delay: delay in rig.clock.pending)
         rig.clock.advance(delay)
     await rig.settled(2)
-    assert rig.clock.pending == [600 - 155]
+    assert rig.clock.pending == [about(600 - 155)]
 
 
 async def test_a_cancellation_nobody_asked_for_is_a_failed_pass(
@@ -412,7 +442,7 @@ async def test_a_new_date_replaces_the_timer(rig: Rig) -> None:
         "UPDATE codaf.validation_work SET due_at = NOW() + INTERVAL '1 day'")
     made.kick("test")
     await rig.settled(2)
-    assert rig.clock.pending == [DAY]
+    assert rig.clock.pending == [about(DAY)]
 
 
 async def test_a_date_that_comes_during_a_pass_is_asked_about_a_second_later(rig: Rig) -> None:
@@ -461,7 +491,7 @@ async def test_one_bad_renewal_stops_no_other_date(
     await rig.settled(3)
     made.kick("test")
     await rig.settled(4)
-    assert rig.clock.pending == [30 * DAY]
+    assert rig.clock.pending == [about(30 * DAY)]
 
 
 # --- What a row can end in -------------------------------------------------------------------
@@ -731,6 +761,66 @@ async def test_a_handler_stuck_inside_a_write_loses_its_locks(
     assert rig.pool.get_stats()["returns_bad"] == 1  # replaced once, not again when it woke up
 
 
+async def test_a_handler_stuck_in_a_running_statement_loses_it_when_the_app_stops(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Stopped during the long grace of the time limit, so that wait must not skip the clean-up."""
+    monkeypatch.setattr(runner, "HANDLER_SECONDS", 0.3)
+    await rig.validation()
+    await rig.work()
+    inside, over = asyncio.Event(), asyncio.Event()
+
+    async def stuck(tx: psycopg.AsyncConnection) -> None:
+        statement = asyncio.ensure_future(tx.execute("SELECT pg_sleep(60)"))
+        inside.set()
+        while not statement.done():
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.wait({statement})
+        statement.result()
+
+    async def do(work: Work, token: str, store: Store) -> None:
+        try:
+            await store(stuck)
+        finally:
+            over.set()
+
+    made = rig.make(do)
+    await made.start()
+    await inside.wait()
+    await rig.until(lambda: bool(made._left))  # over the limit, and told to stop
+    await made.stop()
+    async with asyncio.timeout(5):
+        await over.wait()
+    assert await rig.scalar(
+        "SELECT count(*) FROM pg_stat_activity WHERE query LIKE 'SELECT pg_sleep%'"
+        " AND state = 'active'") == 0
+    assert (await rig.row())["state"] == "ready"
+    assert "not ended" not in caplog.text and "did not stop in time" not in caplog.text
+    await owner_can_work(rig)
+
+
+async def test_a_connection_that_was_let_go_meanwhile_is_not_closed(
+    rig: Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    await rig.validation()
+    lease = PostgresLeaderLease(rig.dsn, table="validation_leader")
+    fence = runner._Fence(rig.pool, lease, 1)
+    store = Store(fence, Work("w1", "log_check", "v1-c1", "v1", OWNER, {}, 0, 0), set(), print)
+    async with rig.pool.connection() as conn:
+        store._open.add(conn)
+        async with conn.lock:
+            aborting = asyncio.create_task(store.abort())
+            await asyncio.sleep(0.05)
+            store._open.discard(conn)
+        await aborting
+        assert not conn.closed and fence.taken_back == set()
+        # One that cannot be had in time is left, and says so once
+        store._open.add(conn)
+        async with conn.lock:
+            await store.abort()
+        assert caplog.text.count("was not ended (TimeoutError)") == 1
+
+
 async def test_a_write_holds_its_row_so_it_cannot_move_on_meanwhile(rig: Rig) -> None:
     await rig.validation()
     await rig.work()
@@ -837,7 +927,7 @@ async def test_a_temporary_error_waits_1_5_and_15_minutes_then_fails(rig: Rig) -
         await rig.settled(n)
         row = await rig.row()
         assert (row["waiting_for"], row["minutes"], row["retries"]) == ("time", minutes, n)
-        assert rig.clock.pending == [minutes * 60]
+        assert rig.clock.pending == [about(minutes * 60)]
         await rig.make_due()
         rig.clock.advance(minutes * 60)
     await rig.settled(4)
@@ -1072,10 +1162,12 @@ async def test_losing_the_lease_in_a_pass_writes_nothing_more(rig: Rig, how: str
     await rig.validation()
     await rig.work()
     refused: list[str] = []
+    looked = asyncio.Event()
 
     async def do(work: Work, token: str, store: Store) -> None:
         if refused:
             return
+        await looked.wait()
         if how == "new epoch":
             await rig.conn.execute("UPDATE codaf.validation_leader SET epoch = epoch + 1")
         else:
@@ -1087,7 +1179,17 @@ async def test_losing_the_lease_in_a_pass_writes_nothing_more(rig: Rig, how: str
         except FencingLostError:
             refused.append(work.work_id)  # and a handler that swallows it still cannot finish
 
-    await rig.make(do).start()
+    made = rig.make(do)
+    claim = made._claim
+
+    async def claimed(fence: Any) -> Any:
+        work = await claim(fence)
+        if work is None:  # so that the pass does not notice the loss before the handler does
+            looked.set()
+        return work
+
+    made._claim = claimed  # type: ignore[method-assign]
+    await made.start()
     await rig.until(lambda: rig.clock.pending == [5])
     assert refused == ["w1"]
     assert await rig.scalar("SELECT count(*) FROM codaf.validation_observations") == 0
@@ -1226,3 +1328,206 @@ def test_clearing_a_refused_token_keeps_a_newer_one() -> None:
     cache.clear()  # a plain clear says nothing about the token
     cache.update("next")
     assert told == ["old", "next", "next"]
+
+
+# --- What a renewal found to be different ----------------------------------------------------
+
+ITEM = "connected.uc.namespace"
+
+
+class Renewal:
+    """A validation whose package was sent with these statuses, and its renewal, now open."""
+
+    def __init__(self, rig: Rig) -> None:
+        self.rig, self.vid, self.cycle, self.passes = rig, "", "", 0
+        self.answers: dict[str, list[tuple[str, str]]] = {}
+        self.error: Exception | None = None
+
+    async def open(self, **before: str) -> None:
+        rig = self.rig
+        self.vid = await record.create_validation(
+            rig.pool, partner_name="Acme", product_name="Sync", launched_by=OWNER)
+        cycle = await record.confirm_track(rig.pool, self.vid, "connected_isv", owner=OWNER)
+        items = [{"id": i.replace("__", "."), "status": status} for i, status in before.items()]
+        await rig.insert(
+            "validation_packages", package_id="p1", cycle_id=cycle, state="written",
+            manifest=json.dumps({"items": items}), manifest_sha256="a" * 64, zip_sha256="a" * 64,
+            approved_at="2026-01-01", written_at="2026-01-01",
+            outbox_path="/Volumes/main/pf/outbox/p1.zip", team_id="default", launched_by=OWNER)
+        await record.mark_sent(rig.pool, cycle, owner=OWNER)
+        await rig.conn.execute("UPDATE codaf.validations SET next_check_at = NOW()")
+        rig.make(self.read)
+        await rig.runners[0].start()
+        await self.settle()
+        self.cycle = (await self.now()).cycle["cycle_id"]
+        for fid in ("f1", "f2"):
+            await rig.insert(
+                "validation_files", file_id=fid, cycle_id=self.cycle, kind="demo", name="d.mp4",
+                size_bytes=1, sha256=fid[1] * 64, volume_path=f"/Volumes/main/pf/private/{fid}",
+                state="checked", checked_at="2026-01-01", team_id="default", launched_by=OWNER)
+
+    async def read(self, work: Work, token: str, store: Store) -> None:
+        for item, said in self.answers[work.work_id]:
+            await store.observe(item, "demo", work.input["file_id"], said, {})
+        if self.error is not None:
+            raise self.error
+
+    async def settle(self) -> None:
+        self.passes += 1
+        await self.rig.settled(self.passes)
+
+    async def answer(
+        self, work_id: str, *answers: tuple[str, str], file_id: str = "f1", wanted: str = ITEM
+    ) -> None:
+        self.answers[work_id] = list(answers)
+        await self.rig.work(
+            work_id, "read_demo", cycle_id=self.cycle,
+            input=json.dumps({"target": work_id, "file_id": file_id, "item_ids": [wanted]}))
+        self.rig.runners[0].kick("test")
+        await self.settle()
+
+    async def now(self) -> record.Snapshot:
+        return await record.get_validation(self.rig.pool, self.vid, owner=OWNER)
+
+    async def alerts(self) -> list[tuple[str, str | None]]:
+        cur = await self.rig.conn.execute(
+            "SELECT kind, item_id FROM codaf.validation_alerts"
+            " WHERE kind <> 'renewal_started' ORDER BY alert_id")
+        return await cur.fetchall()
+
+
+@pytest.fixture
+def renewal(rig: Rig) -> Renewal:
+    return Renewal(rig)
+
+
+VERIFIED = {"connected__uc__namespace": "verified", "connected__docs": "verified"}
+
+
+async def test_an_item_the_evidence_now_speaks_against_is_told_once(renewal: Renewal) -> None:
+    await renewal.open(**VERIFIED)
+    changes = len(renewal.rig.changes)
+    await renewal.answer("w1", (ITEM, "contradicts"))
+    assert await renewal.alerts() == [("no_longer_compliant", ITEM)]
+    assert len(renewal.rig.changes) > changes
+    await record.mark_alert_seen(
+        renewal.rig.pool, renewal.vid, (await renewal.now()).alerts[-1]["alert_id"], owner=OWNER)
+    await renewal.answer("w2", (ITEM, "contradicts"), file_id="f2")
+    assert await renewal.alerts() == [("no_longer_compliant", ITEM)]
+
+
+@pytest.mark.parametrize("before", ["failed", "conflict", None])
+async def test_an_item_that_was_already_bad_or_is_new_did_not_change(
+    renewal: Renewal, before: str | None
+) -> None:
+    await renewal.open(**({"connected__uc__namespace": before} if before else {}))
+    await renewal.answer("w1", (ITEM, "contradicts"))
+    assert await renewal.alerts() == []
+
+
+async def test_evidence_that_no_longer_shows_an_item_asks_for_new(renewal: Renewal) -> None:
+    await renewal.open(**VERIFIED)
+    await renewal.answer("w1", (ITEM, "not_found"))
+    # Only what was looked for: nobody has read anything about the other item yet
+    assert await renewal.alerts() == [("needs_new_evidence", ITEM)]
+    renewal.rig.runners[0].kick("test")
+    await renewal.settle()
+    assert await renewal.alerts() == [("needs_new_evidence", ITEM)]
+
+
+@pytest.mark.parametrize("answers", [[], [(ITEM, "unusable")]], ids=["none", "unusable"])
+async def test_no_answer_or_an_unusable_one_asks_for_nothing(
+    renewal: Renewal, answers: list[tuple[str, str]]
+) -> None:
+    await renewal.open(**VERIFIED)
+    await renewal.answer("w1", *answers)
+    assert (await renewal.rig.row("w1"))["state"] == "done" and await renewal.alerts() == []
+
+
+async def test_an_item_that_was_not_verified_before_asks_for_nothing(renewal: Renewal) -> None:
+    await renewal.open(connected__uc__namespace="partly")
+    await renewal.answer("w1", (ITEM, "not_found"))
+    assert await renewal.alerts() == []
+
+
+@pytest.mark.parametrize("error", [NotYet(), PermanentFailure("http_400")], ids=["waits", "failed"])
+async def test_an_item_another_reader_still_owes_waits_for_it(
+    renewal: Renewal, error: Exception
+) -> None:
+    await renewal.open(**VERIFIED)
+    renewal.error = error
+    await renewal.answer("w1", file_id="f2")
+    renewal.error = None
+    await renewal.answer("w2", (ITEM, "not_found"))
+    assert await renewal.alerts() == []
+    # Its answer comes: now every reader has looked
+    renewal.answers["w1"] = [(ITEM, "not_found")]
+    await renewal.rig.conn.execute(
+        "UPDATE codaf.validation_work SET state = 'ready', waiting_for = NULL, due_at = NULL"
+        " WHERE work_id = 'w1'")
+    renewal.rig.runners[0].kick("test")
+    await renewal.settle()
+    assert await renewal.alerts() == [("needs_new_evidence", ITEM)]
+
+
+async def test_a_failed_reader_of_a_removed_file_holds_nothing_back(renewal: Renewal) -> None:
+    await renewal.open(**VERIFIED)
+    renewal.error = PermanentFailure("http_400")
+    await renewal.answer("w1", file_id="f2")
+    renewal.error = None
+    await record.remove_file(renewal.rig.pool, renewal.vid, "f2", owner=OWNER)
+    await renewal.answer("w2", (ITEM, "not_found"))
+    assert await renewal.alerts() == [("needs_new_evidence", ITEM)]
+
+
+@pytest.mark.parametrize(
+    ("kind", "read", "changed_to"),
+    [
+        ("log_check", {"user_agent": "Acme_Sync"}, "UPDATE codaf.validations"
+         " SET user_agent_product = 'Acme_Two'"),
+        ("repo_review", {"repo": "acme/sync", "file_id": None, "commit_sha": "a" * 40},
+         "UPDATE codaf.validation_cycles SET repo = 'acme/other'"),
+        ("repo_review", {"repo": "acme/sync", "file_id": None, "commit_sha": "a" * 40},
+         "UPDATE codaf.validation_cycles SET commit_sha = repeat('b', 40)"),
+    ],
+    ids=["user agent", "repo", "commit"],
+)
+async def test_a_failed_reader_owes_nothing_once_what_it_read_was_replaced(
+    renewal: Renewal, kind: str, read: dict[str, Any], changed_to: str
+) -> None:
+    await renewal.open(**VERIFIED)
+    conn = renewal.rig.conn
+    await conn.execute("UPDATE codaf.validations SET user_agent_product = 'Acme_Sync'")
+    await conn.execute(
+        "UPDATE codaf.validation_cycles SET repo = 'acme/sync', commit_sha = repeat('a', 40)")
+    await renewal.rig.work(
+        "w1", kind, cycle_id=renewal.cycle, state="failed", error_code="http_400",
+        input=json.dumps({"target": "w1", "item_ids": [ITEM], **read}))
+    assert runner._unsettled_items(await renewal.now()) == {ITEM}
+    await conn.execute(changed_to)  # type: ignore[arg-type]
+    assert runner._unsettled_items(await renewal.now()) == set()
+
+
+async def test_work_that_is_about_to_run_holds_the_question_for_new_evidence(
+    renewal: Renewal,
+) -> None:
+    await renewal.open(**VERIFIED)
+    await renewal.answer("w1")
+    await renewal.rig.work("w2", "read_demo", cycle_id=renewal.cycle)  # added, not run yet
+    await record.add_observation(
+        renewal.rig.pool, cycle_id=renewal.cycle, work_id="w1", item_id=ITEM, source="demo",
+        subject="f1", observation="not_found", evidence={})
+    assert not await runner._alert_on_changes(renewal.rig.conn, renewal.vid, OWNER)
+    await renewal.rig.conn.execute("DELETE FROM codaf.validation_work WHERE work_id = 'w2'")
+    assert await runner._alert_on_changes(renewal.rig.conn, renewal.vid, OWNER)
+
+
+async def test_a_renewal_that_cannot_be_compared_stops_nothing(renewal: Renewal) -> None:
+    await renewal.open(**VERIFIED)
+    await renewal.rig.conn.execute("UPDATE codaf.validation_packages SET manifest = '{}'")
+    await renewal.answer("w1", (ITEM, "contradicts"))
+    assert (await renewal.rig.row("w1"))["state"] == "done" and await renewal.alerts() == []
+    await renewal.rig.conn.execute("DELETE FROM codaf.validation_packages")
+    renewal.rig.runners[0].kick("test")
+    await renewal.settle()
+    assert await renewal.alerts() == []
