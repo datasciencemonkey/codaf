@@ -54,11 +54,18 @@ function Fold({ part, title, count, changed, open = false, children }: { part: P
   );
 }
 
+const whereIs = (at: number | null, file: string | null) =>
+  at === null ? (file ? `In ${file}` : "Not in a demo") : `At ${clock(at)}${file ? ` in ${file}` : ""}`;
+
 const many = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
 
 /** What a package holds, in plain words, part by part. `changed` parts open by themselves. */
 export function PackageContents({ manifest: m, facts, changed = [] }: { manifest: Manifest; facts: readonly Fact[]; changed?: readonly Part[] }) {
-  const nameOf = (id: string | null) => m.files.find((f) => f.file_id === id)?.name ?? null;
+  // Every file something came from is named, and one that is not sent with it is said to be missing
+  const nameOf = (id: string) => {
+    const gone = m.removed_files.find((f) => f.file_id === id);
+    return m.files.find((f) => f.file_id === id)?.name ?? (gone ? `${gone.name}, which you withdrew` : "a file that is not in this package");
+  };
   const told = m.items.filter((i) => i.claim !== null);
   const size = m.files.reduce((sum, f) => sum + f.size_bytes, 0);
   return (
@@ -80,7 +87,7 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
                   <li key={i}>
                     {p.title}
                     {p.detail && <span className="fp-val-seen">{p.detail}</span>}
-                    <span className="fp-val-seen">{p.start_s === null ? "Not in a demo" : `At ${clock(p.start_s)}${nameOf(p.file_id) ? ` in ${nameOf(p.file_id)}` : ""}`}</span>
+                    <span className="fp-val-seen">{whereIs(p.start_s, p.file_id && nameOf(p.file_id))}</span>
                   </li>
                 ))}
               </ul>
@@ -98,7 +105,7 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
               {i.evidence.map((e, n) => (
                 <span className="fp-val-seen" key={n}>
                   {EVIDENCE_FROM[e.source]} {EVIDENCE_SAYS[e.answer]}
-                  {nameOf(e.file_id) && ` (${nameOf(e.file_id)})`}
+                  {e.file_id && ` (${nameOf(e.file_id)})`}
                   {e.moments.length > 0 && `, at ${e.moments.map((t) => (t.end_s === null ? clock(t.start_s) : `${clock(t.start_s)} to ${clock(t.end_s)}`)).join(", ")}`}.
                 </span>
               ))}

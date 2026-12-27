@@ -9,6 +9,9 @@ import { usePage } from "./page";
 import { Go, Outcome, Panel } from "./parts";
 import { useDoing, useReading } from "./useValidation";
 
+/** A 5xx that says for sure that nothing was sent. Any other one leaves it open. */
+const REFUSED: readonly (string | undefined)[] = [NOT_READY, "storage_refused", "outside_outbox", "settings_missing"];
+
 /** The package, read again whenever the validation was: anything in it may have changed. */
 function usePackage() {
   const { id, view } = usePage();
@@ -109,8 +112,9 @@ export function PackageDesk({ sent, onSent }: { sent: PackageView | null; onSent
         // what the page says from here on, whatever is thrown below
         const after = await validations.getPackage(id).catch(() => null);
         if (after) latest.put(after);
+        else latest.read(); // still no answer? Then the button goes until there is one
         const { status, code } = err as { status?: number; code?: string };
-        if (status === 0 || (status !== undefined && status >= 500 && code !== NOT_READY)) setUnsure(true);
+        if (status === 0 || (status !== undefined && status >= 500 && !REFUSED.includes(code))) setUnsure(true);
         throw err;
       } finally {
         read();
@@ -122,7 +126,7 @@ export function PackageDesk({ sent, onSent }: { sent: PackageView | null; onSent
       <p className="fp-val-lede">
         {!approved
           ? "This is what a Databricks partner engineer will get. Your code is not in it."
-          : unsure || sending.busy
+          : unsure || unchecked || sending.busy
             ? "You approved this package."
             : "You approved this package. It has not been sent yet."}
       </p>
@@ -147,16 +151,18 @@ export function PackageDesk({ sent, onSent }: { sent: PackageView | null; onSent
           </p>
           {unchecked ? (
             <>
-              <p className="fp-val-note">We could not check that this is still the package you approved, so it cannot be sent now.</p>
+              <p className="fp-val-note">
+                {unsure ? "We do not know yet if it arrived. Check again to find out." : "We could not check that this is still the package you approved, so it cannot be sent now."}
+              </p>
               <button type="button" className="fp-val-quiet fp-val-start" onClick={latest.read}>Check again</button>
             </>
           ) : (
-          <HoldButton label="Hold to send" stepLabel="Send" confirmLabel="Confirm send" busy={sending.busy} busyLabel="Sending…" describedBy="val-send-what" onConfirm={send} />
+          <HoldButton key={shown.manifest_sha256} label="Hold to send" stepLabel="Send" confirmLabel="Confirm send" busy={sending.busy} busyLabel="Sending…" describedBy="val-send-what" onConfirm={send} />
           )}
           {sending.busy && <p className="fp-val-note" role="status">This can take a few minutes. Keep this page open.</p>}
         </div>
       )}
-      {stale ? null : unsure && approved && !unchecked ? (
+      {stale || (unsure && unchecked) ? null : unsure && approved ? (
         <p className="fp-val-soon" role="alert">
           We do not know yet if it arrived. Send it again: it is the same package in the same place, so it can never be there twice.
         </p>

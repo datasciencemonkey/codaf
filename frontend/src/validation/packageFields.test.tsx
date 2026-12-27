@@ -39,6 +39,18 @@ describe("what the package shows", () => {
     for (const [field, text] of Object.entries(FIELDS)) expect(shown, field).toContain(text);
   });
 
+  it("names the file of every point and piece of evidence, and says when it is not in the package", () => {
+    const at = (file_id: string | null, start_s: number | null) =>
+      textOf({ ...manifest, points: [{ ...manifest.points[0], file_id, start_s }], items: [{ ...manifest.items[0], evidence: [{ source: "document", answer: "supports", file_id, moments: [] }] }] });
+    expect(at("fid-1", null)).toContain("In file-x.mp4");
+    expect(at("fid-1", null)).not.toContain("Not in a demo");
+    expect(at("fid-2", 61)).toContain("At 1:01 in gone-x.png, which you withdrew");
+    expect(at("fid-9", null)).toContain("In a file that is not in this package");
+    expect(at("fid-9", 61)).toContain("Your document shows this (a file that is not in this package).");
+    expect(at(null, null)).toContain("Not in a demo");
+    expect(at(null, null)).toContain("Your document shows this.");
+  });
+
   it("never says why a check is repeated", () => {
     // Also not if a server ever says more than it should
     for (const origin of ["repeated", "resubmit", "renewal"] as "repeated"[]) {

@@ -54,6 +54,7 @@ describe("reading and sending the package", () => {
     await screen.findByRole("button", { name: "Hold to send" });
     await otherTabApproves(api, "approved", { signal: true, readsFail: true });
     await screen.findByText(/could not check that this is still the package you approved/);
+    expect(screen.queryByText(/It has not been sent yet/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Hold to send" })).toBeNull();
     delete api.fake.world.failures["GET /api/validations/approved/package"];
     await press("Check again");
@@ -224,6 +225,35 @@ describe("reading and sending the package", () => {
     await hold();
     expect((await screen.findByRole("alert")).textContent).toBe("This is not ready to send.");
     expect(screen.getByText("There is no diagram that could be opened yet.")).toBeTruthy();
+  });
+
+  it.each(["storage_refused", "outside_outbox", "settings_missing"])("shows the server's own words for %s, which is no doubt about a send", async (code) => {
+    const api = createFakeApi("validations");
+    api.fake.world.validations.sendAnswers = { status: 500, code, message: "The server's own words." };
+    open(api, "approved");
+    await hold();
+    expect((await screen.findByRole("alert")).textContent).toBe("The server's own words.");
+    expect(screen.queryByText(/do not know yet/)).toBeNull();
+    expect(screen.getByText(/It has not been sent yet/)).toBeTruthy();
+  });
+
+  it("claims nothing about a send that got no answer while the package cannot be read", async () => {
+    const api = createFakeApi("validations");
+    api.fake.world.validations.sendAnswers = { status: 504, code: "", message: "Gateway timeout" };
+    open(api, "approved");
+    await screen.findByRole("button", { name: "Hold to send" });
+    const send = api.validations.sendPackage;
+    vi.spyOn(api.validations, "sendPackage").mockImplementationOnce((...a) => {
+      api.fake.world.failures["GET /api/validations/approved/package"] = BAD_GATEWAY;
+      return send(...a);
+    });
+    await hold();
+    await screen.findByText("We do not know yet if it arrived. Check again to find out.");
+    expect(screen.queryByText(/It has not been sent yet/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Hold to send" })).toBeNull();
+    delete api.fake.world.failures["GET /api/validations/approved/package"];
+    await press("Check again");
+    await screen.findByRole("button", { name: "Hold to send" });
   });
 
   it("says where a send that failed may have left an older package", async () => {
