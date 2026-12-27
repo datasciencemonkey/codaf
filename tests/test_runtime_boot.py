@@ -79,7 +79,11 @@ async def test_bootstrap_runtime_boots_full_dual_listener_and_live_path_a_postgr
         server = DualListenerServer(
             settings=settings,
             broker=rt.broker,
-            worker_coro=lambda stop: rt.run_worker_loop(stop, tick_interval_seconds=0.1),
+            background={
+                "codaf-worker": lambda stop: rt.parts["developer"].run_worker_loop(
+                    stop, tick_interval_seconds=0.1
+                )
+            },
         )
         rt.attach_to(server.main_app, server.path_a_app)
 

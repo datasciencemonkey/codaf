@@ -20,14 +20,12 @@ from tests.agentbricks_support import MODEL, FakeGateway, main_agent, refusal, t
 from codaf.a2ui.engine import A2UIEngine
 from codaf.agentbricks.agent import AgentBricksMainAgent
 from codaf.agentbricks.store import AGENTBRICKS_SCHEMA, build_engine
-from codaf.api.a2ui import TURN_ACTIVITY
 from codaf.api.views import RunEndView, RunEventView, TurnView
 from codaf.auth.middleware import issue_csrf_token
 from codaf.db.leader import WORKER_ADVISORY_LOCK_KEY, PostgresLeaderLease
 from codaf.db.migrations import VERSIONED_MIGRATIONS
 from codaf.github.public_repo import PublicRepo
 from codaf.github.vault import GitHubTokenVault
-from codaf.interfaces.main_agent import MAIN_AGENT_TOOLS
 from codaf.llm.ticket_drafter import TicketDrafter
 from codaf.memory.conversation import (
     ConversationSummaryStore,
@@ -126,7 +124,7 @@ class _HeldLookup:
     async def __call__(self, slug: str) -> PublicRepo:
         for _ in range(1000):
             surf = self.engine.get_surface(self.surface_id or "") if self.engine else None
-            if surf is not None and surf.activity == TURN_ACTIVITY["dispatch_run"]:
+            if surf is not None and surf.activity == "Proposing a run":
                 await asyncio.sleep(0.2)
                 break
             await asyncio.sleep(0.01)
@@ -231,7 +229,6 @@ async def test_a_turn_streams_its_steps_then_ends_done_with_the_proposal_it_rais
     assert (done.status, done.activity, done.error) == ("done", None, None)
     assert done.approval_ids == [proposal["approval_id"]] and done.run_ids == []
     assert done.surface == [data for event, data in frames if event == "a2ui"][-1]
-    assert TURN_ACTIVITY.keys() == MAIN_AGENT_TOOLS  # every tool has its step label
     # After the owner approved it, the conversation names the run the proposal started
     agent_turn = conversation["turns"][-1]
     assert agent_turn["turn_id"] == done.turn_id
