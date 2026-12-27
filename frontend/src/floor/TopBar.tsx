@@ -135,7 +135,7 @@ export function TopBar({
         >
           {theme === "light" ? <MoonIcon size={15} /> : <SunIcon size={15} />}
         </button>
-        <button type="button" className="fp-agent-btn" aria-haspopup="dialog" onClick={onOpenAgent}>
+        <button type="button" className="fp-agent-btn" aria-label="Agent" aria-haspopup="dialog" onClick={onOpenAgent}>
           <span className="fp-agent-word">Agent</span>
           <SlidersIcon size={14} />
         </button>
