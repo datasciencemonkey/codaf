@@ -525,7 +525,7 @@ def _manifest_view(manifest: dict[str, Any]) -> PackageManifestView:
             "partner_name", "product_name", "track", "cycle_number", "score", "expectations",
             "commit_sha", "app_version", "validation_id", "cycle_id",
         )},
-        # What started a repeated check is for Databricks; the partner is not told of a schedule
+        # Older manifests in the record also say what started a repeated check
         origin="first" if manifest["origin"] == "first" else "repeated",
         format_version=manifest["format"],
         checklist=manifest["checklist"]["id"],
@@ -1243,7 +1243,9 @@ async def add_claim(
     return await _write(request, record.add_claim, validation_id, item_id, body.words)
 
 
-@router.post("/{validation_id}/check", response_model=ValidationView)
+@router.post(
+    "/{validation_id}/check", response_model=ValidationView, dependencies=[Depends(_owned)]
+)
 async def check(validation_id: Id, request: Request) -> ValidationView:
     """Check everything in the open cycle that is not settled yet. It runs in the background; work
     that paused after an error is tried now."""
@@ -1316,16 +1318,13 @@ async def send_package(
     if body is None or body.manifest_sha256 is None:
         raise RecordError("package_not_named")
     pool, deploy, access = request.app.state.db_pool, _deploy(request), _access(request)
-    now = await record.get_validation(pool, validation_id, owner=_owner(request))
-    if now.package is not None and now.package["manifest_sha256"] != body.manifest_sha256:
-        raise RecordError("package_changed")
     await _changed(request, validation_id)  # what an earlier try left, before the new one goes out
     # The writer is bound to the outbox in use now; ``send`` holds and checks its own reading of it
     outbox = await _outbox(pool, request)
     if outbox is None:
         raise RecordError("volumes_not_set")
     await package.send(
-        pool, validation_id, owner=_owner(request), **deploy,
+        pool, validation_id, body.manifest_sha256, owner=_owner(request), **deploy,
         read_private=partial(volumes.download, **access),
         write_outbox=partial(package.write_outbox, outbox=outbox, **access),
     )

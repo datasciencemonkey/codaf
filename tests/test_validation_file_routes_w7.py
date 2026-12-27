@@ -366,11 +366,7 @@ async def test_the_package_shown_is_the_one_that_is_sent(owner: Owner) -> None:
     )
     # The rule itself: the owner approves the exact contents. A field that is sent and not shown,
     # or shown and not sent, fails here. The parts below only make sure that none of it is empty.
-    # One value reads differently on purpose: the partner learns that a check was repeated, not why
-    assert _sent_from(shown) == {**manifest, "origin": "first"}
-    for origin, words in (("first", "first"), ("resubmit", "repeated"), ("renewal", "repeated")):
-        again = validations._manifest_view({**manifest, "origin": origin}).model_dump_json()
-        assert json.loads(again) == {**shown, "origin": words}
+    assert _sent_from(shown) == manifest
     assert all(manifest.values()) and manifest["origin"] == "first"
     assert {e["source"] for i in shown["items"] for e in i["evidence"]} == {
         "demo", "diagram", "document", "log", "repo",
@@ -450,7 +446,8 @@ async def test_a_page_that_is_behind_cannot_send_what_it_does_not_show(owner: Ow
     assert written.json()["state"] == "written"
     assert (await owner.client.post(at, **named)).json() == written.json()
     old = {"json": {"manifest_sha256": first}}
-    assert await _code(owner.client.post(at, **old)) == (409, "package_changed")
+    assert await _code(owner.client.post(at, **old)) == (409, "no_open_cycle")
+    assert validations.ANSWERS["no_open_cycle"][1].startswith("This was already sent.")
 
 
 async def test_an_approval_for_another_outbox_does_not_read_as_approved(owner: Owner) -> None:
@@ -471,6 +468,17 @@ async def test_an_approval_for_another_outbox_does_not_read_as_approved(owner: O
     assert await owner.refused("POST", "/package/send") == (409, "outbox_changed")
     assert (await owner.ok("GET", "/package"))["state"] == "draft"
     assert (await owner.ok("GET", ""))["next_step"]["code"] == "review_package"
+
+
+async def test_an_outbox_that_changes_during_a_send_is_a_refusal_with_a_reason(
+    owner: Owner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await owner.ready()
+    sha256 = (await owner.ok("GET", "/package"))["manifest_sha256"]
+    await owner.ok("POST", "/package/approve", {"manifest_sha256": sha256})
+    monkeypatch.setattr(package, "_outbox_path", lambda held: "/Volumes/main/pf/third/a.zip")
+    assert await owner.refused("POST", "/package/send") == (409, "outside_outbox")
+    assert owner.files_api.within(OUTBOX) == {}
 
 
 async def test_a_file_changed_in_the_volume_after_approval_is_not_sent(owner: Owner) -> None:

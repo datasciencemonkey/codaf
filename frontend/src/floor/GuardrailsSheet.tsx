@@ -2,7 +2,7 @@ import { useId, useState } from "react";
 import type { RunView } from "../api/types";
 import { EventDisplaySvg } from "../cell/eventDisplay/EventDisplaySvg";
 import { EMPTY_EVENT } from "../cell/eventDisplay/model";
-import { bayNumber } from "./floorModel";
+import { bayNumber } from "./runState";
 import { repoLabel } from "./runsModel";
 import { LAYERS, LAYERS_LEDE, LAYERS_TITLE, LIMITS, LIMITS_TITLE, runAtLayer } from "./guardrailsText";
 import "./guardrails.styles.css";

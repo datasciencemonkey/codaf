@@ -53,7 +53,7 @@ The app acts as you when it answers you. It requests these permissions, listed u
 | `ai-gateway` | Runs the agent's models and reaches Genie One through Unity Gateway |
 | `genie` | Asks Genie One your questions |
 | `files` | Stores your files in your private volume, plays them back, and writes the package to your outbox |
-| `sql` | Searches your logs for your product's User-Agent, on a SQL warehouse that is already running |
+| `sql` | Searches your logs for your product's User-Agent. For OpenSharing, also reads your shares, recipients and grants from `system.information_schema`. Both on a SQL warehouse that is already running |
 | `sandbox` | Not used by the validation app. There for developer mode |
 | `workspace.workspace` | Not used by the validation app. There for developer mode |
 

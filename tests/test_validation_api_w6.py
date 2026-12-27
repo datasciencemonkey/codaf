@@ -557,6 +557,23 @@ async def test_a_change_wakes_the_runner_after_its_commit_and_check_starts_what_
             "GRANT x;", None]
 
 
+async def test_check_is_refused_for_another_owner_before_the_record_is_asked(
+    db_conn: psycopg.AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vid = await record.create_validation(
+        db_conn, partner_name="Acme", product_name="Sync", launched_by=OTHER
+    )
+    asked: list[str] = []
+
+    async def request_check(db: Any, validation_id: str, *, owner: str) -> None:
+        asked.append(validation_id)
+
+    monkeypatch.setattr(record, "request_check", request_check)
+    async with _client(_app(db_conn)) as client:
+        reply = await client.post(f"{ROOT}/{vid}/check")
+    assert (reply.status_code, reply.json()["detail"]["code"], asked) == (404, "not_found", [])
+
+
 async def test_no_change_that_leaves_the_runner_asleep_creates_work(
     db_conn: psycopg.AsyncConnection,
 ) -> None:

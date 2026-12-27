@@ -80,7 +80,9 @@ async def test_an_upload_is_checked_and_read_and_check_starts_the_rest(
     async def read() -> Any:
         view = await owner.ok("GET", "")
         done = {f["state"] for f in view["files"]} == {"checked"}
-        return view if view["points"] and done else None
+        # The points are stored a moment before their row is done
+        busy = any(w["state"] in ("ready", "running") for w in view["work"])
+        return view if view["points"] and done and not busy else None
 
     view = await _until(read)
     assert view["next_step"]["code"] == "confirm_points"
@@ -111,6 +113,52 @@ async def test_an_upload_is_checked_and_read_and_check_starts_the_rest(
     await asyncio.wait_for(running, 8)  # what the app gives it
     await runtime.stop()  # called again when the app closes
     await owner.client.aclose()
+
+
+@pytest.mark.parametrize("how", ["told to stop", "cancelled"])
+async def test_the_runner_ends_with_run_itself(runtime: ValidationRuntime, how: str) -> None:
+    stop = asyncio.Event()
+    running = asyncio.create_task(runtime.run(stop))
+    assert runtime.runner is not None
+    while runtime.runner._main is None:
+        await asyncio.sleep(0)
+    if how == "cancelled":
+        running.cancel()
+    stop.set()
+    await asyncio.wait({running}, timeout=8)
+    assert running.done() and runtime.runner._main.done()  # without the later ``stop()``
+
+
+async def test_a_runner_that_died_is_reported_and_works_after_a_restart(
+    runtime: ValidationRuntime, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    runner, stop, passes = runtime.runner, asyncio.Event(), []
+    assert runner is not None
+
+    async def settle() -> None:
+        runner._wake.clear()  # as the real one does first
+        passes.append(1)
+        if len(passes) == 1:
+            raise KeyError("a bug")
+
+    monkeypatch.setattr(runner, "_settle", settle)
+    with pytest.raises(RuntimeError, match="ended by itself"):
+        await asyncio.wait_for(runtime.run(stop), 5)
+    assert "the runner ended (KeyError)" in caplog.text and "a bug" not in caplog.text
+    # The server runs it again
+    running = asyncio.create_task(runtime.run(stop))
+
+    async def more(than: int) -> bool:
+        return len(passes) > than
+
+    await _until(lambda: more(1))
+    before = len(passes)
+    runtime._core.bearer.update(TOKEN)  # it still hears a sign-in, and once
+    await _until(lambda: more(before))
+    await asyncio.sleep(0.05)
+    assert len(passes) == before + 1 and len(runtime._core.bearer._listeners) == 1
+    stop.set()
+    await asyncio.wait_for(running, 8)
 
 
 async def test_a_boot_that_failed_can_still_stop_it(runtime: ValidationRuntime) -> None:

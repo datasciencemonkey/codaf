@@ -436,7 +436,7 @@ async def test_a_stalled_evidence_build_never_holds_up_reconcile_and_its_failure
     pg_dsn: str, db_conn: psycopg.AsyncConnection, tmp_path: Path, monkeypatch: Any
 ) -> None:
     import codaf.worker.loop as loop_mod
-    from codaf.evidence.tree import EvidenceTreeError
+    from codaf.source_tree.tree import EvidenceTreeError
 
     release = asyncio.Event()
 

@@ -41,10 +41,15 @@ class ValidationRuntime(PartRuntime):
     async def run(self, stop: asyncio.Event) -> None:
         assert self.runner is not None
         await self.runner.start()
+        ends = {asyncio.create_task(stop.wait()), asyncio.create_task(self.runner.ended())}
         try:
-            await stop.wait()
+            await asyncio.wait(ends, return_when=asyncio.FIRST_COMPLETED)
         finally:
+            for end in ends:
+                end.cancel()
             await self.runner.stop()  # within its own 4.5 s
+        if not stop.is_set():
+            raise RuntimeError("The validation runner ended by itself")  # logged, and run again
 
     async def stop(self) -> None:
         if self.runner is not None:

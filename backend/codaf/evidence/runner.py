@@ -18,9 +18,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import os
 import shutil
-import signal
 import sys
 import tempfile
 from dataclasses import asdict, dataclass
@@ -29,12 +27,16 @@ from typing import Any
 
 import codaf
 from codaf.evidence.pack import build_evidence_pack
-from codaf.evidence.tree import EvidenceTreeError, materialize_head_tree
 from codaf.skills.partner import Track
+from codaf.source_tree.child import (
+    CHILD_ADDRESS_SPACE_BYTES,
+    MAX_RESULT_BYTES,
+    _kill_group,
+    child_env,
+)
+from codaf.source_tree.tree import EvidenceTreeError, materialize_head_tree
 
 EVIDENCE_TIMEOUT_SECONDS = 120.0
-MAX_RESULT_BYTES = 16 * 1024 * 1024
-CHILD_ADDRESS_SPACE_BYTES = 2 * 1024 * 1024 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,11 +90,6 @@ def build_evidence(spec: EvidenceSpec) -> dict[str, Any]:
     return pack.event_data()
 
 
-def child_env() -> dict[str, str]:
-    """Only what the child needs: no token, key or app setting is inherited."""
-    return {"PATH": "/usr/bin:/bin:/usr/local/bin", "LANG": "C.UTF-8"}
-
-
 def child_argv() -> list[str]:
     """``python -I -c``: the app's own ``backend`` dir is the only path added to ``sys.path``."""
     backend = str(Path(codaf.__file__).resolve().parents[1])
@@ -101,11 +98,6 @@ def child_argv() -> list[str]:
         "from codaf.evidence.runner import main; raise SystemExit(main())"
     )
     return [sys.executable, "-I", "-c", code]
-
-
-def _kill_group(pid: int) -> None:
-    with contextlib.suppress(ProcessLookupError, PermissionError):
-        os.killpg(pid, signal.SIGKILL)
 
 
 async def build_evidence_in_subprocess(

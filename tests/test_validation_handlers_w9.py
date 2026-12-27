@@ -554,6 +554,30 @@ async def test_an_item_that_cannot_be_answered_does_not_end_the_wait_of_another(
         assert (await case.now()).work[0]["input"]["failed_items"] == {}
 
 
+@pytest.mark.parametrize("first", ["one failed, one has no rows", "a temporary error"])
+async def test_an_item_that_failed_and_was_answered_later_no_longer_counts_as_failed(
+    case: Case, first: str
+) -> None:
+    await case.open()
+    await case.work("log_check", SQL, API, user_agent="Acme_Sync")
+    code = "TEMPORARILY_UNAVAILABLE" if first == "a temporary error" else "BAD_REQUEST"
+    failed = {"state": "FAILED", "error": {"message": "secret", "error_code": code}}
+    case.fake.sql.answers = {CHECKS[SQL].sql: failed}
+    if first == "a temporary error":
+        case.fake.sql.answers[CHECKS[API].sql] = [3, 3, 0]
+    await case.run()
+    now = await case.now()
+    assert now.work[0]["state"] == "waiting" and set(now.work[0]["input"]["failed_items"]) == {SQL}
+
+    case.fake.sql.answers = {CHECKS[i].sql: [3, 3, 0] for i in (SQL, API)}
+    await case.rig.make_due()
+    await case.run()
+    now = await case.now()
+    assert (now.work[0]["state"], now.work[0]["input"]["failed_items"]) == ("done", {})
+    assert sorted((a[0], a[3]) for a in await case.answers()) == [
+        (i, "supports") for i in sorted((SQL, API))]
+
+
 async def test_a_missing_grant_keeps_its_statement_for_the_screen_only(
     case: Case, caplog: pytest.LogCaptureFixture
 ) -> None:
