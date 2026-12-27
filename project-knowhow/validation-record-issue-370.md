@@ -1,0 +1,33 @@
+---
+description: The validation record (#370) - what its callers must do (events, volumes, sent statuses) and the Postgres traps found while building migration 211
+---
+
+# The validation record (#370)
+
+Code: `backend/codaf/validation/record.py` (every read and write), `status.py` (pure: status, score,
+`can_send`), `checklist.py` plus `checklists/<track>.v<N>.json`. Tests: `tests/test_validation_*_w2.py`.
+
+## What a caller must do
+- **Work comes only from `create_work_for(event)`**, inside the event's transaction. The record's own
+  functions already call it (upload, checked, points, expectations, track, source, new cycle). Only
+  `check` is the caller's. Wake the runner after the function returns, not before.
+- **`input.target` is the identity of a live work row.** The unique index `validation_work_live` reads
+  it, and it includes the checklist, and the source or User-Agent. Without those, a row still running
+  for the old repo or track would block the new one. Never write `input` without it.
+- **A `repo_review` row calls `resolve_commit` before it reads anything.** None means the source
+  changed after the row was created: end the row, store nothing.
+- **Compare a renewal with the manifest of the last written package**, not with statuses computed
+  again. `user_agent_product` is on the validation, so changing it later would change what an old
+  cycle's log answers count for.
+- **Set `outbox_path` before writing to the outbox.** `check_volume_roles` learns roles from rows, so
+  a crash between the write and the row would forget where the package went.
+- **An edited checklist file is a new version.** Cycles store the file's SHA-256, and
+  `Snapshot.checklist_changed` turns true if the file under a cycle was edited in place.
+
+## Postgres traps
+- **A CHECK that evaluates to NULL passes.** `value OR reason <> ''` accepts `(false, NULL)`. Use
+  `COALESCE`, `IS NOT NULL` or `IS DISTINCT FROM`, and test the NULL row.
+- **Rows that could never run again are refused by CHECKs:** `waiting` with nothing to wake it,
+  `waiting` for `time` with no `due_at`, `running` with no `leader_epoch` (`epoch <> $1` skips NULL).
+- **A composite foreign key keeps a file inside its cycle:** `(file_id, cycle_id)` needs its own
+  `UNIQUE (file_id, cycle_id)`, and a NULL `file_id` is still allowed.
