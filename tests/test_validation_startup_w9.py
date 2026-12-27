@@ -129,6 +129,38 @@ async def test_the_runner_ends_with_run_itself(runtime: ValidationRuntime, how: 
     assert running.done() and runtime.runner._main.done()  # without the later ``stop()``
 
 
+async def test_a_runner_that_died_is_reported_and_works_after_a_restart(
+    runtime: ValidationRuntime, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    runner, stop, passes = runtime.runner, asyncio.Event(), []
+    assert runner is not None
+
+    async def settle() -> None:
+        runner._wake.clear()  # as the real one does first
+        passes.append(1)
+        if len(passes) == 1:
+            raise KeyError("a bug")
+
+    monkeypatch.setattr(runner, "_settle", settle)
+    with pytest.raises(RuntimeError, match="ended by itself"):
+        await asyncio.wait_for(runtime.run(stop), 5)
+    assert "the runner ended (KeyError)" in caplog.text and "a bug" not in caplog.text
+    # The server runs it again
+    running = asyncio.create_task(runtime.run(stop))
+
+    async def more(than: int) -> bool:
+        return len(passes) > than
+
+    await _until(lambda: more(1))
+    before = len(passes)
+    runtime._core.bearer.update(TOKEN)  # it still hears a sign-in, and once
+    await _until(lambda: more(before))
+    await asyncio.sleep(0.05)
+    assert len(passes) == before + 1 and len(runtime._core.bearer._listeners) == 1
+    stop.set()
+    await asyncio.wait_for(running, 8)
+
+
 async def test_a_boot_that_failed_can_still_stop_it(runtime: ValidationRuntime) -> None:
     await runtime.stop()
     await ValidationRuntime(SimpleNamespace()).stop()

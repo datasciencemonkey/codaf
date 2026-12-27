@@ -441,13 +441,25 @@ class ValidationRunner:
     # --- When a pass starts ---------------------------------------------------------------------
 
     async def start(self) -> None:
-        """Start listening for reasons. The first one is that the app started."""
-        if self._main is not None:
-            raise RuntimeError("A ValidationRunner starts once")
+        """Start listening for reasons. The first one is that the app started.
+
+        After its task has ended it can be started again.
+        """
+        if self._main is None:
+            self._bearer.add_listener(lambda: self.kick("owner signed in"))
+        elif not self._main.done():
+            raise RuntimeError("The ValidationRunner is running")
         self._loop = asyncio.get_running_loop()
-        self._bearer.add_listener(lambda: self.kick("owner signed in"))
         self._main = asyncio.create_task(self._run(), name="validation-runner")
         self.kick("boot")
+
+    async def ended(self) -> None:
+        """Wait until the runner's task is over: after ``stop``, or because of a bug in it."""
+        if self._main is not None:
+            await asyncio.wait({self._main})
+            if not self._main.cancelled() and (error := self._main.exception()) is not None:
+                # Read here, or asyncio logs it with its message, which can quote a row
+                logger.error("validation work: the runner ended (%s)", type(error).__name__)
 
     def kick(self, reason: str) -> None:
         """Ask for a pass, from any thread. During a pass, any number of these is one more pass."""
