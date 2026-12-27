@@ -13,7 +13,36 @@ from typing import Any
 
 import httpx2
 
+from codaf.agentbricks.agent import AgentBricksMainAgent
+from codaf.developer.agent.part import DeveloperAgent
+from codaf.github.public_repo import lookup_public_repo
+from codaf.part import AgentPart
+from codaf.validation.part import ValidationAgent
+
 MODEL = "system.ai.claude-opus-5-5"
+_SHARED = ("conn", "a2ui_engine", "workspace_host", "broker", "genie")
+
+
+def main_agent(
+    *,
+    ticket_drafter: Any,
+    developer_mode: bool = True,
+    repo_lookup: Any = lookup_public_repo,
+    router: Any = None,
+    **core: Any,
+) -> AgentBricksMainAgent:
+    """The agent with the parts of one app (``codaf.editions``), on a test's own seams."""
+    parts: list[AgentPart] = [ValidationAgent()]
+    if developer_mode:
+        parts.append(
+            DeveloperAgent(
+                ticket_drafter=ticket_drafter,
+                repo_lookup=repo_lookup,
+                router=router,
+                **{k: core.get(k) for k in _SHARED},
+            )
+        )
+    return AgentBricksMainAgent(parts=parts, **core)
 
 
 def tool_call(name: str, args: dict[str, Any] | None = None) -> dict[str, Any]:

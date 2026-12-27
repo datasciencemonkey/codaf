@@ -25,7 +25,6 @@ BACKEND = Path(__file__).resolve().parent.parent / "backend"
 # A name covers the module and everything under it; the longest match wins. A module that is on
 # no list is core, so a new developer or validation file outside these folders is added here.
 DEVELOPER = (
-    "agentbricks.routing",
     "api.attention",
     "api.auth_secure_code",
     "api.factories",
@@ -46,6 +45,7 @@ DEVELOPER = (
     "auth.secure_code",
     "cli",
     "db.repos",
+    "developer",
     "evidence",
     "execution",
     "gate",
@@ -62,25 +62,13 @@ DEVELOPER = (
 )
 VALIDATION = ("api._validation_signals", "api.validations", "validation")
 CORE_INSIDE_A_PART = ("evidence.tree", "github.public_repo")
+# The one module that may import both parts: it decides which of them loads
+CHOOSES_THE_PARTS = "editions"
 
 # Today's exceptions, (importer, imported). Never add one: this list only shrinks, and #394 is
 # done when it is empty.
 ALLOWED = frozenset(
     {
-        ("agentbricks", "agentbricks.routing"),
-        ("agentbricks.agent", "agentbricks.routing"),
-        ("agentbricks.agent", "llm.plan_handoff"),
-        ("agentbricks.agent", "llm.ticket_drafter"),
-        ("agentbricks.bounded", "db.repos"),
-        ("agentbricks.bounded", "execution.sandbox_sdk"),
-        ("agentbricks.bounded", "llm.ticket_drafter"),
-        ("agentbricks.cards", "db.repos"),
-        ("agentbricks.cards", "llm.plan_handoff"),
-        ("agentbricks.guidance", "validation.gateway"),
-        ("agentbricks.tools", "db.repos"),
-        ("agentbricks.tools", "evidence"),
-        ("agentbricks.tools", "evidence.store"),
-        ("agentbricks.tools", "github.parser"),
         ("api.floorplan", "api.attention"),
         ("api.floorplan", "api.sandboxes"),
         ("api.floorplan", "auth.secure_code"),
@@ -225,6 +213,7 @@ def _crossings(sources: Mapping[str, str], packages: Set[str]) -> set[tuple[str,
     return {
         (module, target)
         for module in sources
+        if module != CHOOSES_THE_PARTS
         for target in _imports(module, sources, packages)
         if _part(target) not in ("core", _part(module))
     }
@@ -268,7 +257,7 @@ def test_a_landed_pending_exception_gets_a_reminder() -> None:
 
 def test_every_listed_part_still_exists() -> None:
     """A renamed module would otherwise turn into core without a word."""
-    listed = {*DEVELOPER, *VALIDATION, *CORE_INSIDE_A_PART}
+    listed = {*DEVELOPER, *VALIDATION, *CORE_INSIDE_A_PART, CHOOSES_THE_PARTS}
     assert sorted(listed - MODULES.keys()) == []
 
 
@@ -317,6 +306,9 @@ import codaf.server, codaf.runtime
 from codaf.api.registry import discover_builtin_routers
 discover_builtin_routers(SimpleNamespace(developer_mode=False))
 codaf.runtime.build_component_registry().load_providers()
+# Building the main agent slot loads these
+import codaf.agentbricks.agent, codaf.editions
+codaf.editions.load_parts(SimpleNamespace(developer_mode=False))
 loaded = [m for m in sys.modules if m.startswith("codaf.")]
 
 # Every route module's real flag, and whether that flag can be on with developer mode off
