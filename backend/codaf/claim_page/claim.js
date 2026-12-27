@@ -64,6 +64,7 @@
   // Used only when a reply carries no words of its own
   const NO_HELP = {
     title: "This install can't be claimed yet",
+    heading: "For your workspace admin",
     problem: "Something PartyFact needs is not set up, so it stays locked.",
     who: "Someone who can manage this app in Databricks, or a workspace admin.",
     steps: ["On the app's Overview page in Databricks, select Stop, then Start."],
@@ -185,7 +186,7 @@
         children: [
           el("p", { text: help.problem }),
           el("p", { text: "Nobody can open PartyFact until this is fixed." }),
-          fixBox("For your workspace admin", [
+          fixBox(help.heading, [
             ...steps(help),
             details(status.reason || "No reason was given."),
           ]),
@@ -193,7 +194,7 @@
       });
       return;
     }
-    const silent = !status.detail;
+    const silent = !status.refused;
     render("error", {
       eyebrow: "Can't check",
       title: silent ? "PartyFact didn't answer" : "Couldn't check who you are",
@@ -207,7 +208,7 @@
           "What to do",
           [
             ...steps(silent ? NO_ANSWER : NO_SIGN_IN),
-            details(status.detail || status.code || "No reply from the app."),
+            details(status.detail || "No reply from the app."),
           ],
         ),
       ],
@@ -270,6 +271,13 @@
       "Lakebase database is running.";
   }
 
+  // The only 5xx texts shown: the server's own fixed sentences, matched exactly. A test ties this
+  // list to the server. Anything else shows the status code alone.
+  const SERVER_SENTENCES = [
+    "Database temporarily unavailable",
+    "Database connection not configured",
+  ];
+
   async function load() {
     let resp;
     try {
@@ -281,8 +289,9 @@
     const data = await readJson(resp);
     if (resp.ok) return show(data);
     // A 5xx is the app failing, not a refused sign-in
-    const detail = resp.status < 500 ? data.detail : null;
-    show({ state: "error", detail, code: `HTTP ${resp.status}` });
+    const refused = resp.status < 500 && Boolean(data.detail);
+    const said = refused || SERVER_SENTENCES.includes(data.detail) ? `: ${data.detail}` : "";
+    show({ state: "error", refused, detail: `HTTP ${resp.status}${said}` });
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", load);
