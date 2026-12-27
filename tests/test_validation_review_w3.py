@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import threading
+import tracemalloc
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -18,7 +19,7 @@ import httpx2
 import pytest
 from agents.tracing import TracingProcessor, set_trace_processors
 
-from codaf.evidence.tree import HeadTree, TreeLimits, _write_commit_tree
+from codaf.evidence.tree import EvidenceTreeError, HeadTree, TreeLimits, _write_commit_tree
 from codaf.validation import repo_source, review
 from codaf.validation.findings import Citation, Finding, check_finding, file_lines
 from codaf.validation.repo_source import RepoSourceError, commit_tree, resolve_head
@@ -63,18 +64,23 @@ def test_a_commit_tree_names_every_unread_path_that_may_hold_code(tmp_path: Path
     generated = {f"dist/chunk{i}.js": "x\n" for i in range(60)}  # past the 50 ``skipped`` lists
     code = {
         "big.py": big, "server.mts": big, "core.erl": big, "config.yaml": big, "bin/run": big,
-        "lib/app.jar": big, "target/release/app": "x\n", "pkg/__pycache__/core.pyc": "x\n",
+        "build/libs/app.jar": big, "target/release/app": "x\n", "pkg/__pycache__/core.pyc": "x\n",
         "build/tool": "x\n", **generated,
     }
     other = {
-        "logo.png": big, "data.csv": big, "uv.lock": big, "guide.pdf": big, "dist/logo.png": "x\n",
+        "logo.png": big, "guide.pdf": big, "dist/logo.png": "x\n",
         "node_modules/a/dist/index.js": "x\n", "sub/vendor/b/b.go": "x\n", "sub/vendor/c.go": "x\n",
     }
-    tree = _tree(tmp_path, {"app.py": "A = 1\n", **code, **other}, submodule="sdk")
+    data = {
+        "lib/app.jar": big, "data.csv": big, "sample.json": big, "uv.lock": big,
+        "dist/.DS_Store": "x\n",
+    }
+    tree = _tree(tmp_path, {"app.py": "A = 1\n", **code, **other, **data}, submodule="sdk")
     assert tree.files == 1
     assert set(tree.unread_source) == {"sdk", *code}
+    assert set(tree.unread_data) == {*data}
     assert tree.vendored == (("node_modules", 1), ("sub/vendor", 2))
-    assert (len(tree.skipped), tree.skipped_total) == (50, len(code) + len(other) + 1)
+    assert (len(tree.skipped), tree.skipped_total) == (50, len(code) + len(other) + len(data) + 1)
 
 
 def test_a_symlink_is_unread_only_when_it_leaves_the_commit(tmp_path: Path) -> None:
@@ -85,6 +91,29 @@ def test_a_symlink_is_unread_only_when_it_leaves_the_commit(tmp_path: Path) -> N
                          "run.sh": "logo.png"}.items():
         (work / name).symlink_to(target)
     assert _tree(tmp_path, {}).unread_source == ("gone", "out", "run.sh", "src/far")
+
+
+def test_a_tree_with_too_many_entries_is_refused_before_it_is_held_in_memory(
+    tmp_path: Path,
+) -> None:
+    """A few small objects can list a million files, because the same folder can repeat."""
+    work = tmp_path / "work"
+    _commit(work, {"a.txt": "x"})
+    entry = f"100644 blob {_git(work, 'rev-parse', 'HEAD:a.txt')}"
+    for _ in range(3):
+        listing = "".join(f"{entry}\t{i:02}\n" for i in range(100))
+        tree = subprocess.run(["git", "mktree"], cwd=work, input=listing, text=True,  # noqa: S607
+                              capture_output=True, check=True).stdout.strip()
+        entry = f"040000 tree {tree}"
+    commit = _git(work, "commit-tree", "-m", "many", tree)
+    tracemalloc.start()
+    try:
+        with pytest.raises(EvidenceTreeError, match="more than 1000 tree entries"):
+            _write_commit_tree(work / ".git", tmp_path, commit, tmp_path / "t",
+                               TreeLimits(max_entries=1000))
+        assert tracemalloc.get_traced_memory()[1] < 5_000_000
+    finally:
+        tracemalloc.stop()
 
 
 def test_a_tree_of_deep_directories_stops_at_the_directory_cap(tmp_path: Path) -> None:
@@ -139,7 +168,8 @@ def test_a_citation_that_is_not_in_the_commit_is_unusable(
         # written to the tree, but no reader can show it
         ({"core.pyc": "evil\0"}, None, "not_found"),
         ({"bin/run": "evil()\0"}, None, "not_found"),
-        ({"model.bin": "version https://git-lfs.github.com/spec/v1\n"}, None, "not_found"),
+        ({"big.py": "x" * 2000}, None, "not_found"),
+        ({"model.py": "version https://git-lfs.github.com/spec/v1\n"}, None, "not_found"),
         ({"logo.png": "x" * 2000}, None, "supports"),
         ({"icon.png": "x\0"}, None, "supports"),
     ],
@@ -155,6 +185,48 @@ def test_unread_code_turns_supports_into_not_found(
     assert evidence["not_read_total"] == (0 if "icon.png" in unread else 1)
     # unread code cannot take back what the read code shows
     assert check_finding(tree, _finding("contradicts", cite), searched=[])[0] == "contradicts"
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"gradlew": "#!/bin/sh\n", "build.gradle": "plugins {}\n",
+         "gradle/wrapper/gradle-wrapper.jar": "PK\0"},
+        {"mvnw": "#!/bin/sh\n", "pom.xml": "<project/>\n",
+         ".mvn/wrapper/maven-wrapper.jar": "PK\0"},
+        {"tests/fixtures/export.zip": "PK\0"},
+        {"tests/sample.json": "x" * 2000},  # over the size limit, so not in the tree at all
+        {".DS_Store": "\0"},
+    ],
+    ids=["gradle", "maven", "zip", "json", "ds_store"],
+)
+def test_an_unread_archive_or_data_file_is_listed_and_does_not_block(
+    tmp_path: Path, files: dict[str, str]
+) -> None:
+    finding = _finding("supports", ("app.py", 2, UA))
+    observation, evidence = check_finding(_tree(tmp_path, {**FILES, **files}), finding, searched=[])
+    assert observation == "supports"
+    assert evidence["not_read"] == [[*files][-1]]
+
+
+def test_a_long_not_read_list_is_cut_and_still_blocks(tmp_path: Path) -> None:
+    def tree(source: tuple[str, ...]) -> HeadTree:
+        data = tuple(f"d/{i}-{'x' * 700}.zip" for i in range(9000))
+        folders = tuple((f"{i}-{'y' * 700}/vendor", 1) for i in range(9000))
+        return HeadTree(head_sha="1" * 40, root=read.root, files=1, total_bytes=1, skipped=(),
+                        skipped_total=18_000 + len(source), truncated=False,
+                        unread_source=source, unread_data=data, vendored=folders)
+
+    read = _tree(tmp_path, {"app.py": FILES["app.py"]})
+    finding = _finding("supports", ("app.py", 2, UA))
+    assert check_finding(tree(()), finding, searched=[])[0] == "supports"
+    observation, evidence = check_finding(tree(("z.py",)), finding, searched=[])
+    assert observation == "not_found"
+    assert evidence["not_read"][0] == "z.py"  # what blocks comes first
+    assert len(evidence["not_read"]) + evidence["not_read_more"] == 9001
+    assert len(evidence["vendored"]) + evidence["vendored_more"] == 9000
+    assert evidence["not_read_total"] == 18_001
+    assert len(json.dumps(evidence)) < 50_000
 
 
 def test_vendored_folders_are_listed_and_do_not_block(tmp_path: Path) -> None:
@@ -173,6 +245,11 @@ def test_vendored_folders_are_listed_and_do_not_block(tmp_path: Path) -> None:
         ("app.py", "    # sets the User-Agent", "not_found"),
         ("app.js", "// sets the User-Agent", "not_found"),
         ("requirements.txt", "databricks-sql-connector==4.0", "supports"),
+        ("license.py", UA, "supports"),
+        ("src/Notice.java", UA, "supports"),
+        ("authors.ts", UA, "supports"),
+        ("readme.go", UA, "supports"),
+        ("LICENSE.apache", UA, "not_found"),
         ("app.c", "#include <databricks.h>", "supports"),
     ],
 )
@@ -476,7 +553,8 @@ async def test_a_review_reads_the_commit_and_answers_with_checked_citations(
         "reasoning": "It names the product.",
         "citations": [{"path": "app.py", "line": 2, "text": UA}],
         "searched": ["search: with_product", "read: app.py"],
-        "not_read": [], "not_read_total": 0, "vendored": [],
+        "not_read": [], "not_read_more": 0, "not_read_total": 0,
+        "vendored": [], "vendored_more": 0,
     }
     listed, found, read = model.tool_replies()
     assert "docs/guide.md" in listed and "app.py" not in listed
@@ -542,8 +620,8 @@ async def test_only_one_submitted_finding_is_an_answer(
 ) -> None:
     observation, evidence = await _review(_tree(tmp_path, CODE), _Model(*steps))
     assert observation == expected
-    assert set(evidence) == {"reasoning", "citations", "searched", "not_read", "not_read_total",
-                             "vendored"}
+    assert set(evidence) == {"reasoning", "citations", "searched", "not_read", "not_read_more",
+                             "not_read_total", "vendored", "vendored_more"}
 
 
 async def test_the_tools_stay_inside_the_commit_and_their_limits(tmp_path: Path) -> None:
@@ -605,3 +683,17 @@ async def test_a_tool_that_breaks_is_an_error_to_the_model_not_a_failed_review(
     observation, _ = await _review(tree, model)
     assert observation == "supports"
     assert all("could not be done" in r and "/srv" not in r for r in model.tool_replies())
+
+
+async def test_the_file_list_can_be_read_to_its_end(tmp_path: Path) -> None:
+    files = {f"f{i:04}.py": "x\n" for i in range(700)}
+    model = _Model(
+        [("list_repo_files", {})], [("list_repo_files", {"after": "f0499.py"})],
+        [("submit_finding", {"observation": "not_found", "reasoning": "x"})],
+    )
+    await _review(_tree(tmp_path, files), model)
+    first, rest = model.tool_replies()
+    assert "f0499.py" in first and "f0500.py" not in first
+    assert '"remaining": 200' in first and '"next_after": "f0499.py"' in first
+    assert "f0500.py" in rest and "f0699.py" in rest and "f0499.py" not in rest
+    assert '"remaining": 0' in rest and '"next_after": null' in rest

@@ -88,7 +88,8 @@ class _RepoTools:
 
     def list_files(self, args: dict[str, Any]) -> dict[str, Any]:
         prefix = str(args.get("prefix") or "")
-        found = sorted(p for p in self._files if p.startswith(prefix))
+        after = str(args.get("after") or "")
+        found = sorted(p for p in self._files if p.startswith(prefix) and p > after)
         shown: list[str] = []
         room = MAX_READ_CHARS
         for path in found[:MAX_LISTED]:
@@ -96,7 +97,12 @@ class _RepoTools:
             if room < 0:
                 break
             shown.append(path)
-        return {"files": shown, "total": len(found), "files_not_readable": self._not_read}
+        remaining = len(found) - len(shown)
+        return {
+            "files": shown, "remaining": remaining,
+            "next_after": shown[-1] if shown and remaining else None,
+            "files_not_readable": self._not_read,
+        }
 
     def read(self, args: dict[str, Any]) -> dict[str, Any]:
         name = str(args.get("path") or "")
@@ -192,8 +198,9 @@ class _RepoTools:
         text = {"type": "string"}
         return [
             self._tool(
-                "list_repo_files", f"List up to {MAX_LISTED} file paths that start with prefix.",
-                {"properties": {"prefix": text}}, self.list_files,
+                "list_repo_files", f"List up to {MAX_LISTED} file paths that start with prefix. "
+                "To go on, call again with after set to next_after.",
+                {"properties": {"prefix": text, "after": text}}, self.list_files,
             ),
             self._tool(
                 "read_repo_file", f"Read up to {MAX_READ_LINES} lines from line number start. "

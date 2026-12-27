@@ -9,15 +9,24 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from codaf.evidence.tree import HeadTree, may_hold_code
+from codaf.evidence.tree import HeadTree, unread_kind
 from codaf.publisher.bundle_checker import LFS_POINTER_HEADER, SECRET_PATTERNS
 
 MAX_CITED_LINE_CHARS = 2000
+# A repo can name tens of thousands of long paths, and this is stored for every item.
+MAX_PATHS = 200
+MAX_PATHS_BYTES = 16 * 1024
 _LINE_END = re.compile(r"\r\n|\r|\n")
 # Words about the product, not the product. (``.txt`` files that tools do read are named below.)
 _DOCUMENT_SUFFIXES = frozenset({".adoc", ".markdown", ".md", ".mdx", ".rst", ".txt"})
 _DOCUMENT_NAMES = frozenset(
     {"authors", "changelog", "contributing", "copying", "license", "notice", "readme"}
+)
+# A source suffix wins over such a name: ``license.py`` and ``Notice.java`` are code.
+_SOURCE_SUFFIXES = frozenset(
+    ".bash .c .cc .cjs .clj .cpp .cs .cts .cxx .dart .ex .exs .go .groovy .h .hpp .java .jl .js "
+    ".jsx .kt .kts .lua .mjs .mts .php .pl .ps1 .py .pyi .r .rb .rs .scala .sh .sql .swift .ts "
+    ".tsx .vb .vue .svelte".split()
 )
 _TXT_CODE = re.compile(r"(?:.*requirements.*|constraints.*|cmakelists)\.txt")
 _COMMENT = re.compile(
@@ -74,10 +83,24 @@ def _fully_readable(path: Path) -> bool:
     return b"\0" not in data and not data.startswith(LFS_POINTER_HEADER)
 
 
-def unread_code(tree: HeadTree, files: dict[str, Path]) -> list[str]:
-    """The code nobody could read: left out of the tree, or in it but not (all) text."""
-    opaque = (p for p, f in files.items() if may_hold_code(p) and not _fully_readable(f))
-    return sorted({*tree.unread_source, *opaque})
+def _not_text(files: dict[str, Path]) -> dict[str, list[str]]:
+    """The files that are in the tree but are not (all) text, by ``unread_kind``."""
+    found: dict[str, list[str]] = {"code": [], "data": []}
+    for path, file in sorted(files.items()):
+        kind = unread_kind(path)
+        if kind != "media" and not _fully_readable(file):
+            found[kind].append(path)
+    return found
+
+
+def _few(paths: list[str]) -> list[str]:
+    """As many of ``paths`` as may be stored, from the front."""
+    room = MAX_PATHS_BYTES
+    for count, path in enumerate(paths):
+        room -= len(path.encode("utf-8", "replace"))
+        if room < 0 or count == MAX_PATHS:
+            return paths[:count]
+    return paths
 
 
 def shows_code(cite: Citation) -> bool:
@@ -85,7 +108,9 @@ def shows_code(cite: Citation) -> bool:
     passes; only a reader can tell that one."""
     name = cite.path.lower().rsplit("/", 1)[-1]
     stem, suffix = os.path.splitext(name)
-    document = stem in _DOCUMENT_NAMES or suffix in _DOCUMENT_SUFFIXES
+    document = suffix in _DOCUMENT_SUFFIXES or (
+        stem in _DOCUMENT_NAMES and suffix not in _SOURCE_SUFFIXES
+    )
     return (not document or bool(_TXT_CODE.fullmatch(name))) and not _COMMENT.match(
         cite.text.strip()
     )
@@ -115,7 +140,11 @@ def check_finding(
     """``(observation, evidence)`` to store. ``searched`` is what the tools really looked at;
     no finding is ``unusable``."""
     files = tree_files(tree.root)
-    unread = unread_code(tree, files)
+    not_text = _not_text(files)
+    blocking = sorted([*tree.unread_source, *not_text["code"]])
+    unread = blocking + sorted([*tree.unread_data, *not_text["data"]])  # what blocks comes first
+    listed = _few(unread)
+    vendored = tree.vendored[: len(_few([folder for folder, _ in tree.vendored]))]
     cited = finding.citations if finding else []
     good = [c for c in cited if _holds(files, c)]
     observation: str = finding.observation if finding else "unusable"
@@ -125,7 +154,7 @@ def check_finding(
         observation = "not_found" if searched else "unusable"
     elif not good:
         observation = "unusable"
-    elif observation == "supports" and (unread or not any(shows_code(c) for c in good)):
+    elif observation == "supports" and (blocking or not any(shows_code(c) for c in good)):
         # Code nobody read could say otherwise, and a README proves nothing: a person looks.
         observation = "not_found"
     return observation, {
@@ -134,7 +163,9 @@ def check_finding(
             {"path": storable(c.path), "line": c.line, "text": storable(c.text)} for c in good
         ],
         "searched": [storable(s) for s in searched],
-        "not_read": [storable(p) for p in unread],
-        "not_read_total": tree.skipped_total + len(unread) - len(tree.unread_source),
-        "vendored": [{"folder": storable(f), "files": n} for f, n in tree.vendored],
+        "not_read": [storable(p) for p in listed],
+        "not_read_more": len(unread) - len(listed),
+        "not_read_total": tree.skipped_total + sum(map(len, not_text.values())),
+        "vendored": [{"folder": storable(f), "files": n} for f, n in vendored],
+        "vendored_more": len(tree.vendored) - len(vendored),
     }

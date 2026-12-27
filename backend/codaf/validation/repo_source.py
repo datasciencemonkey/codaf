@@ -135,6 +135,7 @@ async def commit_tree(
         fields = await _run_child(work, remote, commit, limits or TreeLimits(), timeout)
         fields["skipped"] = tuple((path, reason) for path, reason in fields["skipped"])
         fields["unread_source"] = tuple(fields["unread_source"])
+        fields["unread_data"] = tuple(fields["unread_data"])
         fields["vendored"] = tuple((folder, files) for folder, files in fields["vendored"])
         yield HeadTree(**{**fields, "root": work / "tree"})
     finally:

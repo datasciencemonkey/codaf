@@ -27,8 +27,10 @@ import posixpath
 import shutil
 import subprocess
 import tempfile
+import threading
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 # The directories the vendored validate_pwaf skips (validator.py ``_EXCLUDE_DIRS``).
 EXCLUDED_DIRS = frozenset(
@@ -47,22 +49,31 @@ _NOT_READ_BY_VALIDATOR = frozenset({"excluded directory", "symlink", "submodule"
 # Someone else's code, as the design has it: listed for the reader (``HeadTree.vendored``), but it
 # does not stop an answer. The other excluded dirs hold build output, which is the product's own.
 _VENDORED_DIRS = frozenset({"node_modules", "vendor"})
-# The only files that can be left unread without a word: by name they are not code. Everything else
-# counts, so a kind of file nobody thought of blocks an answer instead of slipping past it.
-_NOT_CODE_SUFFIXES = frozenset(
+# What an unread file is, by name (``unread_kind``). Media and documents are only counted. Archives
+# and data are always named for the reader, but ordinary repos hold them (a Gradle wrapper, a zip
+# fixture), so they do not stop an answer. Everything else does: a kind of file nobody thought of
+# blocks an answer instead of slipping past it.
+_MEDIA_SUFFIXES = frozenset(
     ".avif .bmp .gif .heic .ico .jpeg .jpg .png .svg .tif .tiff .webp "  # images
     ".eot .otf .ttf .woff .woff2 "  # fonts
     ".aac .flac .m4a .mov .mp3 .mp4 .ogg .wav .webm "  # audio and video
-    ".pdf .doc .docx .odp .ods .odt .ppt .pptx .xls .xlsx "  # documents (no macro formats)
-    ".avro .csv .orc .parquet .tsv".split()  # plain data
+    ".pdf .doc .docx .odp .ods .odt .ppt .pptx .xls .xlsx".split()  # documents (no macro formats)
 )
-_LOCK_FILES = frozenset(
+_DATA_SUFFIXES = frozenset(
+    ".7z .aar .bz2 .ear .gz .jar .rar .tar .tbz2 .tgz .txz .war .whl .xz .zip .zst "  # archives
+    ".avro .bin .csv .dat .db .feather .geojson .json .jsonl .ndjson .npy .npz .orc .parquet "
+    ".pickle .pkl .sqlite .sqlite3 .tsv "  # data
+    ".jks .keystore .p12 .pfx".split()  # keystores
+)
+_DATA_NAMES = frozenset(
     {
-        "bun.lock", "bun.lockb", "cargo.lock", "composer.lock", "gemfile.lock", "go.sum",
-        "npm-shrinkwrap.json", "package-lock.json", "pipfile.lock", "pnpm-lock.yaml",
-        "poetry.lock", "uv.lock", "yarn.lock",
+        ".ds_store", "thumbs.db", "bun.lock", "bun.lockb", "cargo.lock", "composer.lock",
+        "gemfile.lock", "go.sum", "npm-shrinkwrap.json", "package-lock.json", "pipfile.lock",
+        "pnpm-lock.yaml", "poetry.lock", "uv.lock", "yarn.lock",
     }
 )
+_BUILD_DIRS = EXCLUDED_DIRS - _VENDORED_DIRS
+_MAX_LISTING_BYTES = 64 * 1024 * 1024
 _MAX_LINK_BYTES = 1024
 
 
@@ -98,18 +109,16 @@ class HeadTree:
     # name, an odd mode): the result cannot speak for the whole commit, so the pack fails closed
     # (``codaf.evidence.pack``).
     incomplete: int = 0
-    # Every left-out path that may hold code (``may_hold_code``), any submodule, and any symlink
-    # that leaves the commit. Unlike ``skipped``, never shortened (``codaf.validation``).
+    # Every left-out path that may hold code (``unread_kind``), any submodule, and any symlink
+    # that leaves the commit; then every left-out archive or data file. Unlike ``skipped``, never
+    # shortened (``codaf.validation``).
     unread_source: tuple[str, ...] = ()
+    unread_data: tuple[str, ...] = ()
     # Each vendored folder left out, with its number of files.
     vendored: tuple[tuple[str, int], ...] = ()
 
 
-def _git(
-    cwd: Path, home: Path, *args: str, timeout: float, stdin: bytes | None = None,
-    config: tuple[str, ...] = (),
-) -> bytes:
-    """One hardened git call. ``config``: extra ``-c`` settings (``codaf.validation``)."""
+def _git_command(home: Path, *args: str) -> tuple[list[str], dict[str, str]]:
     git_bin = shutil.which("git") or "/usr/bin/git"
     env = {
         "PATH": "/usr/bin:/bin:/usr/local/bin",
@@ -118,15 +127,63 @@ def _git(
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_TERMINAL_PROMPT": "0",
     }
+    argv = [
+        git_bin, "-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true",
+        "-c", "core.hooksPath=/dev/null", *args,
+    ]
+    return argv, env
+
+
+def _git(
+    cwd: Path, home: Path, *args: str, timeout: float, stdin: bytes | None = None,
+    config: tuple[str, ...] = (),
+) -> bytes:
+    """One hardened git call. ``config``: extra ``-c`` settings (``codaf.validation``)."""
+    argv, env = _git_command(home, *(a for c in config for a in ("-c", c)), *args)
     proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
-        [git_bin, "-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true",
-         "-c", "core.hooksPath=/dev/null", *(a for c in config for a in ("-c", c)), *args],
-        cwd=cwd, env=env, input=stdin, capture_output=True, check=False, timeout=timeout,
+        argv, cwd=cwd, env=env, input=stdin, capture_output=True, check=False, timeout=timeout,
     )
     if proc.returncode != 0:
         first = proc.stderr.decode(errors="replace").strip().splitlines()[:1]
         raise EvidenceTreeError(f"git {args[0]} failed: {' '.join(first)[:200]}")
     return proc.stdout
+
+
+def _list_tree(bare: Path, home: Path, commit: str, cfg: TreeLimits) -> bytes:
+    """``git ls-tree`` of the whole commit, stopped at the entry limit: a few small objects can
+    list millions of files, so the output is never collected first and counted after."""
+    argv, env = _git_command(home, "ls-tree", "-r", "-z", "--long", "--full-tree", commit)
+    listing = bytearray()
+    entries = 0
+    late = threading.Event()
+    with subprocess.Popen(  # noqa: S603 - fixed argv, no shell
+        argv, cwd=bare, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    ) as proc:
+        def expire() -> None:
+            late.set()
+            proc.kill()
+
+        timer = threading.Timer(cfg.git_timeout_seconds, expire)
+        timer.start()
+        try:
+            assert proc.stdout is not None
+            while chunk := proc.stdout.read1(65536):
+                listing += chunk
+                entries += chunk.count(b"\0")
+                if entries > cfg.max_entries or len(listing) > _MAX_LISTING_BYTES:
+                    proc.kill()
+                    raise EvidenceTreeError(
+                        f"the commit has more than {cfg.max_entries} tree entries"
+                    )
+            proc.wait()  # still under the timer
+        finally:
+            timer.cancel()
+    if late.is_set():
+        raise subprocess.TimeoutExpired(argv, cfg.git_timeout_seconds)
+    if proc.returncode != 0:
+        raise EvidenceTreeError("git ls-tree failed")
+    return bytes(listing)
 
 
 def _skip_reason(path: str, mode: str, size: int, limits: TreeLimits) -> str | None:
@@ -150,10 +207,17 @@ def _skip_reason(path: str, mode: str, size: int, limits: TreeLimits) -> str | N
     return None
 
 
-def may_hold_code(path: str) -> bool:
-    """Whether an unread ``path`` could be code: yes, unless its name says otherwise."""
-    name = path.lower().rsplit("/", 1)[-1]
-    return os.path.splitext(name)[1] not in _NOT_CODE_SUFFIXES and name not in _LOCK_FILES
+def unread_kind(path: str) -> Literal["code", "data", "media"]:
+    """What an unread ``path`` may be: code, unless its name says otherwise. An archive in a build
+    folder is the built product, so that is code too."""
+    *dirs, name = path.split("/")
+    name = name.lower()
+    suffix = os.path.splitext(name)[1]
+    if suffix in _MEDIA_SUFFIXES:
+        return "media"
+    if name in _DATA_NAMES or (suffix in _DATA_SUFFIXES and _BUILD_DIRS.isdisjoint(dirs)):
+        return "data"
+    return "code"
 
 
 def _vendored_folder(path: str) -> str | None:
@@ -174,7 +238,7 @@ def _links_inside(links: dict[str, bytes], paths: list[str]) -> set[str]:
         text = target.decode("utf-8", "replace")
         full = posixpath.normpath(posixpath.join(posixpath.dirname(link), text))
         at = [bisect.bisect_left(paths, p) for p in (full, f"{full}/")]
-        says_code = may_hold_code(full) or not may_hold_code(link)
+        says_code = unread_kind(full) == "code" or unread_kind(link) != "code"
         if says_code and not text.startswith("/") and (
             paths[at[0] : at[0] + 1] == [full]
             or any(p.startswith(f"{full}/") for p in paths[at[1] : at[1] + 1])
@@ -250,12 +314,7 @@ def _write_commit_tree(
     """Write ``commit``'s regular files into the empty directory ``dest``. No checkout, and no
     base or branch: the caller decides which commit, and removes ``dest`` on failure."""
     timeout = cfg.git_timeout_seconds
-    listing = _git(bare, home, "ls-tree", "-r", "-z", "--long", "--full-tree", commit,
-                   timeout=timeout)
-    if listing.count(b"\0") > cfg.max_entries:
-        raise EvidenceTreeError(f"the commit has more than {cfg.max_entries} tree entries")
-    entries = _parse_ls_tree(listing)
-    del listing
+    entries = _parse_ls_tree(_list_tree(bare, home, commit, cfg))
     skipped: list[tuple[str, str]] = []
     skipped_total = 0
     incomplete = 0
@@ -263,7 +322,7 @@ def _write_commit_tree(
     total = 0
     truncated = False
     dirs: set[str] = set()
-    unread_source: list[str] = []
+    unread: dict[str, list[str]] = {"code": [], "data": [], "media": []}
     vendored: dict[str, int] = {}
     links: dict[str, str] = {}
     for mode, kind, sha, size, path in sorted(entries, key=lambda e: e[4]):
@@ -291,8 +350,9 @@ def _write_commit_tree(
                 vendored[folder] = vendored.get(folder, 0) + 1
             elif mode == "120000" and kind == "blob" and size <= _MAX_LINK_BYTES:
                 links[path] = sha
-            elif mode in {"120000", "160000"} or may_hold_code(path):
-                unread_source.append(path)
+            else:
+                kind_of = "code" if mode in {"120000", "160000"} else unread_kind(path)
+                unread[kind_of].append(path)
             continue
         dirs.update(new_dirs)
         chosen.append((path, sha, size))
@@ -301,7 +361,7 @@ def _write_commit_tree(
     inside = _links_inside(
         {p: targets[sha] for p, sha in links.items()}, sorted(e[4] for e in entries)
     )
-    unread_source = sorted({*unread_source, *links} - inside)
+    unread_source = sorted({*unread["code"], *links} - inside)
     blobs = _read_blobs(bare, home, [sha for _, sha, _ in chosen], timeout)
     for path, sha, _ in chosen:
         _write_file(dest, path, blobs[sha])
@@ -315,6 +375,7 @@ def _write_commit_tree(
         truncated=truncated,
         incomplete=incomplete,
         unread_source=tuple(unread_source),
+        unread_data=tuple(unread["data"]),
         vendored=tuple(sorted(vendored.items())),
     )
 
