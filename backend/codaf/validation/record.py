@@ -65,6 +65,7 @@ class Snapshot:
     validation: Row
     cycle: Row
     checklist: Checklist | None  # None until the track is confirmed
+    checklist_sha256: str | None  # of the file as it is now
     checklist_changed: bool  # the file is not the one this cycle started with
     facts: dict[str, Row]
     files: list[Row]
@@ -72,6 +73,7 @@ class Snapshot:
     observations: list[Row]
     work: list[Row]
     alerts: list[Row]  # raised and not seen yet
+    basis: Basis
     results: list[ItemResult]
     score: int
     can_send: bool
@@ -859,6 +861,12 @@ def _snapshot(
 ) -> Snapshot:
     checklist, sha256 = load_ref(cycle["checklist"]) if cycle["checklist"] else (None, None)
     checked = [f for f in files if f["state"] == "checked"]
+    basis = Basis(
+        facts={f["fact_id"]: f["value"] for f in facts},
+        checked_files=frozenset(f["file_id"] for f in checked),
+        commit_sha=cycle["commit_sha"],
+        user_agent_product=validation["user_agent_product"],
+    )
     results = evaluate(
         checklist.items if checklist else (),
         [
@@ -868,12 +876,7 @@ def _snapshot(
             )
             for o in observations
         ],
-        Basis(
-            facts={f["fact_id"]: f["value"] for f in facts},
-            checked_files=frozenset(f["file_id"] for f in checked),
-            commit_sha=cycle["commit_sha"],
-            user_agent_product=validation["user_agent_product"],
-        ),
+        basis,
     )
     sendable, stops = can_send(
         results,
@@ -883,9 +886,9 @@ def _snapshot(
     )
     return Snapshot(
         validation=validation, cycle=cycle, checklist=checklist,
-        checklist_changed=sha256 != cycle["checklist_sha256"],
+        checklist_sha256=sha256, checklist_changed=sha256 != cycle["checklist_sha256"],
         facts={f["fact_id"]: f for f in facts}, files=files, points=points,
-        observations=observations, work=work, alerts=alerts, results=results,
+        observations=observations, work=work, alerts=alerts, basis=basis, results=results,
         score=score(results), can_send=sendable, stops=stops,
     )
 
