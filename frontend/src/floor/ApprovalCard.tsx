@@ -10,7 +10,7 @@ import {
   revealHidden,
   textSize,
 } from "./approvalText";
-import { bayNumber } from "./floorModel";
+import { bayNumber } from "./runState";
 import { repoLabel } from "./runsModel";
 import { RowFrame, RowGlyph, RowNumber, RowTime } from "./Row";
 import { askRow, stoppedAskRow, type RowModel } from "./rowModel";
