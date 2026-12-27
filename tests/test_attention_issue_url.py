@@ -46,7 +46,8 @@ def test_trusted_issue_url_rejects_non_positive_issue_numbers() -> None:
 async def _attention_tickets(
     db_conn: psycopg.AsyncConnection, *, vault: GitHubTokenVault | None = None
 ) -> dict[tuple[str, int], dict]:
-    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
+    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+                              "CODAF_OWNER_USER": "owner-42"})
     app = create_main_app(
         settings=settings,
         broker=FakeCredentialBroker(),

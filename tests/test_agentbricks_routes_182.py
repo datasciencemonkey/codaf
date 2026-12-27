@@ -33,6 +33,7 @@ async def _main_agent_app(
     settings = load_settings(
         {
             "CODAF_DEV_MODE": "true",
+            "CODAF_DEVELOPER_MODE": "true",
             "CODAF_OWNER_USER": "owner-42",
             "CODAF_PATH_A_SOCKET": str(tmp_path / "a.sock"),
         }
@@ -42,6 +43,7 @@ async def _main_agent_app(
     )
     engine = A2UIEngine(workspace_host="localhost:8000", db=db_conn)
     agent = AgentBricksMainAgent(
+        developer_mode=True,
         conn=db_conn,
         ticket_drafter=TicketDrafter(conn=db_conn, workspace_host=WS),
         a2ui_engine=engine,

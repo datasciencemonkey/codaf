@@ -314,7 +314,8 @@ async def test_the_worker_reads_omni_so_the_bubble_says_when_the_worker_is_offli
 ) -> None:
     _rig, worker, sessions, _transcripts = await _chat_rig(pg_dsn, db_conn, tmp_path)
     settings = load_settings(
-        {"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": OWNER, "CODAF_JWKS_SUBJECT": OWNER})
+        {"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+         "CODAF_OWNER_USER": OWNER, "CODAF_JWKS_SUBJECT": OWNER})
     app = create_main_app(settings=settings, broker=FakeCredentialBroker())
     app.state.db_conn, app.state.worker = db_conn, worker
 

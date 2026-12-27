@@ -147,6 +147,7 @@ def _settings(tmp_path: Path) -> Any:
     return load_settings(
         {
             "CODAF_DEV_MODE": "true",
+            "CODAF_DEVELOPER_MODE": "true",
             "CODAF_OWNER_USER": "owner-137@example.com",
             "CODAF_APP_HOST": "127.0.0.1:1",
             "CODAF_PATH_A_SOCKET": str(tmp_path / "sock" / "a.sock"),

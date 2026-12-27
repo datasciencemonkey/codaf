@@ -47,6 +47,7 @@ def build_main_agent(ctx: ComponentContext) -> Any:
             workspace_host=ctx.workspace_host,
             warehouse_id=os.environ.get("CODAF_JUDGE_WAREHOUSE_ID") or None,
         ),
+        developer_mode=ctx.settings.developer_mode,
     )
 
 

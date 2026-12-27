@@ -81,5 +81,7 @@ async def me(request: Request) -> dict[str, object]:
         "csrf_token": issue_csrf_token(settings.csrf_secret, owner_user),
         "build_variant": settings.build_variant,
         "dev_mode": settings.dev_mode,
+        # #373: the edition. False: the developer routes, tools and worker do not exist
+        "developer_mode": settings.developer_mode,
         "app_host": settings.app_host,
     }

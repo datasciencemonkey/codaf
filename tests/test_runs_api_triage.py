@@ -30,7 +30,8 @@ LEGACY_LIST_FIELDS = {
 
 
 async def _get(db_conn: psycopg.AsyncConnection, path: str) -> httpx.Response:
-    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": OWNER})
+    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+                              "CODAF_OWNER_USER": OWNER})
     app = create_main_app(
         settings=settings,
         broker=FakeCredentialBroker(),

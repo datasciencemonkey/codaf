@@ -147,7 +147,8 @@ async def test_fenced_worker_suspends_stall_in_paused_auth_and_attention_api(
         assert row2 is not None and row2[0] == "needs_human"
 
         # Attention Queue API surfaces needs_human run and allows owner approval + pause/resume
-        settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
+        settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+                                  "CODAF_OWNER_USER": "owner-42"})
         app = create_main_app(
             settings=settings,
             broker=worker.broker,

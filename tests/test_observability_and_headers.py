@@ -48,7 +48,7 @@ async def test_security_headers_request_id_and_uniform_error_envelope_on_200_403
         assert ok.headers["x-request-id"].startswith("req_")
         assert ok.headers["cache-control"] == "no-store"
 
-        missing = await c.get("/api/runs/does-not-exist", headers={"X-Forwarded-User": "owner-42"})
+        missing = await c.get("/api/conversation", headers={"X-Forwarded-User": "owner-42"})
         assert missing.status_code == 503  # no DB attached -> 503 + Retry-After + ErrorEnvelope!
         assert missing.headers["retry-after"] == "5"
         body = missing.json()

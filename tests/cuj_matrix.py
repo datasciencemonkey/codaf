@@ -9,7 +9,7 @@ they just run once instead of four times. See AGENTS.md §5 (testing discipline)
 from __future__ import annotations
 
 import os
-from typing import TypeVar
+from typing import Any, TypeVar
 
 FULL_MATRIX = bool(os.environ.get("CODAF_CUJ_SCREENSHOT_DIR"))
 THEMES: tuple[str, ...] = ("light", "dark") if FULL_MATRIX else ("light",)
@@ -25,3 +25,13 @@ def views(all_views: _Views) -> _Views:
         first = next(iter(all_views))
         return {first: all_views[first]}
     return all_views[:1]
+
+
+def developer_view(ctx: Any) -> None:
+    """Every page of this browser context opens in the Developer view (#373), set before it loads.
+
+    The developer CUJs run on a server with developer mode on, where the app opens in the
+    Validation view unless ``pf-view`` says otherwise. The setting does nothing in a build that
+    has no view toggle.
+    """
+    ctx.add_init_script("window.localStorage.setItem('pf-view', 'developer')")
