@@ -91,9 +91,11 @@ def repo_slug(repo: str) -> str:
     """``owner/name`` for a repo a worker can clone; ValueError for anything else."""
     try:
         url = clone_url(_address_bar_form(repo or ""))
+        slug = url.removeprefix(_GITHUB_PREFIX).removesuffix(".git")
+        clone_url(slug)  # "acme/.git" passes above and leaves no repo name
     except UnsupportedRepoError as exc:
         raise ValueError(str(exc)) from None
-    return url.removeprefix(_GITHUB_PREFIX).removesuffix(".git")
+    return slug
 
 
 def owner_name(repo: str) -> str:

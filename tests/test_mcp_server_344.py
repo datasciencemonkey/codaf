@@ -257,6 +257,8 @@ async def test_start_run_only_proposes_a_run_that_waits_in_needs_you(
     # An argument the schema does not name (an "approve" flag) is refused, not ignored
     refused, error = await _tool(app, "start_run", repo="acme/conn", intent="x", approve=True)
     assert refused and "approve" in error["error"]
+    nameless, invalid = await _tool(app, "start_run", repo="acme/.git", intent="x")
+    assert nameless and invalid["status"] == "invalid_repo" and lookup.asked == ["acme/conn"]
     app.state.repo_lookup = _Lookup("not_found")
     unknown, gone = await _tool(app, "start_run", repo="acme/no-such", intent="x")
     assert unknown and gone["status"] == "repo_not_found"

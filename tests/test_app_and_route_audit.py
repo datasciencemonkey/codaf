@@ -48,6 +48,8 @@ WS_REFUSED = 4403  # TrustBoundaryMiddleware's close code
 WS_REACHED = 4999  # the sentinel's close code
 # #344: the one route whose POST needs no CSRF token. Pinned here, like the claim routes.
 MCP_ROUTE = ("POST", "/mcp")
+# #375: the one route whose body may pass 1 MiB. Pinned here, like the others.
+UPLOAD_ROUTE = ("POST", "/api/validations/{validation_id}/files")
 _JSON = {"Content-Type": "application/json"}
 MCP_CLIENT = {"X-Forwarded-User": OWNER, "X-Forwarded-Access-Token": f"tok:{OWNER_SUB}", **_JSON}
 MCP_ALLOWED = {
@@ -498,6 +500,29 @@ async def test_every_mutating_route_requires_owner_jwks_origin_and_csrf(edition:
     assert must - opened <= checked | reads
     # Nothing left from WebAuthn: no passkey route is registered
     assert not [p for _m, p in checked if "webauthn" in p or "device-code" in p]
+
+
+@both_editions
+async def test_only_the_upload_route_takes_more_than_1_mib(edition: str) -> None:
+    app = _audited_app(edition)
+    owner = _identity(csrf=issue_csrf_token(CSRF_SECRET, OWNER))
+    claimant = _identity(csrf=issue_claim_csrf_token(CSRF_SECRET, OWNER))
+    big = b"a" * 1_048_577
+    reached = set()
+    transport = httpx.ASGITransport(app=app, client=("203.0.113.5", 44444))
+    async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
+        for route in _routes(app):
+            if route[0] not in MUTATING_METHODS:
+                continue
+            headers = MCP_CLIENT if route == MCP_ROUTE else owner
+            headers = claimant if route in OPEN_CLAIM_API else headers
+            resp = await client.request(
+                route[0], _concrete(route[1]), content=big, headers=headers
+            )
+            if resp.status_code != 413:
+                assert resp.json() == {"reached": True}, route
+                reached.add(route)
+    assert reached == {UPLOAD_ROUTE}
 
 
 @both_editions

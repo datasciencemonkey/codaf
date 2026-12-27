@@ -35,7 +35,7 @@ runs" instead. Genie One answers that question.
   `ontology_list_domains` and `ontology_submit_feedback`.
 
 ## The three routes (the owner's policy) and where each rule lives
-- `agentbricks/prompt.py`: the PartyFact agent's instructions, written for the product after S9:
+- `developer/agent/prompt.py`: the PartyFact agent's instructions, written for the product after S9:
   runs, repos from chat, the Floor, Needs you, the Agent sheet; no factories, modes or Skills
   view. Each message is one of three kinds:
   1. **Business or general context** (anything the PartyFact tools don't cover): `genie_ask`
@@ -56,7 +56,7 @@ runs" instead. Genie One answers that question.
   `auth_required` → sign in again. Never "I have no tool for that".
 - Cards are titled `PartyFact` (`AGENT_TITLE`), Genie's card stays `Genie One`.
 
-## ai_decide as the tie-breaker (`agentbricks/routing.py`)
+## ai_decide as the tie-breaker (`developer/agent/routing.py`)
 - Chosen: a **server-side pre-check**, not an agent tool. `route_signals` (regexes: business
   nouns and "how many"/"who"; coding verbs; PartyFact nouns) runs on every turn for free; only
   when two or more kinds show up does the turn call `ai_decide` (2–4.5 s live). It runs

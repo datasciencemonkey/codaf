@@ -319,13 +319,17 @@ async def test_bundle_checker_async_offloads_to_thread(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("name", "secret"),
     [
-        # Split, so no scanner takes this file for a leak. The other two are committed above.
-        ("github_fine_grained", "github_" + "pat_" + "A1b2" * 6),
+        # Split, so no scanner takes this file for a leak
+        ("databricks_pat", "da" + "pi" + "0A1b2C3d" * 4),
+        *(("github_token", f"gh{kind}" + "_" + "A1b2" * 9) for kind in "pousr"),
+        ("github_fine_grained", "github_" + "pat_" + "A1b2_C3d4" * 3),
         ("aws_access_key", "AK" + "IA" + "ABCD1234" * 2),
         ("private_key_pem", "-----BEGIN " + "RSA PRIVATE KEY-----"),
-        ("openai_or_anthropic_key", "sk-" + "ant-" + "a1B2" * 7),
+        *(("openai_or_anthropic_key", "sk-" + kind + "a1B2" * 7) for kind in ("", "ant-", "proj-")),
+        ("openai_or_anthropic_key", "sk-" + "proj-" + "a1B2_c3-D4" * 3),
     ],
-    ids=["github", "aws", "pem", "model_key"],  # keep the made-up secrets out of the log
+    # Keep the made-up secrets out of the log
+    ids=lambda value: value if value in {name for name, _ in SECRET_PATTERNS} else "",
 )
 def test_each_secret_shape_is_known(name: str, secret: str) -> None:
     assert [n for n, pattern in SECRET_PATTERNS if pattern.search(f"key = {secret}")] == [name]

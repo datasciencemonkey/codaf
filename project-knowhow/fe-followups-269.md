@@ -61,7 +61,7 @@ readout, the runway hold), `genie-routing-272.md` (the Genie line, Start) and
   and draws it above any later card that doesn't; the final card says it itself, so it shows once.
   Only the leading block counts, so a reply that quotes the line never sets it off (review). A
   reload mid-turn shows only the stored card, so a server flag on `TurnView` would be sturdier. The constant is duplicated from
-  `agentbricks/prompt.py`: change both together.
+  `developer/agent/prompt.py`: change both together.
 - A run chip whose run is `queued` with Needs you `sign_in` adds "Sign in to start".
 - A queued bay with Needs you `sign_in` (signed out, #272, or the runway hold, #278) captions
   "Sign in again so this run can finish" (`runsModel.trackOf`; a later try adds " · 2nd try").

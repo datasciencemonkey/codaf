@@ -33,7 +33,7 @@ Remove, and the owner put them there.
   - `list_skills` answers `built_in: {"error": "Couldn't read whether the built-in skills are on
     (<Type>)"}` and still lists the UC half (`_builtin_list`, like `_uc_list`).
   - A load of a built-in name fails the tool: `_json_tool` answers `load_skill failed (<Type>)`.
-- **The system prompt** (`agentbricks/prompt.py`, the Agent sheet line) says the built-ins are
+- **The system prompt** (`developer/agent/prompt.py`, the Agent sheet line) says the built-ins are
   on unless the owner turned them off, which `list_skills` says.
 
 ## Runs: read at Sandbox prepare, on the app side
