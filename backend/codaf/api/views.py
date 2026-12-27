@@ -1362,6 +1362,9 @@ class PackageFileView(View):
     name: str
     size_bytes: int
     sha256: str
+    entry: str | None = Field(
+        description="Its name inside the zip; null for a removed file, which is not in it"
+    )
     contradicted: list[str] | None = Field(
         description="Only for a removed file: the items it spoke against"
     )
@@ -1400,14 +1403,22 @@ class PackageEvidenceView(View):
 class PackageItemView(View):
     item_id: str
     title: str
+    must_pass: bool | None
     status: ValidationStatus
     claim: str | None = Field(description="The partner's words. Databricks will check it")
     evidence: list[PackageEvidenceView]
 
 
 class PackageManifestView(View):
-    """Exactly what is sent, but for its ids, the kind of cycle and which items must pass."""
+    """Exactly what is sent. A test puts the manifest together again from this view alone, so a
+    field that is sent and not shown fails there."""
 
+    format_version: str | None = Field(description="How the package is laid out, for its reader")
+    validation_id: str | None
+    cycle_id: str | None
+    origin: Literal["first", "repeated"] | None = Field(
+        description="repeated: every check after the first, whatever started it"
+    )
     partner_name: str
     product_name: str
     track: Track

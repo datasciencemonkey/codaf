@@ -19,12 +19,15 @@ APP_MANAGER = (
     "admin."
 )
 WORKSPACE_ADMIN = "A workspace admin."
+FUTURE_OWNER = "The person who will use PartyFact."
+# The heading of the box with the steps. It follows `who`; docs/INSTALL.md names both.
+_ADMIN_HEADING = "For your workspace admin"
+_HEADINGS = {FUTURE_OWNER: "For the person who will use PartyFact"}
 
 _RESTART = "On the app's Overview page in Databricks, select Stop, then Start."
-_STILL_LOCKED = (
-    "If this screen comes back, send the text under Details for support to your Databricks "
-    "partner contact."
-)
+# Whom a stuck partner contacts is the owner's decision to make: change it here only.
+_GET_HELP = "send the text under Details for support to your Databricks partner contact."
+_STILL_LOCKED = f"If this screen comes back, {_GET_HELP}"
 _SHARE = (
     "On the app's Overview page in Databricks, select Share. Add the app's own service principal "
     "(it is usually named after the app) with CAN USE, then save."
@@ -47,6 +50,7 @@ class SetupHelp:
     def view(self, *, developer_mode: bool) -> dict[str, Any]:
         return {
             "title": self.title,
+            "heading": _HEADINGS.get(self.who, _ADMIN_HEADING),
             "problem": self.problem,
             "who": self.who,
             "steps": list(self.steps),
@@ -73,8 +77,9 @@ NO_DATABASE = SetupHelp(
     ),
     steps=(
         "Open this app in Databricks and go to Settings > Resources.",
-        "Select + Add resource > Database. Choose a Lakebase project, branch and database, and "
-        "the permission Can connect and create. Then save.",
+        "Select + Add resource and choose Lakebase database (the menu may just say Database). "
+        "Choose a project, branch and database, and the permission Can connect and create. Then "
+        "save.",
         _RESTART,
     ),
     developer=_OWNER_VARIABLE,
@@ -83,8 +88,8 @@ NO_DATABASE = SetupHelp(
 DATABASE_UNREACHABLE_LOG = (
     "PartyFact could not start because it could not use its Lakebase database. Someone who can "
     "manage this app and the database can fix it: in Databricks, check that the Lakebase project "
-    "still exists and is running, and that the app's Settings > Resources page lists its database "
-    "with Can connect and create. Then select Stop and Start on the app's Overview page."
+    "still exists and is running, and that the app's Settings > Resources page lists a Lakebase "
+    "database with Can connect and create. Then select Stop and Start on the app's Overview page."
 )
 
 # --- The encryption key -------------------------------------------------------------------------
@@ -182,8 +187,7 @@ KEY_CHANGED = SetupHelp(
         "added, changed or removed, undo that. If the secret itself was changed, put the "
         "original value back.",
         _RESTART,
-        "If the original key is gone for good, do not try other keys. Send the text under "
-        "Details for support to your Databricks partner contact.",
+        f"Do not try other keys. If the original key is gone for good, {_GET_HELP}",
     ),
     developer=(
         "Accepting the loss also means the owner signs in with a code again, and pending "
@@ -222,7 +226,7 @@ CREATOR_NOT_A_PERSON = SetupHelp(
         "This app was installed by a service principal, an account for automation. Only the "
         "installer can claim PartyFact, and a service principal cannot sign in to do it."
     ),
-    who="The person who will use PartyFact.",
+    who=FUTURE_OWNER,
     steps=(_INSTALL_YOUR_OWN, "Then ask a workspace admin to delete this copy."),
     developer=_OWNER_VARIABLE,
 )
@@ -231,7 +235,7 @@ CREATOR_MISSING = SetupHelp(
         "Databricks does not list a person as the creator of this app, and only that person could "
         "claim it."
     ),
-    who="The person who will use PartyFact.",
+    who=FUTURE_OWNER,
     steps=(_INSTALL_YOUR_OWN, "Then ask a workspace admin to delete this copy."),
     developer=_OWNER_VARIABLE,
 )
