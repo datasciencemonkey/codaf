@@ -5,7 +5,7 @@ import { DescribePanel } from "./Describe";
 import { FilesPanel } from "./Files";
 import { NextStepDesk } from "./NextStepDesk";
 import { PageContext, usePage, type Page } from "./page";
-import { Outcome, Panel, StageTrack } from "./parts";
+import { Copy, Outcome, Panel, StageTrack } from "./parts";
 import { CodePanel } from "./NewCheck";
 import { SentPanel } from "./PackageDesk";
 import { Stops } from "./PackageContents";
@@ -78,6 +78,18 @@ function Alerts() {
           <button type="button" className="fp-text-btn" disabled={busy} onClick={() => void run(() => write((api, id) => api.markAlertSeen(id, a.alert_id)))}>Got it</button>
         </p>
       ))}
+      {view.outbox_leftover && (
+        <div className="fp-val-stale fp-val-toast" role="status">
+          <p>
+            A send that did not finish may have left an older package in your outbox. It is no longer what you approved. PartyFact removes
+            it at your next change or send, or you can delete it yourself:
+          </p>
+          <div className="fp-val-row">
+            <span className="fp-val-mono">{view.outbox_leftover}</span>
+            <Copy text={view.outbox_leftover} label="Copy the path" />
+          </div>
+        </div>
+      )}
       <Outcome error={error} />
     </>
   );

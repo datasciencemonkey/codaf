@@ -37,6 +37,7 @@ export interface FakeValidation {
   approved: string | null;
   /** What was sent, kept as it was. */
   sent: PackageView | null;
+  leftover: string | null;
 }
 
 export interface ValidationsWorld {
@@ -90,7 +91,7 @@ const EXPECTATIONS =
 
 const blank = (id: string, product: string, over: Partial<FakeValidation> = {}): FakeValidation => ({
   id, partner: "Acme", product, createdAt: AT, track: null, proposed: null, expectations: null, userAgent: null, repo: null,
-  facts: {}, points: [], files: [], evidence: {}, work: [], alerts: [], sentAt: null, cycle: 1, commit: null, approved: null, sent: null, ...over,
+  facts: {}, points: [], files: [], evidence: {}, work: [], alerts: [], sentAt: null, cycle: 1, commit: null, approved: null, sent: null, leftover: null, ...over,
 });
 
 const moment = (start_s: number, what: string, on_screen: string | null = null) => ({ start_s, end_s: start_s + 5, what, on_screen });
@@ -183,8 +184,8 @@ function manifestOf(v: FakeValidation, view: ValidationView): Manifest {
       .map((f) => ({ file_id: f.file_id, kind: f.kind, name: f.name, size_bytes: f.size_bytes, sha256: hex(f.file_id) }));
   return {
     partner_name: v.partner, product_name: v.product, track: v.track ?? "connected_isv", cycle_number: v.cycle, checklist: `${v.track}@1`,
-    checklist_sha256: hex("checklist"), score: view.score, expectations: v.expectations ?? "", files: files("checked"), removed_files: files("removed"),
-    points: v.points.filter((p) => p.state === "confirmed").map(({ title, detail, file_id, start_s }) => ({ title, detail, file_id, start_s })),
+    checklist_sha256: hex("checklist"), score: view.score, expectations: v.expectations ?? "", files: files("checked"), removed_files: files("removed").map((f) => ({ ...f, contradicted: ["connected.uc.managed_tables"] })),
+    points: v.points.filter((p) => p.state === "confirmed").map(({ title, detail, source, file_id, start_s }) => ({ title, detail, source, file_id, start_s })),
     facts: Object.entries(v.facts).map(([fact_id, f]) => ({ fact_id, value: f.value, reason: f.value ? null : f.reason })),
     items: view.items.map((i) => ({
       item_id: i.item_id, title: i.title, status: i.status, claim: i.evidence.find((e) => e.source === "partner")?.words ?? null,
@@ -315,7 +316,7 @@ export function validationView(v: FakeValidation): ValidationView {
       cycle_id: `${v.id}-c${v.cycle}`, number: v.cycle, origin: v.cycle > 1 ? "resubmit" : "first", is_open: !v.sentAt, started_at: AT, checklist: v.track ? `${v.track}@1` : null,
       checklist_status: v.track ? "draft" : null, checklist_changed: false, repo: v.repo, source_file_id: null, commit_sha: v.commit,
     },
-    items, facts, points: v.points, files: v.files, work: v.work, alerts: v.alerts,
+    items, facts, points: v.points, files: v.files, work: v.work, alerts: v.alerts, outbox_leftover: v.leftover,
   };
 }
 

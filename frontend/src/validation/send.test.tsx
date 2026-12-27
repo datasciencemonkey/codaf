@@ -4,7 +4,7 @@ import { ApiProvider } from "../api/context";
 import { createFakeApi, type FakeApi } from "../api/fake";
 import { FloorShell } from "../floor/FloorShell";
 import { splitSupplier, withSupplier } from "./colleague";
-import { NOT_SHOWN } from "./PackageContents";
+import { notShown } from "./PackageContents";
 
 // Review, send, a new check and asking a colleague (#379), through the real client on the fake.
 
@@ -50,7 +50,11 @@ describe("reading and sending the package", () => {
       manifest.app_version, `score ${manifest.score}`, ...manifest.points.map((p) => p.title), ...manifest.items.map((i) => i.title),
       ...[...manifest.files, ...manifest.removed_files].flatMap((f) => [f.name, f.sha256, f.file_id]), "The product does not do this.", "We keep table names only",
     ]) expect(text).toContain(leaf);
-    for (const missing of NOT_SHOWN) expect(text).toContain(missing);
+    for (const missing of notShown(manifest)) expect(text).toContain(missing);
+    expect(text).toContain("It spoke against: Writes to managed tables by default");
+    // An older server does not say who wrote a point or what a withdrawn file spoke against
+    const older = { ...manifest, points: manifest.points.map(({ source: _, ...p }) => p), removed_files: manifest.removed_files.map(({ contradicted: _, ...x }) => x) };
+    expect(notShown(older).length).toBe(notShown(manifest).length + 2);
     expect(screen.getByRole("main").textContent).not.toMatch(/this is everything|passed|certified/i);
 
     fireEvent.click(approve);
@@ -125,6 +129,13 @@ describe("reading and sending the package", () => {
     await hold();
     expect((await screen.findByRole("alert")).textContent).toBe("This is not ready to send.");
     expect(screen.getByText("There is no diagram that could be opened yet.")).toBeTruthy();
+  });
+
+  it("says where a send that failed may have left an older package", async () => {
+    const api = createFakeApi("validations");
+    world(api, "review").leftover = "/Volumes/main/partyfact/outbox/c1.zip";
+    open(api, "review");
+    expect((await screen.findByText(/may have left an older package/)).closest("[role=status]")!.textContent).toContain("/Volumes/main/partyfact/outbox/c1.zip");
   });
 
   it("follows a send from another tab", async () => {

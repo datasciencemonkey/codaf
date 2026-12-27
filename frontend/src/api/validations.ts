@@ -11,7 +11,11 @@ import { ApiError } from "./views";
 type Schemas = components["schemas"];
 
 export type ValidationSummary = Schemas["ValidationSummaryView"];
-export type ValidationView = Omit<Schemas["ValidationView"], "items"> & { items: ChecklistItem[] };
+export type ValidationView = Omit<Schemas["ValidationView"], "items"> & {
+  items: ChecklistItem[];
+  /** A package that a failed send may have left in the outbox, and that is no longer the approved one. */
+  outbox_leftover?: string | null;
+};
 export type ValidationStage = ValidationView["stage"];
 export type NextStep = Schemas["NextStepView"];
 export type ChecklistItem = Omit<Schemas["ChecklistItemView"], "evidence"> & { evidence: Evidence[] };
@@ -24,8 +28,12 @@ export type Point = Schemas["PointView"];
 export type ValidationFile = Schemas["FileView"];
 export type FileKind = ValidationFile["kind"];
 export type PartnerType = NonNullable<ValidationView["track"]>;
-export type PackageView = Schemas["PackageView"];
-export type Manifest = PackageView["manifest"];
+/** `source` and `contradicted` are absent from an older server; null also means "not known". */
+export type Manifest = Omit<Schemas["PackageManifestView"], "points" | "removed_files"> & {
+  points: (Schemas["PackagePointView"] & { source?: "demo" | "partner" | null })[];
+  removed_files: (Schemas["PackageFileView"] & { contradicted?: string[] | null })[];
+};
+export type PackageView = Omit<Schemas["PackageView"], "manifest"> & { manifest: Manifest };
 export type Stop = ValidationView["stops"][number];
 export type ValidationSettings = Schemas["ValidationSettingsView"];
 

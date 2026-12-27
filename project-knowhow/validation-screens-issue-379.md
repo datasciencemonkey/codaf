@@ -32,7 +32,7 @@ Code: `frontend/src/validation/`, `frontend/src/api/validations.ts`. Tests: `scr
   with the package, so the validation is read again after it.
 - **A send with no clear answer is asked about, not guessed:** the package is read again, and only if
   it is not `written` does the page say it does not know. Sending again is safe on the server.
-- **`NOT_SHOWN` in `PackageContents.tsx`** lists what `package.build_manifest` sends and `PackageView`
+- **`notShown` in `PackageContents.tsx`** lists what `package.build_manifest` sends and `PackageView`
   leaves out. When the view gains one of them, show it and take its line away.
 - **Who supplied an answer** is the last line of the partner's own claim (`colleague.ts`); the record
   has no field for it. A new claim replaces the one before it, so the form starts from that one.

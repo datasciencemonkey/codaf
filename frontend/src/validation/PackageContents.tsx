@@ -34,13 +34,24 @@ export function changedParts(before: Manifest, after: Manifest): Part[] {
   return (Object.keys(a) as Part[]).filter((p) => JSON.stringify(a[p]) !== JSON.stringify(b[p]));
 }
 
-/** What the zip holds that the server's view of it does not carry (#402). Said, never glossed over. */
-export const NOT_SHOWN = [
-  "the ids of this validation and of this check, and whether it is a first or a repeated check",
-  "for each thing your demo shows, whether you or the app wrote it",
-  "which items are must-have",
-  "for each file you withdrew, which items it spoke against",
-  "each file's name inside the zip, and the version of the package format",
+/**
+ * What the zip holds that the server's view of it does not carry (#402). Said, never glossed over:
+ * the owner approves the exact contents, so what cannot be shown is at least named.
+ */
+export function notShown(m: Manifest): string[] {
+  return [
+    "the ids of this validation and of this check, and whether it is a first or a repeated check",
+    "which items are must-have",
+    "each file's name inside the zip, and the version of the package format",
+    ...(m.points.some((p) => !p.source) ? ["for each thing your demo shows, whether you or the app wrote it"] : []),
+    ...(m.removed_files.some((f) => !f.contradicted) ? ["for each file you withdrew, which items it spoke against"] : []),
+  ];
+}
+
+const AUTHORS = [
+  { by: "agent", source: "demo" },
+  { by: "partner", source: "partner" },
+  { by: "either", source: null },
 ] as const;
 
 function Fold({ part, title, count, changed, open = false, children }: { part: Part; title: string; count?: string; changed: readonly Part[]; open?: boolean; children: ReactNode }) {
@@ -74,17 +85,22 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
         <ul className="fp-val-plain">{m.files.map((f) => <li key={f.file_id}>{f.name} <span className="fp-val-note">{FILE_NAME[f.kind]}, {megabytes(f.size_bytes)}</span></li>)}</ul>
       </Fold>
       <Fold part="points" title="What your demo shows" count={many(m.points.length, "point")} changed={changed}>
-        <Said by="either">
-          <ul className="fp-val-plain">
-          {m.points.map((p, i) => (
-            <li key={i}>
-              {p.title}
-              {p.detail && <> {p.detail}</>}{" "}
-              <span className="fp-val-note">{p.start_s === null ? "Not in a demo" : `At ${clock(p.start_s)}${nameOf(p.file_id) ? ` in ${nameOf(p.file_id)}` : ""}`}</span>
-            </li>
-          ))}
-          </ul>
-        </Said>
+        {AUTHORS.map(({ by, source }) => {
+          const points = m.points.filter((p) => (p.source ?? null) === source);
+          return points.length > 0 && (
+            <Said by={by} key={by}>
+              <ul className="fp-val-plain">
+                {points.map((p, i) => (
+                  <li key={i}>
+                    {p.title}
+                    {p.detail && <span className="fp-val-seen">{p.detail}</span>}
+                    <span className="fp-val-seen">{p.start_s === null ? "Not in a demo" : `At ${clock(p.start_s)}${nameOf(p.file_id) ? ` in ${nameOf(p.file_id)}` : ""}`}</span>
+                  </li>
+                ))}
+              </ul>
+            </Said>
+          );
+        })}
       </Fold>
       <Fold part="items" title="The checklist" count={`${many(m.items.length, "item")}, score ${m.score}`} changed={changed}>
         <p className="fp-val-note">For each item: where the evidence came from and what it says. For a demo, also the times. Not the reasoning, and no code.</p>
@@ -125,7 +141,14 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
       {m.removed_files.length > 0 || changed.includes("withdrawn") ? (
         <Fold part="withdrawn" title="Files you withdrew" count={many(m.removed_files.length, "name")} changed={changed}>
           <p className="fp-val-note">Only their names and fingerprints are sent, not the files. They are listed because something in them spoke against an item.</p>
-          <ul className="fp-val-plain">{m.removed_files.map((f) => <li key={f.file_id}>{f.name} <span className="fp-val-note">{FILE_NAME[f.kind]}, {megabytes(f.size_bytes)}</span></li>)}</ul>
+          <ul className="fp-val-plain">{m.removed_files.map((f) => (
+            <li key={f.file_id}>
+              {f.name} <span className="fp-val-note">{FILE_NAME[f.kind]}, {megabytes(f.size_bytes)}</span>
+              {(f.contradicted ?? []).length > 0 && (
+                <span className="fp-val-seen">It spoke against: {f.contradicted!.map((id) => m.items.find((i) => i.item_id === id)?.title ?? id).join(", ")}</span>
+              )}
+            </li>
+          ))}</ul>
         </Fold>
       ) : null}
       <Fold part="details" title="Technical details" changed={changed}>
@@ -142,7 +165,7 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
       </Fold>
       <div className="fp-val-notshown">
         <p>Also in the package, but not shown here:</p>
-        <ul className="fp-val-plain">{NOT_SHOWN.map((n) => <li key={n}>{n}</li>)}</ul>
+        <ul className="fp-val-plain">{notShown(m).map((n) => <li key={n}>{n}</li>)}</ul>
       </div>
     </div>
   );
