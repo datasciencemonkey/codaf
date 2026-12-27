@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import secrets
+from typing import Any
 
 _SPACES = re.compile(r"[^\S\n]+")
 # Control characters (Postgres refuses NUL), lone surrogates, and the invisible and bidirectional
@@ -23,6 +24,16 @@ def quote_untrusted(label: str, text: str) -> str:
 def visible(text: str) -> str:
     """``text`` without hidden characters; tabs and the like become a space, line breaks stay."""
     return _HIDDEN.sub("", _SPACES.sub(" ", text))
+
+
+def storable(value: Any) -> Any:
+    """``value`` with no hidden character in any text, tabs and line breaks kept, so that it can be
+    stored and reads as what it is. For evidence that must keep its spacing, such as code."""
+    if isinstance(value, str):
+        return "\t".join(_HIDDEN.sub("", part) for part in value.split("\t"))
+    if isinstance(value, dict):
+        return {key: storable(inner) for key, inner in value.items()}
+    return [storable(inner) for inner in value] if isinstance(value, list | tuple) else value
 
 
 def clip(text: str, limit: int = 500) -> str:
