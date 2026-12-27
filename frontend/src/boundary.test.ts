@@ -1,4 +1,6 @@
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
+import pkg from "../package.json";
 
 // #394: the validation screens and the developer screens are separate parts over a shared core.
 // Both may import core. Core imports neither, and they never import each other. The backend half
@@ -6,12 +8,11 @@ import { describe, expect, it } from "vitest";
 
 type Pair = string; // "<importer> -> <imported>", paths under src/
 
-// Vite reads every source file as text; a stylesheet only needs to exist
-const TEXT = import.meta.glob<string>("./**/*.{ts,tsx}", { query: "?raw", import: "default", eager: true });
-const SHEETS = import.meta.glob("./**/*.css");
+// Vite reads every source file as text (vite.config.ts `test.css` keeps `?raw` sheets unblanked)
+const TEXT = import.meta.glob<string>("./**/*.{ts,tsx,css}", { query: "?raw", import: "default", eager: true });
 const SOURCES: Record<string, string> = Object.fromEntries(
-  [...Object.entries(TEXT), ...Object.keys(SHEETS).map((path) => [path, ""] as const)]
-    .filter(([path]) => !/\.test\.tsx?$/.test(path) && !path.startsWith("./api/fake/"))
+  Object.entries(TEXT)
+    .filter(([path]) => !/\.test\.tsx?$|\/testSetup\.ts$/.test(path) && !path.startsWith("./api/fake/"))
     .map(([path, text]) => [path.slice(2), text])
 );
 
@@ -135,11 +136,17 @@ const HELP =
 /**
  * The source files `importer` names. Any quoted path (relative, or from `/src/`) that is a source
  * file counts, so a static, side-effect, type-only, re-exported or lazy import is found the same
- * way. A folder means its index file, and `.js` may stand for the `.ts` it is built from.
+ * way. A folder means its index file, and `.js` may stand for the `.ts` it is built from. In a
+ * stylesheet, `@import "x.css"` and `url(x.css)` need no `./`.
  */
 function importsOf(importer: string, sources: Record<string, string>): string[] {
   const found = new Set<string>();
-  for (const [, path] of sources[importer].matchAll(/["'`]((?:\.\.?|\/src)(?:\/[^"'`\s?]*)?)(?:\?[^"'`\s]*)?["'`]/g)) {
+  const text = sources[importer];
+  const paths = [...text.matchAll(/["'`]((?:\.\.?|\/src)(?:\/[^"'`\s?]*)?)(?:\?[^"'`\s]*)?["'`]/g)];
+  if (importer.endsWith(".css")) {
+    paths.push(...text.matchAll(/(?:@import\s*(?:url\(\s*)?|url\(\s*)["']?([^"'()\s?;]+)/g));
+  }
+  for (const [, path] of paths) {
     const base = new URL(path, `file:///src/${importer}`).pathname.replace(/^\/src\//, "").replace(/\/$/, "");
     const file = [base, `${base}.ts`, `${base}.tsx`, base.replace(/\.jsx?$/, ".ts"), base.replace(/\.jsx?$/, ".tsx"), `${base}/index.ts`, `${base}/index.tsx`]
       .map((f) => f.replace(/^\//, ""))
@@ -159,6 +166,20 @@ function crossings(sources: Record<string, string>): Pair[] {
     .sort();
 }
 
+/** Two ways to load a file that `importsOf` cannot follow, so no shipped file may use them. */
+function untraceable(sources: Record<string, string>, packages: readonly string[]): string[] {
+  const known = (name: string) => packages.some((p) => name === p || name.startsWith(`${p}/`));
+  return Object.entries(sources)
+    .flatMap(([file, text]) => {
+      const glob = /import\.meta\.glob/.test(text) ? [`${file}: import.meta.glob`] : [];
+      if (file.endsWith(".css")) return glob;
+      // A bare name that is no installed package is an alias
+      const names = ts.preProcessFile(text, true, true).importedFiles.map((f) => f.fileName);
+      return [...glob, ...names.filter((n) => !/^(\.|\/src\/)/.test(n) && !known(n)).map((n) => `${file}: ${n}`)];
+    })
+    .sort();
+}
+
 const complaints = (found: readonly Pair[], allowed: readonly Pair[]) => ({
   forbidden: found.filter((p) => !allowed.includes(p)),
   stale: allowed.filter((p) => !found.includes(p)),
@@ -168,6 +189,16 @@ describe("the boundary between the validation and developer screens", () => {
   it("has no import across it beyond today's exceptions", () => {
     expect(Object.keys(SOURCES).length).toBeGreaterThan(100);
     expect(complaints(crossings(SOURCES), ALLOWED), HELP).toEqual({ forbidden: [], stale: [] });
+  });
+
+  it("ships no import.meta.glob and no import alias: neither can be followed", () => {
+    expect(untraceable(SOURCES, Object.keys(pkg.dependencies))).toEqual([]);
+    const tree = {
+      "a.ts": 'const all = import.meta.glob("./cell/*.tsx");',
+      "b.ts": 'import { x } from "@/cell/LiveCell";\nimport "react/jsx-runtime";\nimport "./c";',
+      "c.ts": 'import {\n  y,\n} from "#cell";\nconst z = () => import("~/cell/LiveCell");',
+    };
+    expect(untraceable(tree, ["react"])).toEqual(["a.ts: import.meta.glob", "b.ts: @/cell/LiveCell", "c.ts: #cell", "c.ts: ~/cell/LiveCell"]);
   });
 
   it("lists only parts that exist, so a rename never turns a file into core unseen", () => {
@@ -186,6 +217,9 @@ describe("the boundary between the validation and developer screens", () => {
     ["named .js", "main.tsx", 'import "./cell/LiveCell.js";', "cell/LiveCell.tsx"],
     ["from the root", "main.tsx", 'import "/src/cell/LiveCell";', "cell/LiveCell.tsx"],
     ["with a query", "main.tsx", 'import x from "./cell/LiveCell.tsx?url&inline";', "cell/LiveCell.tsx"],
+    ["@import in a sheet", "styles.css", '@import "./floor/home.styles.css";', "floor/home.styles.css"],
+    ["@import with no ./", "styles.css", "@import 'floor/home.styles.css' screen;", "floor/home.styles.css"],
+    ["unquoted url()", "styles.css", "@import url(floor/home.styles.css);", "floor/home.styles.css"],
     ["core to validation", "main.tsx", 'import "./validation/Home";', "validation/Home.tsx"],
     ["validation to developer", "validation/Home.tsx", 'import "../cell/LiveCell";', "cell/LiveCell.tsx"],
     ["developer to validation", "cell/LiveCell.tsx", 'import "../validation/Home";', "validation/Home.tsx"],
