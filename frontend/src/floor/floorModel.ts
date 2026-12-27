@@ -1,6 +1,6 @@
 import type { ApprovalView, RunsView, RunView } from "../api/types";
 import { KNOWN_KINDS } from "./approvalText";
-import { chatLive } from "./chatModel";
+import { WORKING_STATES, chatLive } from "./runState";
 import type { RepoCounts } from "./runsModel";
 
 /**
@@ -37,23 +37,6 @@ export interface FloorModel {
   /** Every repo the runs span, in the server's order, with the counts above. */
   repos: RepoCounts[];
 }
-
-/**
- * As `RunView`'s section rule: needs_human is not one. Its latest attempt asks to be tried again
- * (`needs_you` "stopped", Needs you); once it was, it stays needs_human as history (#260).
- */
-export const WORKING_STATES: ReadonlySet<string> = new Set([
-  "queued",
-  "dispatched",
-  "running",
-  "publishing",
-  "awaiting_input",
-  "paused_auth",
-]);
-
-/** Two or more digits, mono (spec §2.3). */
-export const bayNumber = (seq: number | null | undefined) =>
-  seq === null || seq === undefined ? null : String(seq).padStart(2, "0");
 
 /**
  * An attempt chain as one row (#293): `parent_run_id` names the attempt a run retried or resumed
