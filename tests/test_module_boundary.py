@@ -20,6 +20,8 @@ from pathlib import Path
 
 import pytest
 
+from codaf.editions import DEVELOPER_ROUTES
+
 BACKEND = Path(__file__).resolve().parent.parent / "backend"
 
 # A name covers the module and everything under it; the longest match wins. A module that is on
@@ -328,6 +330,11 @@ def boot(tmp_path_factory: pytest.TempPathFactory) -> tuple[set[str], set[str]]:
     assert done.returncode == 0, done.stderr
     loaded, developer_only = json.loads(done.stdout.splitlines()[-1])
     return {m.removeprefix("codaf.") for m in loaded}, set(developer_only)
+
+
+def test_the_registry_leaves_out_exactly_the_developer_routes() -> None:
+    listed = {m.removeprefix("api.") for m in DEVELOPER if m.startswith("api.")}
+    assert listed - {"path_a_app"} == DEVELOPER_ROUTES
 
 
 def test_every_developer_only_route_is_listed_as_developer(
