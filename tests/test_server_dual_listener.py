@@ -65,7 +65,7 @@ async def test_dual_listener_real_uvicorn_blocks_xff_and_127_0_0_2_and_keeps_060
     server = DualListenerServer(
         settings=settings,
         broker=FakeCredentialBroker(),
-        worker_coro=fake_worker,
+        background={"codaf-worker": fake_worker},
     )
 
     serve_task = asyncio.create_task(server.serve())

@@ -40,8 +40,8 @@ async def test_terminal_off_means_no_metadata_service(pg_dsn: str, tmp_path: Pat
         cred_key="v1:test-key-121",
         broker_override=FakeCredentialBroker(),
     ) as rt:
-        assert rt.metadata_service is None
-        assert rt.bearer_sidecar is None
+        assert rt.parts["developer"].metadata_service is None
+        assert rt.parts["developer"].bearer_sidecar is None
 
 
 async def test_disabled_terminal_reports_phase_disabled_without_probing(tmp_path: Path) -> None:

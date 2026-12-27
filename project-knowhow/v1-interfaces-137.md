@@ -8,7 +8,7 @@ and the pitfalls found while building them.
 - Do **not** edit `runtime.py`. In your own module, define
   `def register_components(registry: ComponentRegistry) -> None` and call
   `registry.register("<slot>", factory)` there. `bootstrap_runtime` imports every module in
-  `COMPONENT_PROVIDER_MODULES` once and calls that hook:
+  `COMPONENT_PROVIDER_MODULES` and in a loaded part's `providers` (`developer/part.py`) once and calls that hook:
   - `codaf.auth.secure_code` (issue 4): `broker`
   - `codaf.execution.sandbox` (issue 5): `sandbox_client`, `target_resolver`
   - `codaf.execution.worker_bootstrap` (issue 6, a package): `prepare_worker`
@@ -47,7 +47,7 @@ and the pitfalls found while building them.
 ## Default factories (no behaviour change)
 - `broker`: the old `DatabricksCredentialBroker(conn=pool, cred_store, token_endpoint=<host>/oidc/v1/token,
   client_id="", obo_available=True, enable_offline_oauth=False)` (OBO only since #193 removed the offline-OAuth settings; the secure-code provider owns the slot in practice).
-- `target_resolver`: `build_default_target_resolver(workspace_host, broker, owner_workspace_user)`.
+- `target_resolver`: refuses (#394). The developer part's provider owns the slot.
 - `sandbox_client` and `prepare_worker`: None.
 - `tests/test_runtime_components_137.py` compares the slot-built objects field by field against
   a copy of the pre-#137 constructor calls, and runs a real `bootstrap_runtime`. Note that

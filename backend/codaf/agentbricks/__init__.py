@@ -21,8 +21,8 @@ from codaf.interfaces.components import SLOT_MAIN_AGENT, ComponentContext, Compo
 
 def build_main_agent(ctx: ComponentContext) -> Any:
     """The ``main_agent`` slot: the embedded Agent Bricks agent."""
-    if ctx.ticket_drafter is None or ctx.a2ui_engine is None:
-        raise ValueError("main_agent needs ComponentContext.ticket_drafter and .a2ui_engine")
+    if ctx.a2ui_engine is None:
+        raise ValueError("main_agent needs ComponentContext.a2ui_engine")
     from codaf.agentbricks.agent import AgentBricksMainAgent
     from codaf.agentbricks.store import build_engine
     from codaf.editions import load_parts
@@ -37,7 +37,7 @@ def build_main_agent(ctx: ComponentContext) -> Any:
         genie=ctx.genie,
         # The same conninfo source as the codaf pool (app-SP OAuth refresher in production).
         engine=build_engine(pool.conninfo),
-        model=ctx.ticket_drafter.model,
+        model=ctx.model,
         # #257: optional; a refused turn reruns on this model (unset: it ends refused)
         refusal_fallback_model=os.environ.get("CODAF_REFUSAL_FALLBACK_MODEL"),
     )

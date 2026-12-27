@@ -8,7 +8,7 @@ re-checked on main f87d13f before acting on it.
 ## Where each rule lives now (assert it here, link to it from anywhere else)
 - **Slot ownership** (which provider module owns which slots, re-registering is a no-op, and a
   test override is kept): the `SLOT_OWNERS` table in `test_interfaces_components_137.py`. To add
-  a provider, add a row and add the module to `COMPONENT_PROVIDER_MODULES`.
+  a provider, add a row and add the module to its part's `providers` (`developer/part.py`).
   `test_the_ownership_table_lists_every_provider_module_in_load_order` fails until both agree.
   `codaf.auth.secure_code` is the one provider whose hook does not keep an override
   (`keeps_override=False`). `test_runtime_components_137._stub_secure_code_provider` exists

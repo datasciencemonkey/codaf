@@ -46,7 +46,6 @@ from codaf.worker.chats import (
 
 logger = logging.getLogger(__name__)
 
-MOUNTED_WHEN = "developer_mode"  # #373: these routes do not exist in the validation app
 router = APIRouter(prefix="/api/sandboxes", tags=["floorplan"])
 
 _TEAM = "default"

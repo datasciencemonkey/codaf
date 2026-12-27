@@ -6,11 +6,13 @@ import importlib
 import sys
 import types
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from tests.fake_sandbox import InMemorySandboxClient
 
+from codaf.editions import load_parts
 from codaf.interfaces.components import (
     COMPONENT_PROVIDER_MODULES,
     COMPONENT_SLOTS,
@@ -60,8 +62,15 @@ def test_slots_and_build_order_match_the_spec() -> None:
     )
 
 
+def _provider_modules(*, developer_mode: bool) -> tuple[str, ...]:
+    """What ``bootstrap_runtime`` loads: each part's own, then core's."""
+    parts = load_parts(SimpleNamespace(developer_mode=developer_mode))
+    return (*(m for part in parts for m in part.providers), *COMPONENT_PROVIDER_MODULES)
+
+
 def test_provider_modules_are_the_owning_issue_files() -> None:
-    assert COMPONENT_PROVIDER_MODULES == (
+    assert _provider_modules(developer_mode=False) == ("codaf.agentbricks",)
+    assert _provider_modules(developer_mode=True) == (
         "codaf.auth.secure_code",  # issue 4 (#138): broker
         "codaf.execution.sandbox",  # issue 5 (#139): sandbox_client, target_resolver
         "codaf.execution.worker_bootstrap",  # issue 6 (#140): prepare_worker
@@ -194,9 +203,10 @@ SLOT_OWNERS = (
 
 
 def test_the_ownership_table_lists_every_provider_module_in_load_order() -> None:
-    assert tuple(module for module, _, _ in SLOT_OWNERS) == COMPONENT_PROVIDER_MODULES
+    modules = _provider_modules(developer_mode=True)
+    assert tuple(module for module, _, _ in SLOT_OWNERS) == modules
     reg = ComponentRegistry(_defaults())
-    assert reg.load_providers() == list(COMPONENT_PROVIDER_MODULES)
+    assert reg.load_providers(modules) == list(modules)
     assert all(reg.is_overridden(s) for s in COMPONENT_SLOTS)
 
 
