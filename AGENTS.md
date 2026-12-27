@@ -53,7 +53,7 @@ backend/codaf/          # Python >=3.11,<3.13 FastAPI app, domain modules, CLI
   github/               # In-memory GitHubTokenVault, in-process httpx REST + Git Data API, parser
   a2ui/                 # Custom-catalog A2UI v1.0 validator & SSE envelope streamer
   agentbricks/          # The embedded Agent Bricks main agent, the ONLY main agent (#182, #257): shared tools, cards, memory
-  developer/            # The developer app's part (#394): what it starts and stops (runtime.py), its agent tools, instructions and ai_decide routing
+  developer/            # The developer app's part (#394): what it starts and stops (runtime.py), its rows in core's views (readouts.py), its agent tools, instructions and ai_decide routing
   llm/                  # Ticket drafter, plan hand-off, pricing, shared Unity Gateway LLMClient + mock test adapter
   memory/               # Anti-injection PreferenceStore (partial-unique active, 800-token cap)
   omnigent/             # Opt-in advisory-locked omni host supervisor (spike-gated)

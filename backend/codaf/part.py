@@ -126,4 +126,4 @@ class Part:
     providers: tuple[str, ...] = ()  # modules that fill component slots (``register_components``)
     # Path A: the second app, served on its own 0600 socket (``codaf.server``)
     path_a_app: Callable[..., Any] | None = None
-    readouts: Readouts = Readouts()  # noqa: RUF009 - it holds nothing
+    readouts: Readouts = Readouts()
