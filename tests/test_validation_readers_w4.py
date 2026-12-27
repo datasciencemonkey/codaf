@@ -90,6 +90,8 @@ async def test_typed_text_parts_are_joined_and_a_json_fence_is_stripped() -> Non
     request = fake.requests[0]
     assert request.url == f"{HOST}/ai-gateway/mlflow/v1/chat/completions"
     assert request.headers["authorization"] == f"Bearer {TOKEN}"
+    # The model answers 400 to a request with "temperature" (observed live).
+    assert set(fake.body()) == {"model", "messages"}
 
 
 async def test_an_invalid_reply_is_asked_again_once() -> None:

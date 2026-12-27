@@ -107,7 +107,6 @@ async def ask(
                     {"role": "system", "content": UNTRUSTED_RULES},
                     {"role": "user", "content": [*parts, *extra]},
                 ],
-                "temperature": 0,
             }
         ).encode()
         if len(body) > MAX_REQUEST_BYTES:
