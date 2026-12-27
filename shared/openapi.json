@@ -6763,6 +6763,27 @@
         "title": "CloseRunRequest",
         "description": "Close the run's chat."
       },
+      "ComparisonView": {
+        "properties": {
+          "items_compared": {
+            "type": "integer",
+            "title": "Items Compared"
+          },
+          "items_to_compare": {
+            "type": "integer",
+            "title": "Items To Compare",
+            "description": "All of them, the compared ones included"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items_compared",
+          "items_to_compare"
+        ],
+        "title": "ComparisonView",
+        "description": "How far the comparison of the evidence with the checklist is."
+      },
       "ConnectionsView": {
         "properties": {
           "owner": {
@@ -12219,6 +12240,17 @@
             "title": "Stops",
             "description": "Everything that keeps can_send false"
           },
+          "comparison": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ComparisonView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null when nothing is being compared. It changes with every answer"
+          },
           "cycle": {
             "$ref": "#/components/schemas/ValidationCycleView"
           },
@@ -12302,6 +12334,7 @@
           "expectations_confirmed_at",
           "user_agent_product",
           "stops",
+          "comparison",
           "cycle",
           "items",
           "facts",
@@ -12383,6 +12416,45 @@
             ],
             "title": "Error Code"
           },
+          "needs": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Needs",
+            "description": "What to ask an admin for, when access is missing: a sentence, or the exact SQL to run. It can name the owner, so show it only to them"
+          },
+          "failed_items": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/WorkItemErrorView"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failed Items",
+            "description": "log_check: items that could not be checked, also while it waits for others. Null when there are none"
+          },
+          "tries_again_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tries Again At",
+            "description": "When a paused row goes on by itself. With an error_code it hit a temporary problem; without one there was nothing to read yet"
+          },
           "updated_at": {
             "type": "string",
             "title": "Updated At"
@@ -12397,6 +12469,9 @@
           "waiting_for",
           "file_id",
           "error_code",
+          "needs",
+          "failed_items",
+          "tries_again_at",
           "updated_at"
         ],
         "title": "ValidationWorkView",
@@ -12419,6 +12494,25 @@
           "validations"
         ],
         "title": "ValidationsView"
+      },
+      "WorkItemErrorView": {
+        "properties": {
+          "item_id": {
+            "type": "string",
+            "title": "Item Id"
+          },
+          "error_code": {
+            "type": "string",
+            "title": "Error Code"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "item_id",
+          "error_code"
+        ],
+        "title": "WorkItemErrorView"
       },
       "WorkerMessageRequest": {
         "properties": {

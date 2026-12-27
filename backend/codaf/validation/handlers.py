@@ -16,8 +16,8 @@ import contextlib
 import math
 import shutil
 import tempfile
-from collections.abc import AsyncIterator, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
+import threading
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -48,8 +48,8 @@ from codaf.validation.runner import Handler, NotYet, Store, Work, WorkEnded
 from codaf.validation.volumes import download
 
 # One file is opened at a time in the whole process: a hostile pdf can take seconds of CPU and
-# hundreds of MB. A pool of one keeps that true when a check outlives the handler that asked for it.
-_ONE_CHECK = ThreadPoolExecutor(max_workers=1, thread_name_prefix="validation-check")
+# hundreds of MB. The thread holds it, so that stays true when a check outlives its handler.
+_ONE_CHECK = threading.Lock()
 # The code could not be read now, although the source may be fine
 _REPO_MAY_WORK_LATER = frozenset({"timed_out", "unreadable"})
 
@@ -196,6 +196,7 @@ class _Handlers:
         await store(
             record.mark_file_checked, file["file_id"],
             media_type=checked.media_type, duration_s=checked.duration_s,
+            has_sound=checked.has_sound,
         )
 
     async def read_demo(self, work: Work, token: str, store: Store) -> None:
@@ -222,18 +223,18 @@ class _Handlers:
         clip uploaded as ``other`` is watched like a demo."""
         now = await self._snapshot(work)
         file = _file(now, work)
-        items = _unanswered(now, work)
-        if not items:
+        if not _unanswered(now, work):
             return
         content, checked = await self._open(file, token)
         is_clip = checked.duration_s is not None
         source = "demo" if is_clip else record.FILE_SOURCE[file["kind"]]
-        expectations = now.validation["expectations"] or ""
-        points = _confirmed(now, file["file_id"])
-        for item in items:
+        async for now, item in self._each(work):
+            _file(now, work)  # or it was removed meanwhile
+            expectations = now.validation["expectations"] or ""
             if is_clip:
                 answer = await demo.match(
-                    content, checked.duration_s or 0.0, item, expectations, points,
+                    content, checked.duration_s or 0.0, item, expectations,
+                    _confirmed(now, file["file_id"]),
                     media_type=checked.media_type, has_sound=checked.has_sound, **self._as(token),
                 )
             else:
@@ -244,8 +245,7 @@ class _Handlers:
 
     async def repo_review(self, work: Work, token: str, store: Store) -> None:
         now = await self._snapshot(work)
-        items = _unanswered(now, work)
-        if not items:
+        if not _unanswered(now, work):
             return
         async with self._source(now, work, token) as source:
             newest = work.input.get("commit_sha") or await repo_source.resolve_head(source)
@@ -253,7 +253,7 @@ class _Handlers:
             if commit is None:
                 return  # the source changed, or another row reviews this commit
             async with repo_source.commit_tree(source, commit) as tree:
-                for item in items:
+                async for now, item in self._each(work):
                     try:
                         answer = await review.review_item(
                             tree, item, now.validation["expectations"] or "", token=token,
@@ -279,6 +279,8 @@ class _Handlers:
                 window = answer[1].get("window") or f"{today}/{today}"
                 await _observe(store, item_id, "log", window, answer)
 
+        if not items:
+            return
         try:
             found = await log_checks.run_log_check(
                 items, user_agent=work.input.get("user_agent"),
@@ -286,6 +288,9 @@ class _Handlers:
             )
         except GatewayError as error:
             await keep(error.found)
+            # For the owner: one item can fail while the row goes on waiting for the others
+            if error.failed or work.input.get("failed_items"):
+                await store(_note, work.work_id, {"failed_items": error.failed})
             # An item that can never be answered must not end the wait of the others
             if error.waiting and isinstance(error, NoRowsYet | PermanentFailure):
                 if not work.last_poll:
@@ -295,6 +300,8 @@ class _Handlers:
                     return
             raise
         await keep(found)
+        if work.input.get("failed_items"):  # what failed the time before has its answer now
+            await store(_note, work.work_id, {"failed_items": {}})
 
     # --- What they share --------------------------------------------------------------------------
 
@@ -307,6 +314,18 @@ class _Handlers:
         if now.cycle["cycle_id"] != work.cycle_id or not now.is_open:
             raise WorkEnded
         return now
+
+    async def _each(self, work: Work) -> AsyncIterator[tuple[Snapshot, dict[str, Any]]]:
+        """The row's items one by one, with the record as it is at that moment: an answer given
+        meanwhile can rule an item out, and its model call would be for nothing."""
+        given: set[str] = set()
+        while True:
+            now = await self._snapshot(work)
+            item = next((i for i in _unanswered(now, work) if i["id"] not in given), None)
+            if item is None:
+                return
+            given.add(item["id"])
+            yield now, item
 
     async def _open(self, file: Row, token: str) -> tuple[bytes, CheckedFile]:
         """The stored file, checked against what was uploaded every time it is read.
@@ -332,8 +351,7 @@ class _Handlers:
             raise
         content = b"".join(parts)
         parts.clear()
-        checked = await asyncio.get_running_loop().run_in_executor(
-            _ONE_CHECK,
+        checked = await _alone(
             partial(check_file, file["kind"], file["name"], content, size=file["size_bytes"],
                     sha256=file["sha256"]),
         )
@@ -358,6 +376,36 @@ class _Handlers:
             shutil.rmtree(folder, ignore_errors=True)
 
 
+async def _alone(check: Callable[[], CheckedFile]) -> CheckedFile:
+    """Run ``check`` in a thread, after any other. A daemon one: unlike a pool's threads, it
+    cannot hold up the end of the process, which would wait for a check nobody needs any more."""
+    loop = asyncio.get_running_loop()
+    answer: asyncio.Future[CheckedFile] = loop.create_future()
+
+    def settle(checked: CheckedFile | None, error: BaseException | None) -> None:
+        if answer.done():  # the handler was stopped
+            return
+        if error is not None:
+            answer.set_exception(error)
+        else:
+            answer.set_result(checked)  # type: ignore[arg-type]
+
+    def run() -> None:
+        checked, error = None, None
+        with _ONE_CHECK:
+            if answer.cancelled():
+                return
+            try:
+                checked = check()
+            except BaseException as exc:  # noqa: BLE001 - raised in the handler instead
+                error = exc
+        with contextlib.suppress(RuntimeError):  # the loop closed first
+            loop.call_soon_threadsafe(settle, checked, error)
+
+    threading.Thread(target=run, name="validation-check", daemon=True).start()
+    return await answer
+
+
 def _file(now: Snapshot, work: Work, *, state: str | None = "checked") -> Row:
     for file in now.files:
         if file["file_id"] == work.input["file_id"] and state in (None, file["state"]):
@@ -366,11 +414,13 @@ def _file(now: Snapshot, work: Work, *, state: str | None = "checked") -> Row:
 
 
 def _unanswered(now: Snapshot, work: Work) -> list[dict[str, Any]]:
-    """The row's items that it has no answer for yet, whatever that answer was about."""
+    """The row's items that count and that it has no answer for yet, whatever that was about."""
     answered = {o["item_id"] for o in now.observations if o["work_id"] == work.work_id}
     wanted = set(work.input.get("item_ids") or ()) - answered
-    items = now.checklist.items if now.checklist else ()
-    return [item.model_dump(mode="json") for item in items if item.id in wanted]
+    return [
+        r.item.model_dump(mode="json") for r in now.results
+        if r.item.id in wanted and r.status != "not_applicable"
+    ]
 
 
 def _confirmed(now: Snapshot, file_id: str | None = None) -> list[dict[str, Any]]:

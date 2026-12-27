@@ -29,6 +29,10 @@ export interface FakeValidation {
   files: ValidationFile[];
   evidence: Record<string, Evidence[]>;
   work: ValidationView["work"];
+  /** How far the comparison is; the step's words count along, as the server's do. */
+  comparison: ValidationView["comparison"];
+  /** The server's own words for a step that waits for a reason, in place of the usual ones. */
+  says: [NextStep["who"], string] | null;
   alerts: ValidationView["alerts"];
   sentAt: string | null;
   cycle: number;
@@ -91,7 +95,7 @@ const EXPECTATIONS =
 
 const blank = (id: string, product: string, over: Partial<FakeValidation> = {}): FakeValidation => ({
   id, partner: "Acme", product, createdAt: AT, track: null, proposed: null, expectations: null, userAgent: null, repo: null,
-  facts: {}, points: [], files: [], evidence: {}, work: [], alerts: [], sentAt: null, cycle: 1, commit: null, approved: null, sent: null, leftover: null, ...over,
+  facts: {}, points: [], files: [], evidence: {}, work: [], alerts: [], sentAt: null, cycle: 1, commit: null, approved: null, sent: null, leftover: null, comparison: null, says: null, ...over,
 });
 
 const moment = (start_s: number, what: string, on_screen: string | null = null) => ({ start_s, end_s: start_s + 5, what, on_screen });
@@ -213,7 +217,7 @@ function packageView(v: FakeValidation): PackageView {
 const isApproved = (v: FakeValidation, sha: string) => v.approved === sha;
 
 function work(kind: ValidationView["work"][number]["kind"], state: ValidationView["work"][number]["state"], fileId: string | null) {
-  return { work_id: `w-${kind}-${fileId}`, kind, state, waiting_for: null, file_id: fileId, error_code: null, updated_at: AT };
+  return { work_id: `w-${kind}-${fileId}`, kind, state, waiting_for: null, file_id: fileId, error_code: null, needs: null, failed_items: null, tries_again_at: null, updated_at: AT };
 }
 
 const VOLUMES = { private_volume: "/Volumes/main/partyfact/uploads", outbox_volume: "/Volumes/main/partyfact/outbox", ready: true };
@@ -302,7 +306,8 @@ export function validationView(v: FakeValidation): ValidationView {
     : stops.length ? (bad ? ["prove", "fix_item", bad] : busy ? ["prove", "wait_for_checks"] : unproven ? ["prove", "prove_item", unproven] : ["prove", "review_facts"])
     : v.approved !== null && isApproved(v, hex(JSON.stringify(manifestOf(v, { items, score } as ValidationView)))) ? ["send", "send_package"]
     : ["review", "review_package"];
-  const [who, text] = TEXT[code];
+  const done = v.comparison && code === "wait_for_checks" ? ` ${v.comparison.items_compared} of ${v.comparison.items_to_compare} items done.` : "";
+  const [who, text] = v.says ?? [TEXT[code][0], TEXT[code][1] + done];
   const facts: Fact[] = (v.track === "connected_isv" ? CONNECTED_FACTS : []).map((f) => {
     const said = v.facts[f.id];
     return { fact_id: f.id, question: f.question, value: said?.value ?? null, reason: said?.reason ?? null, answered_at: said?.at ?? null };
@@ -313,7 +318,7 @@ export function validationView(v: FakeValidation): ValidationView {
     score, can_send: stops.length === 0, items_verified: counted.filter((i) => i.status === "verified").length, items_total: counted.length,
     cycle_number: v.cycle, sent_at: v.sentAt, track_confirmed_at: v.track ? AT : null, proposed_track: v.proposed?.[0] ?? null,
     proposed_track_reason: v.proposed?.[1] ?? null, expectations: v.expectations, expectations_confirmed_at: v.expectations ? AT : null,
-    user_agent_product: v.userAgent, stops,
+    user_agent_product: v.userAgent, stops, comparison: v.comparison,
     cycle: {
       cycle_id: `${v.id}-c${v.cycle}`, number: v.cycle, origin: v.cycle > 1 ? "repeated" : "first", is_open: !v.sentAt, started_at: AT, checklist: v.track ? `${v.track}@1` : null,
       checklist_status: v.track ? "draft" : null, checklist_changed: false, repo: v.repo, source_file_id: null, commit_sha: v.commit,

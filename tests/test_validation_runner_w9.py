@@ -227,6 +227,61 @@ async def test_an_idle_day_sends_the_database_nothing(
     await lease.release()
 
 
+async def test_a_kick_fills_a_free_place_while_a_long_row_runs(rig: Rig) -> None:
+    await rig.validation()
+    await rig.work("long")
+    inside, go_on = asyncio.Event(), asyncio.Event()
+
+    async def do(work: Work, token: str, store: Store) -> None:
+        if work.work_id == "long":
+            inside.set()
+            await go_on.wait()
+
+    made = rig.make(do)
+    await made.start()
+    await inside.wait()
+    await rig.work("small")
+    await rig.work("owner", state="waiting", waiting_for="owner")  # paused by an older sign-in
+    made.kick("a file arrived")
+
+    async def done(name: str) -> bool:
+        return (await rig.row(name))["state"] == "done"
+
+    async with asyncio.timeout(5):
+        while not (await done("small") and await done("owner")):
+            await asyncio.sleep(0.01)
+    assert (await rig.row("long"))["state"] == "running"
+    go_on.set()
+    await rig.settled(2)
+    assert await done("long")
+
+
+async def test_a_row_that_is_due_again_does_not_wait_for_a_long_one_beside_it(rig: Rig) -> None:
+    await rig.validation()
+    await rig.work("long")
+    await rig.work("short")
+    go_on, fails = asyncio.Event(), raises(TemporaryFailure("http_503"))
+
+    async def do(work: Work, token: str, store: Store) -> None:
+        if work.work_id == "long":
+            await go_on.wait()
+        else:
+            await fails(work, token, store)
+
+    await rig.make(do).start()
+    await rig.until(lambda: rig.clock.pending == [about(10)])  # set during the pass
+    assert (await rig.row("short"))["state"] == "waiting"
+    await rig.make_due()
+    rig.clock.advance(10)
+    async with asyncio.timeout(5):
+        while (await rig.row("short"))["state"] != "done":
+            await asyncio.sleep(0.01)
+    assert (await rig.row("long"))["state"] == "running" and rig.passes == 1
+    go_on.set()
+    await rig.settled(1)
+    assert rig.clock.pending == []
+
+
 async def test_kicks_during_a_pass_become_one_more_pass(rig: Rig) -> None:
     await rig.validation()
     await rig.work()
@@ -919,18 +974,19 @@ async def test_a_handler_that_hangs_is_stopped(rig: Rig, monkeypatch: pytest.Mon
     assert (await rig.row())["error_code"] == "timeout"
 
 
-async def test_a_temporary_error_waits_1_5_and_15_minutes_then_fails(rig: Rig) -> None:
+async def test_a_temporary_error_is_tried_again_soon_then_later_each_time(rig: Rig) -> None:
     await rig.validation()
     await rig.work()
-    await rig.make(raises(*[TemporaryFailure("http_429")] * 4)).start()
-    for n, minutes in enumerate((1, 5, 15), start=1):
+    await rig.make(raises(*[TemporaryFailure("http_429")] * 5)).start()
+    for n, seconds in enumerate((10, 60, 300, 900), start=1):
         await rig.settled(n)
         row = await rig.row()
+        minutes = round(seconds / 60)
         assert (row["waiting_for"], row["minutes"], row["retries"]) == ("time", minutes, n)
-        assert rig.clock.pending == [about(minutes * 60)]
+        assert rig.clock.pending == [about(seconds)]
         await rig.make_due()
-        rig.clock.advance(minutes * 60)
-    await rig.settled(4)
+        rig.clock.advance(seconds)
+    await rig.settled(5)
     row = await rig.row()
     assert (row["state"], row["error_code"]) == ("failed", "http_429")
     assert rig.clock.pending == []

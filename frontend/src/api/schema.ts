@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:08c27921688e276e7dc1163c7981a03d104428f31d8247039592374269cffb5a
+// shared/openapi.json sha256:33a3f0a403776574a75cbd91fc9016e90a32a1b983953fae4b6fe58eb4b467be
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -6492,6 +6492,19 @@ export interface components {
              */
             stop_turn: boolean;
         };
+        /**
+         * ComparisonView
+         * @description How far the comparison of the evidence with the checklist is.
+         */
+        ComparisonView: {
+            /** Items Compared */
+            items_compared: number;
+            /**
+             * Items To Compare
+             * @description All of them, the compared ones included
+             */
+            items_to_compare: number;
+        };
         /** ConnectionsView */
         ConnectionsView: {
             owner: components["schemas"]["OwnerView"];
@@ -8674,6 +8687,8 @@ export interface components {
              * @description Everything that keeps can_send false
              */
             stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent")[];
+            /** @description Null when nothing is being compared. It changes with every answer */
+            comparison: components["schemas"]["ComparisonView"] | null;
             cycle: components["schemas"]["ValidationCycleView"];
             /**
              * Items
@@ -8688,7 +8703,7 @@ export interface components {
             files: components["schemas"]["FileView"][];
             /**
              * Outbox Leftover
-             * @description A failed send may have left this package in the outbox, and it is no longer what was approved. The app removes it at the next change or send; it can be deleted by hand too. Null: nothing is left
+             * @description A failed send may have left this package in the outbox, and it is no longer what was approved. The app tries to remove it after every change and send, and shows it here until it is sure that it is gone for good; it can be deleted by hand too. Null: nothing is left
              */
             outbox_leftover: string | null;
             /** Work */
@@ -8725,6 +8740,21 @@ export interface components {
             file_id: string | null;
             /** Error Code */
             error_code: string | null;
+            /**
+             * Needs
+             * @description What to ask an admin for, when access is missing: a sentence, or the exact SQL to run. It can name the owner, so show it only to them
+             */
+            needs: string | null;
+            /**
+             * Failed Items
+             * @description log_check: items that could not be checked, also while it waits for others. Null when there are none
+             */
+            failed_items: components["schemas"]["WorkItemErrorView"][] | null;
+            /**
+             * Tries Again At
+             * @description When a paused row goes on by itself. With an error_code it hit a temporary problem; without one there was nothing to read yet
+             */
+            tries_again_at: string | null;
             /** Updated At */
             updated_at: string;
         };
@@ -8735,6 +8765,13 @@ export interface components {
              * @description Newest first
              */
             validations: components["schemas"]["ValidationSummaryView"][];
+        };
+        /** WorkItemErrorView */
+        WorkItemErrorView: {
+            /** Item Id */
+            item_id: string;
+            /** Error Code */
+            error_code: string;
         };
         /**
          * WorkerMessageRequest

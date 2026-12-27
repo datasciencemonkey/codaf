@@ -10,7 +10,7 @@ import inspect
 import json
 import re
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -77,7 +77,8 @@ def _snapshot(
         [{"file_id": kind, "kind": kind, "state": state} for kind, state in files.items()],
         [{"state": state} for state in points],
         observations,
-        [{"kind": kind, "state": state, "input": given[0] if given else {}}
+        [{"kind": kind, "state": state, "input": given[0] if given else {},
+          "waiting_for": None, "error_code": None, **(given[1] if len(given) > 1 else {})}
          for kind, state, *given in work],
         [],
     )
@@ -171,6 +172,98 @@ def test_the_stage_and_the_one_next_step(
     assert (stage, step.code, step.item_id) == expected
 
 
+OWNER_WAITS = {"waiting_for": "owner", "error_code": "http_401"}
+TIME_WAITS = {"waiting_for": "time", "error_code": "http_503"}
+
+
+def _paused(seconds: int, *, since: int = 0) -> dict[str, Any]:
+    start = NOW + timedelta(seconds=since)
+    return {**TIME_WAITS, "updated_at": start, "due_at": start + timedelta(seconds=seconds)}
+
+
+@pytest.mark.parametrize(
+    ("given", "code", "who", "words"),
+    [
+        ({"files": UNCHECKED, "work": (("check_file", "waiting", DIAGRAM, OWNER_WAITS),)},
+         "wait_for_files", "you", "Reload the page"),
+        ({"files": UNCHECKED, "work": (("check_file", "waiting", DIAGRAM, TIME_WAITS),)},
+         "wait_for_files", "app", "tries it again by itself"),
+        ({"files": UNCHECKED, "work": (("check_file", "running", DIAGRAM),)},
+         "wait_for_files", "app", "being checked"),
+        ({"track": False, "work": (("read_demo", "waiting", DEMO, _paused(10)),)},
+         "wait_for_demo", "app",
+         "Reading your demo hit a temporary problem. The app tries it again by itself within a"
+         " minute."),
+        ({"track": False, "work": (("read_demo", "waiting", DEMO, _paused(900)),)},
+         "wait_for_demo", "app", "within 15 minutes"),
+        # Two are paused: the one that goes on first counts, although its pause is the longer one
+        ({"files": {"demo": "received", "diagram": "received"},
+          "work": (("check_file", "waiting", DEMO, _paused(60)),
+                   ("check_file", "waiting", DIAGRAM, _paused(300, since=-280)))},
+         "wait_for_files", "app", "within 5 minutes"),
+        # Added by hand, the points do as well, so the owner goes on meanwhile
+        ({"track": False, "points": ("confirmed",),
+          "work": (("read_demo", "waiting", DEMO, _paused(900)),)},
+         "confirm_track", "you", "Confirm the partner type"),
+        ({"work": (("match_evidence", "waiting", MATCH, _paused(300)),)},
+         "wait_for_checks", "app", "within 5 minutes"),
+        ({"answers": {"connected.demo": "supports"},
+          "work": (("match_evidence", "waiting", MATCH, _paused(300)),)},
+         "prove_item", "you", "Show more"),  # it can no longer change what is missing
+        ({"work": (("log_check", "waiting", LOGS,
+                    {**_paused(60), "error_code": "no_running_warehouse"}),)},
+         "check_again", "you", "Start one"),
+        ({"work": (("log_check", "waiting", LOGS, {**_paused(3600), "error_code": None}),)},
+         "prove_item", "you", "Show more"),
+        ({"work": (("match_evidence", "running", MATCH),)},
+         "wait_for_checks", "app", "0 of 1 item done."),
+        ({"files": UNCHECKED,
+          "work": (("check_file", "failed", DIAGRAM, {"error_code": "needs_grant"}),)},
+         "check_again", "you", "Ask an admin"),
+        ({"track": False, "work": (("read_demo", "waiting", DEMO, OWNER_WAITS),)},
+         "wait_for_demo", "you", "Reload the page"),
+        ({"track": False, "points": ("confirmed",), "work": (("propose_track", "running"),)},
+         "confirm_track", "you", "A suggestion will be here"),
+        ({"work": (("match_evidence", "waiting", MATCH, OWNER_WAITS),)},
+         "wait_for_checks", "you", "Reload the page"),
+        ({"work": (("match_evidence", "failed", MATCH, {"error_code": "needs_grant"}),)},
+         "check_again", "you", "Ask an admin"),
+        ({"work": (("log_check", "failed", LOGS, {"error_code": "no_running_warehouse"}),)},
+         "check_again", "you", "Start one"),
+        ({"work": (("log_check", "failed", LOGS, {"error_code": "statement_failed"}),)},
+         "check_again", "you", "show it another way"),
+    ],
+)
+def test_a_wait_or_a_failure_says_why(
+    given: dict[str, Any], code: str, who: str, words: str
+) -> None:
+    _, step = stage_and_next_step(_snapshot(**given))
+    assert (step.code, step.who) == (code, who) and words in step.text
+
+
+def test_a_partner_who_only_told_us_is_moved_on_and_asked_again_last() -> None:
+    now, named = _snapshot(), []
+    for _ in now.results:
+        _, step = stage_and_next_step(now)
+        named.append(step.item_id)
+        now = dataclasses.replace(now, results=[
+            dataclasses.replace(r, status="claimed") if r.item.id == step.item_id else r
+            for r in now.results])
+        if named[-1] in named[:-1]:
+            break
+    unproven = [r.item.id for r in now.results if r.item.must_pass or r.item.proof]
+    # Every one is asked for once, those that must pass first, and only then the first again
+    assert sorted(named[:-1]) == sorted(unproven) and named[-1] == named[0]
+    must = {r.item.id for r in now.results if r.item.must_pass}
+    assert set(named[: len(must)]) == must
+
+
+def test_a_clip_sent_as_another_file_counts_as_a_demo_when_its_reader_failed() -> None:
+    clip = {"file_id": "other", "checklist": REF, "item_ids": ["connected.demo"]}
+    _, step = stage_and_next_step(_snapshot(work=(("match_evidence", "failed", clip),)))
+    assert step.code == "check_again"
+
+
 def test_an_approved_package_is_ready_to_send() -> None:
     stage, step = stage_and_next_step(_snapshot(answers=MUST), package_approved=True)
     assert (stage, step.code, step.who) == ("send", "send_package", "you")
@@ -215,7 +308,6 @@ OF_ONE: list[tuple[str, str, Any]] = [
     ("POST", "/package/approve", {"manifest_sha256": "a" * 64}),
     ("POST", "/package/send", {"manifest_sha256": "a" * 64}),
 ]
-LATER = {"/check"}
 # They need a volume: tests/test_validation_file_routes_w7.py
 WITH_VOLUMES = {"/files", "/package/approve", "/package/send"}
 
@@ -418,17 +510,98 @@ async def test_someone_elses_validation_is_not_found_on_every_route(
     assert await record.get_validation(db_conn, theirs, owner=OTHER) == before
 
 
-async def test_what_is_not_built_yet_says_so(db_conn: psycopg.AsyncConnection) -> None:
+class Runner:
+    """Stands in for the background runner: what it would find when it is woken."""
+
+    def __init__(self, dsn: str) -> None:
+        self.dsn, self.found = dsn, []
+
+    def kick(self, reason: str) -> None:
+        with psycopg.connect(self.dsn) as other:  # sees only what is committed
+            self.found.append({
+                str(kind) for (kind,) in other.execute(
+                    "SELECT kind FROM codaf.validation_work WHERE state = 'ready'").fetchall()})
+
+
+async def test_a_change_wakes_the_runner_after_its_commit_and_check_starts_what_is_left(
+    db_conn: psycopg.AsyncConnection, pg_dsn: str
+) -> None:
+    app = _app(db_conn)
+    app.state.validation_runner = runner = Runner(pg_dsn)
     vid = await record.create_validation(
         db_conn, partner_name="Acme", product_name="Sync", launched_by=OWNER
     )
+    await _upload(db_conn, vid, "demo1")
+    async with _client(app) as client:
+        view = await _ok(client, "PUT", f"/{vid}/track", {"track": "connected_isv"})
+        assert runner.found == [{"match_evidence"}]
+        await _ok(client, "POST", f"/{vid}/items/connected.docs/claim", {"words": "We do"})
+        await _refused(client, "PUT", f"/{vid}/source", {"repo": "not a repo"})
+        assert len(runner.found) == 1  # neither gives it anything to do
+
+        total = view["comparison"]["items_to_compare"]
+        assert view["comparison"]["items_compared"] == 0
+        assert {w["tries_again_at"] for w in view["work"]} == {None}
+        rules_out = next(i.applies_when[0] for i in load_ref(REF)[0].items
+                         if i.applies_when and any("demo" in group for group in i.proof))
+        fact = f"/{vid}/facts/{rules_out}"
+        out = await _ok(client, "PUT", fact, {"value": False, "reason": "We use REST"})
+        assert out["comparison"]["items_to_compare"] < total
+        back = await _ok(client, "PUT", fact, {"value": True})
+        assert back["comparison"]["items_to_compare"] == total and len(runner.found) == 3
+
+        await db_conn.execute(
+            "UPDATE codaf.validation_work SET state = 'waiting', waiting_for = 'time',"
+            " error_code = 'http_503', due_at = NOW() + INTERVAL '5 minutes', updated_at = NOW()"
+            " WHERE kind = 'match_evidence'")
+        paused = await _ok(client, "GET", f"/{vid}")
+        (work,) = [w for w in paused["work"] if w["kind"] == "match_evidence"]
+        wait = datetime.fromisoformat(work["tries_again_at"]) - datetime.fromisoformat(
+            work["updated_at"])
+        assert wait == timedelta(minutes=5)
+
+        await db_conn.execute(
+            "UPDATE codaf.validation_work SET state = 'failed', error_code = 'needs_grant',"
+            " waiting_for = NULL, due_at = NULL,"
+            """ input = input || '{"needs": {"code": "needs_grant", "statement": "GRANT x;"},"""
+            """ "failed_items": {"connected.docs": "statement_failed"}}'"""
+            " WHERE kind = 'match_evidence'")
+        assert all(w["failed_items"] is None for w in view["work"])
+        view = await _ok(client, "GET", f"/{vid}")
+        (work,) = [w for w in view["work"] if w["kind"] == "match_evidence"]
+        assert work["needs"] == "GRANT x;"
+        assert work["failed_items"] == [
+            {"item_id": "connected.docs", "error_code": "statement_failed"}
+        ]
+        view = await _ok(client, "POST", f"/{vid}/check")
+        assert runner.found[-1] == {"match_evidence"}
+        assert [w["needs"] for w in view["work"] if w["kind"] == "match_evidence"] == [
+            "GRANT x;", None]
+
+
+async def test_check_is_refused_for_another_owner_before_the_record_is_asked(
+    db_conn: psycopg.AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vid = await record.create_validation(
+        db_conn, partner_name="Acme", product_name="Sync", launched_by=OTHER
+    )
+    asked: list[str] = []
+
+    async def request_check(db: Any, validation_id: str, *, owner: str) -> None:
+        asked.append(validation_id)
+
+    monkeypatch.setattr(record, "request_check", request_check)
     async with _client(_app(db_conn)) as client:
-        for method, path, body in OF_ONE:
-            if path.partition("?")[0] in LATER and method != "DELETE":
-                status, code, _ = await _refused(
-                    client, method, f"/{vid}{path.format(file_id='f')}", body
-                )
-                assert (status, code) == (503, "not_available_yet"), path
+        reply = await client.post(f"{ROOT}/{vid}/check")
+    assert (reply.status_code, reply.json()["detail"]["code"], asked) == (404, "not_found", [])
+
+
+async def test_no_change_that_leaves_the_runner_asleep_creates_work(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    source = {f.__name__: inspect.getsource(f) for f in validations._NO_WORK}
+    assert set(source) == {"mark_alert_seen", "add_claim"}
+    assert not any("create_work_for" in text for text in source.values())
 
 
 async def test_a_refused_request_gets_its_code_and_never_a_raw_error(
@@ -647,7 +820,7 @@ async def test_an_open_page_gets_a_frame_after_every_write_and_no_other(
            "item_id": "connected.docs", "fact_id": "uses_jdbc"}
     changed = ("changed", {"validation_id": vid})
     writes = [w for w in OF_ONE
-              if w[0] != "GET" and w[1].partition("?")[0] not in LATER | WITH_VOLUMES]
+              if w[0] != "GET" and w[1].partition("?")[0] not in WITH_VOLUMES]
     writes.sort(key=lambda w: w[1] == "/cycles")  # last: the ids are of the first cycle
     async with _client(app) as client, _open_page(app, vid) as page, _open_page(app, other) as idle:
         assert await page.frame() == changed  # connecting counts as a change

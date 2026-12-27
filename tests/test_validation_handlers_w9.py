@@ -6,6 +6,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -181,6 +183,7 @@ async def test_a_demo_goes_from_upload_to_answers(case: Case) -> None:
     # Both from the content: the upload said another type, and nothing said a length
     assert (file["state"], file["media_type"], file["duration_s"]) == ("checked", "video/mp4", 10)
     assert (point["title"], point["start_s"], point["state"]) == ("Writes a table", 3, "proposed")
+    assert await record.clip_has_sound(case.db, fid) is True
     (read,) = [w for w in now.work if w["kind"] == "read_demo"]
     assert (read["state"], read["input"]["sound_read"]) == ("done", True)
 
@@ -221,6 +224,40 @@ async def test_the_file_itself_picks_the_reader(
         else {"answer": "supports", "labels": ["Acme\u0007 Sync"], "page": None})
     await case.run()
     assert await case.answers() == [(SQL, source, fid, "supports")]
+
+
+@pytest.mark.parametrize("state", ["received", "rejected", "removed"])
+async def test_a_file_that_did_not_pass_its_check_is_never_opened(case: Case, state: str) -> None:
+    await case.open()
+    fid = await case.upload("demo", "demo.mp4", CLIP)
+    await case.sql("UPDATE codaf.validation_files SET state = %s, reject_code = 'x'", state)
+    now = await case.now()
+    work = Work("w1", "match_evidence", now.cycle["cycle_id"], case.vid, OWNER,
+                {"file_id": fid, "item_ids": [SQL]}, 0, 0)
+    ready = handlers.make_handlers(
+        case.db, host=HOST, transport=httpx.MockTransport(case.fake))
+    for kind in ("match_evidence", "read_demo", "read_diagram"):
+        with pytest.raises(WorkEnded):
+            await ready[kind](work, "token-1", None)  # type: ignore[arg-type]
+    assert case.fake.tokens == set()  # nothing was asked of the volume or the model
+
+
+async def test_a_demo_is_compared_with_its_own_confirmed_points(case: Case) -> None:
+    await case.open()
+    fid, other = [
+        await case.upload("demo", f"{n}.mp4", CLIP + b"\0\0\0\x08free" * n, checked=True)
+        for n in range(2)]
+    for n, (file_id, state) in enumerate(
+        ((fid, "confirmed"), (None, "confirmed"), (other, "confirmed"), (fid, "proposed"),
+         (fid, "dismissed"))):
+        await case.rig.insert(
+            "validation_points", point_id=f"p{n}", cycle_id=(await case.now()).cycle["cycle_id"],
+            title=f"Point {n}", source="demo", file_id=file_id, state=state,
+            team_id="default", launched_by=OWNER)
+    await case.work("match_evidence", SQL, file_id=fid)
+    await case.run()
+    (asked,) = case.fake.asked
+    assert [n for n in range(5) if f"Point {n}" in asked] == [0, 1]
 
 
 async def test_points_that_cannot_be_stored_are_dropped(
@@ -302,6 +339,44 @@ async def test_files_are_opened_one_at_a_time(
     monkeypatch.setattr(handlers, "check_file", slow)
     await case.run()
     assert most == 1 and {f["state"] for f in (await case.now()).files} == {"checked"}
+
+
+async def test_a_check_that_was_given_up_still_keeps_the_next_one_waiting() -> None:
+    free, ran = threading.Event(), []
+
+    def slow() -> Any:
+        ran.append("slow")
+        free.wait(10)
+
+    first = asyncio.create_task(handlers._alone(slow))
+    while not ran:
+        await asyncio.sleep(0.01)
+    skipped = asyncio.create_task(handlers._alone(lambda: ran.append("skipped")))
+    last = asyncio.create_task(handlers._alone(lambda: ran.append("last")))
+    await asyncio.sleep(0.05)
+    first.cancel()
+    skipped.cancel()
+    await asyncio.sleep(0.05)
+    assert ran == ["slow"]  # its thread is still busy
+    free.set()
+    await last
+    assert ran == ["slow", "last"]
+
+
+def test_a_running_check_does_not_hold_up_the_end_of_the_process() -> None:
+    code = (
+        "import asyncio, time\n"
+        "from codaf.validation import handlers\n"
+        "async def main():\n"
+        "    t = asyncio.create_task(handlers._alone(lambda: time.sleep(60)))\n"
+        "    await asyncio.sleep(0.2)\n"
+        "    t.cancel()\n"
+        "asyncio.run(main())\n"
+    )
+    done = subprocess.run(  # noqa: S603 - this test's own code
+        [sys.executable, "-c", code], cwd=Path(handlers.__file__).parents[2], timeout=40,
+        capture_output=True, text=True)
+    assert (done.returncode, done.stderr) == (0, "")
 
 
 # --- When a call fails --------------------------------------------------------------------------
@@ -471,6 +546,36 @@ async def test_an_item_that_cannot_be_answered_does_not_end_the_wait_of_another(
         assert [(a[0], a[3]) for a in await case.answers()] == [(API, "not_found")]
     else:
         assert (row["state"], row["polls"]) == ("waiting", 1) and await case.answers() == []
+        assert (await case.now()).work[0]["input"]["failed_items"] == {SQL: "statement_failed"}
+        # Once it can be answered, it no longer counts as failed
+        case.fake.sql.answers = {}
+        await case.rig.make_due()
+        await case.run()
+        assert (await case.now()).work[0]["input"]["failed_items"] == {}
+
+
+@pytest.mark.parametrize("first", ["one failed, one has no rows", "a temporary error"])
+async def test_an_item_that_failed_and_was_answered_later_no_longer_counts_as_failed(
+    case: Case, first: str
+) -> None:
+    await case.open()
+    await case.work("log_check", SQL, API, user_agent="Acme_Sync")
+    code = "TEMPORARILY_UNAVAILABLE" if first == "a temporary error" else "BAD_REQUEST"
+    failed = {"state": "FAILED", "error": {"message": "secret", "error_code": code}}
+    case.fake.sql.answers = {CHECKS[SQL].sql: failed}
+    if first == "a temporary error":
+        case.fake.sql.answers[CHECKS[API].sql] = [3, 3, 0]
+    await case.run()
+    now = await case.now()
+    assert now.work[0]["state"] == "waiting" and set(now.work[0]["input"]["failed_items"]) == {SQL}
+
+    case.fake.sql.answers = {CHECKS[i].sql: [3, 3, 0] for i in (SQL, API)}
+    await case.rig.make_due()
+    await case.run()
+    now = await case.now()
+    assert (now.work[0]["state"], now.work[0]["input"]["failed_items"]) == ("done", {})
+    assert sorted((a[0], a[3]) for a in await case.answers()) == [
+        (i, "supports") for i in sorted((SQL, API))]
 
 
 async def test_a_missing_grant_keeps_its_statement_for_the_screen_only(
@@ -613,3 +718,126 @@ def test_the_two_error_sets_are_one() -> None:
 def test_stored_text_keeps_its_tabs_and_lines_but_nothing_hidden() -> None:
     assert storable({"a": ["\tx\r\n\0y", ("\u202ez",)], "n": 1.5, "b": None}) == {
         "a": ["\tx\ny", ["z"]], "n": 1.5, "b": None}
+
+
+# --- An answer that rules items out while their file is compared --------------------------------
+
+
+@pytest.mark.parametrize(
+    ("track_id", "calls_before", "calls_now"), [("delta_sharing", 7, 5), ("connected_isv", 29, 4)]
+)
+async def test_an_item_ruled_out_meanwhile_is_not_compared_until_it_counts_again(
+    case: Case, track_id: str, calls_before: int, calls_now: int
+) -> None:
+    await case.open(track_id)
+    fid = await case.upload("demo", "demo.mp4", CLIP, checked=True)
+    now = await case.now()
+    assert now.checklist is not None
+    facts = [f.id for f in now.checklist.facts]
+    checked = [i for i in now.checklist.items if any("demo" in g for g in i.proof)]
+    checked.sort(key=lambda i: bool(i.applies_when))
+    items, kept = [i.id for i in checked], [i.id for i in checked if not i.applies_when]
+    assert (len(items), len(kept)) == (calls_before, calls_now)
+    await case.work("match_evidence", *items, file_id=fid)
+
+    async def say(value: bool) -> None:
+        for fact in facts:
+            await record.set_fact(case.db, case.vid, fact, value, "Tables only", owner=OWNER)
+
+    async def model() -> Any:
+        if len(case.fake.asked) == 1:
+            await say(False)
+        return {"answer": "not_found", "moments": []}  # so that every item stays unsettled
+
+    case.fake.model = lambda prompt: model()
+    await case.run()
+    first = {a[0] for a in await case.answers()}
+    # One more when the item it was at was one of them
+    assert len(case.fake.asked) == len(first) == len(first | set(kept)) <= calls_now + 1
+    assert (await case.now()).work[0]["state"] == "done"
+
+    # The owner takes the answers back: those items, and only those, are compared after all
+    await say(True)
+    assert (await case.now()).comparison is not None
+    await case.run()
+    assert sorted(a[0] for a in await case.answers()) == sorted(items)
+    assert len(case.fake.asked) == calls_before
+    await say(False)
+    await say(True)
+    await case.run()
+    assert len(case.fake.asked) == calls_before  # each has its answer, so none is asked again
+
+
+async def test_another_partner_type_stops_the_comparison_with_the_old_checklist(
+    case: Case,
+) -> None:
+    await case.open(None)
+    fid = await case.upload("demo", "demo.mp4", CLIP, checked=True)
+    await record.confirm_track(case.db, case.vid, "connected_isv", owner=OWNER)
+    totals = []
+
+    async def model() -> Any:
+        if len(case.fake.asked) == 1:  # while the first item is being compared
+            await record.confirm_track(case.db, case.vid, "built_on", owner=OWNER)
+            totals.append((await case.now()).comparison)
+        return SUPPORTS
+
+    case.fake.model = lambda prompt: model()
+    await case.run()
+    now = await case.now()
+    old, new = sorted(now.work, key=lambda w: w["created_at"])
+    assert (old["state"], new["state"]) == ("cancelled", "done")
+    assert len(old["input"]["item_ids"]) == 29
+    wanted = new["input"]["item_ids"]
+    assert totals == [(0, len(wanted))]  # the old one no longer counts
+    # One call was under way. Its answer is about the wrong checklist, so it is not stored
+    assert len(case.fake.asked) == 1 + len(wanted)
+    assert {o["work_id"] for o in now.observations} == {new["work_id"]}
+    assert sorted(await case.answers()) == [(i, "demo", fid, "supports") for i in sorted(wanted)]
+
+
+async def test_an_answer_for_another_checklist_is_refused_when_it_is_stored(case: Case) -> None:
+    await case.open()
+    refused: list[str] = []
+
+    async def do(work: Work, token: str, store: Any) -> None:
+        await record.confirm_track(case.db, case.vid, "built_on", owner=OWNER)
+        try:
+            await store.observe(SQL, "log", "2026-12-01/2026-12-14", "supports", {})
+        except WorkEnded:
+            refused.append(work.work_id)
+            raise
+
+    await case.work("log_check", SQL, checklist=(await case.now()).cycle["checklist"])
+    await case.rig.make(log_check=do).start()
+    await case.rig.settled(1)
+    assert refused == ["w1"] and await case.answers() == []
+
+
+async def test_progress_counts_each_answer_and_costs_no_write_of_its_own(case: Case) -> None:
+    await case.open("delta_sharing")
+    fid = await case.upload("demo", "demo.mp4", CLIP, checked=True)
+    now = await case.now()
+    assert now.checklist is not None and now.comparison is None
+    items = [i.id for i in now.checklist.items if any("demo" in g for g in i.proof)][:3]
+    await case.work("match_evidence", *items, file_id=fid)
+    seen, changes = [], []
+
+    async def model() -> Any:
+        seen.append((await case.now()).comparison)
+        changes.append(len(case.rig.changes))
+        if len(seen) == 3:
+            return httpx.Response(503)
+        return SUPPORTS
+
+    case.fake.model = lambda prompt: model()
+    await case.run()
+    assert seen == [(0, 3), (1, 3), (2, 3)]
+    # The pages are told once for each answer: the one that stores it
+    assert [b - a for a, b in zip(changes, changes[1:], strict=False)] == [1, 1]
+    now = await case.now()
+    assert now.comparison == (2, 3)  # paused, not over
+    assert record.tries_again_at(now.work[0]) is not None
+    await case.sql("UPDATE codaf.validation_work SET due_at = NOW()")
+    await case.run()
+    assert (await case.now()).comparison is None and len(await case.answers()) == 3
