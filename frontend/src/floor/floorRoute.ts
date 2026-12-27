@@ -10,6 +10,7 @@
  *   #home[/<overlay>]          Home (#271), with the same overlays over it; a run is focused
  *                              only on the Floor
  *   #floor/archive             the Archive page, in place of the runs (#266)
+ *   #validations[/agent]       the validation view (#378), and the Agent sheet over it
  *   ?repo=<owner/repo>&group=status|repo&fake=<scenario>
  *
  * The bare URL opens Home (#301; the Floor from S9, #249, until then), and so does every bare
@@ -29,6 +30,8 @@ export interface FloorRoute {
   guardrailsRunId?: string;
   /** Home (#271) instead of the Floor; absent on the Floor. */
   home?: true;
+  /** The validation view's home (#378), in place of Home and the Floor; absent in the developer view. */
+  validations?: true;
   /** The Archive page (#266) is shown instead of the runs; absent otherwise. */
   archive?: true;
 }
@@ -72,6 +75,10 @@ const OVERLAYS: ReadonlySet<string> = new Set<FloorOverlay>(["connections", "age
 
 /** The hash for a route. Defaults (no filter, status grouping, no fake) are left out. */
 export function floorHash(route: FloorRoute): string {
+  if (route.validations) {
+    const fake = route.fake ? `?${new URLSearchParams({ fake: route.fake })}` : "";
+    return `#validations${route.overlay === "agent" ? "/agent" : ""}${fake}`;
+  }
   // A focused run and the Archive (#266) are on the Floor
   const home = route.home === true && !route.focusedRunId && !route.archive;
   const path = route.focusedRunId
@@ -108,6 +115,17 @@ export function parseFloorHash(hash: string): ParsedFloorHash {
   const [pathPart, queryPart = ""] = raw.split("?", 2);
   const path = pathPart.replace(/\/+$/, "");
   const query = new URLSearchParams(queryPart);
+  if (!home && !floor && /^validations(?=$|\/)/.test(path)) {
+    const route: FloorRoute = {
+      focusedRunId: null,
+      overlay: path === "validations/agent" ? "agent" : null,
+      repoFilter: null,
+      group: "status",
+      fake: query.get("fake") || null,
+      validations: true,
+    };
+    return { route, canonical: floorHash(route), agentDock: false, groupSet: false };
+  }
   const group: FloorGroup = query.get("group") === "repo" ? "repo" : "status";
 
   let focusedRunId: string | null = null;

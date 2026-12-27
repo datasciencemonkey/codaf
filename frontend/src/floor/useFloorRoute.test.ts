@@ -28,6 +28,9 @@ describe("the Floor's hash", () => {
     expect(forRun.canonical).toBe("#floor/guardrails/run_05conn?fake=needsApproval");
     expect(floorHash({ ...forRun.route, overlay: "agent" })).toBe("#floor/agent?fake=needsApproval");
     expect(parseFloorHash("#floor").canonical).toBe("#floor");
+    // The validation view (#378): the Agent sheet is its one overlay, and only the fake is kept
+    expect(parseFloorHash("#validations").route).toMatchObject({ validations: true, overlay: null });
+    expect(parseFloorHash("#validations/agent?fake=firstRun&repo=a%2Fb").canonical).toBe("#validations/agent?fake=firstRun");
   });
 
   it("redirects every legacy hash, bare or under #floor, to its destination (§2.1 table)", () => {
