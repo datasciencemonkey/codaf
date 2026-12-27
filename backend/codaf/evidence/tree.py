@@ -42,6 +42,20 @@ _MAX_SKIPPED_LISTED = 50
 _NOT_READ_BY_VALIDATOR = frozenset({"excluded directory", "symlink", "submodule"})
 
 
+# Which left-out paths could hold code a reviewer would need (``HeadTree.unread_source``).
+_SOURCE_SUFFIXES = frozenset(
+    ".bash .bat .c .cc .cjs .clj .cpp .cs .css .cxx .dart .ex .exs .go .gradle .groovy .h .hpp "
+    ".hs .htm .html .ipynb .java .jl .js .jsx .kt .kts .lua .m .mjs .mm .php .pl .ps1 .py .pyi "
+    ".pyx .r .rb .rs .scala .sh .sql .svelte .swift .tf .ts .tsx .vb .vue .zsh".split()
+)
+_SOURCE_NAMES = frozenset({"dockerfile", "jenkinsfile", "makefile", "rakefile"})
+_BUILD_DIRS = frozenset({"dist", "build"})
+_MEDIA_SUFFIXES = frozenset(
+    ".avif .bmp .eot .gif .ico .jpeg .jpg .mov .mp3 .mp4 .otf .pdf .png .svg .ttf .wav .webm "
+    ".webp .woff .woff2".split()
+)
+
+
 class EvidenceTreeError(RuntimeError):
     """The bundle could not be turned into a tree; no evidence is built for the run."""
 
@@ -54,6 +68,8 @@ class TreeLimits:
     # Every ls-tree entry is parsed (and skipped ones counted), so a tree with millions of tiny
     # entries is refused before parsing.
     max_entries: int = 50_000
+    # A tiny repo can name thousands of files each under its own 500-deep chain of directories.
+    max_dirs: int = 20_000
     git_timeout_seconds: float = 30.0
 
 
@@ -72,9 +88,16 @@ class HeadTree:
     # name, an odd mode): the result cannot speak for the whole commit, so the pack fails closed
     # (``codaf.evidence.pack``).
     incomplete: int = 0
+    # Every left-out path that may be code: by name, any submodule, and everything but media in
+    # ``dist/`` or ``build/``. Unlike ``skipped``, never shortened (``codaf.validation``).
+    unread_source: tuple[str, ...] = ()
 
 
-def _git(cwd: Path, home: Path, *args: str, timeout: float, stdin: bytes | None = None) -> bytes:
+def _git(
+    cwd: Path, home: Path, *args: str, timeout: float, stdin: bytes | None = None,
+    config: tuple[str, ...] = (),
+) -> bytes:
+    """One hardened git call. ``config``: extra ``-c`` settings (``codaf.validation``)."""
     git_bin = shutil.which("git") or "/usr/bin/git"
     env = {
         "PATH": "/usr/bin:/bin:/usr/local/bin",
@@ -85,7 +108,7 @@ def _git(cwd: Path, home: Path, *args: str, timeout: float, stdin: bytes | None 
     }
     proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
         [git_bin, "-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true",
-         "-c", "core.hooksPath=/dev/null", *args],
+         "-c", "core.hooksPath=/dev/null", *(a for c in config for a in ("-c", c)), *args],
         cwd=cwd, env=env, input=stdin, capture_output=True, check=False, timeout=timeout,
     )
     if proc.returncode != 0:
@@ -113,6 +136,27 @@ def _skip_reason(path: str, mode: str, size: int, limits: TreeLimits) -> str | N
     if size > limits.max_file_bytes:
         return f"larger than {limits.max_file_bytes} bytes"
     return None
+
+
+def _may_be_source(path: str, mode: str) -> bool:
+    *dirs, name = path.lower().split("/")
+    suffix = os.path.splitext(name)[1]
+    return (
+        mode == "160000"
+        or suffix in _SOURCE_SUFFIXES
+        or name in _SOURCE_NAMES
+        or (suffix not in _MEDIA_SUFFIXES and not _BUILD_DIRS.isdisjoint(dirs))
+    )
+
+
+def _new_dirs(path: str, seen: set[str]) -> list[str]:
+    """The directories ``path`` needs that ``seen`` does not hold yet."""
+    out: list[str] = []
+    cut = path.rfind("/")
+    while cut > 0 and path[:cut] not in seen:
+        out.append(path[:cut])
+        cut = path.rfind("/", 0, cut)
+    return out
 
 
 def _parse_ls_tree(raw: bytes) -> list[tuple[str, str, str, int, str]]:
@@ -166,6 +210,68 @@ def _write_file(root: Path, rel: str, data: bytes) -> None:
         fh.write(data)
 
 
+def _write_commit_tree(
+    bare: Path, home: Path, commit: str, dest: Path, cfg: TreeLimits
+) -> HeadTree:
+    """Write ``commit``'s regular files into the empty directory ``dest``. No checkout, and no
+    base or branch: the caller decides which commit, and removes ``dest`` on failure."""
+    timeout = cfg.git_timeout_seconds
+    listing = _git(bare, home, "ls-tree", "-r", "-z", "--long", "--full-tree", commit,
+                   timeout=timeout)
+    if listing.count(b"\0") > cfg.max_entries:
+        raise EvidenceTreeError(f"the commit has more than {cfg.max_entries} tree entries")
+    entries = _parse_ls_tree(listing)
+    del listing
+    skipped: list[tuple[str, str]] = []
+    skipped_total = 0
+    incomplete = 0
+    chosen: list[tuple[str, str, int]] = []
+    total = 0
+    truncated = False
+    dirs: set[str] = set()
+    unread_source: list[str] = []
+    for mode, kind, sha, size, path in sorted(entries, key=lambda e: e[4]):
+        reason = "unreadable name" if kind == "undecodable" else _skip_reason(
+            path, mode, size, cfg
+        )
+        if reason is None and kind != "blob":
+            reason = "not a regular file"
+        new_dirs = _new_dirs(path, dirs) if reason is None else []
+        if reason is None and (
+            len(chosen) >= cfg.max_files
+            or total + size > cfg.max_total_bytes
+            or len(dirs) + len(new_dirs) > cfg.max_dirs
+        ):
+            truncated = True
+            reason = "over the evidence tree cap"
+        if reason is not None:
+            skipped_total += 1
+            if reason not in _NOT_READ_BY_VALIDATOR:
+                incomplete += 1
+            if len(skipped) < _MAX_SKIPPED_LISTED:
+                skipped.append((path, reason))
+            if _may_be_source(path, mode):
+                unread_source.append(path)
+            continue
+        dirs.update(new_dirs)
+        chosen.append((path, sha, size))
+        total += size
+    blobs = _read_blobs(bare, home, [sha for _, sha, _ in chosen], timeout)
+    for path, sha, _ in chosen:
+        _write_file(dest, path, blobs[sha])
+    return HeadTree(
+        head_sha=commit,
+        root=dest,
+        files=len(chosen),
+        total_bytes=total,
+        skipped=tuple(skipped),
+        skipped_total=skipped_total,
+        truncated=truncated,
+        incomplete=incomplete,
+        unread_source=tuple(unread_source),
+    )
+
+
 def materialize_head_tree(
     *,
     origin_bare_path: Path,
@@ -196,41 +302,7 @@ def materialize_head_tree(
         head = _git(bare, home, "rev-parse", "refs/evidence/head^{commit}",
                     timeout=timeout).decode().strip()
         _git(bare, home, "merge-base", "--is-ancestor", base_sha, head, timeout=timeout)
-        listing = _git(bare, home, "ls-tree", "-r", "-z", "--long", "--full-tree", head,
-                       timeout=timeout)
-        if listing.count(b"\0") > cfg.max_entries:
-            raise EvidenceTreeError(f"the commit has more than {cfg.max_entries} tree entries")
-        entries = _parse_ls_tree(listing)
-        del listing
-        skipped: list[tuple[str, str]] = []
-        skipped_total = 0
-        incomplete = 0
-        chosen: list[tuple[str, str, int]] = []
-        total = 0
-        truncated = False
-        for mode, kind, sha, size, path in sorted(entries, key=lambda e: e[4]):
-            reason = "unreadable name" if kind == "undecodable" else _skip_reason(
-                path, mode, size, cfg
-            )
-            if reason is None and kind != "blob":
-                reason = "not a regular file"
-            if reason is None and (
-                len(chosen) >= cfg.max_files or total + size > cfg.max_total_bytes
-            ):
-                truncated = True
-                reason = "over the evidence tree cap"
-            if reason is not None:
-                skipped_total += 1
-                if reason not in _NOT_READ_BY_VALIDATOR:
-                    incomplete += 1
-                if len(skipped) < _MAX_SKIPPED_LISTED:
-                    skipped.append((path, reason))
-                continue
-            chosen.append((path, sha, size))
-            total += size
-        blobs = _read_blobs(bare, home, [sha for _, sha, _ in chosen], timeout)
-        for path, sha, _ in chosen:
-            _write_file(dest, path, blobs[sha])
+        return _write_commit_tree(bare, home, head, dest, cfg)
     except subprocess.TimeoutExpired as exc:
         shutil.rmtree(dest, ignore_errors=True)
         raise EvidenceTreeError(f"git timed out after {exc.timeout} s") from None
@@ -239,13 +311,3 @@ def materialize_head_tree(
         raise
     finally:
         shutil.rmtree(quarantine, ignore_errors=True)
-    return HeadTree(
-        head_sha=head,
-        root=dest,
-        files=len(chosen),
-        total_bytes=total,
-        skipped=tuple(skipped),
-        skipped_total=skipped_total,
-        truncated=truncated,
-        incomplete=incomplete,
-    )
