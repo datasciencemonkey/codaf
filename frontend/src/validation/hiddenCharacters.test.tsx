@@ -4,6 +4,7 @@ import { ApiProvider } from "../api/context";
 import { createFakeApi } from "../api/fake";
 import { FloorShell } from "../floor/FloorShell";
 import { askMessage } from "./colleague";
+import { uploadProblem } from "./uploads";
 import { nameText } from "./words";
 
 // A name can hold a character that turns around the text after it (#379): it shows as its code.
@@ -76,15 +77,37 @@ it("shows it as its code while a file is uploaded, and uploads the file under it
   expect(upload.mock.calls[0][2].name).toBe(`demo${RLO}4pm.mp4`);
 });
 
+it.each([
+  ["of a wrong type", `demo${RLO}4pm.exe`, 4, "“demoU+202E4pm.exe” is not a type we can open here."],
+  ["that is empty", `demo${RLO}4pm.mp4`, 0, "“demoU+202E4pm.mp4” is empty."],
+  ["that is too large", `demo${RLO}4pm.mp4`, 25_000_000, "“demoU+202E4pm.mp4” is 25 MB."],
+])("shows it as its code when it refuses a file %s", (_, name, size, words) => {
+  const said = uploadProblem("demo", { name, size })!;
+  expect(said.startsWith(words)).toBe(true);
+  expect(said).not.toMatch(HIDDEN);
+});
+
 const [ZWNJ, ZWJ] = [0x200c, 0x200d].map((c) => String.fromCodePoint(c));
+
+const tag = (text: string) => [...text].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join("");
+const tagFlag = (id: string) => `\u{1f3f4}${tag(id)}\u{e007f}`;
 
 it("leaves every ordinary name alone, in any script, with the joiners it is written with", () => {
   const persian = `\u0645\u06cc${ZWNJ}\u062e\u0648\u0627\u0647\u0645`;
   const hindi = `\u0915\u094d${ZWJ}\u0937`;
   const family = ["👩", "👩", "👧"].join(ZWJ);
+  // Bengali and Kannada ra + joiner + virama + ya, Malayalam ending in virama + joiner, Persian before a space
+  const bengali = `\u09b0${ZWJ}\u09cd\u09af\u09be\u09ac`;
+  const kannada = `\u0cb0${ZWJ}\u0ccd\u0caf`;
+  const malayalam = `\u0d05\u0d35\u0d28\u0d4d${ZWJ}`;
+  const persianSpace = `\u0645\u06cc${ZWNJ} \u062e\u0648\u0627\u0647\u0645`;
+  const sinhala = `\u0dc1\u0dca${ZWJ}\u0dbb\u0dd3`;
+  const mongolian = `\u182e\u1823${ZWJ}`;
+  const nations = ["gbeng", "gbsct", "gbwls"].map(tagFlag);
+  const kanji = `\u845b\u{e0100}\u57ce`;
   const flag = `🏳\ufe0f${ZWJ}🌈`;
   const coder = `👩🏽${ZWJ}💻`;
-  for (const name of ["Acme Sync", "אקמי סינק", "أكمي", "Société Générale", "株式会社アクメ", "Acme 🚀", persian, hindi, family, flag, coder]) expect(nameText(name)).toBe(name);
+  for (const name of ["Acme Sync", "אקמי סינק", "أكمي", "Société Générale", "株式会社アクメ", "Acme 🚀", persian, hindi, bengali, kannada, malayalam, persianSpace, sinhala, mongolian, family, flag, coder, ...nations, kanji, "Acme \u2764\ufe0f", "Acme 1\ufe0f\u20e3", "Acme\u00a0Sync"]) expect(nameText(name)).toBe(name);
 });
 
 it("shows what turns the text around or hides in it, and a joiner that joins nothing", () => {
@@ -95,4 +118,14 @@ it("shows what turns the text around or hides in it, and a joiner that joins not
   expect(nameText(`Acme${ZWNJ}`)).toBe("AcmeU+200C");
   expect(nameText(`Acme ${ZWJ} 1`)).toBe("Acme U+200D 1");
   expect(nameText(`Acme${ZWJ}${ZWJ}Sync`)).toBe("AcmeU+200DU+200DSync");
+  // Two names that would look the same
+  expect(nameText(`Acme${ZWJ}Sync`)).toBe("AcmeU+200DSync");
+  expect(nameText(`Acme${ZWNJ}Sync`)).toBe("AcmeU+200CSync");
+  expect(nameText(`Acme\u0301${ZWJ}Sync`)).toBe("Acme\u0301U+200DSync");
+  expect(nameText(`\u{1f680}${ZWJ}Sync`)).toBe("\u{1f680}U+200DSync");
+  expect(nameText("Acme\ufe0fSync")).toBe("AcmeU+FE0FSync");
+  expect(nameText("Acme\u{e0100}Sync")).toBe("AcmeU+E0100Sync");
+  expect(nameText(`Acme${tag("x")}Sync`)).toBe("AcmeU+E0078Sync");
+  // A flag hides nothing else in it
+  expect(nameText(tagFlag("pay"))).toBe("\u{1f3f4}U+E0070U+E0061U+E0079U+E007F");
 });

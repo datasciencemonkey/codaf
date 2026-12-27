@@ -45,7 +45,9 @@ Code: `frontend/src/validation/`, `frontend/src/api/validations.ts`. Tests: `scr
   AgentPanel's one `card` slot, so it reads nothing itself and the panel knows nothing of validations.
   Its link is outside the A2UI card: the catalog's `openUrl` takes only https links to other sites.
 - **Names go through `nameText`** (product, partner, file): a hidden or right-to-left override character shows
-  as its code point, as in the rest of the app. A joiner (U+200C, U+200D) between letters or emoji stays:
-  Persian names and joined emoji need it. Only on the screen; nothing saved or sent changes.
+  as its code point, as in the rest of the app. A joiner (U+200C, U+200D) stays only
+  after a letter of a script written with joiners, or between emoji; a variation selector only after an
+  emoji. The rule is in `words.ts`, apart from the developer app's `revealHidden`. Only on the screen;
+  nothing saved or sent changes.
 - **Who supplied an answer** is the last line of the partner's own claim (`colleague.ts`); the record
   has no field for it. A new claim replaces the one before it, so the form starts from that one.
