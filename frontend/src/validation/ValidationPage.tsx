@@ -13,6 +13,7 @@ import { PartnerTypePanel } from "./PartnerType";
 import { DemoPanel } from "./Points";
 import { QuestionsPanel } from "./QuestionSet";
 import { useStepCard } from "./StepCard";
+import { ChecksPanel } from "./Waits";
 import { useDoing, useSettings, useValidation } from "./useValidation";
 import { ALERT, typeName } from "./words";
 
@@ -119,6 +120,7 @@ function Body() {
         <>
           {/* While points are confirmed, the demo plays in the step above */}
           <DemoPanel player={step !== "confirm_points"} />
+          <ChecksPanel part="show" />
           <PartnerTypePanel />
           <FilesPanel />
           {view.files.every((f) => f.state === "removed") && step !== "upload_demo" && <Panel title="Your demo" note="Your demo and your diagram go here, once you have described what they show." />}
@@ -126,6 +128,7 @@ function Body() {
       )}
       {shown === "prove" && (
         <>
+          <ChecksPanel part="prove" />
           <QuestionsPanel key={String(answers)} open={answers} />
           <ChecklistPanel />
           <CodePanel />

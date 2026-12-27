@@ -1225,6 +1225,18 @@ span.fp-val-time {
   overflow-wrap: anywhere;
 }
 
+.fp-val-plain[hidden] {
+  display: none;
+}
+
+.fp-val-unchecked {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 var(--space-3);
+}
+
 .fp-val-package {
   border-top: 1px solid var(--rule);
 }

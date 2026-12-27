@@ -99,6 +99,7 @@ export function seedConversation(name: ScenarioName, world: World): FakeConversa
     case "chatOpen":
     case "openTerminal":
     case "validations":
+    case "validationWaits":
       return emptyConversation();
     case "runsInFlight":
     case "errors":

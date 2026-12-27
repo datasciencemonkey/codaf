@@ -33,6 +33,8 @@ export interface FakeValidation {
   comparison: ValidationView["comparison"];
   /** The server's own words for a step that waits for a reason, in place of the usual ones. */
   says: [NextStep["who"], string] | null;
+  /** The step those words belong to, when it is not the one worked out below. */
+  code: NextStep["code"] | null;
   alerts: ValidationView["alerts"];
   sentAt: string | null;
   cycle: number;
@@ -95,7 +97,7 @@ const EXPECTATIONS =
 
 const blank = (id: string, product: string, over: Partial<FakeValidation> = {}): FakeValidation => ({
   id, partner: "Acme", product, createdAt: AT, track: null, proposed: null, expectations: null, userAgent: null, repo: null,
-  facts: {}, points: [], files: [], evidence: {}, work: [], alerts: [], sentAt: null, cycle: 1, commit: null, approved: null, sent: null, leftover: null, comparison: null, says: null, ...over,
+  facts: {}, points: [], files: [], evidence: {}, work: [], alerts: [], sentAt: null, cycle: 1, commit: null, approved: null, sent: null, leftover: null, comparison: null, says: null, code: null, ...over,
 });
 
 const moment = (start_s: number, what: string, on_screen: string | null = null) => ({ start_s, end_s: start_s + 5, what, on_screen });
@@ -145,6 +147,42 @@ export function everyStage(): FakeValidation[] {
     ready("review", "Acme Reports"),
     approvedOne(),
     sentOne(),
+  ];
+}
+
+const GRANTS = "GRANT USE CATALOG ON CATALOG system TO `owner@example.com`;\nGRANT USE SCHEMA ON SCHEMA system.access TO `owner@example.com`;\nGRANT SELECT ON TABLE system.access.audit TO `owner@example.com`;";
+const PAUSED = "hit a temporary problem. The app tries it again by itself within 5 minutes. You don't need to do anything.";
+
+/** One validation for every reason to wait (#377), and what went wrong behind the next step. */
+export function everyWait(now: number): FakeValidation[] {
+  const at = (minutes: number) => new Date(now + minutes * 60_000).toISOString();
+  const logs = CONNECTED_ITEMS.filter((i) => i.proof.some((group) => group.includes("log"))).map((i) => i.id);
+  const one = (id: string, product: string, over: Partial<FakeValidation>) => blank(id, product, { ...base, evidence: { ...PROVED }, ...over });
+  const paused = (kind: Parameters<typeof work>[0], fileId: string | null, over: Partial<ValidationView["work"][number]> = {}) =>
+    ({ ...work(kind, "waiting", fileId), waiting_for: "time" as const, error_code: "http_503", tries_again_at: at(5), ...over });
+  const against = { "connected.uc.managed_tables": [noEvidence({ answer: "contradicts", file_id: "demo1", moments: [moment(73, "The save screen says External table.")] })] };
+  const failed = logs.map((item_id, i) => ({ item_id, error_code: ["permission_denied", "statement_timeout", "http_500"][i % 3] }));
+  return [
+    one("comparing", "Acme Compare", { work: [work("match_evidence", "running", "demo1")], comparison: { items_compared: 3, items_to_compare: 8 } }),
+    one("behind", "Acme Behind", { work: [work("match_evidence", "running", "demo1")], comparison: { items_compared: 12, items_to_compare: 40 }, evidence: { ...PROVED, ...against } }),
+    one("paused", "Acme Pause", {
+      work: [paused("match_evidence", "demo1")], comparison: { items_compared: 3, items_to_compare: 8 },
+      code: "wait_for_checks", says: ["app", `Comparing your evidence ${PAUSED}`],
+    }),
+    one("pausedBehind", "Acme Later", { work: [paused("read_diagram", "diagram1"), paused("log_check", null, { error_code: "no_running_warehouse" })], evidence: { ...PROVED, ...against } }),
+    one("noRows", "Acme Quiet", { work: [paused("log_check", null, { error_code: null, tries_again_at: at(24 * 60) })] }),
+    one("grant", "Acme Access", {
+      work: [{ ...work("log_check", "failed", null), error_code: "needs_grant", needs: GRANTS, failed_items: failed }],
+      code: "check_again", says: ["you", "A check needs access that you do not have. Ask an admin for it, then check again."],
+    }),
+    one("grantBehind", "Acme Ask", {
+      work: [{ ...work("match_evidence", "failed", "demo1"), error_code: "needs_grant", needs: "Ask a workspace admin for access to the model acme-video-reader." }], evidence: { ...PROVED, ...against },
+    }),
+    one("unchecked", "Acme Logs", { work: [{ ...work("log_check", "done", null), failed_items: failed }] }),
+    one("signedOut", "Acme Away", {
+      work: [{ ...work("match_evidence", "waiting", "demo1"), waiting_for: "owner" }],
+      code: "wait_for_checks", says: ["you", "Your sign-in to Databricks has expired, so this is paused. Reload the page to go on."],
+    }),
   ];
 }
 
@@ -294,7 +332,7 @@ export function validationView(v: FakeValidation): ValidationView {
   const bad = must.find((i) => i.status === "failed" || i.status === "conflict");
   const unproven = [...must, ...items.filter((i) => !i.must_pass && i.who !== "partner_confirms")].find((i) => UNPROVEN.has(i.status));
 
-  const [stage, code, about]: [ValidationView["stage"], NextStep["code"], ChecklistItem?] =
+  const [stage, worked, about]: [ValidationView["stage"], NextStep["code"], ChecklistItem?] =
     v.sentAt ? ["send", "wait_for_databricks"]
     : !v.expectations ? ["describe", "describe_expectations"]
     : !has("demo", "received", "checked") ? ["show", "upload_demo"]
@@ -306,6 +344,7 @@ export function validationView(v: FakeValidation): ValidationView {
     : stops.length ? (bad ? ["prove", "fix_item", bad] : busy ? ["prove", "wait_for_checks"] : unproven ? ["prove", "prove_item", unproven] : ["prove", "review_facts"])
     : v.approved !== null && isApproved(v, hex(JSON.stringify(manifestOf(v, { items, score } as ValidationView)))) ? ["send", "send_package"]
     : ["review", "review_package"];
+  const code = v.code ?? worked;
   const done = v.comparison && code === "wait_for_checks" ? ` ${v.comparison.items_compared} of ${v.comparison.items_to_compare} items done.` : "";
   const [who, text] = v.says ?? [TEXT[code][0], TEXT[code][1] + done];
   const facts: Fact[] = (v.track === "connected_isv" ? CONNECTED_FACTS : []).map((f) => {
@@ -314,7 +353,7 @@ export function validationView(v: FakeValidation): ValidationView {
   });
   return {
     validation_id: v.id, partner_name: v.partner, product_name: v.product, created_at: v.createdAt, track: v.track, stage,
-    next_step: { code, who, text: text.replace("{title}", about?.title ?? ""), item_id: about?.item_id ?? null },
+    next_step: { code, who, text: text.replace("{title}", about?.title ?? ""), item_id: v.code ? null : (about?.item_id ?? null) },
     score, can_send: stops.length === 0, items_verified: counted.filter((i) => i.status === "verified").length, items_total: counted.length,
     cycle_number: v.cycle, sent_at: v.sentAt, track_confirmed_at: v.track ? AT : null, proposed_track: v.proposed?.[0] ?? null,
     proposed_track_reason: v.proposed?.[1] ?? null, expectations: v.expectations, expectations_confirmed_at: v.expectations ? AT : null,
@@ -483,6 +522,12 @@ export function validationRoutes(world: ValidationsWorld, changed: (id: string) 
 export function stepValidations(world: ValidationsWorld, changed: (id: string) => void) {
   for (const v of world.list) {
     if (v.id === "reading") continue; // stays on screen
+    if (v.comparison && v.work.some((w) => w.state === "running")) {
+      const { items_compared: done, items_to_compare: total } = v.comparison;
+      v.comparison = done + 1 < total ? { items_compared: done + 1, items_to_compare: total } : null;
+      changed(v.id);
+      if (v.comparison) continue;
+    }
     const running = v.work.filter((w) => w.state === "running");
     for (const w of running) {
       w.state = "done";

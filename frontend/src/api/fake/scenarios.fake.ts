@@ -1,4 +1,4 @@
-import { everyStage, seedValidations, type ValidationsWorld } from "./validations.fake";
+import { everyStage, everyWait, seedValidations, type ValidationsWorld } from "./validations.fake";
 import type {
   ApprovalView,
   AttentionItem,
@@ -40,6 +40,7 @@ export const SCENARIOS = [
   "chatOpen",
   "openTerminal",
   "validations",
+  "validationWaits",
 ] as const;
 
 export type ScenarioName = (typeof SCENARIOS)[number];
@@ -1104,9 +1105,10 @@ export function seedWorld(name: ScenarioName, now: number): World {
       return chatOpen(now);
     case "openTerminal":
       return openTerminal(now);
-    case "validations": {
+    case "validations":
+    case "validationWaits": {
       const w = baseWorld(now);
-      return { ...w, me: { ...w.me, developer_mode: false }, validations: seedValidations(everyStage()) };
+      return { ...w, me: { ...w.me, developer_mode: false }, validations: seedValidations(name === "validations" ? everyStage() : everyWait(now)) };
     }
   }
 }

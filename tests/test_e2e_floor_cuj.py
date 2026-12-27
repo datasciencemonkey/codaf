@@ -2096,6 +2096,13 @@ def _check_validation_screens_379(
             page.get_by_role("button", name="Confirm Connected product").click()
             _step("Your evidence is being compared with the checklist.")
             _shot("waiting")
+            bar = page.locator(".fp-val-desk").get_by_role(
+                "progressbar", name="Comparing your evidence"
+            )
+            bar.wait_for()
+            done, total = (int(bar.get_attribute(f"aria-value{v}") or -1) for v in ("now", "max"))
+            assert 0 <= done < total
+            page.get_by_role("heading", name=f"{done} of {total} items done").wait_for()
             readers.compare.set()
             page.get_by_role("heading", name=re.compile("^Show more for this item")).wait_for()
             asked = page.get_by_role("region", name="Make your list shorter")

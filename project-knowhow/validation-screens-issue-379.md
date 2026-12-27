@@ -46,3 +46,12 @@ Code: `frontend/src/validation/`, `frontend/src/api/validations.ts`. Tests: `scr
   Its link is outside the A2UI card: the catalog's `openUrl` takes only https links to other sites.
 - **Who supplied an answer** is the last line of the partner's own claim (`colleague.ts`); the record
   has no field for it. A new claim replaces the one before it, so the form starts from that one.
+- **What the background work waits for is worked out in `waits.ts`**, from `work[]` and `comparison`. The
+  step's own words come first: `ChecksPanel` shows only what they do not say, so a new sentence of the
+  server for a pause needs a look there, or it is said twice. Nothing asks the server when a pause is
+  over: the `changed` frame does that, and the time on screen is only words.
+- **`comparison` stays set while the comparison is paused**, and is null while only the logs are waited for.
+- **`failed_items` has codes, not words.** A new code of the log checks gets the general sentence in
+  `waits.ts` until it has its own line in `WHY`. Never show a code, and never log `needs`: it can name
+  the owner.
+- **To see every wait:** `npm run dev:fake`, then `#validations?fake=validationWaits`.
