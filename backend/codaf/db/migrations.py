@@ -31,6 +31,17 @@ EXPECTED_TABLES: frozenset[str] = frozenset(
         "terminal_auth_mode",
         "install_owner",
         "cred_key_checks",
+        "validations",
+        "validation_cycles",
+        "validation_files",
+        "validation_points",
+        "validation_work",
+        "validation_observations",
+        "validation_packages",
+        "validation_alerts",
+        "validation_facts",
+        "validation_settings",
+        "validation_leader",
     }
 )
 
@@ -1001,6 +1012,264 @@ MIGRATION_V195_SQL: tuple[str, ...] = (
     """,
 )
 
+# #370: a volume path as validation stores it. The three names are lowercase, because Unity Catalog
+# names are not case-sensitive and the private and outbox volumes are told apart by comparing them.
+_VOLUME = "^/Volumes/[a-z0-9_-]+/[a-z0-9_-]+/[a-z0-9_-]+"
+_TRACKS = "('connected_isv', 'mcpm', 'built_on', 'delta_sharing')"
+_OWNED = """team_id TEXT NOT NULL,
+        launched_by TEXT NOT NULL,
+        factory_id TEXT"""
+
+
+
+def _file_in_volume(column: str) -> str:
+    return f"({column} ~ '{_VOLUME}/.+$' AND {column} !~ '/[.]{{1,2}}(/|$)')"
+
+
+MIGRATION_V211_SQL: tuple[str, ...] = (
+    # #370: the validation record. A validation is one partner product; each cycle is one round of
+    # evidence for it. Nothing here is deleted: a removed file stays as a row, so the volume it
+    # came from can never become the outbox (codaf.validation.record.check_volume_roles).
+    f"""
+    CREATE TABLE IF NOT EXISTS codaf.validations (
+        validation_id TEXT PRIMARY KEY,
+        {_OWNED},
+        partner_name TEXT NOT NULL
+            CHECK (partner_name ~ '[^[:space:]]' AND char_length(partner_name) <= 80),
+        product_name TEXT NOT NULL
+            CHECK (product_name ~ '[^[:space:]]' AND char_length(product_name) <= 120),
+        track TEXT CHECK (track IN {_TRACKS}),
+        track_confirmed_at TIMESTAMPTZ,
+        expectations TEXT CHECK (char_length(expectations) <= 8000),
+        expectations_confirmed_at TIMESTAMPTZ,
+        proposed_track TEXT CHECK (proposed_track IN {_TRACKS}),
+        proposed_track_reason TEXT CHECK (char_length(proposed_track_reason) <= 500),
+        user_agent_product TEXT CHECK (user_agent_product ~ '^[A-Za-z0-9._-]{{1,128}}$'),
+        valid_until TIMESTAMPTZ,
+        next_check_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        CHECK ((track IS NULL) = (track_confirmed_at IS NULL)),
+        CHECK (expectations_confirmed_at IS NULL OR expectations IS NOT NULL)
+    )
+    """,
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS validations_one_per_product ON codaf.validations
+    (team_id, partner_name, product_name, track) NULLS NOT DISTINCT
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS codaf.validation_cycles (
+        cycle_id TEXT PRIMARY KEY,
+        validation_id TEXT NOT NULL REFERENCES codaf.validations (validation_id),
+        {_OWNED},
+        number INT NOT NULL CHECK (number >= 1),
+        origin TEXT NOT NULL CHECK (origin IN ('first', 'resubmit', 'renewal')),
+        checklist TEXT,
+        checklist_sha256 TEXT CHECK (checklist_sha256 ~ '^[0-9a-f]{{64}}$'),
+        repo TEXT,
+        source_file_id TEXT,
+        commit_sha TEXT CHECK (commit_sha ~ '^[0-9a-f]{{40}}$'),
+        started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        sent_at TIMESTAMPTZ,
+        closed_at TIMESTAMPTZ,
+        UNIQUE (validation_id, number),
+        CHECK ((checklist IS NULL) = (checklist_sha256 IS NULL)),
+        CHECK (repo IS NULL OR source_file_id IS NULL)
+    )
+    """,
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS validation_cycles_one_open ON codaf.validation_cycles
+    (validation_id) WHERE sent_at IS NULL AND closed_at IS NULL
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS codaf.validation_files (
+        file_id TEXT PRIMARY KEY,
+        cycle_id TEXT NOT NULL REFERENCES codaf.validation_cycles (cycle_id),
+        {_OWNED},
+        kind TEXT NOT NULL CHECK (kind IN ('demo', 'diagram', 'repo_bundle', 'other')),
+        name TEXT NOT NULL CHECK (char_length(name) BETWEEN 1 AND 255),
+        media_type TEXT,
+        size_bytes BIGINT NOT NULL CHECK (size_bytes >= 0),
+        sha256 TEXT NOT NULL CHECK (sha256 ~ '^[0-9a-f]{{64}}$'),
+        duration_s DOUBLE PRECISION CHECK (duration_s > 0),
+        volume_path TEXT NOT NULL CHECK {_file_in_volume("volume_path")},
+        state TEXT NOT NULL DEFAULT 'received'
+            CHECK (state IN ('received', 'checked', 'rejected', 'removed')),
+        reject_code TEXT,
+        received_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        checked_at TIMESTAMPTZ,
+        UNIQUE (file_id, cycle_id),
+        CHECK (state <> 'rejected' OR reject_code IS NOT NULL),
+        CHECK (state <> 'checked' OR checked_at IS NOT NULL)
+    )
+    """,
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS validation_files_live ON codaf.validation_files
+    (cycle_id, sha256) WHERE state IN ('received', 'checked')
+    """,
+    "CREATE INDEX IF NOT EXISTS validation_files_cycle ON codaf.validation_files (cycle_id)",
+    # A cycle's source bundle, and a point's clip, are files of that same cycle. Added here, not
+    # in the table, because the two tables refer to each other.
+    "ALTER TABLE codaf.validation_cycles DROP CONSTRAINT IF EXISTS validation_cycles_source_file",
+    """
+    ALTER TABLE codaf.validation_cycles ADD CONSTRAINT validation_cycles_source_file
+    FOREIGN KEY (source_file_id, cycle_id) REFERENCES codaf.validation_files (file_id, cycle_id)
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS codaf.validation_points (
+        point_id TEXT PRIMARY KEY,
+        cycle_id TEXT NOT NULL REFERENCES codaf.validation_cycles (cycle_id),
+        {_OWNED},
+        title TEXT NOT NULL CHECK (char_length(title) BETWEEN 1 AND 200),
+        detail TEXT CHECK (char_length(detail) <= 2000),
+        source TEXT NOT NULL CHECK (source IN ('demo', 'partner')),
+        file_id TEXT,
+        start_s DOUBLE PRECISION CHECK (start_s >= 0),
+        evidence_text TEXT CHECK (char_length(evidence_text) <= 500),
+        state TEXT NOT NULL CHECK (state IN ('proposed', 'confirmed', 'dismissed')),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        FOREIGN KEY (file_id, cycle_id) REFERENCES codaf.validation_files (file_id, cycle_id)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS validation_points_cycle ON codaf.validation_points (cycle_id)",
+    # A waiting row always says what wakes it, and a running one whose it is: a row that broke
+    # either rule would never run again.
+    f"""
+    CREATE TABLE IF NOT EXISTS codaf.validation_work (
+        work_id TEXT PRIMARY KEY,
+        cycle_id TEXT NOT NULL REFERENCES codaf.validation_cycles (cycle_id),
+        {_OWNED},
+        kind TEXT NOT NULL CHECK (kind IN ('check_file', 'read_demo', 'propose_track',
+            'match_evidence', 'read_diagram', 'repo_review', 'log_check')),
+        state TEXT NOT NULL DEFAULT 'ready' CHECK (state IN
+            ('waiting', 'ready', 'running', 'done', 'failed', 'cancelled')),
+        waiting_for TEXT CHECK (waiting_for IN ('owner', 'time')),
+        due_at TIMESTAMPTZ,
+        attempt INT NOT NULL DEFAULT 0,
+        polls INT NOT NULL DEFAULT 0,
+        retries INT NOT NULL DEFAULT 0,
+        leader_epoch BIGINT,
+        input JSONB NOT NULL DEFAULT '{{}}'::jsonb,
+        error_code TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        CHECK ((state = 'waiting') = (waiting_for IS NOT NULL)),
+        CHECK (waiting_for IS DISTINCT FROM 'time' OR due_at IS NOT NULL),
+        CHECK (state <> 'running' OR leader_epoch IS NOT NULL)
+    )
+    """,
+    # One live row per reader and what it reads (`input.target`, written by create_work_for)
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS validation_work_live ON codaf.validation_work
+    (cycle_id, kind, (input ->> 'target')) NULLS NOT DISTINCT
+    WHERE state IN ('waiting', 'ready', 'running')
+    """,
+    "CREATE INDEX IF NOT EXISTS validation_work_cycle ON codaf.validation_work (cycle_id)",
+    # What a runner pass looks for: rows to run, to wake or to reclaim, in any validation
+    """
+    CREATE INDEX IF NOT EXISTS validation_work_open ON codaf.validation_work (state, due_at)
+    WHERE state IN ('waiting', 'ready', 'running')
+    """,
+    # Append-only. `work_id` has no foreign key: a partner's claim is `claim-<uuid4>`.
+    f"""
+    CREATE TABLE IF NOT EXISTS codaf.validation_observations (
+        observation_id BIGSERIAL PRIMARY KEY,
+        observation_key TEXT NOT NULL UNIQUE,
+        cycle_id TEXT NOT NULL REFERENCES codaf.validation_cycles (cycle_id),
+        {_OWNED},
+        item_id TEXT NOT NULL,
+        source TEXT NOT NULL
+            CHECK (source IN ('repo', 'log', 'demo', 'diagram', 'document', 'partner')),
+        subject TEXT NOT NULL,
+        observation TEXT NOT NULL
+            CHECK (observation IN ('supports', 'contradicts', 'not_found', 'unusable')),
+        work_id TEXT NOT NULL,
+        evidence JSONB NOT NULL,
+        observed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        CHECK (source <> 'partner'
+            OR COALESCE(char_length(evidence ->> 'words'), 0) BETWEEN 1 AND 4000)
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS validation_observations_item
+    ON codaf.validation_observations (cycle_id, item_id)
+    """,
+    # `outbox_path` may be set before the package is written: a crash between the two must not
+    # lose which volume the package went to.
+    f"""
+    CREATE TABLE IF NOT EXISTS codaf.validation_packages (
+        package_id TEXT PRIMARY KEY,
+        cycle_id TEXT NOT NULL REFERENCES codaf.validation_cycles (cycle_id),
+        {_OWNED},
+        manifest JSONB NOT NULL,
+        manifest_sha256 TEXT NOT NULL CHECK (manifest_sha256 ~ '^[0-9a-f]{{64}}$'),
+        state TEXT NOT NULL DEFAULT 'draft' CHECK (state IN ('draft', 'approved', 'written')),
+        approved_at TIMESTAMPTZ,
+        written_at TIMESTAMPTZ,
+        outbox_path TEXT CHECK {_file_in_volume("outbox_path")},
+        zip_sha256 TEXT CHECK (zip_sha256 ~ '^[0-9a-f]{{64}}$'),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        CHECK (state = 'draft' OR approved_at IS NOT NULL),
+        CHECK (state <> 'written' OR (written_at IS NOT NULL AND outbox_path IS NOT NULL
+            AND zip_sha256 IS NOT NULL))
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS validation_packages_cycle ON codaf.validation_packages (cycle_id)",
+    f"""
+    CREATE TABLE IF NOT EXISTS codaf.validation_alerts (
+        alert_id BIGSERIAL PRIMARY KEY,
+        alert_key TEXT NOT NULL UNIQUE,
+        validation_id TEXT NOT NULL REFERENCES codaf.validations (validation_id),
+        cycle_id TEXT NOT NULL REFERENCES codaf.validation_cycles (cycle_id),
+        {_OWNED},
+        kind TEXT NOT NULL CHECK (kind IN
+            ('renewal_started', 'no_longer_compliant', 'needs_new_evidence', 'lapsed')),
+        item_id TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        seen_at TIMESTAMPTZ
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS validation_alerts_unseen
+    ON codaf.validation_alerts (validation_id) WHERE seen_at IS NULL
+    """,
+    # COALESCE: a CHECK that comes out NULL passes, so a missing reason would slip through
+    f"""
+    CREATE TABLE IF NOT EXISTS codaf.validation_facts (
+        cycle_id TEXT NOT NULL REFERENCES codaf.validation_cycles (cycle_id),
+        fact_id TEXT NOT NULL,
+        {_OWNED},
+        value BOOLEAN NOT NULL,
+        reason TEXT CHECK (char_length(reason) <= 1000),
+        answered_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (cycle_id, fact_id),
+        CHECK (value OR COALESCE(reason, '') ~ '[^[:space:]]')
+    )
+    """,
+    # Install-level, like codaf.leader: one row each, no team, launcher or factory
+    f"""
+    CREATE TABLE IF NOT EXISTS codaf.validation_settings (
+        id INT PRIMARY KEY CHECK (id = 1),
+        private_volume TEXT CHECK (private_volume ~ '{_VOLUME}$'),
+        outbox_volume TEXT CHECK (outbox_volume ~ '{_VOLUME}$'),
+        warehouse_id TEXT,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_by TEXT,
+        CHECK (private_volume <> outbox_volume)
+    )
+    """,
+    "INSERT INTO codaf.validation_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING",
+    # The validation runner's own fence: codaf.leader belongs to the worker
+    """
+    CREATE TABLE IF NOT EXISTS codaf.validation_leader (
+        id INT PRIMARY KEY CHECK (id = 1),
+        epoch BIGINT NOT NULL DEFAULT 0,
+        holder TEXT,
+        renewed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+    "INSERT INTO codaf.validation_leader (id, epoch) VALUES (1, 0) ON CONFLICT (id) DO NOTHING",
+)
+
 # --- Migration numbering (PartyFact spec §18, #137) -------------------------------------------
 # Versions 1..LEGACY_MAX_VERSION predate PartyFact and are frozen: never add another one there.
 # PartyFact build-plan issue N (the §18 build-plan number, NOT the GitHub issue number) appends
@@ -1085,6 +1354,7 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     (193, "open_chats", MIGRATION_V193_SQL),
     (194, "worker_messages", MIGRATION_V194_SQL),
     (195, "message_and_proposal_via", MIGRATION_V195_SQL),
+    (211, "validation_record", MIGRATION_V211_SQL),
 )
 
 

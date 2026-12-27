@@ -1,0 +1,194 @@
+{
+ "id": "delta_sharing",
+ "version": 1,
+ "status": "draft",
+ "source_checked_on": "2026-12-27",
+ "items": [
+  {
+   "id": "delta_sharing.demo",
+   "title": "A recorded demo",
+   "why": "The demo is the main source of truth for what the integration does.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "demo"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Upload a recording that creates the share and the recipient, and shows the shared table.",
+   "question": "Does the recording show the product working with Databricks from start to finish?",
+   "source_url": "https://isvpartners.databricks.com/docs/data-collaboration/delta-sharing-validation",
+   "note": "The public page does not list this as a required asset. The app asks for a demo and a diagram for every partner type."
+  },
+  {
+   "id": "delta_sharing.diagram",
+   "title": "An architecture diagram",
+   "why": "The diagram shows how the product, its users and Databricks fit together.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "diagram"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Upload a diagram of the data, the share and who receives it.",
+   "question": "Does the diagram show the product, Databricks, how they connect and how each side signs in?",
+   "source_url": "https://isvpartners.databricks.com/docs/data-collaboration/delta-sharing-validation",
+   "note": "The public page does not list this as a required asset. The app asks for a demo and a diagram for every partner type."
+  },
+  {
+   "id": "delta_sharing.privileges",
+   "title": "You can create shares and recipients",
+   "why": "Both permissions on the metastore are needed before you start.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "log",
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Show that your user holds CREATE SHARE and CREATE RECIPIENT, or creates both without an error.",
+   "question": "Does the partner hold CREATE SHARE and CREATE RECIPIENT on the metastore?",
+   "source_url": "https://isvpartners.databricks.com/docs/data-collaboration/delta-sharing-validation#prerequisites"
+  },
+  {
+   "id": "delta_sharing.test_share",
+   "title": "A test share with a sample table",
+   "why": "Databricks tests the connection with it. Sample data is fine.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "log",
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Create the validation share, add at least one table, and show both.",
+   "question": "Is there a validation share with at least one table in it?",
+   "source_url": "https://isvpartners.databricks.com/docs/data-collaboration/delta-sharing-validation#step-1-create-the-test-share"
+  },
+  {
+   "id": "delta_sharing.recipient",
+   "title": "The Databricks validation recipient",
+   "why": "It points your share at the workspace where Databricks tests it.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "log",
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Create the recipient with the sharing identifier on the page, and show it.",
+   "question": "Is there a recipient that uses the Databricks validation identifier from the page?",
+   "source_url": "https://isvpartners.databricks.com/docs/data-collaboration/delta-sharing-validation#step-2-create-the-recipient"
+  },
+  {
+   "id": "delta_sharing.grant",
+   "title": "Read-only access for the recipient",
+   "why": "Without the grant, Databricks cannot read the share.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "log",
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Grant SELECT on the share to the recipient, and show the grant.",
+   "question": "Does the recipient have SELECT, and nothing more, on the validation share?",
+   "source_url": "https://isvpartners.databricks.com/docs/data-collaboration/delta-sharing-validation#step-2-create-the-recipient"
+  },
+  {
+   "id": "delta_sharing.guided_setup",
+   "title": "A guided setup in your product",
+   "why": "Mockups and plans do not pass. The setup has to work today.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "demo"
+    ]
+   ],
+   "applies_when": [
+    "embeds_sharing"
+   ],
+   "ask": "Show a customer setting up sharing in your product's own screens, from start to finish.",
+   "question": "Does the recording show a working, guided setup for sharing in the partner's product, not a mockup?",
+   "source_url": "https://isvpartners.databricks.com/docs/data-collaboration/delta-sharing-validation"
+  },
+  {
+   "id": "delta_sharing.patterns",
+   "title": "Follows the sharing patterns",
+   "why": "The right pattern depends on whether the receiver uses Databricks.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "demo",
+     "diagram",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "embeds_sharing"
+   ],
+   "ask": "Say which pattern you use, and how receivers sign in and are given access.",
+   "question": "Does the product follow a documented sharing pattern, with the sign-in that pattern calls for?",
+   "source_url": "https://isvpartners.databricks.com/docs/data-collaboration/sharing-patterns"
+  },
+  {
+   "id": "delta_sharing.share_validated",
+   "title": "Databricks tests the share",
+   "why": "Databricks reads your share and confirms that it works.",
+   "must_pass": false,
+   "who": "databricks",
+   "proof": [],
+   "applies_when": [],
+   "ask": "Nothing to do now. Keep the share until Databricks confirms.",
+   "question": "Has Databricks read the share and confirmed it?",
+   "source_url": "https://isvpartners.databricks.com/docs/data-collaboration/delta-sharing-validation#validation-process"
+  },
+  {
+   "id": "delta_sharing.allowlist",
+   "title": "Databricks allows your account to list",
+   "why": "Your account can publish to the Marketplace after the test.",
+   "must_pass": false,
+   "who": "databricks",
+   "proof": [],
+   "applies_when": [],
+   "ask": "Nothing to do now. Databricks does this after the share is confirmed.",
+   "question": "Has Databricks allowed the account to share in the Marketplace?",
+   "source_url": "https://isvpartners.databricks.com/docs/data-collaboration/delta-sharing-validation#step-3-cleanup-after-validation"
+  },
+  {
+   "id": "delta_sharing.cleanup",
+   "title": "Remove the test objects afterwards",
+   "why": "The share and the recipient are only for the test.",
+   "must_pass": false,
+   "who": "partner_confirms",
+   "proof": [],
+   "applies_when": [],
+   "ask": "After Databricks confirms, drop the share and the recipient.",
+   "question": "Has the partner removed the validation share and recipient after confirmation?",
+   "source_url": "https://isvpartners.databricks.com/docs/data-collaboration/delta-sharing-validation#step-3-cleanup-after-validation"
+  }
+ ],
+ "facts": [
+  {
+   "id": "embeds_sharing",
+   "question": "Is OpenSharing built into your product, so that your customers share data from it?"
+  }
+ ]
+}

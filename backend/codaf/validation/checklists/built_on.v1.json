@@ -1,0 +1,362 @@
+{
+ "id": "built_on",
+ "version": 1,
+ "status": "draft",
+ "source_checked_on": "2026-12-27",
+ "items": [
+  {
+   "id": "built_on.demo",
+   "title": "A recorded demo",
+   "why": "The demo is the main source of truth for what the integration does.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "demo"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Upload a walkthrough of the platform that shows its architecture and what a customer sees.",
+   "question": "Does the recording show the product working with Databricks from start to finish?",
+   "source_url": "https://isvpartners.databricks.com/docs/built-on/getting-started#required-assets-for-validation"
+  },
+  {
+   "id": "built_on.diagram",
+   "title": "An architecture diagram",
+   "why": "The diagram shows how the product, its users and Databricks fit together.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "diagram"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Upload a diagram with the deployment, tenants, sign-in, data flow, Databricks resources and anything that runs elsewhere.",
+   "question": "Does the diagram show the product, Databricks, how they connect and how each side signs in?",
+   "source_url": "https://isvpartners.databricks.com/docs/built-on/getting-started#required-assets-for-validation"
+  },
+  {
+   "id": "built_on.diagram.elements",
+   "title": "The diagram shows every required element",
+   "why": "The reviewer uses it to follow each customer's data from end to end.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "diagram"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Add what is missing: deployment, tenant isolation, how customers get in, Databricks products, sign-in, data flow, AI parts, parts outside Databricks, and which product this covers.",
+   "question": "Does the diagram show deployment, tenant isolation, customer access, Databricks products, user and backend sign-in, data flow, AI components, components outside Databricks and the product in scope?",
+   "source_url": "https://isvpartners.databricks.com/docs/built-on/getting-started#your-architecture-diagram-should-clearly-show"
+  },
+  {
+   "id": "built_on.core_platform",
+   "title": "Databricks is the core of the product",
+   "why": "Using only the Foundation Model APIs does not make a product Built On.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "demo",
+     "diagram",
+     "document"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Show which parts of the product run on Databricks, beyond model calls.",
+   "question": "Is Databricks the core data and AI platform of the product, with more than Foundation Model APIs in use?",
+   "source_url": "https://isvpartners.databricks.com/docs/built-on/getting-started#technical-requirements"
+  },
+  {
+   "id": "built_on.deployment_model",
+   "title": "A clear deployment model",
+   "why": "It decides who runs the product and who upgrades it.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "diagram",
+     "document"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Say whether you or the customer hosts the product, and whether it is a cloud app or a Databricks App.",
+   "question": "Does it say who hosts the product, and whether it is a cloud app or a Databricks App?",
+   "source_url": "https://isvpartners.databricks.com/docs/built-on/deployment"
+  },
+  {
+   "id": "built_on.deployment.app_login",
+   "title": "Customers use the app, not your workspace",
+   "why": "A product whose customers sign in to your workspace is not a Built On product.",
+   "must_pass": false,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "demo",
+     "diagram",
+     "document"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Show how a customer gets in, or explain the exception if they use Databricks directly.",
+   "question": "Do customers sign in to the product rather than to a workspace in the partner's Databricks account?",
+   "source_url": "https://isvpartners.databricks.com/docs/built-on/deployment#partner-hosted-databricks-app",
+   "note": "The deployment page rules this out for a partner-hosted Databricks App. The requirements only ask that the diagram shows how customers get in, so it does not block here."
+  },
+  {
+   "id": "built_on.deployment.portable",
+   "title": "The product can move between hosting models",
+   "why": "A customer may later ask to host it, or ask you to.",
+   "must_pass": false,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "document"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Explain what would change if the product moved from your account to a customer's, or back.",
+   "question": "Can the product move between partner and tenant hosting without being re-engineered?",
+   "source_url": "https://isvpartners.databricks.com/docs/built-on/deployment#support-for-multiple-deployment-models",
+   "note": "Stated as important on the deployment page, but not in the list of technical requirements."
+  },
+  {
+   "id": "built_on.tenant_isolation",
+   "title": "Each customer is isolated",
+   "why": "One customer must never see another customer's data.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "demo",
+     "diagram",
+     "document"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Show how customers are kept apart, and one customer failing to see another's data.",
+   "question": "Is each customer isolated by account, workspace, catalog, schema or row-level rules enforced in Databricks?",
+   "source_url": "https://isvpartners.databricks.com/docs/built-on/tenant-isolation"
+  },
+  {
+   "id": "built_on.unity_catalog",
+   "title": "Unity Catalog governs all production data",
+   "why": "It gives one place for access, lineage and audit.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "log",
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Show the product's production data in Unity Catalog as managed tables, with its access rules.",
+   "question": "Is all production data in Unity Catalog, in managed tables, with access control, lineage and audit?",
+   "source_url": "https://isvpartners.databricks.com/docs/built-on/getting-started#technical-requirements"
+  },
+  {
+   "id": "built_on.auth.backend",
+   "title": "The backend uses service principals with OAuth",
+   "why": "Service principals keep the backend's access apart from any person's.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "diagram",
+     "document"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Show how the backend signs in. Workload identity federation is preferred, because it needs no stored secret.",
+   "question": "Does the backend sign in to Databricks as a service principal with OAuth?",
+   "source_url": "https://isvpartners.databricks.com/docs/built-on/getting-started#technical-requirements",
+   "note": "The authentication page says the backend must use workload identity federation. The requirements only prefer it, so OAuth with a secret is accepted."
+  },
+  {
+   "id": "built_on.auth.users",
+   "title": "People sign in with single sign-on or OAuth",
+   "why": "Each person's access is then tied to who they are.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "demo",
+     "diagram",
+     "document"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Show a person signing in, and how that person is matched to a customer.",
+   "question": "Do end users sign in through single sign-on or user OAuth?",
+   "source_url": "https://isvpartners.databricks.com/docs/built-on/getting-started#technical-requirements"
+  },
+  {
+   "id": "built_on.auth.no_pat",
+   "title": "No personal access tokens",
+   "why": "They are long-lived and hard to govern.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "log",
+     "document"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Confirm in your security document, or show in code, that nothing in the product uses a personal access token.",
+   "question": "Does the product avoid personal access tokens everywhere?",
+   "source_url": "https://isvpartners.databricks.com/docs/built-on/getting-started#technical-requirements"
+  },
+  {
+   "id": "built_on.cost_tags",
+   "title": "Costs can be split by customer",
+   "why": "Tags show what each customer costs you to serve.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "log",
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Show the tags on your Databricks resources, or a cost report split by customer.",
+   "question": "Are Databricks resources tagged so cost can be attributed to each customer?",
+   "source_url": "https://isvpartners.databricks.com/docs/built-on/getting-started#technical-requirements"
+  },
+  {
+   "id": "built_on.consumption_split",
+   "title": "Product use is apart from your own use",
+   "why": "Databricks needs to measure what the product itself uses.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "log",
+     "diagram",
+     "document"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Show that the product runs in its own accounts or workspaces, or is otherwise kept apart from your company's own use.",
+   "question": "Is the Databricks use that powers the product kept apart from the partner's internal use?",
+   "source_url": "https://isvpartners.databricks.com/docs/built-on/getting-started#technical-requirements"
+  },
+  {
+   "id": "built_on.genie.attribution",
+   "title": "Genie answers show where they came from",
+   "why": "People need to know an answer came from Genie and be able to open it there.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "demo"
+    ]
+   ],
+   "applies_when": [
+    "uses_genie"
+   ],
+   "ask": "Show a Genie answer in your product with its Explore in Genie link, or with \"Powered by Genie\" and a link to the source.",
+   "question": "Does every Genie answer keep the Explore in Genie footer and link, or else show \"Powered by Genie\" and link to the source Genie Space?",
+   "source_url": "https://isvpartners.databricks.com/docs/built-on/getting-started#technical-requirements"
+  },
+  {
+   "id": "built_on.genie.branding",
+   "title": "Named Databricks Genie, with the logo",
+   "why": "One name and logo everywhere tells customers what they are using.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "uses_genie"
+   ],
+   "ask": "Show the name \"Databricks Genie\" and its logo wherever the product mentions it.",
+   "question": "Does the product call the integration \"Databricks Genie\" and show the Genie logo?",
+   "source_url": "https://isvpartners.databricks.com/docs/built-on/getting-started#technical-requirements"
+  },
+  {
+   "id": "built_on.genie_mcp",
+   "title": "Agents use the Genie MCP",
+   "why": "An agent or chat product must reach Databricks through the Genie MCP.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "log",
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "is_agent"
+   ],
+   "ask": "Show the agent answering a question through the Genie MCP.",
+   "question": "Does the agent use Databricks through the Genie MCP?",
+   "source_url": "https://isvpartners.databricks.com/docs/built-on/getting-started#technical-requirements"
+  },
+  {
+   "id": "built_on.workspace_details",
+   "title": "Your Databricks accounts and workspaces",
+   "why": "Partner Engineering uses them to check governance, tags and sign-in.",
+   "must_pass": false,
+   "who": "partner_confirms",
+   "proof": [],
+   "applies_when": [],
+   "ask": "Have the account and workspace IDs ready. The partner engineer will ask for them.",
+   "question": "Has the partner confirmed that its account and workspace IDs are ready to share?",
+   "source_url": "https://isvpartners.databricks.com/docs/built-on/getting-started#required-assets-for-validation"
+  },
+  {
+   "id": "built_on.program",
+   "title": "Joined the Built On program",
+   "why": "Validation starts with the program application.",
+   "must_pass": false,
+   "who": "partner_confirms",
+   "proof": [],
+   "applies_when": [],
+   "ask": "Confirm that you have signed up in the Partner Portal and applied for the review.",
+   "question": "Has the partner confirmed its sign-up and review application?",
+   "source_url": "https://isvpartners.databricks.com/docs/built-on/getting-started#process"
+  },
+  {
+   "id": "built_on.review",
+   "title": "The Databricks review",
+   "why": "A partner engineer makes the final decision.",
+   "must_pass": false,
+   "who": "databricks",
+   "proof": [],
+   "applies_when": [],
+   "ask": "Nothing to do now. This happens after you send the package.",
+   "question": "Has Databricks reviewed the architecture?",
+   "source_url": "https://isvpartners.databricks.com/docs/built-on/getting-started#process"
+  }
+ ],
+ "facts": [
+  {
+   "id": "uses_genie",
+   "question": "Does the product show answers from Genie?"
+  },
+  {
+   "id": "is_agent",
+   "question": "Is the product an AI agent, or a chat that acts for its users?"
+  }
+ ]
+}
