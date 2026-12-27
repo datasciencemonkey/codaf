@@ -109,7 +109,8 @@ export function PackageDesk({ sent, onSent, onLate }: { sent: PackageView | null
       setUnsure(false);
       // Asked first, whatever this page was last told. If that fails, nothing was sent
       const before = await validations.getPackage(id).catch((err: unknown) => {
-        latest.read(); // still no answer? Then the button goes until there is one
+        latest.fail(err); // until there is an answer the button goes, and nothing is said about a send
+        latest.read();
         throw err;
       });
       latest.put(before);
@@ -125,9 +126,10 @@ export function PackageDesk({ sent, onSent, onLate }: { sent: PackageView | null
       } catch (err) {
         // With no clear answer it may have gone out: ask, instead of guessing. If it did, that is
         // what the page says from here on, whatever is thrown below
-        const after = await validations.getPackage(id).catch(() => null);
-        if (after) latest.put(after);
-        else latest.read(); // still no answer? Then the button goes until there is one
+        await validations.getPackage(id).then(latest.put, (gone: unknown) => {
+          latest.fail(gone);
+          latest.read();
+        });
         const { status, code } = err as { status?: number; code?: string };
         if (status === 0 || (status !== undefined && status >= 500 && !REFUSED.includes(code))) setUnsure(true);
         throw heard(err);

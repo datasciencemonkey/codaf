@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi, type FakeApi } from "../api/fake";
+import { ApiError } from "../api/views";
 import { FloorShell } from "../floor/FloorShell";
 import { splitSupplier, withSupplier } from "./colleague";
 
@@ -77,6 +78,26 @@ describe("reading and sending the package", () => {
     await otherTabApproves(api, "approved"); // and no word of it
     await hold();
     await screen.findByText(/Something changed since you opened this/);
+    expect(sends(api, "approved")).toBe(0);
+  });
+
+  it("says nothing about a send from the failed check until the package was read again", async () => {
+    const api = createFakeApi("validations");
+    const shown = await api.validations.getPackage("approved");
+    open(api, "approved");
+    await screen.findByRole("button", { name: "Hold to send" });
+    expect(screen.getByText(/It has not been sent yet/)).toBeTruthy();
+    let answer = (_: typeof shown) => {};
+    vi.spyOn(api.validations, "getPackage")
+      .mockRejectedValueOnce(new ApiError(502, "Bad gateway"))
+      .mockImplementation(() => new Promise((done) => (answer = done)));
+    await hold();
+    await screen.findByText("Bad gateway");
+    expect(screen.queryByText(/It has not been sent yet/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Hold to send" })).toBeNull();
+    await act(async () => answer(shown));
+    await screen.findByRole("button", { name: "Hold to send" });
+    expect(screen.getByText(/It has not been sent yet/)).toBeTruthy();
     expect(sends(api, "approved")).toBe(0);
   });
 

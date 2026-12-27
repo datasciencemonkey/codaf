@@ -1989,6 +1989,29 @@ def _long_name_fits_the_step_card(page: Any, pg_dsn: str) -> None:
     page.set_viewport_size(before)
 
 
+def _long_file_names_wrap(page: Any) -> None:
+    """With every part of the package open, a file name with nowhere to break stays in its own
+    column, and the page never scrolls sideways, at both widths."""
+    before = page.viewport_size
+    folds = "document.querySelectorAll('.fp-val-package details').forEach(d => d.open = %s)"
+    page.evaluate(folds % "true")
+    for width, height in VIEWS.values():
+        page.set_viewport_size({"width": width, "height": height})
+        assert page.evaluate("document.documentElement.scrollWidth") == width
+        cells = page.locator(".fp-val-package :is(dt, dd, li, p)")
+        assert "with_only_underscores" in " ".join(cells.all_inner_texts())
+        wide = cells.evaluate_all(
+            "all => all.filter(e => e.scrollWidth > e.clientWidth + 1).map(e => e.textContent)"
+        )
+        assert wide == [], (width, wide)
+    page.set_viewport_size(before)
+    page.evaluate(folds % "false")
+    page.evaluate(
+        "document.querySelectorAll('[data-part=description], [data-part=files]')"
+        ".forEach(d => d.open = true)"
+    )
+
+
 def _check_validation_screens_379(
     browser: Any, origin: str, seen: _Seen, shots: Path, pg_dsn: str, files_api: FilesApi
 ) -> None:
@@ -2102,9 +2125,15 @@ def _check_validation_screens_379(
                 facts = db.execute("SELECT value, reason FROM codaf.validation_facts").fetchall()
                 assert facts == [(False, "Our product does not do this.")]
             _everything_was_shown(pg_dsn)
+            with psycopg.connect(pg_dsn, autocommit=True) as db:
+                db.execute(
+                    "UPDATE codaf.validation_files SET name = kind || %s || right(name, 4)",
+                    ("_customer_walkthrough_with_only_underscores_in_it_final_v2",),
+                )
             page.evaluate("window.dispatchEvent(new Event('focus'))")
             _step("Read exactly what will be sent, then approve it.")
             page.get_by_role("button", name="Approve this package").wait_for()
+            _long_file_names_wrap(page)
             _shot("review")
             # Another tab changes it: this one never swaps what is being read, or approves it unseen
             other = ctx.new_page()

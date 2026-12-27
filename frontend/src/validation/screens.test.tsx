@@ -1,10 +1,13 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi, type FakeApi } from "../api/fake";
 import { FloorShell } from "../floor/FloorShell";
 
 // The validation screens (#379) on the fake backend, through the real client.
+
+// These are the largest pages here: under load, looking them through by role can take a second
+configure({ asyncUtilTimeout: 3000 });
 
 const app = (api: FakeApi, path = "") => {
   window.history.replaceState(null, "", `#validations${path}`);
@@ -342,6 +345,18 @@ describe("one validation", () => {
     api.fake.world.validations.refuseUpload = { name: "demo.mp4", status: 409, code: "duplicate_file", message: "This file is already here. Choose another one." };
     await choose("Choose a recording", clip());
     expect((await screen.findByRole("alert")).textContent).toBe("This file is already here. Choose another one.");
+  });
+
+  it("says every alert in words, and never why a check is repeated", async () => {
+    const api = createFakeApi("validations");
+    const kinds = ["new_check_started", "no_longer_compliant", "needs_new_evidence", "time_to_check_again"] as const;
+    world(api, "prove").alerts = kinds.map((kind, n) => ({ alert_id: n + 1, kind, item_id: null, created_at: "2026-12-20T10:00:00Z" }));
+    app(api, "/prove");
+    await screen.findByText("It is time to check this again.");
+    const said = [...document.querySelectorAll(".fp-val-toast > span")].map((e) => e.textContent!.trim());
+    expect(said).toHaveLength(4);
+    expect(said.every((words) => words.length > 10)).toBe(true);
+    expect(said.join(" ")).not.toMatch(/renew|lapse|year/i);
   });
 
   it("says when a clip could not be heard, and nothing when the server does not say", async () => {

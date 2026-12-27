@@ -64,7 +64,9 @@ export function useReading<T>(fetchIt: () => Promise<T>) {
     setView(next);
     setError(null);
   }, []);
-  return { view, error, read, put };
+  /** Someone else's read of the same view failed: what is on screen is no longer known to be true. */
+  const fail = useCallback((err: unknown) => setError(asError(err)), []);
+  return { view, error, read, put, fail };
 }
 
 export function useValidationList() {
