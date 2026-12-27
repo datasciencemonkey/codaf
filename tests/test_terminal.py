@@ -81,7 +81,8 @@ async def test_capacity_guard_enforces_session_cap_and_cgroup_memory_excluding_f
 
 async def test_pty_session_manager_and_rest_api_lifecycle() -> None:
     mgr = PtySessionManager(capacity=CapacityGuard(max_sessions=2, memory_reader=lambda: None))
-    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
+    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+                              "CODAF_OWNER_USER": "owner-42"})
     app = create_main_app(
         settings=settings,
         broker=FakeCredentialBroker(),
@@ -157,7 +158,8 @@ def test_close_session_detaches_ws_with_4410_and_never_touches_reused_fd() -> No
     from starlette.websockets import WebSocketDisconnect
 
     mgr = PtySessionManager(capacity=CapacityGuard(max_sessions=2, memory_reader=lambda: None))
-    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
+    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+                              "CODAF_OWNER_USER": "owner-42"})
     app = create_main_app(
         settings=settings,
         broker=FakeCredentialBroker(),

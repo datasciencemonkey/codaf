@@ -182,6 +182,7 @@ def test_terminal_truthful_readiness_and_disabled_in_real_chrome(
             settings = load_settings(
                 {
                     "CODAF_DEV_MODE": "true",
+                    "CODAF_DEVELOPER_MODE": "true",
                     "CODAF_OWNER_USER": "owner-126",
                     "CODAF_APP_HOST": f"127.0.0.1:{port}",
                     "CODAF_ALLOWED_ORIGINS": f"http://127.0.0.1:{port}",

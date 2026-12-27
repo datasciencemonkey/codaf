@@ -72,7 +72,12 @@ from codaf.agentbricks.memory import (
     summary_input_filter,
     summary_messages,
 )
-from codaf.agentbricks.prompt import AGENT_TITLE, GENIE_PREAMBLE, MAIN_AGENT_SYSTEM_PROMPT
+from codaf.agentbricks.prompt import (
+    AGENT_TITLE,
+    GENIE_PREAMBLE,
+    MAIN_AGENT_SYSTEM_PROMPT,
+    VALIDATION_SYSTEM_PROMPT,
+)
 from codaf.agentbricks.routing import AiDecideRouter, is_ambiguous, route_hint
 from codaf.agentbricks.store import (
     build_runtime_store,
@@ -92,6 +97,7 @@ from codaf.github.public_repo import lookup_public_repo
 from codaf.github.vault import DEFAULT_GITHUB_HOST
 from codaf.interfaces.main_agent import (
     DEFAULT_MAIN_AGENT_MODEL,
+    DEVELOPER_TOOLS,
     MainAgentEvent,
     MainAgentEventKind,
     MainAgentResult,
@@ -239,6 +245,7 @@ class AgentBricksMainAgent:
         repo_lookup: RepoLookup = lookup_public_repo,
         refusal_fallback_model: str | None = None,
         router: AiDecideRouter | None = None,
+        developer_mode: bool = False,
     ) -> None:
         self._conn = conn
         self._refusal_fallback_model = (refusal_fallback_model or "").strip() or None
@@ -247,8 +254,11 @@ class AgentBricksMainAgent:
         self._broker = broker
         self._genie = genie
         self._github_host = github_host
-        # #272: ai_decide breaks a tie between the three routes (None: the agent decides alone)
-        self._router = router
+        # #373: off, the agent has no developer tool and its instructions name none
+        self._developer_mode = developer_mode
+        # #272: ai_decide breaks a tie between the three routes (None: the agent decides alone).
+        # Its hint names developer mode's kinds of message, so only that mode asks.
+        self._router = router if developer_mode else None
         self._a2ui = a2ui_engine
         self._workspace_host = workspace_host.rstrip("/")
         self._engine = engine
@@ -281,7 +291,7 @@ class AgentBricksMainAgent:
 
     @property
     def tool_names(self) -> frozenset[str]:
-        return validate_main_agent_tools(
+        names = validate_main_agent_tools(
             {
                 "render_surface",
                 "draft_tickets",
@@ -299,6 +309,7 @@ class AgentBricksMainAgent:
                 "read_skill_files",
             }
         )
+        return names if self._developer_mode else names - DEVELOPER_TOOLS
 
     async def start(self) -> None:
         """Run the server lifespan once (Runtime Store schema + executor). Idempotent."""
@@ -441,7 +452,7 @@ class AgentBricksMainAgent:
                 )
             route_ctx = route_hint(await route_task)
         instructions = (
-            MAIN_AGENT_SYSTEM_PROMPT
+            (MAIN_AGENT_SYSTEM_PROMPT if self._developer_mode else VALIDATION_SYSTEM_PROMPT)
             + (f"\n\n{pref_ctx}" if pref_ctx else "")
             + (f"\n\n{route_ctx}" if route_ctx else "")
         )
@@ -884,6 +895,8 @@ class AgentBricksMainAgent:
             drafted=state.drafted,
             secrets=secrets,
         )
+        if not self._developer_mode:
+            tools = [t for t in tools if t.name not in DEVELOPER_TOOLS]
         tools.append(
             build_genie_tool(
                 self._conn,
@@ -899,13 +912,14 @@ class AgentBricksMainAgent:
                 secrets=secrets,
             )
         )
-        tools += build_new_tools(
-            self._conn,
-            owner_user=turn.owner_user,
-            secrets=secrets,
-            repo_lookup=self._repo_lookup,
-            turn_id=turn.turn_id,
-        )
+        if self._developer_mode:
+            tools += build_new_tools(
+                self._conn,
+                owner_user=turn.owner_user,
+                secrets=secrets,
+                repo_lookup=self._repo_lookup,
+                turn_id=turn.turn_id,
+            )
         tools += build_skills_tools(
             self._conn,
             owner_user=turn.owner_user,

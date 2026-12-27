@@ -144,6 +144,7 @@ async def _agent_app(
     app = _app(db)
     engine = A2UIEngine(workspace_host="localhost:8000", db=db)
     agent = AgentBricksMainAgent(
+        developer_mode=True,
         conn=db, ticket_drafter=TicketDrafter(conn=db, workspace_host=WS), a2ui_engine=engine,
         workspace_host=WS,
         engine=build_engine(pg_dsn), model=MODEL, transport=gateway.transport,

@@ -995,6 +995,7 @@ def test_floor_preview_shell_in_real_chrome(
             settings = load_settings(
                 {
                     "CODAF_DEV_MODE": "true",
+                    "CODAF_DEVELOPER_MODE": "true",
                     "CODAF_OWNER_USER": "owner-201",
                     "CODAF_APP_HOST": f"127.0.0.1:{port}",
                     "CODAF_ALLOWED_ORIGINS": origin,
@@ -1215,6 +1216,7 @@ def _main_agent_slot(gateway: Any, repo_lookup: Any = None) -> Callable[[Any], A
 
         extra = {"repo_lookup": repo_lookup} if repo_lookup is not None else {}
         return AgentBricksMainAgent(
+            developer_mode=True,
             conn=ctx.pool,
             ticket_drafter=ctx.ticket_drafter,
             a2ui_engine=ctx.a2ui_engine,
@@ -1271,6 +1273,7 @@ def _live_floor(
             settings = load_settings(
                 {
                     "CODAF_DEV_MODE": "true",
+                    "CODAF_DEVELOPER_MODE": "true",
                     "CODAF_OWNER_USER": "owner-201",
                     "CODAF_APP_HOST": f"127.0.0.1:{port}",
                     "CODAF_ALLOWED_ORIGINS": origin,
@@ -3467,6 +3470,8 @@ class _InstallServer:
             settings = load_settings(
                 {
                     "CODAF_DEV_MODE": "false",
+                    "CODAF_BUILD_VARIANT": "dev",
+                    "CODAF_DEVELOPER_MODE": "true",
                     "CODAF_APP_HOST": f"127.0.0.1:{self.port}",
                     "CODAF_ALLOWED_ORIGINS": f"http://127.0.0.1:{self.port}",
                     "CODAF_PORT": str(self.port),
