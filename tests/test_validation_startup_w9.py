@@ -10,6 +10,10 @@ from typing import Any
 import psycopg
 import pytest
 
+from codaf.app import create_main_app
+from codaf.config import load_settings
+from codaf.protocols import FakeCredentialBroker
+from codaf.runtime import bootstrap_runtime
 from codaf.terminal.bearer_sidecar import OboTokenCache
 from codaf.validation import handlers, record
 from codaf.validation.startup import ValidationRuntime
@@ -75,10 +79,10 @@ async def test_an_upload_is_checked_and_read_and_check_starts_the_rest(
 
     async def read() -> Any:
         view = await owner.ok("GET", "")
-        return view if view["points"] else None
+        done = {f["state"] for f in view["files"]} == {"checked"}
+        return view if view["points"] and done else None
 
     view = await _until(read)
-    assert {f["state"] for f in view["files"]} == {"checked"}
     assert view["next_step"]["code"] == "confirm_points"
 
     seen: list[str] = []
@@ -148,3 +152,32 @@ async def test_a_sign_in_wakes_work_that_waited_for_it(
     stop.set()
     await running
     await owner.client.aclose()
+
+
+@pytest.mark.parametrize("developer", ["false", "true"])
+async def test_the_app_starts_and_stops_the_runner_in_both_builds(
+    pg_dsn: str, developer: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO", logger="codaf.validation.runner")
+    settings = load_settings({
+        "CODAF_DEV_MODE": "true", "CODAF_BUILD_VARIANT": "dev", "CODAF_DEVELOPER_MODE": developer})
+    async with bootstrap_runtime(
+        settings, dsn=pg_dsn, workspace_host="https://workspace.example.com",
+        broker_override=FakeCredentialBroker(),
+    ) as rt:
+        app = create_main_app(settings=settings, broker=rt.broker)
+        rt.attach_to(app, None)
+        stop = asyncio.Event()
+        running = asyncio.create_task(rt.background["codaf-validation-runner"](stop))
+
+        async def passed() -> bool:
+            async with rt.pool.connection() as conn:
+                row = await (
+                    await conn.execute("SELECT epoch FROM codaf.validation_leader")).fetchone()
+            return row is not None and row[0] == 1
+
+        await _until(passed)  # the pass at boot
+        assert app.state.validation_runner._bearer is app.state.obo_token_cache
+        stop.set()
+        await asyncio.wait_for(running, 8)
+    assert "failed" not in caplog.text

@@ -1,9 +1,4 @@
-"""Runs the background runner for as long as the app is up, in both builds (#377).
-
-``ValidationRuntime`` has the steps that a part of the app goes through (``codaf.part``, #394), and
-takes what core has ready: ``context`` (its ``pool`` and ``workspace_host``), ``lease_dsn`` and
-``bearer``, the owner's newest sign-in.
-"""
+"""Runs the background runner for as long as the app is up, in both builds (#377)."""
 
 from __future__ import annotations
 
@@ -13,14 +8,15 @@ from typing import Any
 
 from codaf.api import _validation_signals as signals
 from codaf.interfaces.main_agent import DEFAULT_MAIN_AGENT_MODEL
+from codaf.part import CoreServices, PartRuntime
 from codaf.validation.handlers import make_handlers
 from codaf.validation.runner import ValidationRunner
 
 
-class ValidationRuntime:
+class ValidationRuntime(PartRuntime):
     task_name = "codaf-validation-runner"
 
-    def __init__(self, core: Any) -> None:
+    def __init__(self, core: CoreServices) -> None:
         self._core = core
         self.runner: ValidationRunner | None = None
 
@@ -38,9 +34,6 @@ class ValidationRuntime:
             on_change=signals.changed,
             bearer=self._core.bearer,
         )
-
-    async def start(self) -> None:
-        """Nothing is needed before the first request: ``run`` starts the runner."""
 
     def attach(self, main_app: Any, path_a_app: Any | None) -> None:
         main_app.state.validation_runner = self.runner  # what ``api/validations.py`` wakes
