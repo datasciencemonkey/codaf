@@ -974,6 +974,62 @@ async def test_a_zip_that_lands_after_its_send_lost_the_lock_is_found_again(owne
     assert owner.files_api.within(OUTBOX) == {}
 
 
+@pytest.mark.parametrize("moment", ["during the write", "after it", "while recording it"])
+async def test_a_send_cut_off_by_a_stop_loses_nothing(
+    owner: Owner, monkeypatch: pytest.MonkeyPatch, moment: str
+) -> None:
+    """A stop ends the request, and the app has no time left to note anything down. What was
+    committed before the write has to be enough: to send again, and to take the zip back."""
+    api, reached, real = owner.files_api, asyncio.Event(), record.mark_package_written
+
+    async def hang() -> None:
+        reached.set()
+        await asyncio.Event().wait()
+
+    async def record_and_hang(held: Any) -> None:
+        await real(held)
+        await hang()
+
+    async def no_time(*args: Any, **kwargs: Any) -> None:
+        raise psycopg.OperationalError("the app is gone")
+
+    monkeypatch.setattr(record, "package_may_be_there", no_time)
+
+    async def approve_and_cut_off() -> None:
+        sha256 = (await owner.ok("GET", "/package"))["manifest_sha256"]
+        await owner.ok("POST", "/package/approve", {"manifest_sha256": sha256})
+        reached.clear()
+        with monkeypatch.context() as patch:
+            if moment == "while recording it":
+                patch.setattr(record, "mark_package_written", record_and_hang)
+            else:
+                patch.setattr(api, "on_put", hang)
+            sending = asyncio.create_task(owner.call("POST", "/package/send"))
+            async with asyncio.timeout(10):
+                await reached.wait()
+            sending.cancel()
+            await asyncio.wait([sending])
+        assert len(api.within(OUTBOX)) == 1
+        if moment == "during the write":
+            api.files = api.within(PRIVATE)  # a Files API upload that is cut off leaves nothing
+        assert (await owner.ok("GET", "/package"))["state"] == "approved"
+        assert (await owner.ok("GET", ""))["next_step"]["code"] == "send_package"
+
+    await owner.ready()
+    await approve_and_cut_off()
+    await _withdraw(owner)  # changing something takes the zip back
+    assert api.within(OUTBOX) == {}
+    assert (await owner.ok("GET", ""))["outbox_leftover"] is None
+
+    await owner.checked("demo", "again.mp4", mp4(end=b"\0\0\0\x08free"))
+    await owner.prove()
+    await approve_and_cut_off()
+    assert (await owner.ok("POST", "/package/send"))["state"] == "written"
+    ((_, body),) = api.within(OUTBOX).items()
+    with zipfile.ZipFile(io.BytesIO(body)) as archive:
+        assert archive.testzip() is None
+
+
 async def test_sending_does_not_wait_for_long_behind_another_change(
     owner: Owner, monkeypatch: pytest.MonkeyPatch
 ) -> None:
