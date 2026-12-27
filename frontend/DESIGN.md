@@ -222,6 +222,8 @@ Flat. Depth is hairlines and one glass layer.
 Every Floor button is skinned through the **`--fp-btn-*` contract**: the base is `.fp-shell :where(button)` (specificity 0,1,0) reading `--fp-btn-bg`, `--fp-btn-border`, `--fp-btn-ink` and their `-hover` variants. A Floor control sets these variables; it never writes `background`/`border`/`color` with a selector, so it never fights `styles.css`'s global button rules (still there for the palette and the A2UI replies). Press is `scale(0.98)` for one beat, never an inset shadow. Focus is `--focus-ring` (2 px solid ink, 2 px offset) on `:focus-visible`; dialog panels take focus without a ring.
 
 - **Next action** (`.fp-next-action`): the Lava button, 36 px (44 px on phones), 16 px padding.
+- **View switch** (`.fp-view`, #378): "Validation" and "Developer" beside the brand, only on a server with developer mode on. The agent panel's sizes control at 30 px: a Rule Strong box, the shown view an ink fill with 500 text and `aria-pressed`. On phones it is a second row of the bar, two 44 px halves, and `--bar-h` is 108 px.
+- **Validation home** (`frontend/src/validation/`, `.fp-val-*`, #378): Home's column, grid and strip. Its one Lava fill is Ask the agent; the strip lists what to have ready as two halves split by a hairline, each a drawn 24 px mark, a Title and a Body line.
 - **Outline buttons** (`.fp-agent-btn`, `.fp-conn`): 32 px, Rule border, Surface Subtle hover with Rule Strong border; borderless 44 px on phones.
 - **Icon button** (`.fp-icon-btn`): 32 px square (44 px on phones), Ink Secondary to Ink on hover.
 - **Text button / link** (`.fp-text-btn`, `.fp-link`): underlined in Rule Strong, 3 px offset, underline darkens to currentColor on hover.
