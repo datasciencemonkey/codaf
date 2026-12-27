@@ -42,6 +42,7 @@ class ValidationAgent(AgentPart):
         self._settings = settings
         self._runner = runner
         self._told: dict[str, frozenset[str]] = {}  # per owner, what the last answer could know
+        self._has_some: set[str] = set()  # the owners whose last read found a validation
 
     def _kick(self) -> bool:
         runner = self._runner()
@@ -58,13 +59,16 @@ class ValidationAgent(AgentPart):
 
     async def turn_context(self, turn: MainAgentTurn, *, notes: dict[str, Any]) -> str:
         """Wake what can go on, then read once. The model gets this whether it asks or not."""
+        # The developer app is about other work too: without a validation, nothing is said there
+        developer = getattr(self._settings, "developer_mode", False) is True
+        notes["quiet_if_unread"] = developer and turn.owner_user not in self._has_some
         self._kick()
         state = await self._read(turn.owner_user)
         notes["told"] = (turn.owner_user, state.finished)
         if state.told is None:
-            # The developer app is about other work too
-            developer = getattr(self._settings, "developer_mode", False) is True
+            self._has_some.discard(turn.owner_user)
             return "" if developer else json.dumps(NO_VALIDATION)
+        self._has_some.add(turn.owner_user)
         return json.dumps(state.told, ensure_ascii=False)
 
     def build_tools(

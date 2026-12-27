@@ -589,13 +589,14 @@ class AgentBricksMainAgent:
 
     async def _parts_context(self, turn: MainAgentTurn, notes: list[dict[str, Any]]) -> str:
         """What each part read for this turn. A part that fails or is slow never holds the turn:
-        the model is told that the state is unknown."""
+        the model is told that the state is unknown, unless the part asked for silence."""
         blocks: list[str] = []
+        until = time.monotonic() + _STATE_WAIT_SECONDS  # for all parts together
         for part, own in zip(self._parts, notes, strict=True):
             task = asyncio.create_task(part.turn_context(turn, notes=own), name="codaf-turn-state")
             try:
                 # wait() returns on time even when the part ignores being stopped
-                await asyncio.wait([task], timeout=_STATE_WAIT_SECONDS)
+                await asyncio.wait([task], timeout=max(0.0, until - time.monotonic()))
                 failed: BaseException | None = TimeoutError()
                 if task.done():
                     failed = asyncio.CancelledError() if task.cancelled() else task.exception()
@@ -605,7 +606,8 @@ class AgentBricksMainAgent:
                     task.add_done_callback(lambda late: late.cancelled() or late.exception())
             if failed is not None:
                 logger.warning("State for the turn not read (%s)", type(failed).__name__)
-                blocks.append(STATE_NOT_READ)
+                if not own.get("quiet_if_unread") and STATE_NOT_READ not in blocks:
+                    blocks.append(STATE_NOT_READ)
             elif text := clip(task.result(), _MAX_STATE_CHARS):
                 blocks.append(f"{STATE_NOTE}\n{quote_untrusted('current state', text)}")
         return "\n\n".join(blocks)

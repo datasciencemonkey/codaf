@@ -169,6 +169,37 @@ async def test_what_finished_is_told_again_when_the_turn_got_no_answer(
         assert "reading the diagram" in await part.turn_context(turn, notes={})
 
 
+async def test_a_failed_read_is_no_news_to_a_developer_without_a_validation(
+    db_conn: psycopg.AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    turn = MainAgentTurn(owner_user=OWNER, prompt="p", mode="m")
+    reading = record.list_validations
+
+    async def down(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("down")
+
+    async def quiet(part: ValidationAgent) -> bool:
+        """What core finds in the notes after a read that failed."""
+        notes: dict[str, Any] = {}
+        monkeypatch.setattr(record, "list_validations", down)
+        with pytest.raises(RuntimeError):
+            await part.turn_context(turn, notes=notes)
+        monkeypatch.setattr(record, "list_validations", reading)
+        return bool(notes.get("quiet_if_unread"))
+
+    developer = ValidationAgent(
+        conn=db_conn, settings=SimpleNamespace(**{**vars(SETTINGS), "developer_mode": True}),
+        runner=lambda: None,
+    )
+    assert await quiet(developer) is True  # nothing read yet
+    assert await developer.turn_context(turn, notes={}) == ""
+    assert await quiet(developer) is True
+    await _new(db_conn)
+    assert await developer.turn_context(turn, notes={}) != ""
+    assert await quiet(developer) is False
+    assert await quiet(_agent(db_conn)) is False  # the validation app always says so
+
+
 async def test_it_says_why_something_waits_and_that_nothing_runs_without_a_runner(
     db_conn: psycopg.AsyncConnection,
 ) -> None:

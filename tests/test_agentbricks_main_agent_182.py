@@ -938,6 +938,42 @@ async def test_a_turn_that_waited_for_an_earlier_one_starts_from_the_state_as_it
     assert len(part.asked) == 2  # still one read a turn
 
 
+async def test_all_parts_share_one_wait_and_a_part_may_ask_for_no_word_about_a_failure(
+    seeded: psycopg.AsyncConnection, ab_engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert agent_module._STATE_WAIT_SECONDS == 5.0  # what an owner waits at most, on every turn
+    monkeypatch.setattr(agent_module, "_STATE_WAIT_SECONDS", 0.5)
+
+    class Quiet(_State):
+        async def turn_context(self, turn: MainAgentTurn, *, notes: dict[str, Any]) -> str:
+            notes["quiet_if_unread"] = True
+            return await super().turn_context(turn, notes=notes)
+
+    async def hangs() -> str:
+        await asyncio.sleep(20)
+        return ""
+
+    async def ready() -> str:
+        return "stage: show"
+
+    agent = _state_agent(seeded, ab_engine, FakeGateway([]), _State(hangs))
+    try:
+        for parts, told in (
+            ([_State(hangs)] * 4, agent_module.STATE_NOT_READ),
+            ([Quiet(hangs)], ""),
+        ):
+            agent._parts = parts
+            began = asyncio.get_running_loop().time()
+            context = await agent._parts_context(_turn(), [{} for _ in parts])
+            assert context == told
+            assert asyncio.get_running_loop().time() - began < 1.0
+        # What is there at once is read even when an earlier part used all the time
+        agent._parts = [Quiet(hangs), _State(ready)]
+        assert "stage: show" in await agent._parts_context(_turn(), [{}, {}])
+    finally:
+        await agent.aclose()
+
+
 async def test_a_part_that_fails_or_hangs_does_not_hold_the_turn_and_the_agent_is_told(
     seeded: psycopg.AsyncConnection, ab_engine: Any, pg_dsn: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
