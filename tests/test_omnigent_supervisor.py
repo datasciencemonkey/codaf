@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
+import signal
+import subprocess
+import sys
 from pathlib import Path
 
 import httpx
 import psycopg
+import pytest
 
 from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
 from codaf.db.leader import WORKER_ADVISORY_LOCK_KEY, PostgresLeaderLease
 from codaf.omnigent.supervisor import OmnigentHostSupervisor
-from codaf.protocols import FakeCredentialBroker
+from codaf.protocols import FakeCredentialBroker, FakeLeaderLease
 
 
 class _FakeProc:
@@ -284,3 +289,56 @@ async def test_omnigent_api_start_enforces_opt_in_and_reports_standby_conflict(
     finally:
         await holder_lease.release()
 
+
+
+async def test_a_stubborn_host_is_killed_even_when_the_caller_runs_out_of_time() -> None:
+    """The server gives ``stop`` a limit of its own. Cut short, it must still not leave the host,
+    which has its own session and so outlives the app."""
+
+    def spawner(argv: list[str], env: dict[str, str]) -> _Host:
+        return _Host(
+            subprocess.Popen(  # noqa: S603
+                [sys.executable, "-c", STUBBORN], start_new_session=True, stdout=subprocess.PIPE
+            )
+        )
+
+    sup = OmnigentHostSupervisor(
+        enabled=True, server_url="https://ws/omnigent", lease=FakeLeaderLease(),
+        broker=FakeCredentialBroker(), process_spawner=spawner,
+    )
+    await sup.start()
+    host = sup._proc
+    assert host.popen.stdout.readline() == b"ready\n"  # it ignores SIGTERM from here on
+    try:
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.2):
+                await sup.stop()
+        assert await asyncio.to_thread(host.popen.wait, 5) == -signal.SIGKILL
+    finally:
+        host.popen.kill()
+        host.popen.stdout.close()
+
+
+STUBBORN = (
+    "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+    "print('ready', flush=True); time.sleep(60)"
+)
+
+
+class _Host:
+    """An asyncio-like process over ``Popen``."""
+
+    def __init__(self, popen: subprocess.Popen[bytes]) -> None:
+        self.popen, self.pid = popen, popen.pid
+
+    @property
+    def returncode(self) -> int | None:
+        return self.popen.poll()
+
+    async def wait(self) -> int:
+        while self.popen.poll() is None:
+            await asyncio.sleep(0.02)
+        return self.popen.returncode
+
+    def kill(self) -> None:
+        self.popen.kill()

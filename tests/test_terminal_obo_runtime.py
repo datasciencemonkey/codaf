@@ -48,13 +48,14 @@ async def test_runtime_serves_cli_bearer_through_the_same_seam_as_ug(
         cred_key="v1:test-key-121",
         broker_override=broker,
     ) as rt:
-        assert rt.metadata_service is not None and rt.terminal_bearer_source is not None
-        assert rt.bearer_sidecar is not None
-        assert rt.bearer_sidecar.bearer_source is rt.terminal_bearer_source
-        url = rt.metadata_service.url or ""
+        dev = rt.parts["developer"]
+        assert dev.metadata_service is not None and dev.terminal_bearer_source is not None
+        assert dev.bearer_sidecar is not None
+        assert dev.bearer_sidecar.bearer_source is dev.terminal_bearer_source
+        url = dev.metadata_service.url or ""
         assert urlparse(url).hostname == "127.0.0.1"
-        assert rt.ug_provisioner is not None
-        env = rt.ug_provisioner.build_pty_env()
+        assert dev.ug_provisioner is not None
+        env = dev.ug_provisioner.build_pty_env()
         assert env["DATABRICKS_METADATA_SERVICE_URL"] == url
         assert env["DATABRICKS_AUTH_TYPE"] == "metadata-service"
 
@@ -66,8 +67,8 @@ async def test_runtime_serves_cli_bearer_through_the_same_seam_as_ug(
             resp = await client.get(url, headers=headers)
             assert resp.status_code == 200
             assert resp.json()["access_token"] == "runtime-obo-121"
-            assert await rt.bearer_sidecar.resolve_bearer() == "runtime-obo-121"
-    assert rt.metadata_service.url is None
+            assert await dev.bearer_sidecar.resolve_bearer() == "runtime-obo-121"
+    assert dev.metadata_service.url is None
 
 
 async def test_failed_terminal_setup_never_leaks_the_sidecar_socket(

@@ -480,7 +480,7 @@ async def test_boot_binds_the_runtime_and_sandbox_runs_to_the_creator(
         creator_lookup=_lookup(),
     ) as rt:
         assert rt.install_owner.state == "unclaimed"
-        assert rt.worker._target_resolver("sandbox", {})._owner == CREATOR
+        assert rt.parts["developer"].worker._target_resolver("sandbox", {})._owner == CREATOR
         server = DualListenerServer(
             settings=settings, install_owner=rt.install_owner
         )

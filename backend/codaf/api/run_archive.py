@@ -49,7 +49,6 @@ from codaf.db.pool import request_db_connection
 from codaf.observability import emit_security_audit
 from codaf.worker.chats import ARCHIVED, request_close
 
-MOUNTED_WHEN = "developer_mode"  # #373: these routes do not exist in the validation app
 router = APIRouter(tags=["runs"])
 
 # Finished: shipped (in_review, done), stopped (needs_human, closed_unmerged), cancelled, failed.
