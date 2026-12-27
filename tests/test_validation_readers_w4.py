@@ -416,6 +416,26 @@ async def test_points_need_the_whole_video() -> None:
     assert len(await demo.read_points(b"video", 5.4, **fake.access)) == 1
 
 
+@pytest.mark.parametrize("duration_s", [5, 300])
+async def test_a_dropped_soundtrack_is_noticed_when_the_video_has_sound(duration_s: int) -> None:
+    async def outcomes(tokens_per_second: int) -> tuple[str, str]:
+        used = {"video_tokens": tokens_per_second * duration_s, "tokens_per_byte": 0.28}
+        fake = MeteredGateway({"answer": "not_found", "moments": []}, **used)
+        observation, _ = await demo.match(
+            b"video", duration_s, ITEM, "", [], has_sound=True, **fake.access
+        )
+        try:
+            fake = MeteredGateway([], **used)
+            await demo.read_points(b"video", duration_s, has_sound=True, **fake.access)
+        except gateway.UnusableAnswer as error:
+            return observation, error.code
+        return observation, "read"
+
+    # Live, sound cost about 32 tokens a second on top of the 73 for the picture.
+    assert await outcomes(73 + 32) == ("not_found", "read")
+    assert await outcomes(73) == ("unusable", "video_partly_read")
+
+
 async def test_a_duration_that_is_not_a_length_is_refused() -> None:
     fake = FakeGateway()
     for duration_s in (0, -1, True, float("nan"), float("inf"), "30", None):

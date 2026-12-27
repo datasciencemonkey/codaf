@@ -2,7 +2,8 @@
 
 A video the gateway dropped still gets a fluent answer, so nothing here is trusted until the
 input tokens show how much of the video was read (``_seconds_read``). Times outside that part are
-refused, because the model invented them, and "not there" needs the whole video.
+refused, because the model invented them, and "not there" needs the whole video. Pass ``has_sound``
+when the file has a sound track: otherwise its sound makes a partly read video look fully read.
 """
 
 from __future__ import annotations
@@ -30,8 +31,11 @@ MEDIA_TYPES = ("video/mp4", "video/quicktime", "video/webm")
 MAX_POINTS = 100
 MAX_MOMENTS = 20
 # The gateway reads one frame a second, and each costs 73 input tokens at any size (live, 1 to
-# 300 s). Sound costs about 32 a second more, so a video with sound can look longer than it is.
+# 300 s). Sound costs about 32 a second more.
 TOKENS_PER_SECOND = 73
+# The least a second with sound must cost. It is under 73 + 32 because the 32 is only approximate:
+# too high a floor would refuse a long video that was read in full.
+TOKENS_PER_SECOND_WITH_SOUND = 100
 # The frame count is the length rounded to a whole second (5.4 s is 5 frames, live), so a video
 # that was read in full can look up to half a second short. This allows twice that.
 READ_TOLERANCE_S = 1.0
@@ -94,6 +98,7 @@ async def read_points(
     duration_s: float,
     *,
     media_type: str = "video/mp4",
+    has_sound: bool = False,
     host: str,
     token: str,
     transport: httpx.AsyncBaseTransport | None = None,
@@ -111,7 +116,9 @@ async def read_points(
         token=token,
         transport=transport,
     )
-    read_s = await _seconds_read(reply, duration_s, host=host, token=token, transport=transport)
+    read_s = await _seconds_read(
+        reply, duration_s, has_sound, host=host, token=token, transport=transport
+    )
     if read_s < _half(duration_s):
         raise UnusableAnswer("video_not_read")
     if read_s + READ_TOLERANCE_S < duration_s:
@@ -134,6 +141,7 @@ async def match(
     points: list[dict[str, Any]],
     *,
     media_type: str = "video/mp4",
+    has_sound: bool = False,
     host: str,
     token: str,
     transport: httpx.AsyncBaseTransport | None = None,
@@ -167,7 +175,12 @@ async def match(
         if answer.answer == "not_found":
             needed_s = duration_s
         read_s = await _seconds_read(
-            reply, max(needed_s, _half(duration_s)), host=host, token=token, transport=transport
+            reply,
+            max(needed_s, _half(duration_s)),
+            has_sound,
+            host=host,
+            token=token,
+            transport=transport,
         )
     except UnusableAnswer:
         return unusable
@@ -237,13 +250,13 @@ def _half(duration_s: float) -> float:
 async def _seconds_read(
     reply: Reply[Any],
     enough_s: float,
+    has_sound: bool,
     *,
     host: str,
     token: str,
     transport: httpx.AsyncBaseTransport | None,
 ) -> float:
     """How much of the video the input tokens account for: exact, or at least ``enough_s``."""
-    tokens = await file_tokens(
-        reply, enough_s * TOKENS_PER_SECOND, host=host, token=token, transport=transport
-    )
-    return tokens / TOKENS_PER_SECOND
+    rate = TOKENS_PER_SECOND_WITH_SOUND if has_sound else TOKENS_PER_SECOND
+    tokens = await file_tokens(reply, enough_s * rate, host=host, token=token, transport=transport)
+    return tokens / rate
