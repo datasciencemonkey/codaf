@@ -440,6 +440,29 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
     "bad_commit": (422, "Give the full 40-character commit id."),
     "bad_file_kind": (422, "Choose what the file is: a demo, a diagram, a git bundle or other."),
     "bad_start": (422, "Give the start time in seconds, zero or more."),
+    "cannot_send": (409, "This is not ready to send. Finish what the checklist still needs."),
+    "not_approved": (409, "Review the package and approve it before you send it."),
+    "package_changed": (
+        409, "Something changed since the package was approved. Review it and approve it again."
+    ),
+    "outbox_changed": (
+        409, "The outbox volume changed since the package was approved. Approve it again."
+    ),
+    "file_changed": (
+        409, "A file in the private volume is no longer the one that was checked."
+        " Remove it and upload it again."
+    ),
+    "package_too_large": (
+        409, "The files are too large to send together. Remove one, or upload smaller files."
+    ),
+    "bad_file_id": (409, "A file cannot be packaged. Remove it and upload it again."),
+    "duplicate_entry": (
+        409, "Two files would have the same name in the package. Remove one and upload it again."
+    ),
+    "outside_outbox": (
+        500, "The package was not sent, because its path is not in the outbox. Check the settings."
+    ),
+    "outbox_timeout": (503, "The outbox took too long to answer. Send the package again."),
     "settings_missing": (500, "The settings could not be read. Restart the app."),
     "not_available_yet": (503, "This part of the app is not available yet."),
     "invalid_request": (422, "The request could not be read. Check what you entered."),
