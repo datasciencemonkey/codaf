@@ -194,6 +194,16 @@ class OmnigentHostSupervisor:
             self._running = True
         return self.status()
 
+    @staticmethod
+    def _kill(proc: Any, pid: Any) -> None:
+        if isinstance(pid, int) and pid > 0:
+            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                os.killpg(os.getpgid(pid), signal.SIGKILL)
+        kill_fn = getattr(proc, "kill", None)
+        if callable(kill_fn):
+            with contextlib.suppress(Exception):
+                kill_fn()
+
     async def stop(self, *, paused_for_auth: bool = False) -> dict[str, Any]:
         async with self._lock:
             proc = self._proc
@@ -210,16 +220,13 @@ class OmnigentHostSupervisor:
                         proc.terminate()
                 wait_fn = getattr(proc, "wait", None)
                 if callable(wait_fn):
-                    with contextlib.suppress(Exception):
-                        await asyncio.wait_for(wait_fn(), timeout=2.0)
-                    if proc.returncode is None:
-                        if isinstance(pid, int) and pid > 0:
-                            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-                                os.killpg(os.getpgid(pid), signal.SIGKILL)
-                        kill_fn = getattr(proc, "kill", None)
-                        if callable(kill_fn):
-                            with contextlib.suppress(Exception):
-                                kill_fn()
+                    try:
+                        with contextlib.suppress(Exception):
+                            async with asyncio.timeout(2.0):
+                                await wait_fn()
+                    finally:  # also when the caller's own limit ends this wait
+                        if proc.returncode is None:
+                            self._kill(proc, pid)
             self._running = False
             self._standby = False
             self._awaiting_backoff = False

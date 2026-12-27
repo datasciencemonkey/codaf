@@ -15,11 +15,7 @@ from tests.fake_sandbox import InMemorySandboxClient
 import codaf.runtime as runtime
 from codaf.auth.broker import DatabricksCredentialBroker
 from codaf.config import load_settings
-from codaf.execution.sandbox import (
-    SandboxDispatcher,
-    SandboxTarget,
-    build_default_target_resolver,
-)
+from codaf.execution.sandbox import SandboxDispatcher, SandboxTarget
 from codaf.execution.sandbox_sdk import SdkSandboxClient
 from codaf.execution.worker_bootstrap import SandboxWorkerPreparer
 from codaf.interfaces.components import (
@@ -48,18 +44,6 @@ _BROKER_ATTRS = (
 
 def _broker_fields(b: DatabricksCredentialBroker) -> dict[str, Any]:
     return {a: getattr(b, a) for a in _BROKER_ATTRS}
-
-
-def _target_fields(t: SandboxTarget) -> dict[str, Any]:
-    # #139: the CLI adapters are gone; the default resolver is the SDK dispatcher.
-    return {
-        "owner": t._owner,
-        "idle": t.idle_timeout_seconds,
-        "host": t._host,
-        "client": (type(t._client), t._client._host, t._client._provider._broker),
-        "credentials": (t._credentials.kind, t._credentials._broker),
-        "prepare": t._prepare_slot,
-    }
 
 
 def _ctx(settings: Any, **overrides: Any) -> ComponentContext:
@@ -93,20 +77,9 @@ def test_default_broker_factory_builds_an_obo_only_broker() -> None:
     assert _broker_fields(built) == _broker_fields(before)
 
 
-@pytest.mark.parametrize("cfg", [{}, {"idle_timeout_minutes": 30}, {"idle_timeout_minutes": 99999}])
-def test_default_target_resolver_factory_matches_build_default_target_resolver(
-    cfg: dict[str, Any],
-) -> None:
-    broker = FakeCredentialBroker()
-    ctx = _ctx(SimpleNamespace(), broker=broker)
-    resolver = runtime.build_component_registry().build("target_resolver", ctx)
-    before = build_default_target_resolver(
-        workspace_host=WS, broker=broker, owner_workspace_user=ctx.owner_workspace_user
-    )
-    new_target, old_target = resolver("sandbox", cfg), before("sandbox", cfg)
-    assert isinstance(new_target, SandboxTarget) and isinstance(old_target, SandboxTarget)
-    assert _target_fields(new_target) == _target_fields(old_target)
-    assert resolver("in_app", cfg) is None and before("in_app", cfg) is None
+def test_only_the_developer_apps_provider_can_resolve_a_run_target() -> None:
+    with pytest.raises(ValueError, match="only the developer app starts runs"):
+        runtime.build_component_registry().build("target_resolver", _ctx(SimpleNamespace()))
 
 
 def test_default_sandbox_client_prepare_worker_and_publisher_slots_are_empty() -> None:
@@ -183,27 +156,28 @@ async def test_bootstrap_with_default_slots_wires_the_sdk_dispatcher(
     async with runtime.bootstrap_runtime(
         _settings(tmp_path), dsn=pg_dsn, workspace_host=WS, cred_key="v1:test-key-137"
     ) as rt:
+        dev = rt.parts["developer"]
         assert type(rt.broker) is DatabricksCredentialBroker
         assert rt.broker._token_endpoint == f"{WS}/oidc/v1/token"
         assert rt.broker._store is rt.cred_store
         assert rt.genie._broker is rt.broker
-        assert rt.worker.broker is rt.broker
-        assert isinstance(rt.sandbox_client, SdkSandboxClient)
-        assert rt.sandbox_client._provider._broker is rt.broker
+        assert dev.worker.broker is rt.broker
+        assert isinstance(dev.sandbox_client, SdkSandboxClient)
+        assert dev.sandbox_client._provider._broker is rt.broker
         # #140: codaf.execution.worker_bootstrap fills the prepare_worker slot.
-        assert isinstance(rt.prepare_worker, SandboxWorkerPreparer)
-        resolver = rt.worker._target_resolver
+        assert isinstance(dev.prepare_worker, SandboxWorkerPreparer)
+        resolver = dev.worker._target_resolver
         assert isinstance(resolver, SandboxDispatcher)
-        assert resolver.client is rt.sandbox_client
-        assert resolver.prepare_worker is rt.prepare_worker
+        assert resolver.client is dev.sandbox_client
+        assert resolver.prepare_worker is dev.prepare_worker
         target = resolver("sandbox", {})
         assert isinstance(target, SandboxTarget)
         assert target._owner == "owner-137@example.com"
         assert target._credentials._broker is rt.broker
         # #145: codaf.publisher.run_publisher fills the publisher slot over the token vault.
-        assert isinstance(rt.worker._publisher, RunPublisher)
-        assert rt.worker._publisher.vault is rt.github_vault
-    assert rt.sandbox_client.closed
+        assert isinstance(dev.worker._publisher, RunPublisher)
+        assert dev.worker._publisher.vault is dev.github_vault
+    assert dev.sandbox_client.closed
 
 
 async def test_bootstrap_builds_registered_slots_in_order_with_context(
@@ -243,10 +217,11 @@ async def test_bootstrap_builds_registered_slots_in_order_with_context(
     async with runtime.bootstrap_runtime(
         _settings(tmp_path), dsn=pg_dsn, workspace_host=WS, cred_key="v1:test-key-137"
     ) as rt:
+        dev = rt.parts["developer"]
         assert rt.broker is broker
-        assert rt.sandbox_client is client
-        assert rt.prepare_worker is prepare
-        assert rt.worker._target_resolver is resolver
+        assert dev.sandbox_client is client
+        assert dev.prepare_worker is prepare
+        assert dev.worker._target_resolver is resolver
         ctx = seen["ctx"]
         assert ctx.broker is broker
         assert ctx.sandbox_client is client
@@ -255,8 +230,8 @@ async def test_bootstrap_builds_registered_slots_in_order_with_context(
         assert ctx.workspace_host == WS
         assert ctx.owner_workspace_user == "owner-137@example.com"
         assert client.closed is False
-        assert rt.worker._publisher is publisher
-        assert publisher_ctx["ctx"].github_vault is rt.github_vault
+        assert dev.worker._publisher is publisher
+        assert publisher_ctx["ctx"].github_vault is dev.github_vault
         assert publisher_ctx["ctx"].broker is broker
     assert client.closed is True  # runtime shutdown closes the registered SandboxClient
 

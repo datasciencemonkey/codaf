@@ -1,6 +1,6 @@
 """Worker bootstrap and hardening: the ``prepare_worker`` provider (spec §9.0-§9.3, #140).
 
-``bootstrap_runtime`` imports this package (it is listed in ``COMPONENT_PROVIDER_MODULES``) and
+``bootstrap_runtime`` imports this package (a provider of ``codaf.developer.part``) and
 calls ``register_components``, which fills the ``prepare_worker`` slot with a
 ``SandboxWorkerPreparer``. Modules:
 

@@ -41,10 +41,11 @@ orchestrator's only ways to a run (it has no `dispatch_run`), so this had to lan
 
 ## PR B: the orchestrator is retired
 - **Where its pieces went.** `llm/orchestrator.py` is deleted. The agent's seven carried-over
-  tools are native `FunctionTool`s in `agentbricks/bounded.py` (names, descriptions and JSON
+  tools are native `FunctionTool`s (since #394 `render_surface` in `agentbricks/bounded.py`, the
+  others in `developer/agent/bounded.py`; names, descriptions and JSON
   schemas byte-identical to the old `@beta_async_tool` ones: dump `t.params_json_schema` against
   the old `to_dict()["input_schema"]` before changing either). The cards are in
-  `agentbricks/cards.py`, the prompt is a literal in `agentbricks/prompt.py` (it used to be the
+  `agentbricks/cards.py`, the prompt is a literal, since #394 in `developer/agent/prompt.py` (it used to be the
   orchestrator's prompt with three spans swapped at import), `append_turn_pair` is in
   `memory/conversation.py`, and ticket drafting is `llm/ticket_drafter.TicketDrafter` (the same
   Anthropic-route structured-output call). `ComponentContext.orchestrator` became
