@@ -50,6 +50,7 @@ from codaf.db.pool import request_db_connection
 from codaf.worker import messaging
 from codaf.worker.chats import OWNER_CLOSED, request_close
 
+MOUNTED_WHEN = "developer_mode"  # #373: these routes do not exist in the validation app
 router = APIRouter(tags=["runs"])
 
 MAX_MESSAGE_CHARS = 8000

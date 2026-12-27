@@ -23,6 +23,7 @@ from codaf.observability import emit_security_audit
 from codaf.terminal import control
 from codaf.terminal.run_relay import iso
 
+MOUNTED_WHEN = "developer_mode"  # #373: these routes do not exist in the validation app
 router = APIRouter(tags=["runs"])
 
 

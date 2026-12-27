@@ -54,6 +54,7 @@ async def test_disabled_terminal_reports_phase_disabled_without_probing(tmp_path
     settings = load_settings(
         {
             "CODAF_DEV_MODE": "true",
+            "CODAF_DEVELOPER_MODE": "true",
             "CODAF_OWNER_USER": "owner-128",
             "CODAF_ENABLE_TERMINAL": "false",
         }

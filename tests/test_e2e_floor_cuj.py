@@ -3017,6 +3017,7 @@ def test_floor_first_session_in_real_chrome(
     one switch (#269). Each step is shot at 2 viewports x 2 themes."""
     from playwright.sync_api import expect, sync_playwright
 
+    import codaf.api.floor_views as floor_views
     import codaf.api.floorplan as floorplan
     import codaf.runtime as runtime
 
@@ -3031,7 +3032,7 @@ def test_floor_first_session_in_real_chrome(
     # The secure-code IdP stands in for the workspace on loopback http. The Omni link needs the
     # workspace's https address and `?o=` id, as a real install's sign-in and settings give them:
     # the links are built on that address, and the Floor may open its host
-    monkeypatch.setattr(floorplan, "_workspace", lambda _r: (f"https://{WS}", OMNI_WORKSPACE_ID))
+    monkeypatch.setattr(floor_views, "_workspace", lambda _r: (f"https://{WS}", OMNI_WORKSPACE_ID))
     hostname = floorplan._hostname
     monkeypatch.setattr(
         floorplan,

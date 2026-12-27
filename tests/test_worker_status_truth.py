@@ -27,7 +27,8 @@ class _StubWorker:
 async def _get(
     db_conn: psycopg.AsyncConnection, path: str, *, worker: Any | None = None
 ) -> dict[str, Any]:
-    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
+    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+                              "CODAF_OWNER_USER": "owner-42"})
     app = create_main_app(
         settings=settings,
         broker=FakeCredentialBroker(),

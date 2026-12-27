@@ -14,7 +14,8 @@ BASE_URL = "http://localhost:8000"
 
 
 def _dev_settings():
-    return load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
+    return load_settings({"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+                          "CODAF_OWNER_USER": "owner-42"})
 
 
 async def test_factories_and_preferences_routers_end_to_end_on_real_postgres(

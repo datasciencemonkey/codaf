@@ -58,6 +58,8 @@ async def test_bootstrap_runtime_boots_full_dual_listener_and_live_path_a_postgr
     settings = load_settings(
         {
             "CODAF_DEV_MODE": "false",
+            "CODAF_BUILD_VARIANT": "dev",
+            "CODAF_DEVELOPER_MODE": "true",
             "CODAF_OWNER_USER": "owner-prod-1",
             "CODAF_APP_HOST": "codaf.cloud.databricksapps.com",
             "CODAF_PEER_POLICY": "off",

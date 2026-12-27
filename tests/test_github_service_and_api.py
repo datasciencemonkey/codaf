@@ -104,7 +104,8 @@ async def test_mirror_sync_github_wins_and_draft_never_writes_github(
 async def test_github_api_router_auth_status_and_draft_endpoint(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
-    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "owner-42"})
+    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_DEVELOPER_MODE": "true",
+                              "CODAF_OWNER_USER": "owner-42"})
     app = create_main_app(
         settings=settings,
         broker=FakeCredentialBroker(),

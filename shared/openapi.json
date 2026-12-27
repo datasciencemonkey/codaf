@@ -2864,6 +2864,46 @@
         }
       }
     },
+    "/api/skills/additions/{addition_id}": {
+      "get": {
+        "tags": [
+          "skills"
+        ],
+        "parameters": [
+          {
+            "name": "addition_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Addition Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Addition Preview Api Skills Additions  Addition Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/skills/settings": {
       "put": {
         "tags": [
@@ -2944,46 +2984,6 @@
               "application/json": {
                 "schema": {
                   "title": "Response Add Skill Api Skills Additions Post"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/skills/additions/{addition_id}": {
-      "get": {
-        "tags": [
-          "skills"
-        ],
-        "parameters": [
-          {
-            "name": "addition_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Addition Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "title": "Response Addition Preview Api Skills Additions  Addition Id  Get"
                 }
               }
             }
