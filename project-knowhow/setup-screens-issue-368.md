@@ -20,3 +20,5 @@ description: Words for a fresh install that is not ready: where they live, and w
   (`_GET_HELP`). `docs/INSTALL.md` names the headings, so change both.
 - The page test for a Marketplace install is in `tests/test_setup_help_368.py`: the claim journey in
   `test_e2e_floor_cuj.py` runs a developer build, so it cannot see a missing partner line.
+- A 5xx text reaches the page only if it is in `SERVER_SENTENCES` in `claim.js`, matched exactly. A
+  shape filter is not enough: plain words can be a secret too.

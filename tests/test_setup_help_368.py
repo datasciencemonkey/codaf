@@ -11,12 +11,14 @@ import threading
 import time
 from collections.abc import Iterator
 from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import psycopg
 import pytest
 import uvicorn
 from databricks.sdk.errors import NotFound, PermissionDenied
+from fastapi import HTTPException
 from tests.cred_key_support import APP, SCOPE, FakeSecrets
 
 import codaf.runtime as runtime
@@ -26,7 +28,9 @@ from codaf.auth.cred_key import CredKeyUnavailableError, resolve_cred_key, verif
 from codaf.auth.install_owner import InstallOwnerBinding, apps_api_creator_lookup
 from codaf.auth.middleware import issue_claim_csrf_token
 from codaf.auth.setup_help import SetupHelp
+from codaf.claim_page import claim_asset
 from codaf.config import Settings, load_settings
+from codaf.db.pool import request_db_connection
 from codaf.server import DualListenerServer, serve_app
 
 ALL_HELP = {k: v for k, v in vars(setup_help).items() if isinstance(v, SetupHelp)}
@@ -262,6 +266,31 @@ def _marketplace(binding: InstallOwnerBinding) -> Iterator[str]:
             thread.join(timeout=10)
 
 
+async def test_the_page_lists_exactly_the_sentences_the_server_says(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def database_down() -> None:
+        raise psycopg.OperationalError("host=private.example")
+
+    binding = InstallOwnerBinding(creator=ME)
+    monkeypatch.setattr(binding, "owner", database_down)
+    app = create_main_app(settings=_settings(), install_owner=binding)
+    transport = httpx.ASGITransport(app=app, client=("203.0.113.5", 4444))
+    async with httpx.AsyncClient(transport=transport, base_url="https://t") as http:
+        down = await http.get("/api/install/status", headers={"X-Forwarded-User": "1@1"})
+    assert down.status_code == 503
+    no_database = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
+    with pytest.raises(HTTPException) as unset:
+        async with request_db_connection(no_database):
+            pass
+    assert unset.value.status_code == 503
+
+    script = claim_asset("claim.js").decode()
+    listed = re.search(r"const SERVER_SENTENCES = \[(.*?)\];", script, re.S)
+    assert listed is not None
+    assert re.findall(r'"([^"]*)"', listed[1]) == [down.json()["detail"], unset.value.detail]
+
+
 # Not in a test_e2e_ file: those belong to the frontend lane, and this page is the backend's
 @pytest.mark.chrome
 def test_a_partner_reads_who_can_fix_it_and_how_on_the_marketplace_page() -> None:
@@ -278,15 +307,16 @@ def test_a_partner_reads_who_can_fix_it_and_how_on_the_marketplace_page() -> Non
         expect(box.locator("details")).not_to_have_attribute("open", "")
         assert "CODAF_" not in page.locator("body").inner_text()
 
-    def status_fails_with(page: Page, url: str, detail: str) -> str:
-        page.route(
-            "**/api/install/status",
-            lambda route: route.fulfill(status=503, json={"detail": detail}),
-        )
+    def details(page: Page, url: str, title: str) -> str:
         page.goto(url, wait_until="networkidle")
-        expect(page.get_by_role("heading", level=1)).to_have_text("PartyFact didn't answer")
+        expect(page.get_by_role("heading", level=1)).to_have_text(title)
         page.get_by_text("Details for support").click()
         return page.locator("details p").inner_text()
+
+    def status_fails_with(page: Page, url: str, **reply: Any) -> str:
+        page.unroute("**/api/install/status")
+        page.route("**/api/install/status", lambda route: route.fulfill(status=503, **reply))
+        return details(page, url, "PartyFact didn't answer")
 
     with sync_playwright() as p:
         browser = p.chromium.launch(
@@ -312,15 +342,26 @@ def test_a_partner_reads_who_can_fix_it_and_how_on_the_marketplace_page() -> Non
             page.get_by_role("button", name="Claim this install").click()
             says(page, setup_help.UNKNOWN)
 
-            plain = "Database connection not configured"
-            assert status_fails_with(page, url, plain) == f"HTTP 503: {plain}"
-            for unsafe in (
-                "failed for partner@example.com",
-                "cannot open /srv/app/key",
-                "no route to db.private.example",
-                "PGPASSWORD=hunter",
-                "token dapi0123456789abcdef",
-                "x " * 101,
+            for sentence in (
+                "Database temporarily unavailable",
+                "Database connection not configured",
             ):
-                assert status_fails_with(page, url, unsafe) == "HTTP 503", unsafe
+                shown = status_fails_with(page, url, json={"detail": sentence})
+                assert shown == f"HTTP 503: {sentence}"
+            for other in (
+                "Database temporarily unavailable for partner@example.com",
+                "token " + "da" + "pi" + "0123456789abcdef",
+                "the password is correct horse battery staple",  # plain words can be a secret too
+                ["Database temporarily unavailable"],
+            ):
+                assert status_fails_with(page, url, json={"detail": other}) == "HTTP 503", other
+            html = "<h1>Database temporarily unavailable</h1>"
+            assert status_fails_with(page, url, content_type="text/html", body=html) == "HTTP 503"
+
+            # A refused sign-in, from the real server: its own words, after the status code
+            page.unroute("**/api/install/status")
+            page.set_extra_http_headers({"X-Forwarded-Access-Token": "not-a-token"})
+            assert details(page, url, "Couldn't check who you are") == (
+                "HTTP 403: Access token JWKS verification failed"
+            )
         browser.close()

@@ -271,15 +271,12 @@
       "Lakebase database is running.";
   }
 
-  // A server error may carry anything, so it is shown only when it is a short sentence of plain
-  // words: no address, path, host name, setting or token has this shape.
-  function plainWords(text) {
-    return (
-      typeof text === "string" &&
-      text.length <= 200 &&
-      /^[A-Za-z][a-z']{0,19}(?:[,;:.]? (?:[A-Za-z][a-z']{0,19}|[A-Z]{2,6}|\d{1,4}))*[.]?$/.test(text)
-    );
-  }
+  // The only 5xx texts shown: the server's own fixed sentences, matched exactly. A test ties this
+  // list to the server. Anything else shows the status code alone.
+  const SERVER_SENTENCES = [
+    "Database temporarily unavailable",
+    "Database connection not configured",
+  ];
 
   async function load() {
     let resp;
@@ -293,7 +290,7 @@
     if (resp.ok) return show(data);
     // A 5xx is the app failing, not a refused sign-in
     const refused = resp.status < 500 && Boolean(data.detail);
-    const said = refused || plainWords(data.detail) ? `: ${data.detail}` : "";
+    const said = refused || SERVER_SENTENCES.includes(data.detail) ? `: ${data.detail}` : "";
     show({ state: "error", refused, detail: `HTTP ${resp.status}${said}` });
   }
 
