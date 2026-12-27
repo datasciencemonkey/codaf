@@ -16,7 +16,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from codaf.github.vault import DEFAULT_GITHUB_HOST
+from codaf.github.public_repo import DEFAULT_GITHUB_HOST
 from codaf.interfaces.components import SLOT_MAIN_AGENT, ComponentContext, ComponentRegistry
 
 
