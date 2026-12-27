@@ -1200,7 +1200,9 @@ class ValidationCycleView(View):
 
     cycle_id: str
     number: int
-    origin: Literal["first", "resubmit", "renewal"]
+    origin: Literal["first", "repeated"] = Field(
+        description="repeated: every check after the first, whatever started it"
+    )
     is_open: bool = Field(description="false: it was sent, so a change needs a new cycle")
     started_at: str
     checklist: str | None = Field(description="<track>@<version>; null until a track is set")
@@ -1327,7 +1329,7 @@ class ValidationWorkView(View):
 
 class AlertView(View):
     alert_id: int
-    kind: Literal["renewal_started", "no_longer_compliant", "needs_new_evidence", "lapsed"]
+    kind: Literal["new_check_started", "no_longer_compliant", "needs_new_evidence", "lapsed"]
     item_id: str | None
     created_at: str
 

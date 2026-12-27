@@ -5678,7 +5678,7 @@
           "kind": {
             "type": "string",
             "enum": [
-              "renewal_started",
+              "new_check_started",
               "no_longer_compliant",
               "needs_new_evidence",
               "lapsed"
@@ -11635,10 +11635,10 @@
             "type": "string",
             "enum": [
               "first",
-              "resubmit",
-              "renewal"
+              "repeated"
             ],
-            "title": "Origin"
+            "title": "Origin",
+            "description": "repeated: every check after the first, whatever started it"
           },
           "is_open": {
             "type": "boolean",
