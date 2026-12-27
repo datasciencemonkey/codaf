@@ -76,6 +76,12 @@ describe("which questions are asked", () => {
     ["It doesn’t need JDBC.", false],
     ["JDBC support is planned.", false],
     ["Admins may use JDBC.", false],
+    ["We dropped JDBC last year.", false],
+    ["JDBC was removed.", false],
+    ["We stopped using JDBC.", false],
+    // An abbreviation does not end the sentence that says no
+    ["It has no legacy drivers, e.g. JDBC.", false],
+    ["It does not need ODBC, etc. or JDBC.", false],
     // One sentence each way is not a yes
     ["It connects with JDBC. The cloud edition never uses JDBC.", false],
     ["It never stores data. It connects with JDBC.", true],
@@ -85,6 +91,15 @@ describe("which questions are asked", () => {
     const { ask, mentioned } = questionsFor(validationView(world));
     expect(mentioned.some((m) => m.fact.fact_id === "uses_jdbc")).toBe(yes);
     expect(ask.some((f) => f.fact_id === "uses_jdbc")).toBe(!yes);
+  });
+
+  it("asks when a demo point says no, whatever the description says", () => {
+    const world = everyStage().find((v) => v.id === "prove")!;
+    world.expectations = "It connects with JDBC.";
+    world.points[0].title = "The driver list shows JDBC is not selected";
+    const { ask, mentioned } = questionsFor(validationView(world));
+    expect(mentioned.some((m) => m.fact.fact_id === "uses_jdbc")).toBe(false);
+    expect(ask.some((f) => f.fact_id === "uses_jdbc")).toBe(true);
   });
 
   it("stops asking once a no changes nothing", () => {

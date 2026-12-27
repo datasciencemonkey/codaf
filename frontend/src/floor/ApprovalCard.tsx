@@ -15,7 +15,7 @@ import { repoLabel } from "./runsModel";
 import { RowFrame, RowGlyph, RowNumber, RowTime } from "./Row";
 import { askRow, stoppedAskRow, type RowModel } from "./rowModel";
 import { guardrailsHashFor } from "./floorRoute";
-import { HoldButton } from "./HoldButton";
+import { HoldButton } from "../components/HoldButton";
 import { AgentText } from "./AgentText";
 import { ViaBadge } from "./ViaBadge";
 

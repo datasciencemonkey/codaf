@@ -64,12 +64,15 @@ export function itemsBehind(factId: string, items: readonly ChecklistItem[]): Ch
  * A sentence that says no, or only maybe. Nothing is assumed from one: a wrong yes would keep items
  * on the list, and the partner would never be asked.
  */
-const UNSURE = /\b(?:no|not|never|none|neither|nor|cannot|without|except|avoids?|instead|rather|unlike|unsupported|planned|plans?|future|soon|later|roadmap|may|might|could|if|unless|optional(?:ly)?)\b|n['’]t\b/i;
+const UNSURE = /\b(?:no|not|never|none|neither|nor|cannot|without|except|avoids?|instead|rather|unlike|unsupported|dropped|removed|stopped|deprecated|discontinued|planned|plans?|future|soon|later|roadmap|may|might|could|if|unless|optional(?:ly)?)\b|n['’]t\b/i;
+
+/** Not after an abbreviation: a sentence cut in two there could lose its "no". */
+const SENTENCE_END = /(?<!\b(?:e\.g|i\.e|etc|vs|incl))[.!?;]\s|\n/i;
 
 /** The word, when every sentence that has it says yes; "" when one does not; null when none has it. */
 function said(word: RegExp, texts: readonly (string | null)[]): string | null {
   let found: string | null = null;
-  for (const sentence of texts.flatMap((t) => (t ?? "").split(/[.!?;]\s|\n/))) {
+  for (const sentence of texts.flatMap((t) => (t ?? "").split(SENTENCE_END))) {
     const hit = word.exec(sentence);
     if (!hit) continue;
     if (UNSURE.test(sentence)) return "";

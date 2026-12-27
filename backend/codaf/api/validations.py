@@ -431,6 +431,15 @@ def _stops(now: Snapshot) -> list[Any]:
     return [*now.stops, *([] if now.is_open else ["already_sent"])]
 
 
+# The record's words that would tell the partner of our dates, as the API says them
+_ALERT_KINDS = {"renewal_started": "new_check_started", "lapsed": "time_to_check_again"}
+
+
+def _origin(origin: str) -> Literal["first", "repeated"]:
+    """The partner never learns what started a repeated check, so not that we renew on a date."""
+    return "first" if origin == "first" else "repeated"
+
+
 def validation_view(
     now: Snapshot, *, package_approved: bool = False, leftover: str | None = None
 ) -> ValidationView:
@@ -453,7 +462,7 @@ def validation_view(
         cycle=ValidationCycleView(
             cycle_id=cycle["cycle_id"],
             number=cycle["number"],
-            origin=cycle["origin"],
+            origin=_origin(cycle["origin"]),
             is_open=now.is_open,
             started_at=cycle["started_at"].isoformat(),
             checklist=cycle["checklist"],
@@ -503,7 +512,8 @@ def validation_view(
         ],
         alerts=[
             AlertView(
-                alert_id=a["alert_id"], kind=a["kind"], item_id=a["item_id"],
+                alert_id=a["alert_id"], item_id=a["item_id"],
+                kind=_ALERT_KINDS.get(a["kind"], a["kind"]),
                 created_at=a["created_at"].isoformat(),
             )
             for a in now.alerts
@@ -526,7 +536,7 @@ def _manifest_view(manifest: dict[str, Any]) -> PackageManifestView:
             "commit_sha", "app_version", "validation_id", "cycle_id",
         )},
         # Older manifests in the record also say what started a repeated check
-        origin="first" if manifest["origin"] == "first" else "repeated",
+        origin=_origin(manifest["origin"]),
         format_version=manifest["format"],
         checklist=manifest["checklist"]["id"],
         checklist_sha256=manifest["checklist"]["sha256"],
@@ -1274,7 +1284,8 @@ async def _package_view(db: DbTarget, validation_id: str, request: Request) -> P
         can_send=now.can_send and now.is_open,
         stops=_stops(now),
         approved_at=_at(settled.get("approved_at")),
-        written_at=_at(settled.get("written_at")),
+        # On an approved row it is when a write began that did not end well
+        written_at=_at(settled.get("written_at")) if state == "written" else None,
     )
 
 

@@ -1,15 +1,19 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { ChecklistItem, Evidence } from "../api/validations";
+import { askMessage, splitSupplier, withSupplier } from "./colleague";
 import { waysToShow, type Way } from "./checklistModel";
 import { DemoPlayer, type Cue } from "./DemoPlayer";
 import { UserAgentForm } from "./Describe";
 import { usePage } from "./page";
-import { Go, Mark, Outcome, Said } from "./parts";
+import { Copy, Go, Mark, Outcome, Said } from "./parts";
 import { UploadBox } from "./UploadBox";
 import { useDoing, useDraft } from "./useValidation";
 import { clock, either, EVIDENCE_FROM, EVIDENCE_SAYS, SOURCE, STATUS, WHO } from "./words";
 
 // --- What was found ------------------------------------------------------------------------------
+
+/** Unread files named before "and N more". */
+const UNREAD = 5;
 
 /** One answer an item's status rests on. A moment opens the demo right there. */
 function EvidenceRow({ evidence, onPlay }: { evidence: Evidence; onPlay: ((at: number) => void) | null }) {
@@ -52,11 +56,15 @@ function EvidenceRow({ evidence, onPlay }: { evidence: Evidence; onPlay: ((at: n
           {labels.length > 0 && <p>It says: {labels.join(", ")}</p>}
         </Said>
       )}
+      {evidence.sound_read === false && <p className="fp-val-note" data-tone="warn">We could not hear this clip, so only the picture was used.</p>}
       {not_read.length > 0 && (
-        <p className="fp-val-note">
-          {not_read.length} {not_read.length === 1 ? "file was" : "files were"} not read: {not_read.slice(0, 3).join(", ")}
-          {not_read.length > 3 && ` and ${not_read.length - 3} more`}.
-        </p>
+        <div className="fp-val-unread">
+          <p className="fp-val-note">{not_read.length === 1 ? "One file could not be read:" : `${not_read.length} files could not be read:`}</p>
+          <ul className="fp-val-plain">
+            {not_read.slice(0, UNREAD).map((path) => <li className="fp-val-mono" key={path}>{path}</li>)}
+            {not_read.length > UNREAD && <li>and {not_read.length - UNREAD} more</li>}
+          </ul>
+        </div>
       )}
     </li>
   );
@@ -87,13 +95,14 @@ export function EvidenceList({ item }: { item: ChecklistItem }) {
 
 // --- Ways to show it -----------------------------------------------------------------------------
 
-const WAY: Readonly<Record<Way, string>> = {
+const WAY: Readonly<Record<Way | "ask", string>> = {
   demo: "Upload a clip",
   document: "Upload a document",
   diagram: "Upload a diagram",
   log: "Use your logs",
   repo: "Point to your code",
   tell: "Tell us instead",
+  ask: "Ask a colleague",
 };
 
 /** Asks the server to look again at everything that is not settled. */
@@ -130,22 +139,61 @@ function Repo({ primary }: { primary: boolean }) {
 
 function Tell({ item, primary, onDone }: { item: ChecklistItem; primary: boolean; onDone(): void }) {
   const { id: validation, write } = usePage();
+  // A new answer replaces the one before it, so that one is what there is to change
+  const before = splitSupplier(item.evidence.find((e) => e.source === "partner")?.words ?? "");
   // Kept while a check that finishes moves the page on to another item
-  const [words, setWords, saved] = useDraft(`${validation}:${item.item_id}`, "");
+  const [words, setWords, saved] = useDraft(`${validation}:${item.item_id}`, before.words);
+  const [from, setFrom] = useState(before.from);
   const { busy, error, run } = useDoing();
   const id = useId();
+  const text = withSupplier(words, from);
   return (
-    <form className="fp-val-form" onSubmit={(e) => { e.preventDefault(); if (words.trim()) void run(() => write((api, v) => api.claim(v, item.item_id, words))).then((ok) => { if (ok) { saved(); onDone(); } }); }}>
+    <form
+      className="fp-val-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!words.trim()) return;
+        void run(() => write((api, v) => api.claim(v, item.item_id, text))).then((ok) => {
+          if (!ok) return;
+          saved();
+          onDone();
+        });
+      }}
+    >
       <div className="fp-val-field">
         <label htmlFor={id}>In your own words</label>
-        <textarea id={id} className="fp-val-input fp-val-area" rows={3} maxLength={4000} value={words} onChange={(e) => setWords(e.target.value)} />
+        <textarea id={id} className="fp-val-input fp-val-area" rows={3} maxLength={3800} value={words} onChange={(e) => setWords(e.target.value)} />
+      </div>
+      <div className="fp-val-field">
+        <label htmlFor={`${id}-from`}>Who supplied the answer or the file, if not you</label>
+        <input id={`${id}-from`} className="fp-val-input" value={from} maxLength={120} placeholder="Dana, platform team" autoComplete="off" onChange={(e) => setFrom(e.target.value)} />
         <p className="fp-val-note">
-          Databricks will check it.{item.who === "partner_confirms" ? "" : " It earns no points until something shows it."}
+          Both go into the package, and Databricks will check them.{item.who === "partner_confirms" ? "" : " Words alone earn no points: something has to show it."}
         </p>
       </div>
       <div className="fp-val-row fp-val-actions"><Go primary={primary} busy={busy} busyLabel="Saving" disabled={!words.trim()}>Save what you said</Go></div>
       <Outcome error={error} />
     </form>
+  );
+}
+
+function Ask({ item, onNote }: { item: ChecklistItem; onNote(): void }) {
+  const { view } = usePage();
+  const message = askMessage(view, item);
+  return (
+    <div className="fp-val-form">
+      <div className="fp-val-code">
+        <div className="fp-val-row">
+          <p className="fp-val-code-title">A message to send them</p>
+          <Copy text={message} label="Copy the message" />
+        </div>
+        <div className="fp-val-message" tabIndex={0} role="group" aria-label="The message">{message}</div>
+      </div>
+      <div className="fp-val-row">
+        <button type="button" className="fp-val-quiet" onClick={onNote}>Note who supplied it</button>
+        <p className="fp-val-note">They need no account. Upload what they send you, or save their answer.</p>
+      </div>
+    </div>
   );
 }
 
@@ -162,18 +210,30 @@ function Logs({ primary }: { primary: boolean }) {
 
 /** The easiest way is open; the others are one press away. */
 export function Ways({ item, primary, startOpen }: { item: ChecklistItem; primary: boolean; startOpen: boolean }) {
-  const ways = waysToShow(item);
-  const [picked, setPicked] = useState<Way | null>(startOpen ? (ways[0] ?? null) : null);
-  const way = picked && ways.includes(picked) ? picked : startOpen ? ways[0] : null;
+  const proofs = waysToShow(item);
+  // A colleague can help with anything that is still the partner's to answer, shown already or not
+  const ways: (Way | "ask")[] = ["databricks", "not_applicable"].includes(item.status) ? [] : [...proofs, "ask"];
+  const [picked, setPicked] = useState<Way | "ask" | null>(startOpen ? (ways[0] ?? null) : null);
+  // "tell" also opens from the note under a colleague's message, on an item that needs nothing more
+  const way = picked && (ways.includes(picked) || (picked === "tell" && ways.length > 0)) ? picked : startOpen ? ways[0] : null;
+  // A way that is opened takes its own button away: focus goes on into what it opened
+  const box = useRef<HTMLDivElement>(null);
+  const before = useRef(picked);
+  useEffect(() => {
+    if (before.current === picked) return;
+    before.current = picked;
+    if (document.activeElement === document.body) box.current?.querySelector<HTMLElement>("input:not([hidden]), textarea, button")?.focus();
+  }, [picked]);
   if (ways.length === 0) return null;
   return (
-    <div className="fp-val-ways">
+    <div className="fp-val-ways" ref={box}>
       {way === "demo" && <UploadBox key="demo" kind="demo" primary={primary} />}
       {way === "document" && <UploadBox key="other" kind="other" primary={primary} />}
       {way === "diagram" && <UploadBox key="diagram" kind="diagram" primary={primary} />}
       {way === "log" && <Logs primary={primary} />}
       {way === "repo" && <Repo primary={primary} />}
       {way === "tell" && <Tell item={item} primary={primary} onDone={() => setPicked(null)} />}
+      {way === "ask" && <Ask item={item} onNote={() => setPicked("tell")} />}
       {ways.some((w) => w !== way) && (
         <div className="fp-val-row" role="group" aria-label={way ? "Other ways to show it" : "Ways to show it"}>
           {way && <span className="fp-val-note">Or</span>}

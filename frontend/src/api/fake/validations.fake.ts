@@ -1,4 +1,5 @@
-import type { ChecklistItem, Evidence, Fact, FileKind, NextStep, Point, ValidationFile, ValidationSettings, ValidationSummary, ValidationView } from "../validations";
+import type { ChecklistItem, Evidence, Fact, FileKind, Manifest, NextStep, PackageView, Point, ValidationFile, ValidationSettings, ValidationSummary, ValidationView } from "../validations";
+import { sha256Bytes } from "./sha256.fake";
 import { CONNECTED_FACTS, CONNECTED_ITEMS, type FakeItem } from "./checklist.fake";
 
 /**
@@ -30,6 +31,13 @@ export interface FakeValidation {
   work: ValidationView["work"];
   alerts: ValidationView["alerts"];
   sentAt: string | null;
+  cycle: number;
+  commit: string | null;
+  /** The hash the owner approved. It counts only while the package still has it. */
+  approved: string | null;
+  /** What was sent, kept as it was. */
+  sent: PackageView | null;
+  leftover: string | null;
 }
 
 export interface ValidationsWorld {
@@ -37,7 +45,8 @@ export interface ValidationsWorld {
   list: FakeValidation[];
   /** Uploads, playback and the check answer "not available yet". */
   soon: boolean;
-  /** Refuse the next upload of this name, in the server's words. */
+  /** The next send answers this. `anyway`: the package went out, and only the answer was lost. */
+  sendAnswers: { status: number; code: string; message: string; stops?: string[]; anyway?: boolean } | null;
   refuseUpload: { name: string; status: number; code: string; message: string } | null;
 }
 
@@ -57,7 +66,7 @@ const OTHER_ITEMS: readonly FakeItem[] = [
 
 export const noEvidence = (over: Partial<Evidence>): Evidence => ({
   source: "demo", answer: "supports", observed_at: AT, file_id: null, commit_sha: null, words: null, reasoning: null,
-  citations: [], not_read: [], moments: [], labels: [], page: null, log_window: null, log_rows: null, ...over,
+  citations: [], not_read: [], moments: [], labels: [], page: null, sound_read: null, log_window: null, log_rows: null, ...over,
 });
 
 const file = (id: string, kind: FileKind, name: string, over: Partial<ValidationFile> = {}): ValidationFile => ({
@@ -82,7 +91,7 @@ const EXPECTATIONS =
 
 const blank = (id: string, product: string, over: Partial<FakeValidation> = {}): FakeValidation => ({
   id, partner: "Acme", product, createdAt: AT, track: null, proposed: null, expectations: null, userAgent: null, repo: null,
-  facts: {}, points: [], files: [], evidence: {}, work: [], alerts: [], sentAt: null, ...over,
+  facts: {}, points: [], files: [], evidence: {}, work: [], alerts: [], sentAt: null, cycle: 1, commit: null, approved: null, sent: null, leftover: null, ...over,
 });
 
 const moment = (start_s: number, what: string, on_screen: string | null = null) => ({ start_s, end_s: start_s + 5, what, on_screen });
@@ -129,14 +138,79 @@ export function everyStage(): FakeValidation[] {
         ],
       },
     }),
-    blank("review", "Acme Reports", {
-      ...base,
-      facts: Object.fromEntries(CONNECTED_FACTS.map((f) => [f.id, { value: false, reason: "The product does not do this.", at: AT }])),
-      evidence: Object.fromEntries(CONNECTED_ITEMS.filter((i) => i.proof.length).map((i) => [i.id, i.proof.map(([source]) => noEvidence({ source, file_id: "demo1" }))])),
-    }),
-    blank("sent", "Acme Classic", { ...base, evidence: PROVED, sentAt: "2026-12-20T10:00:00Z" }),
+    ready("review", "Acme Reports"),
+    approvedOne(),
+    sentOne(),
   ];
 }
+
+/** Everything shown, with something in every part of the package. */
+function ready(id: string, product: string): FakeValidation {
+  return blank(id, product, {
+      ...base,
+      repo: "acme/reports", commit: "4f1c2a90b7de3318c05a6f2e9d714b8860aa3c55",
+      files: [
+        ...base.files, file("guide", "other", "setup-guide.pdf", { size_bytes: 2_100_000, media_type: "application/pdf" }),
+        file("old", "demo", "first-try.mp4", { state: "removed" }),
+      ],
+      facts: Object.fromEntries(CONNECTED_FACTS.map((f) => [f.id, { value: false, reason: "The product does not do this.", at: AT }])),
+      evidence: {
+        ...Object.fromEntries(CONNECTED_ITEMS.filter((i) => i.proof.length).map((i) => [i.id, i.proof.map(([source]) => noEvidence({ source, file_id: source === "document" ? "guide" : source === "diagram" ? "diagram1" : "demo1" }))])),
+        ...PROVED,
+        "connected.uc.acceptable_use": [noEvidence({ source: "partner", words: "We keep table names only, and only while a person is signed in.\n\nSupplied by Dana, legal." })],
+      },
+  });
+}
+
+function approvedOne(): FakeValidation {
+  const v = ready("approved", "Acme Alerts");
+  v.approved = packageView(v).manifest_sha256;
+  return v;
+}
+
+function sentOne(): FakeValidation {
+  const v = ready("sent", "Acme Classic");
+  v.sent = { ...packageView(v), state: "written", can_send: false, stops: ["already_sent"], approved_at: "2026-12-20T09:58:00Z", written_at: "2026-12-20T10:00:00Z" };
+  v.sentAt = "2026-12-20T10:00:00Z";
+  return v;
+}
+
+const hex = (text: string) => [...sha256Bytes(new TextEncoder().encode(text))].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+/** `package.build_manifest`, as the screen gets it. */
+function manifestOf(v: FakeValidation, view: ValidationView): Manifest {
+  const files = (state: ValidationFile["state"]) =>
+    v.files.filter((f) => f.kind !== "repo_bundle" && f.state === state)
+      .map((f) => ({ file_id: f.file_id, kind: f.kind, name: f.name, size_bytes: f.size_bytes, sha256: hex(f.file_id) }));
+  return {
+    partner_name: v.partner, product_name: v.product, track: v.track ?? "connected_isv", cycle_number: v.cycle, checklist: `${v.track}@1`,
+    checklist_sha256: hex("checklist"), score: view.score, expectations: v.expectations ?? "", files: files("checked").map((f) => ({ ...f, contradicted: null, entry: `files/${f.file_id}-${f.name}` })),
+    removed_files: files("removed").map((f) => ({ ...f, entry: null, contradicted: ["connected.uc.managed_tables"] })),
+    points: v.points.filter((p) => p.state === "confirmed").map(({ title, detail, source, file_id, start_s }) => ({ title, detail, source, file_id, start_s })),
+    facts: Object.entries(v.facts).map(([fact_id, f]) => ({ fact_id, value: f.value, reason: f.value ? null : f.reason })),
+    items: view.items.map((i) => ({
+      item_id: i.item_id, title: i.title, must_pass: i.must_pass, status: i.status, claim: i.evidence.find((e) => e.source === "partner")?.words ?? null,
+      evidence: i.evidence.filter((e) => e.source !== "partner").map((e) => ({
+        source: e.source, answer: e.answer, file_id: e.file_id, moments: e.moments.map(({ start_s, end_s }) => ({ start_s, end_s })),
+      })),
+    })),
+    commit_sha: v.commit, app_version: "0.1.0", format_version: "partyfact-package@1", validation_id: v.id, cycle_id: `${v.id}-c${v.cycle}`,
+    origin: v.cycle > 1 ? "repeated" : "first",
+  };
+}
+
+function packageView(v: FakeValidation): PackageView {
+  if (v.sent) return v.sent;
+  const view = validationView(v);
+  const manifest = manifestOf(v, view);
+  const sha = hex(JSON.stringify(manifest));
+  const approved = isApproved(v, sha);
+  return {
+    state: approved ? "approved" : "draft", manifest, manifest_sha256: sha, can_send: view.can_send, stops: view.stops,
+    approved_at: approved ? AT : null, written_at: null,
+  };
+}
+const isApproved = (v: FakeValidation, sha: string) => v.approved === sha;
 
 function work(kind: ValidationView["work"][number]["kind"], state: ValidationView["work"][number]["state"], fileId: string | null) {
   return { work_id: `w-${kind}-${fileId}`, kind, state, waiting_for: null, file_id: fileId, error_code: null, updated_at: AT };
@@ -147,7 +221,7 @@ const VOLUMES = { private_volume: "/Volumes/main/partyfact/uploads", outbox_volu
 /** An install with nothing in it has not been told where files go yet. */
 export const seedValidations = (list: FakeValidation[] = []): ValidationsWorld => ({
   settings: { private_volume: null, outbox_volume: null, warehouse_id: null, set_by_deploy: [], ready: false, ...(list.length ? VOLUMES : {}) },
-  list, soon: false, refuseUpload: null,
+  list, soon: false, refuseUpload: null, sendAnswers: null,
 });
 
 // --- What the server computes ------------------------------------------------------------------
@@ -226,6 +300,7 @@ export function validationView(v: FakeValidation): ValidationView {
     : v.points.some((p) => p.state === "proposed") ? ["show", "confirm_points"]
     : !v.track ? ["show", "confirm_track"]
     : stops.length ? (bad ? ["prove", "fix_item", bad] : busy ? ["prove", "wait_for_checks"] : unproven ? ["prove", "prove_item", unproven] : ["prove", "review_facts"])
+    : v.approved !== null && isApproved(v, hex(JSON.stringify(manifestOf(v, { items, score } as ValidationView)))) ? ["send", "send_package"]
     : ["review", "review_package"];
   const [who, text] = TEXT[code];
   const facts: Fact[] = (v.track === "connected_isv" ? CONNECTED_FACTS : []).map((f) => {
@@ -236,14 +311,14 @@ export function validationView(v: FakeValidation): ValidationView {
     validation_id: v.id, partner_name: v.partner, product_name: v.product, created_at: v.createdAt, track: v.track, stage,
     next_step: { code, who, text: text.replace("{title}", about?.title ?? ""), item_id: about?.item_id ?? null },
     score, can_send: stops.length === 0, items_verified: counted.filter((i) => i.status === "verified").length, items_total: counted.length,
-    cycle_number: 1, sent_at: v.sentAt, track_confirmed_at: v.track ? AT : null, proposed_track: v.proposed?.[0] ?? null,
+    cycle_number: v.cycle, sent_at: v.sentAt, track_confirmed_at: v.track ? AT : null, proposed_track: v.proposed?.[0] ?? null,
     proposed_track_reason: v.proposed?.[1] ?? null, expectations: v.expectations, expectations_confirmed_at: v.expectations ? AT : null,
     user_agent_product: v.userAgent, stops,
     cycle: {
-      cycle_id: `${v.id}-c1`, number: 1, origin: "first", is_open: !v.sentAt, started_at: AT, checklist: v.track ? `${v.track}@1` : null,
-      checklist_status: v.track ? "draft" : null, checklist_changed: false, repo: v.repo, source_file_id: null, commit_sha: null,
+      cycle_id: `${v.id}-c${v.cycle}`, number: v.cycle, origin: v.cycle > 1 ? "repeated" : "first", is_open: !v.sentAt, started_at: AT, checklist: v.track ? `${v.track}@1` : null,
+      checklist_status: v.track ? "draft" : null, checklist_changed: false, repo: v.repo, source_file_id: null, commit_sha: v.commit,
     },
-    items, facts, points: v.points, files: v.files, work: v.work, alerts: v.alerts,
+    items, facts, points: v.points, files: v.files, work: v.work, alerts: v.alerts, outbox_leftover: v.leftover,
   };
 }
 
@@ -351,6 +426,46 @@ export function validationRoutes(world: ValidationsWorld, changed: (id: string) 
       v.files.push(file(id, kind, name, { state: "received", duration_s: null }));
       v.work.push(work("check_file", "running", id));
     }, 201)],
+    ["POST", on("/cycles"), (m) => {
+      const v = world.list.find((x) => x.id === decodeURIComponent(m[1]));
+      if (!v) return GONE;
+      if (!v.track) return refuse(409, "track_not_confirmed", "Confirm the partner type first.");
+      const files = v.files.filter((f) => f.state === "checked");
+      Object.assign(v, { cycle: v.cycle + 1, sentAt: null, sent: null, approved: null, commit: null, files, evidence: {}, points: v.points.filter((p) => p.state === "confirmed"), work: [] });
+      changed(v.id);
+      return { status: 201, body: validationView(v) };
+    }],
+    ["GET", on("/package"), (m) => {
+      const v = world.list.find((x) => x.id === decodeURIComponent(m[1]));
+      return !v ? GONE : world.soon ? SOON : { status: 200, body: packageView(v) };
+    }],
+    ["POST", on("/package/approve"), write((v, _m, body) => {
+      const now = packageView(v);
+      if (now.manifest_sha256 !== body.manifest_sha256)
+        return refuse(409, "package_changed", "Something changed since the package was approved. Review it and approve it again.");
+      v.approved = now.manifest_sha256;
+      changed(v.id);
+      return { status: 200, body: packageView(v) };
+    })],
+    ["POST", on("/package/send"), (m, body) => {
+      const v = world.list.find((x) => x.id === decodeURIComponent(m[1]));
+      if (!v) return GONE;
+      if (v.sent && v.sent.manifest_sha256 !== body.manifest_sha256) return refuse(409, "no_open_cycle", "This was already sent. Start a new check to change anything.");
+      if (v.sent) return { status: 200, body: v.sent };
+      const told = world.sendAnswers;
+      world.sendAnswers = null;
+      const now = packageView(v);
+      if (!told && now.manifest_sha256 !== body.manifest_sha256)
+        return refuse(409, "package_changed", "Something changed since the package was approved. Review it and approve it again.");
+      if (!told && now.state !== "approved") return refuse(409, "not_approved", "Review the package and approve it before you send it.");
+      if (!told || told.anyway) {
+        v.sent = { ...now, state: "written", can_send: false, stops: ["already_sent"], written_at: AT };
+        v.sentAt = AT;
+        changed(v.id);
+      }
+      if (told) return { status: told.status, body: { detail: { code: told.code, message: told.message, ...(told.stops ? { stops: told.stops } : {}) } } };
+      return { status: 200, body: v.sent };
+    }],
     ["DELETE", on("/files/([^/]+)"), write((v, m) => {
       const found = v.files.find((f) => f.file_id === m[2]);
       if (!found) return GONE;

@@ -94,9 +94,6 @@ If you see something else:
 5. **Review and send.** You read exactly what the package holds and approve it. Only then does the
    app write it to your outbox. If anything changes after that, it asks you to approve again.
 
-> **Not on screen yet:** step 5. The server can already do it, and its page arrives in the next
-> release. Until then the app keeps your work and says that nothing was sent.
-
 Checks run in the background, so you can close the page. They use your Databricks sign-in: if it
 expires, they pause until you open the app again. A log search with no rows yet looks again every
 hour, for a day. When nothing is waiting, the app does nothing.
