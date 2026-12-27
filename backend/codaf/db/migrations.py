@@ -1106,6 +1106,7 @@ MIGRATION_V211_SQL: tuple[str, ...] = (
     CREATE UNIQUE INDEX IF NOT EXISTS validation_files_live ON codaf.validation_files
     (cycle_id, sha256) WHERE state IN ('received', 'checked')
     """,
+    "CREATE INDEX IF NOT EXISTS validation_files_cycle ON codaf.validation_files (cycle_id)",
     # A cycle's source bundle, and a point's clip, are files of that same cycle. Added here, not
     # in the table, because the two tables refer to each other.
     "ALTER TABLE codaf.validation_cycles DROP CONSTRAINT IF EXISTS validation_cycles_source_file",
@@ -1119,7 +1120,7 @@ MIGRATION_V211_SQL: tuple[str, ...] = (
         cycle_id TEXT NOT NULL REFERENCES codaf.validation_cycles (cycle_id),
         {_OWNED},
         title TEXT NOT NULL CHECK (char_length(title) BETWEEN 1 AND 200),
-        detail TEXT,
+        detail TEXT CHECK (char_length(detail) <= 2000),
         source TEXT NOT NULL CHECK (source IN ('demo', 'partner')),
         file_id TEXT,
         start_s DOUBLE PRECISION CHECK (start_s >= 0),
@@ -1163,6 +1164,11 @@ MIGRATION_V211_SQL: tuple[str, ...] = (
     WHERE state IN ('waiting', 'ready', 'running')
     """,
     "CREATE INDEX IF NOT EXISTS validation_work_cycle ON codaf.validation_work (cycle_id)",
+    # What a runner pass looks for: rows to run, to wake or to reclaim, in any validation
+    """
+    CREATE INDEX IF NOT EXISTS validation_work_open ON codaf.validation_work (state, due_at)
+    WHERE state IN ('waiting', 'ready', 'running')
+    """,
     # Append-only. `work_id` has no foreign key: a partner's claim is `claim-<uuid4>`.
     f"""
     CREATE TABLE IF NOT EXISTS codaf.validation_observations (
@@ -1178,7 +1184,9 @@ MIGRATION_V211_SQL: tuple[str, ...] = (
             CHECK (observation IN ('supports', 'contradicts', 'not_found', 'unusable')),
         work_id TEXT NOT NULL,
         evidence JSONB NOT NULL,
-        observed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        observed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        CHECK (source <> 'partner'
+            OR COALESCE(char_length(evidence ->> 'words'), 0) BETWEEN 1 AND 4000)
     )
     """,
     """

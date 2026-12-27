@@ -124,19 +124,18 @@
   },
   {
    "id": "mcpm.tools_list",
-   "title": "A list of the tools",
-   "why": "Customers and the reviewer need to know what the server can do.",
+   "title": "A list of the tools, with the planned ones",
+   "why": "Customers and the reviewer need to know what the server can do, and what comes next.",
    "must_pass": true,
-   "who": "app",
+   "who": "partner_proof",
    "proof": [
     [
-     "repo",
      "document"
     ]
    ],
    "applies_when": [],
-   "ask": "List each tool with a description, and any tools you plan to add.",
-   "question": "Is there a list of every tool with a description of each?",
+   "ask": "List each tool with a description, and the tools you plan to add. If none are planned, say so.",
+   "question": "Is there a list of every tool with a description of each, which also names the planned tools or says there are none?",
    "source_url": "https://isvpartners.databricks.com/docs/data-collaboration/mcp-marketplace-validation#information-to-prepare"
   },
   {

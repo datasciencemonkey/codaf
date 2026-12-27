@@ -5,16 +5,21 @@ Each function takes the app's pool, or a connection when the caller already hold
 only by ``create_work_for``, in the transaction of the event that calls for it, so a caller wakes
 the runner after the function returns. Every write first locks its validation's row, so the owner's
 requests and the runner take turns.
+
+A function for a request takes the ``owner`` making it, and answers ``not_found`` for anything that
+is not theirs, exactly as for something that does not exist. The functions in ``RUNNER_ONLY``, at
+the end of the file, check no owner: never call one with an id that came from a request.
 """
 
 from __future__ import annotations
 
 import contextlib
+import math
 import re
 import uuid
 from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 import psycopg
 from psycopg import sql
@@ -29,12 +34,19 @@ from codaf.validation.status import Basis, ItemResult, Observation, can_send, ev
 Row = dict[str, Any]
 Event = Literal[
     "file_received", "file_checked", "file_removed", "points_confirmed", "expectations_confirmed",
-    "track_confirmed", "source_set", "cycle_copied", "cycle_ended", "check",
+    "track_confirmed", "source_set", "user_agent_set", "cycle_copied", "cycle_ended", "check",
 ]
 AlertKind = Literal["renewal_started", "no_longer_compliant", "needs_new_evidence", "lapsed"]
 # The proof source each kind of file is evidence for (a repo bundle is read as `repo`)
 FILE_SOURCE = {"demo": "demo", "diagram": "diagram", "other": "document"}
 EVIDENCE_KINDS = ("match_evidence", "read_diagram", "repo_review", "log_check")
+RUNNER_ONLY = frozenset({
+    "open_renewal", "mark_file_checked", "mark_file_rejected", "propose_points", "add_observation",
+    "store_proposed_track", "resolve_commit", "raise_alert", "create_work_for",
+})
+# In place of an owner. Not None, so a request that lost its owner is refused, not let through.
+_RUNNER: Final = object()
+_FILE_PATH_RE = re.compile(r"(/Volumes/[^/]+/[^/]+/[^/]+)((?:/(?!\.{1,2}(?:/|$))[A-Za-z0-9._-]+)+)")
 _VOLUME_RE = re.compile(r"/Volumes/([A-Za-z0-9_-]+)/([A-Za-z0-9_-]+)/([A-Za-z0-9_-]+)")
 
 
@@ -117,20 +129,38 @@ def _new_id() -> str:
     return uuid.uuid4().hex
 
 
-async def _lock(conn: psycopg.AsyncConnection, validation_id: str) -> Row:
+def _text(field: str, value: str, limit: int) -> str:
+    """The trimmed text, or ``<field>_empty``, ``_too_long`` or ``_invalid`` (Postgres takes no NUL
+    and no lone surrogate)."""
+    text = value.strip()
+    if not text:
+        raise RecordError(f"{field}_empty")
+    if len(text) > limit:
+        raise RecordError(f"{field}_too_long")
+    if "\x00" in text or any("\ud800" <= c <= "\udfff" for c in text):
+        raise RecordError(f"{field}_invalid")
+    return text
+
+
+async def _lock(conn: psycopg.AsyncConnection, validation_id: str, owner: object) -> Row:
+    """The owner's validation, locked; any validation for ``_RUNNER``."""
+    unscoped = owner is _RUNNER
     row = await _one(
         conn,
-        "SELECT * FROM codaf.validations WHERE validation_id = %s FOR NO KEY UPDATE",
-        validation_id,
+        "SELECT * FROM codaf.validations WHERE validation_id = %s"
+        " AND (%s OR launched_by = %s) FOR NO KEY UPDATE",
+        validation_id, unscoped, None if unscoped else owner,
     )
     if row is None:
-        raise RecordError("validation_not_found")
+        raise RecordError("not_found")
     return row
 
 
-async def _lock_open(conn: psycopg.AsyncConnection, validation_id: str) -> tuple[Row, Row]:
-    """The validation, locked, and its open cycle."""
-    validation = await _lock(conn, validation_id)
+async def _lock_open(
+    conn: psycopg.AsyncConnection, validation_id: str, owner: str
+) -> tuple[Row, Row]:
+    """The owner's validation, locked, and its open cycle."""
+    validation = await _lock(conn, validation_id, owner)
     cycle = await _one(
         conn,
         "SELECT * FROM codaf.validation_cycles"
@@ -142,28 +172,27 @@ async def _lock_open(conn: psycopg.AsyncConnection, validation_id: str) -> tuple
     return validation, cycle
 
 
-async def _lock_cycle(conn: psycopg.AsyncConnection, cycle_id: str) -> tuple[Row, Row]:
+async def _lock_cycle(
+    conn: psycopg.AsyncConnection, cycle_id: str, owner: object
+) -> tuple[Row, Row]:
     """A cycle, open or not, and its validation, locked."""
-    found = await _one(
-        conn, "SELECT validation_id FROM codaf.validation_cycles WHERE cycle_id = %s", cycle_id
-    )
+    query = "SELECT * FROM codaf.validation_cycles WHERE cycle_id = %s"
+    found = await _one(conn, query, cycle_id)
     if found is None:
-        raise RecordError("cycle_not_found")
-    validation = await _lock(conn, found["validation_id"])
-    cycle = await _one(
-        conn, "SELECT * FROM codaf.validation_cycles WHERE cycle_id = %s", cycle_id
-    )
+        raise RecordError("not_found")
+    validation = await _lock(conn, found["validation_id"], owner)
+    cycle = await _one(conn, query, cycle_id)
     assert cycle is not None
     return validation, cycle
 
 
 async def _lock_file(conn: psycopg.AsyncConnection, file_id: str) -> tuple[Row, Row, Row]:
-    """A file as it is once its validation is locked, with that validation and its cycle."""
+    """For the runner: a file as it is once its validation is locked, with that and its cycle."""
     query = "SELECT * FROM codaf.validation_files WHERE file_id = %s"
     found = await _one(conn, query, file_id)
     if found is None:
-        raise RecordError("file_not_found")
-    validation, cycle = await _lock_cycle(conn, found["cycle_id"])
+        raise RecordError("not_found")
+    validation, cycle = await _lock_cycle(conn, found["cycle_id"], _RUNNER)
     file = await _one(conn, query, file_id)
     assert file is not None
     return validation, cycle, file
@@ -249,13 +278,15 @@ async def create_validation(
     team_id: str = "default",
     factory_id: str | None = None,
 ) -> str:
+    partner_name = _text("partner_name", partner_name, 80)
+    product_name = _text("product_name", product_name, 120)
     owner = {"team_id": team_id, "launched_by": launched_by, "factory_id": factory_id}
     validation_id = _new_id()
     try:
         async with _tx(db) as conn:
             await _insert(
                 conn, "validations", owner, validation_id=validation_id,
-                partner_name=partner_name.strip(), product_name=product_name.strip(),
+                partner_name=partner_name, product_name=product_name,
             )
             await _insert(
                 conn, "validation_cycles", owner, cycle_id=_new_id(),
@@ -343,14 +374,14 @@ async def _newest_cycle(conn: psycopg.AsyncConnection, validation_id: str) -> Ro
         validation_id,
     )
     if cycle is None:
-        raise RecordError("cycle_not_found")
+        raise RecordError("not_found")
     return cycle
 
 
-async def open_resubmit(db: DbTarget, validation_id: str) -> str:
+async def open_resubmit(db: DbTarget, validation_id: str, *, owner: str) -> str:
     """Start again from the newest cycle, on the same checklist version; an unsent one closes."""
     async with _tx(db) as conn:
-        validation = await _lock(conn, validation_id)
+        validation = await _lock(conn, validation_id, owner)
         if validation["track"] is None:
             raise RecordError("track_not_confirmed")
         previous = await _newest_cycle(conn, validation_id)
@@ -363,38 +394,10 @@ async def open_resubmit(db: DbTarget, validation_id: str) -> str:
         return cycle_id
 
 
-async def open_renewal(db: DbTarget, validation_id: str) -> str | None:
-    """The runner's yearly check: a new cycle when ``next_check_at`` has passed, else None.
-
-    With a cycle already open, that one is the fresh check, so only the date is cleared. Creates no
-    work: a renewal waits for the partner's new demo.
-    """
-    async with _tx(db) as conn:
-        validation = await _lock(conn, validation_id)
-        due = await conn.execute(
-            "UPDATE codaf.validations SET next_check_at = NULL"
-            " WHERE validation_id = %s AND next_check_at <= NOW()",
-            (validation_id,),
-        )
-        if due.rowcount == 0:
-            return None
-        previous = await _newest_cycle(conn, validation_id)
-        if previous["sent_at"] is None and previous["closed_at"] is None:
-            return None
-        track = validation["track"]
-        checklist, sha256 = load_checklist(track, current_version(track))
-        cycle_id = await _next_cycle(
-            conn, validation, previous, origin="renewal", checklist=checklist.ref,
-            checklist_sha256=sha256,
-        )
-        await raise_alert(conn, cycle_id, "renewal_started")
-        return cycle_id
-
-
-async def mark_sent(db: DbTarget, cycle_id: str) -> bool:
+async def mark_sent(db: DbTarget, cycle_id: str, *, owner: str) -> bool:
     """Record that the open cycle's package was sent, and set the dates that follow from it."""
     async with _tx(db) as conn:
-        validation, _ = await _lock_cycle(conn, cycle_id)
+        validation, _ = await _lock_cycle(conn, cycle_id, owner)
         sent = await conn.execute(
             "UPDATE codaf.validation_cycles SET sent_at = NOW()"
             " WHERE cycle_id = %s AND sent_at IS NULL AND closed_at IS NULL",
@@ -415,7 +418,7 @@ async def mark_sent(db: DbTarget, cycle_id: str) -> bool:
 # --- What the partner says --------------------------------------------------------------------
 
 
-async def confirm_track(db: DbTarget, validation_id: str, track: str) -> str:
+async def confirm_track(db: DbTarget, validation_id: str, track: str, *, owner: str) -> str:
     """Confirm the partner type, and return the open cycle, which uses that type's checklist.
 
     Before anything was observed the open cycle just switches checklist. After that a change closes
@@ -427,7 +430,7 @@ async def confirm_track(db: DbTarget, validation_id: str, track: str) -> str:
         raise RecordError("unknown_track") from None
     try:
         async with _tx(db) as conn:
-            validation, cycle = await _lock_open(conn, validation_id)
+            validation, cycle = await _lock_open(conn, validation_id, owner)
             cycle_id = str(cycle["cycle_id"])
             if validation["track"] == track:
                 return cycle_id
@@ -454,17 +457,24 @@ async def confirm_track(db: DbTarget, validation_id: str, track: str) -> str:
                     conn, validation, cycle, origin="resubmit", checklist=checklist.ref,
                     checklist_sha256=sha256,
                 )
+            # An answer to a question this checklist does not ask is not about it
+            await conn.execute(
+                "DELETE FROM codaf.validation_facts"
+                " WHERE cycle_id = %s AND NOT fact_id = ANY(%s)",
+                (cycle_id, [f.id for f in checklist.facts]),
+            )
             await create_work_for(conn, "track_confirmed", cycle_id=cycle_id)
             return cycle_id
     except psycopg.errors.UniqueViolation:
         raise RecordError("validation_exists") from None
 
 
-async def confirm_expectations(db: DbTarget, validation_id: str, text: str) -> None:
-    if not text.strip():
-        raise RecordError("expectations_empty")
+async def confirm_expectations(
+    db: DbTarget, validation_id: str, text: str, *, owner: str
+) -> None:
+    text = _text("expectations", text, 8000)
     async with _tx(db) as conn:
-        _, cycle = await _lock_open(conn, validation_id)
+        _, cycle = await _lock_open(conn, validation_id, owner)
         await conn.execute(
             "UPDATE codaf.validations SET expectations = %s, expectations_confirmed_at = NOW()"
             " WHERE validation_id = %s",
@@ -473,12 +483,12 @@ async def confirm_expectations(db: DbTarget, validation_id: str, text: str) -> N
         await create_work_for(conn, "expectations_confirmed", cycle_id=cycle["cycle_id"])
 
 
-async def set_user_agent(db: DbTarget, validation_id: str, product: str) -> None:
-    """Set the User-Agent the logs are searched for. A log check waiting on another one ends."""
+async def set_user_agent(db: DbTarget, validation_id: str, product: str, *, owner: str) -> None:
+    """Set the User-Agent the logs are searched for, and search again for the new one."""
     if re.fullmatch(r"[A-Za-z0-9._-]{1,128}", product) is None:
         raise RecordError("bad_user_agent")
     async with _tx(db) as conn:
-        validation, cycle = await _lock_open(conn, validation_id)
+        validation, cycle = await _lock_open(conn, validation_id, owner)
         if validation["user_agent_product"] == product:
             return
         await conn.execute(
@@ -486,15 +496,23 @@ async def set_user_agent(db: DbTarget, validation_id: str, product: str) -> None
             (product, validation_id),
         )
         await _cancel(conn, cycle["cycle_id"], kinds=("log_check",))
+        await create_work_for(conn, "user_agent_set", cycle_id=cycle["cycle_id"])
 
 
 async def set_fact(
-    db: DbTarget, validation_id: str, fact_id: str, value: bool, reason: str | None = None
+    db: DbTarget,
+    validation_id: str,
+    fact_id: str,
+    value: bool,
+    reason: str | None = None,
+    *,
+    owner: str,
 ) -> None:
-    if not value and not (reason or "").strip():
+    reason = _text("reason", reason, 1000) if reason and reason.strip() else None
+    if not value and reason is None:
         raise RecordError("reason_needed")
     async with _tx(db) as conn:
-        validation, cycle = await _lock_open(conn, validation_id)
+        validation, cycle = await _lock_open(conn, validation_id, owner)
         if cycle["checklist"] is None:
             raise RecordError("track_not_confirmed")
         if fact_id not in {f.id for f in load_ref(cycle["checklist"])[0].facts}:
@@ -516,6 +534,7 @@ async def set_source(
     repo: str | None = None,
     commit_sha: str | None = None,
     file_id: str | None = None,
+    owner: str,
 ) -> None:
     """Point the review at a public GitHub repo (at a commit, or its newest one) or a bundle.
 
@@ -532,7 +551,7 @@ async def set_source(
     if commit_sha is not None and re.fullmatch(r"[0-9a-f]{40}", commit_sha) is None:
         raise RecordError("bad_commit")
     async with _tx(db) as conn:
-        _, cycle = await _lock_open(conn, validation_id)
+        _, cycle = await _lock_open(conn, validation_id, owner)
         cycle_id = cycle["cycle_id"]
         if (repo, file_id) == (cycle["repo"], cycle["source_file_id"]) and commit_sha in (
             None, cycle["commit_sha"]
@@ -544,7 +563,7 @@ async def set_source(
             " AND kind = 'repo_bundle' AND state IN ('received', 'checked')",
             file_id, cycle_id,
         ) is None:
-            raise RecordError("file_not_found")
+            raise RecordError("not_found")
         await conn.execute(
             "UPDATE codaf.validation_cycles SET repo = %s, commit_sha = %s, source_file_id = %s"
             " WHERE cycle_id = %s",
@@ -554,12 +573,13 @@ async def set_source(
         await create_work_for(conn, "source_set", cycle_id=cycle_id)
 
 
-async def add_claim(db: DbTarget, validation_id: str, item_id: str, words: str) -> None:
+async def add_claim(
+    db: DbTarget, validation_id: str, item_id: str, words: str, *, owner: str
+) -> None:
     """Record what the partner says about an item. It never earns points."""
-    if not words.strip():
-        raise RecordError("claim_empty")
+    words = _text("claim", words, 4000)
     async with _tx(db) as conn:
-        _, cycle = await _lock_open(conn, validation_id)
+        _, cycle = await _lock_open(conn, validation_id, owner)
         if cycle["checklist"] is None:
             raise RecordError("track_not_confirmed")
         items = {i.id: i for i in load_ref(cycle["checklist"])[0].items}
@@ -585,64 +605,49 @@ async def receive_file(
     size_bytes: int,
     sha256: str,
     volume_path: str,
+    private_override: str | None = None,
     outbox_override: str | None = None,
+    owner: str,
 ) -> None:
     """Record an upload that has landed in the private volume, and have it checked.
 
-    The settings row is held so that the volume cannot become the outbox while this commits;
-    ``outbox_override`` is the deploy's outbox when it does not come from the settings.
+    The volume must be the private one in use: the deploy's override if there is one, else the
+    saved setting. The settings row is held so that it cannot become the outbox while this commits.
     """
+    if kind not in (*FILE_SOURCE, "repo_bundle"):
+        raise RecordError("bad_file_kind")
+    name = _text("file_name", name, 255)
+    path = _FILE_PATH_RE.fullmatch(volume_path)
+    if path is None:
+        raise RecordError("bad_volume_path")
+    volume = parse_volume(path.group(1))
     async with _tx(db) as conn:
-        settings = await _one(
-            conn, "SELECT outbox_volume FROM codaf.validation_settings WHERE id = 1 FOR SHARE"
-        )
-        outbox = outbox_override or (settings or {}).get("outbox_volume")
-        await check_volume_roles(conn, "/".join(volume_path.split("/")[:5]), outbox)
-        validation, cycle = await _lock_open(conn, validation_id)
+        await conn.execute("SELECT 1 FROM codaf.validation_settings WHERE id = 1 FOR SHARE")
+        settings = await get_settings(conn)
+        private = private_override or settings["private_volume"]
+        outbox = outbox_override or settings["outbox_volume"]
+        if not private or not outbox:
+            raise RecordError("volumes_not_set")
+        if volume != parse_volume(private):
+            raise RecordError("not_private_volume")
+        await check_volume_roles(conn, private, outbox)
+        validation, cycle = await _lock_open(conn, validation_id, owner)
         try:
             async with conn.transaction():
                 await _insert(
                     conn, "validation_files", validation, file_id=file_id,
                     cycle_id=cycle["cycle_id"], kind=kind, name=name, media_type=media_type,
-                    size_bytes=size_bytes, sha256=sha256, volume_path=volume_path,
+                    size_bytes=size_bytes, sha256=sha256, volume_path=volume + path.group(2),
                 )
         except psycopg.errors.UniqueViolation:
             raise RecordError("duplicate_file") from None
         await create_work_for(conn, "file_received", cycle_id=cycle["cycle_id"], file_id=file_id)
 
 
-async def mark_file_checked(
-    db: DbTarget, file_id: str, *, media_type: str, duration_s: float | None = None
-) -> bool:
-    """False when the file is no longer waiting to be checked, such as after its removal."""
-    async with _tx(db) as conn:
-        _, cycle, _ = await _lock_file(conn, file_id)
-        done = await conn.execute(
-            "UPDATE codaf.validation_files SET state = 'checked', media_type = %s,"
-            " duration_s = %s, checked_at = NOW() WHERE file_id = %s AND state = 'received'",
-            (media_type, duration_s, file_id),
-        )
-        if done.rowcount == 0:
-            return False
-        await create_work_for(conn, "file_checked", cycle_id=cycle["cycle_id"], file_id=file_id)
-        return True
-
-
-async def mark_file_rejected(db: DbTarget, file_id: str, reject_code: str) -> bool:
-    async with _tx(db) as conn:
-        await _lock_file(conn, file_id)
-        done = await conn.execute(
-            "UPDATE codaf.validation_files SET state = 'rejected', reject_code = %s,"
-            " checked_at = NOW() WHERE file_id = %s AND state = 'received'",
-            (reject_code, file_id),
-        )
-        return done.rowcount == 1
-
-
-async def remove_file(db: DbTarget, validation_id: str, file_id: str) -> None:
+async def remove_file(db: DbTarget, validation_id: str, file_id: str, *, owner: str) -> None:
     """Withdraw a file: it stops counting, and is no longer the source if it was."""
     async with _tx(db) as conn:
-        _, cycle = await _lock_open(conn, validation_id)
+        _, cycle = await _lock_open(conn, validation_id, owner)
         cycle_id = cycle["cycle_id"]
         done = await conn.execute(
             "UPDATE codaf.validation_files SET state = 'removed'"
@@ -650,7 +655,7 @@ async def remove_file(db: DbTarget, validation_id: str, file_id: str) -> None:
             (file_id, cycle_id),
         )
         if done.rowcount == 0:
-            raise RecordError("file_not_found")
+            raise RecordError("not_found")
         await conn.execute(
             "UPDATE codaf.validation_cycles SET source_file_id = NULL, commit_sha = NULL"
             " WHERE cycle_id = %s AND source_file_id = %s",
@@ -664,32 +669,6 @@ async def remove_file(db: DbTarget, validation_id: str, file_id: str) -> None:
         await create_work_for(conn, "file_removed", cycle_id=cycle_id, file_id=file_id)
 
 
-async def propose_points(db: DbTarget, file_id: str, points: Sequence[Mapping[str, Any]]) -> bool:
-    """Store what a demo shows (``start_s``, ``what``, ``evidence``) for the partner to confirm.
-
-    Reading the same demo again replaces only what the partner has not answered. False when the
-    demo stopped counting meanwhile.
-    """
-    async with _tx(db) as conn:
-        validation, cycle, file = await _lock_file(conn, file_id)
-        if file["state"] != "checked" or cycle["sent_at"] or cycle["closed_at"]:
-            return False
-        await conn.execute(
-            "DELETE FROM codaf.validation_points WHERE file_id = %s AND state = 'proposed'",
-            (file_id,),
-        )
-        for point in points:
-            what = str(point["what"]).strip()
-            await _insert(
-                conn, "validation_points", validation, point_id=_new_id(),
-                cycle_id=file["cycle_id"], title=what[:200],
-                detail=what if len(what) > 200 else None, source="demo", file_id=file_id,
-                start_s=point.get("start_s"),
-                evidence_text=str(point.get("evidence") or "")[:500] or None, state="proposed",
-            )
-        return True
-
-
 async def add_point(
     db: DbTarget,
     validation_id: str,
@@ -698,21 +677,26 @@ async def add_point(
     detail: str | None = None,
     file_id: str | None = None,
     start_s: float | None = None,
+    owner: str,
 ) -> str:
     """An integration point the partner adds is confirmed as it stands."""
+    title = _text("title", title, 200)
+    detail = _text("detail", detail, 2000) if detail and detail.strip() else None
+    if start_s is not None and not (math.isfinite(start_s) and start_s >= 0):
+        raise RecordError("bad_start")
     async with _tx(db) as conn:
-        validation, cycle = await _lock_open(conn, validation_id)
+        validation, cycle = await _lock_open(conn, validation_id, owner)
         if file_id is not None and await _one(
             conn,
             "SELECT 1 FROM codaf.validation_files WHERE file_id = %s AND cycle_id = %s"
             " AND kind = 'demo' AND state IN ('received', 'checked')",
             file_id, cycle["cycle_id"],
         ) is None:
-            raise RecordError("file_not_found")
+            raise RecordError("not_found")
         point_id = _new_id()
         await _insert(
             conn, "validation_points", validation, point_id=point_id, cycle_id=cycle["cycle_id"],
-            title=title.strip(), detail=detail, source="partner", file_id=file_id,
+            title=title, detail=detail, source="partner", file_id=file_id,
             start_s=start_s, state="confirmed",
         )
         await create_work_for(
@@ -729,158 +713,68 @@ async def update_point(
     state: Literal["confirmed", "dismissed"],
     title: str | None = None,
     detail: str | None = None,
+    owner: str,
 ) -> None:
     """Confirm (with or without an edit) or dismiss a point. None leaves a text as it is."""
+    title = _text("title", title, 200) if title is not None else None
+    if detail is not None:
+        detail = _text("detail", detail, 2000) if detail.strip() else ""
     async with _tx(db) as conn:
-        _, cycle = await _lock_open(conn, validation_id)
+        _, cycle = await _lock_open(conn, validation_id, owner)
         point = await _one(
             conn,
             "UPDATE codaf.validation_points SET state = %s, title = COALESCE(%s, title),"
             " detail = COALESCE(%s, detail) WHERE point_id = %s AND cycle_id = %s"
             " RETURNING file_id",
-            state, title.strip() if title is not None else None, detail, point_id,
+            state, title, detail, point_id,
             cycle["cycle_id"],
         )
         if point is None:
-            raise RecordError("point_not_found")
+            raise RecordError("not_found")
         await create_work_for(
             conn, "points_confirmed", cycle_id=cycle["cycle_id"], file_id=point["file_id"]
         )
 
 
-# --- What the readers find --------------------------------------------------------------------
-
-
-async def add_observation(
-    db: DbTarget,
-    *,
-    cycle_id: str,
-    work_id: str,
-    item_id: str,
-    source: str,
-    subject: str,
-    observation: str,
-    evidence: Mapping[str, Any],
-) -> bool:
-    """Append one answer. False when this work row already stored it, so a retry changes nothing."""
-    async with _tx(db) as conn:
-        done = await conn.execute(
-            "INSERT INTO codaf.validation_observations (observation_key, cycle_id, team_id,"
-            " launched_by, factory_id, item_id, source, subject, observation, work_id, evidence)"
-            " SELECT %s, cycle_id, team_id, launched_by, factory_id, %s, %s, %s, %s, %s, %s"
-            " FROM codaf.validation_cycles WHERE cycle_id = %s"
-            " ON CONFLICT (observation_key) DO NOTHING",
-            (f"{work_id}:{item_id}:{source}:{subject}", item_id, source, subject, observation,
-             work_id, Jsonb(dict(evidence)), cycle_id),
-        )
-        return done.rowcount == 1
-
-
-async def store_proposed_track(
-    db: DbTarget, validation_id: str, track: str | None, reason: str
-) -> None:
-    """A suggestion only: it takes effect when the owner confirms it (``confirm_track``)."""
-    async with _tx(db) as conn:
-        await _lock(conn, validation_id)
-        await conn.execute(
-            "UPDATE codaf.validations SET proposed_track = %s, proposed_track_reason = %s"
-            " WHERE validation_id = %s",
-            (track, reason[:500], validation_id),
-        )
-
-
-async def resolve_commit(db: DbTarget, work_id: str, commit_sha: str) -> str | None:
-    """The commit a ``repo_review`` row reads: the source's own, else ``commit_sha`` (its newest).
-
-    None when the row has nothing to do: the source was changed after it was created, or another
-    live row already reviews this commit.
-    """
-    async with _tx(db) as conn:
-        work = await _one(
-            conn, "SELECT cycle_id FROM codaf.validation_work WHERE work_id = %s", work_id
-        )
-        if work is None:
-            raise RecordError("work_not_found")
-        _, cycle = await _lock_cycle(conn, work["cycle_id"])
-        work = await _one(
-            conn, "SELECT input FROM codaf.validation_work WHERE work_id = %s", work_id
-        )
-        assert work is not None
-        made_for = work["input"]
-        if (made_for.get("repo"), made_for.get("file_id"), made_for.get("commit_sha")) != (
-            cycle["repo"], cycle["source_file_id"], cycle["commit_sha"]
-        ):
-            return None
-        if cycle["commit_sha"] is not None:
-            return str(cycle["commit_sha"])
-        await conn.execute(
-            "UPDATE codaf.validation_cycles SET commit_sha = %s WHERE cycle_id = %s",
-            (commit_sha, cycle["cycle_id"]),
-        )
-        # The row now stands for this commit, so asking again while it runs is no second review
-        source = _source_input({**cycle, "commit_sha": commit_sha})
-        try:
-            async with conn.transaction():
-                await conn.execute(
-                    "UPDATE codaf.validation_work SET input = input || %s, updated_at = NOW()"
-                    " WHERE work_id = %s",
-                    (Jsonb(source), work_id),
-                )
-        except psycopg.errors.UniqueViolation:
-            return None
-        return commit_sha
-
-
 # --- Alerts -----------------------------------------------------------------------------------
 
 
-async def raise_alert(
-    db: DbTarget, cycle_id: str, kind: AlertKind, item_id: str | None = None
-) -> bool:
-    """Raise an alert once per cycle and item. False when it was raised before."""
-    async with _tx(db) as conn:
-        done = await conn.execute(
-            "INSERT INTO codaf.validation_alerts (alert_key, validation_id, cycle_id, team_id,"
-            " launched_by, factory_id, kind, item_id)"
-            " SELECT %s, validation_id, cycle_id, team_id, launched_by, factory_id, %s, %s"
-            " FROM codaf.validation_cycles WHERE cycle_id = %s ON CONFLICT (alert_key) DO NOTHING",
-            (f"{cycle_id}:{kind}:{item_id or ''}", kind, item_id, cycle_id),
-        )
-        return done.rowcount == 1
-
-
-async def mark_alert_seen(db: DbTarget, validation_id: str, alert_id: int) -> None:
+async def mark_alert_seen(
+    db: DbTarget, validation_id: str, alert_id: int, *, owner: str
+) -> None:
     async with _tx(db) as conn:
         done = await conn.execute(
             "UPDATE codaf.validation_alerts SET seen_at = COALESCE(seen_at, NOW())"
-            " WHERE alert_id = %s AND validation_id = %s",
-            (alert_id, validation_id),
+            " WHERE alert_id = %s AND validation_id = %s AND launched_by = %s",
+            (alert_id, validation_id, owner),
         )
         if done.rowcount == 0:
-            raise RecordError("alert_not_found")
+            raise RecordError("not_found")
 
 
 # --- Reading ----------------------------------------------------------------------------------
 
 
-async def get_validation(db: DbTarget, validation_id: str) -> Snapshot:
+async def get_validation(db: DbTarget, validation_id: str, *, owner: str) -> Snapshot:
     async with acquire_connection(db) as conn:
         row = await _one(
-            conn, "SELECT * FROM codaf.validations WHERE validation_id = %s", validation_id
+            conn,
+            "SELECT * FROM codaf.validations WHERE validation_id = %s AND launched_by = %s",
+            validation_id, owner,
         )
         if row is None:
-            raise RecordError("validation_not_found")
+            raise RecordError("not_found")
         return (await _snapshots(conn, [row], evidence=True))[0]
 
 
-async def list_validations(db: DbTarget, *, launched_by: str) -> list[Snapshot]:
+async def list_validations(db: DbTarget, *, owner: str) -> list[Snapshot]:
     """The owner's validations, newest first, without what each observation cites."""
     async with acquire_connection(db) as conn:
         rows = await _all(
             conn,
             "SELECT * FROM codaf.validations WHERE launched_by = %s"
             " ORDER BY created_at DESC, validation_id",
-            launched_by,
+            owner,
         )
         return await _snapshots(conn, rows, evidence=False)
 
@@ -996,7 +890,14 @@ def _snapshot(
     )
 
 
-# --- Background work --------------------------------------------------------------------------
+async def request_check(db: DbTarget, validation_id: str, *, owner: str) -> list[str]:
+    """The owner pressed Check: create work for everything that is not settled yet."""
+    async with _tx(db) as conn:
+        _, cycle = await _lock_open(conn, validation_id, owner)
+        return await create_work_for(conn, "check", cycle_id=cycle["cycle_id"])
+
+
+# --- Which background work ----------------------------------------------------------------------
 
 
 async def _cancel(
@@ -1014,47 +915,6 @@ async def _cancel(
         " AND (%s::text IS NULL OR input ->> 'file_id' = %s::text)",
         (cycle_id, *[list(kinds) if kinds is not None else None] * 2, file_id, file_id),
     )
-
-
-async def create_work_for(
-    db: DbTarget, event: Event, *, cycle_id: str, file_id: str | None = None
-) -> list[str]:
-    """Create, or end, the background work an event calls for; returns the new rows' ids.
-
-    Call it in the event's own transaction, after the change it reports. A row that is still live
-    for the same reader and the same thing to read is not doubled: one that has not started takes
-    on the new items instead. A cycle that is closed or sent gets no work.
-    """
-    async with _tx(db) as conn:
-        validation, _ = await _lock_cycle(conn, cycle_id)
-        if event in ("file_removed", "cycle_ended"):
-            await _cancel(conn, cycle_id, file_id=file_id)
-            return []
-        now = (await _snapshots(conn, [validation], evidence=False))[0]
-        if now.cycle["cycle_id"] != cycle_id or not now.is_open:
-            return []
-        created = []
-        for kind, given in _plan(event, now, file_id):
-            row = await _one(
-                conn,
-                """
-                INSERT INTO codaf.validation_work AS w
-                  (work_id, cycle_id, team_id, launched_by, factory_id, kind, state, input)
-                VALUES (%s, %s, %s, %s, %s, %s, 'ready', %s)
-                ON CONFLICT (cycle_id, kind, (input ->> 'target'))
-                  WHERE state IN ('waiting', 'ready', 'running')
-                DO UPDATE SET updated_at = NOW(), input = w.input || jsonb_build_object(
-                  'item_ids', (SELECT jsonb_agg(DISTINCT i) FROM jsonb_array_elements(
-                    (w.input -> 'item_ids') || (EXCLUDED.input -> 'item_ids')) AS i))
-                WHERE w.state <> 'running' AND EXCLUDED.input ? 'item_ids'
-                RETURNING work_id, xmax = 0 AS is_new
-                """,
-                _new_id(), cycle_id, validation["team_id"], validation["launched_by"],
-                validation["factory_id"], kind, Jsonb(given),
-            )
-            if row is not None and row["is_new"]:
-                created.append(row["work_id"])
-        return created
 
 
 def _source_input(cycle: Row) -> dict[str, Any]:
@@ -1106,6 +966,13 @@ def _plan(event: Event, now: Snapshot, file_id: str | None) -> list[tuple[str, d
         items = _items_to_check(now, "repo", everything=everything) if ready else []
         return [("repo_review", {**_source_input(cycle), "item_ids": items})] if items else []
 
+    def search_logs(everything: bool) -> list[tuple[str, dict[str, Any]]]:
+        product = now.validation["user_agent_product"]
+        items = _items_to_check(now, "log", everything=everything) if product else []
+        given = {"user_agent": product, "checklist": ref, "target": f"{ref}|{product}",
+                 "item_ids": items}
+        return [("log_check", given)] if items else []
+
     def propose() -> list[tuple[str, dict[str, Any]]]:
         """Once the expectations and one demo's points are confirmed, and no track is."""
         states: dict[str | None, set[str]] = {}
@@ -1126,6 +993,8 @@ def _plan(event: Event, now: Snapshot, file_id: str | None) -> list[tuple[str, d
         return read_file(file_id, True)
     if event == "source_set":
         return review(True)
+    if event == "user_agent_set":
+        return search_logs(True)
     if event == "expectations_confirmed":
         return propose()
     if event == "points_confirmed":
@@ -1136,14 +1005,8 @@ def _plan(event: Event, now: Snapshot, file_id: str | None) -> list[tuple[str, d
     if event not in ("track_confirmed", "cycle_copied", "check"):
         return []
 
-    plan = [row for fid in checked for row in read_file(fid, False)] + review(False)
-    product = now.validation["user_agent_product"]
-    logged = _items_to_check(now, "log", everything=False)
-    if product is not None and logged:
-        plan.append(("log_check", {
-            "user_agent": product, "checklist": ref, "target": f"{ref}|{product}",
-            "item_ids": logged,
-        }))
+    plan = [row for fid in checked for row in read_file(fid, False)]
+    plan += review(False) + search_logs(False)
     if event == "check":
         plan += [one_file("check_file", f["file_id"])
                  for f in now.files if f["state"] == "received"]
@@ -1155,3 +1018,227 @@ def _plan(event: Event, now: Snapshot, file_id: str | None) -> list[tuple[str, d
                  if f["kind"] == "demo" and fid not in read]
         plan += propose()
     return plan
+
+
+# --- RUNNER_ONLY: no owner is checked below this line -----------------------------------------
+# For the background runner, and for the functions above once they have checked the owner.
+
+
+async def open_renewal(db: DbTarget, validation_id: str) -> str | None:
+    """The runner's yearly check: a new cycle when ``next_check_at`` has passed, else None.
+
+    With a cycle already open, that one is the fresh check, so only the date is cleared. Creates no
+    work: a renewal waits for the partner's new demo.
+    """
+    async with _tx(db) as conn:
+        validation = await _lock(conn, validation_id, _RUNNER)
+        due = await conn.execute(
+            "UPDATE codaf.validations SET next_check_at = NULL"
+            " WHERE validation_id = %s AND next_check_at <= NOW()",
+            (validation_id,),
+        )
+        if due.rowcount == 0:
+            return None
+        previous = await _newest_cycle(conn, validation_id)
+        if previous["sent_at"] is None and previous["closed_at"] is None:
+            return None
+        track = validation["track"]
+        checklist, sha256 = load_checklist(track, current_version(track))
+        cycle_id = await _next_cycle(
+            conn, validation, previous, origin="renewal", checklist=checklist.ref,
+            checklist_sha256=sha256,
+        )
+        await raise_alert(conn, cycle_id, "renewal_started")
+        return cycle_id
+
+
+async def mark_file_checked(
+    db: DbTarget, file_id: str, *, media_type: str, duration_s: float | None = None
+) -> bool:
+    """False when the file is no longer waiting to be checked, such as after its removal."""
+    async with _tx(db) as conn:
+        _, cycle, _ = await _lock_file(conn, file_id)
+        done = await conn.execute(
+            "UPDATE codaf.validation_files SET state = 'checked', media_type = %s,"
+            " duration_s = %s, checked_at = NOW() WHERE file_id = %s AND state = 'received'",
+            (media_type, duration_s, file_id),
+        )
+        if done.rowcount == 0:
+            return False
+        await create_work_for(conn, "file_checked", cycle_id=cycle["cycle_id"], file_id=file_id)
+        return True
+
+
+async def mark_file_rejected(db: DbTarget, file_id: str, reject_code: str) -> bool:
+    async with _tx(db) as conn:
+        await _lock_file(conn, file_id)
+        done = await conn.execute(
+            "UPDATE codaf.validation_files SET state = 'rejected', reject_code = %s,"
+            " checked_at = NOW() WHERE file_id = %s AND state = 'received'",
+            (reject_code, file_id),
+        )
+        return done.rowcount == 1
+
+
+async def propose_points(db: DbTarget, file_id: str, points: Sequence[Mapping[str, Any]]) -> bool:
+    """Store what a demo shows (``start_s``, ``what``, ``evidence``) for the partner to confirm.
+
+    Reading the same demo again replaces only what the partner has not answered. False when the
+    demo stopped counting meanwhile.
+    """
+    async with _tx(db) as conn:
+        validation, cycle, file = await _lock_file(conn, file_id)
+        if file["state"] != "checked" or cycle["sent_at"] or cycle["closed_at"]:
+            return False
+        await conn.execute(
+            "DELETE FROM codaf.validation_points WHERE file_id = %s AND state = 'proposed'",
+            (file_id,),
+        )
+        for point in points:
+            what = str(point["what"]).strip()
+            if not what:
+                continue
+            await _insert(
+                conn, "validation_points", validation, point_id=_new_id(),
+                cycle_id=file["cycle_id"], title=what[:200],
+                detail=what[:2000] if len(what) > 200 else None, source="demo", file_id=file_id,
+                start_s=point.get("start_s"),
+                evidence_text=str(point.get("evidence") or "")[:500] or None, state="proposed",
+            )
+        return True
+
+
+async def add_observation(
+    db: DbTarget,
+    *,
+    cycle_id: str,
+    work_id: str,
+    item_id: str,
+    source: str,
+    subject: str,
+    observation: str,
+    evidence: Mapping[str, Any],
+) -> bool:
+    """Append one answer. False when this work row already stored it, so a retry changes nothing."""
+    async with _tx(db) as conn:
+        done = await conn.execute(
+            "INSERT INTO codaf.validation_observations (observation_key, cycle_id, team_id,"
+            " launched_by, factory_id, item_id, source, subject, observation, work_id, evidence)"
+            " SELECT %s, cycle_id, team_id, launched_by, factory_id, %s, %s, %s, %s, %s, %s"
+            " FROM codaf.validation_cycles WHERE cycle_id = %s"
+            " ON CONFLICT (observation_key) DO NOTHING",
+            (f"{work_id}:{item_id}:{source}:{subject}", item_id, source, subject, observation,
+             work_id, Jsonb(dict(evidence)), cycle_id),
+        )
+        return done.rowcount == 1
+
+
+async def store_proposed_track(
+    db: DbTarget, validation_id: str, track: str | None, reason: str
+) -> None:
+    """A suggestion only: it takes effect when the owner confirms it (``confirm_track``)."""
+    async with _tx(db) as conn:
+        await _lock(conn, validation_id, _RUNNER)
+        await conn.execute(
+            "UPDATE codaf.validations SET proposed_track = %s, proposed_track_reason = %s"
+            " WHERE validation_id = %s",
+            (track, reason[:500], validation_id),
+        )
+
+
+async def resolve_commit(db: DbTarget, work_id: str, commit_sha: str) -> str | None:
+    """The commit a ``repo_review`` row reads: the source's own, else ``commit_sha`` (its newest).
+
+    None when the row has nothing to do: the source was changed after it was created, or another
+    live row already reviews this commit.
+    """
+    async with _tx(db) as conn:
+        work = await _one(
+            conn, "SELECT cycle_id FROM codaf.validation_work WHERE work_id = %s", work_id
+        )
+        if work is None:
+            raise RecordError("not_found")
+        _, cycle = await _lock_cycle(conn, work["cycle_id"], _RUNNER)
+        work = await _one(
+            conn, "SELECT input FROM codaf.validation_work WHERE work_id = %s", work_id
+        )
+        assert work is not None
+        made_for = work["input"]
+        if (made_for.get("repo"), made_for.get("file_id"), made_for.get("commit_sha")) != (
+            cycle["repo"], cycle["source_file_id"], cycle["commit_sha"]
+        ):
+            return None
+        if cycle["commit_sha"] is not None:
+            return str(cycle["commit_sha"])
+        await conn.execute(
+            "UPDATE codaf.validation_cycles SET commit_sha = %s WHERE cycle_id = %s",
+            (commit_sha, cycle["cycle_id"]),
+        )
+        # The row now stands for this commit, so asking again while it runs is no second review
+        source = _source_input({**cycle, "commit_sha": commit_sha})
+        try:
+            async with conn.transaction():
+                await conn.execute(
+                    "UPDATE codaf.validation_work SET input = input || %s, updated_at = NOW()"
+                    " WHERE work_id = %s",
+                    (Jsonb(source), work_id),
+                )
+        except psycopg.errors.UniqueViolation:
+            return None
+        return commit_sha
+
+
+async def raise_alert(
+    db: DbTarget, cycle_id: str, kind: AlertKind, item_id: str | None = None
+) -> bool:
+    """Raise an alert once per cycle and item. False when it was raised before."""
+    async with _tx(db) as conn:
+        done = await conn.execute(
+            "INSERT INTO codaf.validation_alerts (alert_key, validation_id, cycle_id, team_id,"
+            " launched_by, factory_id, kind, item_id)"
+            " SELECT %s, validation_id, cycle_id, team_id, launched_by, factory_id, %s, %s"
+            " FROM codaf.validation_cycles WHERE cycle_id = %s ON CONFLICT (alert_key) DO NOTHING",
+            (f"{cycle_id}:{kind}:{item_id or ''}", kind, item_id, cycle_id),
+        )
+        return done.rowcount == 1
+
+
+async def create_work_for(
+    db: DbTarget, event: Event, *, cycle_id: str, file_id: str | None = None
+) -> list[str]:
+    """Create, or end, the background work an event calls for; returns the new rows' ids.
+
+    Call it in the event's own transaction, after the change it reports. A row that is still live
+    for the same reader and the same thing to read is not doubled: one that has not started takes
+    on the new items instead. A cycle that is closed or sent gets no work.
+    """
+    async with _tx(db) as conn:
+        validation, _ = await _lock_cycle(conn, cycle_id, _RUNNER)
+        if event in ("file_removed", "cycle_ended"):
+            await _cancel(conn, cycle_id, file_id=file_id)
+            return []
+        now = (await _snapshots(conn, [validation], evidence=False))[0]
+        if now.cycle["cycle_id"] != cycle_id or not now.is_open:
+            return []
+        created = []
+        for kind, given in _plan(event, now, file_id):
+            row = await _one(
+                conn,
+                """
+                INSERT INTO codaf.validation_work AS w
+                  (work_id, cycle_id, team_id, launched_by, factory_id, kind, state, input)
+                VALUES (%s, %s, %s, %s, %s, %s, 'ready', %s)
+                ON CONFLICT (cycle_id, kind, (input ->> 'target'))
+                  WHERE state IN ('waiting', 'ready', 'running')
+                DO UPDATE SET updated_at = NOW(), input = w.input || jsonb_build_object(
+                  'item_ids', (SELECT jsonb_agg(DISTINCT i) FROM jsonb_array_elements(
+                    (w.input -> 'item_ids') || (EXCLUDED.input -> 'item_ids')) AS i))
+                WHERE w.state <> 'running' AND EXCLUDED.input ? 'item_ids'
+                RETURNING work_id, xmax = 0 AS is_new
+                """,
+                _new_id(), cycle_id, validation["team_id"], validation["launched_by"],
+                validation["factory_id"], kind, Jsonb(given),
+            )
+            if row is not None and row["is_new"]:
+                created.append(row["work_id"])
+        return created

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from collections.abc import Awaitable
 from typing import Any
 
@@ -72,6 +73,7 @@ CHECK, UNIQUE, FOREIGN = (
     psycopg.errors.ForeignKeyViolation,
 )
 
+LONG = '{"words": "' + "x" * 4001 + '"}'
 BAD: list[tuple[str, dict[str, Any], type[Exception]]] = [
     ("validations", {"partner_name": " "}, CHECK),
     ("validations", {"partner_name": "x" * 81}, CHECK),
@@ -108,6 +110,7 @@ BAD: list[tuple[str, dict[str, Any], type[Exception]]] = [
     ("validation_points", {"state": "open"}, CHECK),
     ("validation_points", {"evidence_text": "x" * 501}, CHECK),
     ("validation_points", {"start_s": -1}, CHECK),
+    ("validation_points", {"detail": "x" * 2001}, CHECK),
     ("validation_work", {"kind": "other"}, CHECK),
     ("validation_work", {"state": "paused"}, CHECK),
     ("validation_work", {"state": "waiting"}, CHECK),
@@ -118,6 +121,8 @@ BAD: list[tuple[str, dict[str, Any], type[Exception]]] = [
     ("validation_observations", {"source": "chat"}, CHECK),
     ("validation_observations", {"observation": "verified"}, CHECK),
     ("validation_observations", {"observation_key": "k1"}, UNIQUE),
+    ("validation_observations", {"source": "partner"}, CHECK),  # a claim with no words
+    ("validation_observations", {"source": "partner", "evidence": LONG}, CHECK),
     ("validation_packages", {"state": "sent"}, CHECK),
     ("validation_packages", {"state": "approved"}, CHECK),
     ("validation_packages", {"state": "written", "approved_at": "2026-12-01"}, CHECK),
@@ -233,6 +238,11 @@ async def _refused(code: str, change: Awaitable[Any]) -> None:
 
 
 async def _new(conn: psycopg.AsyncConnection, product: str = "Sync") -> str:
+    await conn.execute(
+        "UPDATE codaf.validation_settings SET private_volume = %s, outbox_volume = %s"
+        " WHERE private_volume IS NULL",
+        (PRIVATE, OUTBOX),
+    )
     return await record.create_validation(
         conn, partner_name="Acme", product_name=product, launched_by=OWNER
     )
@@ -245,7 +255,7 @@ async def _upload(
     await record.receive_file(
         conn, vid, file_id=file_id, kind=kind, name=f"{file_id}.bin", media_type=None,
         size_bytes=1, sha256=(file_id.encode().hex() * 64)[:64],
-        volume_path=f"{volume}/{vid}/{file_id}",
+        volume_path=f"{volume}/{vid}/{file_id}", owner=OWNER,
     )
     if checked:
         assert await record.mark_file_checked(conn, file_id, media_type=media_type)
@@ -266,7 +276,7 @@ async def _finish_work(conn: psycopg.AsyncConnection) -> None:
 
 async def _live(conn: psycopg.AsyncConnection, vid: str) -> dict[tuple[str, str], list[str]]:
     """The rows still to run: (kind, what it reads) -> its items."""
-    snap = await record.get_validation(conn, vid)
+    snap = await record.get_validation(conn, vid, owner=OWNER)
     return {
         (w["kind"], w["input"].get("file_id") or w["input"].get("repo")
          or w["input"].get("user_agent") or ""): sorted(w["input"].get("item_ids", []))
@@ -278,7 +288,7 @@ async def _observe(
     conn: psycopg.AsyncConnection, vid: str, item: str, source: str, subject: str,
     observation: str = "supports", work: str = "w",
 ) -> bool:
-    snap = await record.get_validation(conn, vid)
+    snap = await record.get_validation(conn, vid, owner=OWNER)
     return await record.add_observation(
         conn, cycle_id=snap.cycle["cycle_id"], work_id=work, item_id=item, source=source,
         subject=subject, observation=observation,
@@ -287,7 +297,7 @@ async def _observe(
 
 
 async def _status(conn: psycopg.AsyncConnection, vid: str, item: str) -> str:
-    snap = await record.get_validation(conn, vid)
+    snap = await record.get_validation(conn, vid, owner=OWNER)
     return next(r.status for r in snap.results if r.item.id == item)
 
 
@@ -296,7 +306,7 @@ async def test_from_a_demo_to_a_confirmed_track_each_event_creates_its_work(
 ) -> None:
     vid = await _new(db_conn)
     await _refused("validation_exists", _new(db_conn))
-    await _refused("track_not_confirmed", record.open_resubmit(db_conn, vid))
+    await _refused("track_not_confirmed", record.open_resubmit(db_conn, vid, owner=OWNER))
     await _upload(db_conn, vid, "demo1", checked=False)
     assert await _live(db_conn, vid) == {("check_file", "demo1"): []}
     await _finish_work(db_conn)
@@ -308,27 +318,30 @@ async def test_from_a_demo_to_a_confirmed_track_each_event_creates_its_work(
     await _finish_work(db_conn)
 
     seen = [{"start_s": 1.5, "what": "Reads a table", "evidence": "SELECT"},
-            {"start_s": 4, "what": "x" * 201, "evidence": "y" * 600}]
+            {"start_s": 4, "what": "x" * 201, "evidence": "y" * 600},
+            {"start_s": 5, "what": " ", "evidence": ""}]  # nothing to confirm
     assert await record.propose_points(db_conn, "demo1", seen)
     assert await record.propose_points(db_conn, "demo1", seen)  # a repeat replaces, not adds
-    first, second = (await record.get_validation(db_conn, vid)).points
+    first, second = (await record.get_validation(db_conn, vid, owner=OWNER)).points
     assert (len(second["title"]), second["detail"], len(second["evidence_text"])) == (
         200, "x" * 201, 500,
     )
-    await record.confirm_expectations(db_conn, vid, "Syncs tables")
-    await record.update_point(db_conn, vid, first["point_id"], state="confirmed", title="Reads")
+    await record.confirm_expectations(db_conn, vid, "Syncs tables", owner=OWNER)
+    await record.update_point(
+        db_conn, vid, first["point_id"], state="confirmed", title="Reads", owner=OWNER
+    )
     assert await _live(db_conn, vid) == {}  # one point is still open
-    await record.update_point(db_conn, vid, second["point_id"], state="dismissed")
+    await record.update_point(db_conn, vid, second["point_id"], state="dismissed", owner=OWNER)
     assert await _live(db_conn, vid) == {("propose_track", ""): []}
     await record.store_proposed_track(db_conn, vid, "connected_isv", "It connects")
 
-    await _refused("unknown_track", record.confirm_track(db_conn, vid, "other"))
-    await record.confirm_track(db_conn, vid, "connected_isv")
+    await _refused("unknown_track", record.confirm_track(db_conn, vid, "other", owner=OWNER))
+    await record.confirm_track(db_conn, vid, "connected_isv", owner=OWNER)
     live = await _live(db_conn, vid)
     assert set(live) == {("match_evidence", "demo1"), ("read_diagram", "dia1")}
     assert "connected.demo" in live["match_evidence", "demo1"]
     assert live["read_diagram", "dia1"] == ["connected.diagram"]
-    snap = await record.get_validation(db_conn, vid)
+    snap = await record.get_validation(db_conn, vid, owner=OWNER)
     assert snap.cycle["checklist"] == "connected_isv@1"
     assert (snap.score, snap.can_send, snap.stops) == (0, False, ["score_too_low"])
     assert (snap.checklist_changed, snap.validation["proposed_track"]) == (False, "connected_isv")
@@ -336,20 +349,20 @@ async def test_from_a_demo_to_a_confirmed_track_each_event_creates_its_work(
 
 async def test_work_is_not_doubled_and_ends_with_its_file(db_conn: psycopg.AsyncConnection) -> None:
     vid = await _new(db_conn)
-    await record.confirm_track(db_conn, vid, "connected_isv")
-    await record.set_user_agent(db_conn, vid, "Acme_Sync")
-    await record.set_source(db_conn, vid, repo="https://github.com/acme/sync")
+    await record.confirm_track(db_conn, vid, "connected_isv", owner=OWNER)
+    await record.set_user_agent(db_conn, vid, "Acme_Sync", owner=OWNER)
+    await record.set_source(db_conn, vid, repo="https://github.com/acme/sync", owner=OWNER)
     await _upload(db_conn, vid, "doc1", "other", media_type="text/plain")
     await _upload(db_conn, vid, "clip1", "other")  # no reader takes a clip sent as `other`
     await _upload(db_conn, vid, "demo1", checked=False)
-    cycle_id = (await record.get_validation(db_conn, vid)).cycle["cycle_id"]
+    cycle_id = (await record.get_validation(db_conn, vid, owner=OWNER)).cycle["cycle_id"]
     await db_conn.execute(
         "UPDATE codaf.validation_work SET state = 'running', leader_epoch = 1"
         " WHERE kind = 'repo_review'"
     )
 
     created = await record.create_work_for(db_conn, "check", cycle_id=cycle_id)
-    assert len(created) == 1  # the log check: everything else was live already
+    assert created == []  # everything was live already
     live = await _live(db_conn, vid)
     assert set(live) == {
         ("repo_review", "acme/sync"), ("read_diagram", "doc1"), ("check_file", "demo1"),
@@ -369,12 +382,11 @@ async def test_work_is_not_doubled_and_ends_with_its_file(db_conn: psycopg.Async
         "UPDATE codaf.validation_work SET state = 'waiting', waiting_for = 'time',"
         " due_at = NOW() WHERE kind = 'log_check'"
     )
-    await record.set_user_agent(db_conn, vid, "Acme_Sync2")
-    await record.create_work_for(db_conn, "check", cycle_id=cycle_id)
-    await record.set_source(db_conn, vid, repo="acme/typo")
-    await record.set_source(db_conn, vid, repo="acme/other")
-    await record.remove_file(db_conn, vid, "doc1")
-    await record.remove_file(db_conn, vid, "demo1")
+    await record.set_user_agent(db_conn, vid, "Acme_Sync2", owner=OWNER)
+    await record.set_source(db_conn, vid, repo="acme/typo", owner=OWNER)
+    await record.set_source(db_conn, vid, repo="acme/other", owner=OWNER)
+    await record.remove_file(db_conn, vid, "doc1", owner=OWNER)
+    await record.remove_file(db_conn, vid, "demo1", owner=OWNER)
     live = await _live(db_conn, vid)
     assert set(live) == {
         ("repo_review", "acme/sync"),  # running: it finds its source changed
@@ -382,19 +394,19 @@ async def test_work_is_not_doubled_and_ends_with_its_file(db_conn: psycopg.Async
     }
     assert not await record.mark_file_checked(db_conn, "demo1", media_type="video/mp4")
     await _upload(db_conn, vid, "demo1b")
-    await _refused("file_not_found", record.remove_file(db_conn, vid, "demo1"))
+    await _refused("not_found", record.remove_file(db_conn, vid, "demo1", owner=OWNER))
 
 
 async def test_check_picks_up_only_what_is_not_settled(db_conn: psycopg.AsyncConnection) -> None:
     vid = await _new(db_conn)
-    await record.confirm_track(db_conn, vid, "connected_isv")
+    await record.confirm_track(db_conn, vid, "connected_isv", owner=OWNER)
     await _upload(db_conn, vid, "doc1", "other", media_type="application/pdf")
     await _upload(db_conn, vid, "demo1")
     await _finish_work(db_conn)
     await _observe(db_conn, vid, "connected.docs", "document", "doc1")
     await _observe(db_conn, vid, "connected.public_apis", "document", "doc1", "contradicts")
-    await record.set_fact(db_conn, vid, "uses_jdbc", False, "Python only")
-    cycle_id = (await record.get_validation(db_conn, vid)).cycle["cycle_id"]
+    await record.set_fact(db_conn, vid, "uses_jdbc", False, "Python only", owner=OWNER)
+    cycle_id = (await record.get_validation(db_conn, vid, owner=OWNER)).cycle["cycle_id"]
     await record.create_work_for(db_conn, "check", cycle_id=cycle_id)
     live = await _live(db_conn, vid)
     assert ("read_demo", "demo1") not in live  # it was read
@@ -414,26 +426,28 @@ async def test_a_resubmit_copies_the_evidence_and_checks_it_again(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
     vid = await _new(db_conn)
-    await record.confirm_track(db_conn, vid, "connected_isv")
+    await record.confirm_track(db_conn, vid, "connected_isv", owner=OWNER)
     await _upload(db_conn, vid, "demo1")
     await _upload(db_conn, vid, "gone")
     await _upload(db_conn, vid, "code", "repo_bundle", media_type="application/x-git")
-    await record.set_source(db_conn, vid, file_id="code")
+    await record.set_source(db_conn, vid, file_id="code", owner=OWNER)
     await record.propose_points(db_conn, "demo1", [{"start_s": 1, "what": "a", "evidence": "b"}])
-    point = (await record.get_validation(db_conn, vid)).points[0]
-    await record.update_point(db_conn, vid, point["point_id"], state="confirmed")
-    await record.add_point(db_conn, vid, title="Not in the demo")
+    point = (await record.get_validation(db_conn, vid, owner=OWNER)).points[0]
+    await record.update_point(db_conn, vid, point["point_id"], state="confirmed", owner=OWNER)
+    await record.add_point(db_conn, vid, title="Not in the demo", owner=OWNER)
     await record.propose_points(db_conn, "gone", [{"start_s": 1, "what": "c", "evidence": "d"}])
-    await record.remove_file(db_conn, vid, "gone")
-    await record.set_fact(db_conn, vid, "uses_genie", False, "No Genie")
+    await record.remove_file(db_conn, vid, "gone", owner=OWNER)
+    await record.set_fact(db_conn, vid, "uses_genie", False, "No Genie", owner=OWNER)
     await _observe(db_conn, vid, "connected.demo", "demo", "demo1")
-    await record.add_claim(db_conn, vid, "connected.docs", "We have them")
-    await _refused("item_not_found", record.add_claim(db_conn, vid, "connected.review", "ok"))
-    old = await record.get_validation(db_conn, vid)
+    await record.add_claim(db_conn, vid, "connected.docs", "We have them", owner=OWNER)
+    await _refused("item_not_found", record.add_claim(
+        db_conn, vid, "connected.review", "ok", owner=OWNER
+    ))
+    old = await record.get_validation(db_conn, vid, owner=OWNER)
     assert await _status(db_conn, vid, "connected.docs") == "claimed"
 
-    await record.open_resubmit(db_conn, vid)
-    new = await record.get_validation(db_conn, vid)
+    await record.open_resubmit(db_conn, vid, owner=OWNER)
+    new = await record.get_validation(db_conn, vid, owner=OWNER)
     assert (new.cycle["number"], new.cycle["origin"], new.is_open) == (2, "resubmit", True)
     assert new.cycle["checklist_sha256"] == old.cycle["checklist_sha256"]
     files = {f["kind"]: f for f in new.files}
@@ -467,22 +481,29 @@ async def test_changing_the_track_before_and_after_the_first_answer(
 ) -> None:
     vid = await _new(db_conn)
     await _upload(db_conn, vid, "demo1")
-    first = await record.confirm_track(db_conn, vid, "connected_isv")
-    assert await record.confirm_track(db_conn, vid, "connected_isv") == first
-    assert await record.confirm_track(db_conn, vid, "mcpm") == first
+    first = await record.confirm_track(db_conn, vid, "connected_isv", owner=OWNER)
+    for fact in ("uses_jdbc", "is_agent"):
+        await record.set_fact(db_conn, vid, fact, False, "No", owner=OWNER)
+    assert await record.confirm_track(db_conn, vid, "connected_isv", owner=OWNER) == first
+    # Only the facts the new checklist also asks about stay
+    assert await record.confirm_track(db_conn, vid, "built_on", owner=OWNER) == first
+    assert set((await record.get_validation(db_conn, vid, owner=OWNER)).facts) == {"is_agent"}
+    assert await record.confirm_track(db_conn, vid, "mcpm", owner=OWNER) == first
     live = await _live(db_conn, vid)
     assert "mcpm.playground" in live["match_evidence", "demo1"]
     assert not any(i.startswith("connected.") for items in live.values() for i in items)
 
     await _observe(db_conn, vid, "mcpm.demo", "demo", "demo1")
-    second = await record.confirm_track(db_conn, vid, "built_on")
-    snap = await record.get_validation(db_conn, vid)
+    second = await record.confirm_track(db_conn, vid, "built_on", owner=OWNER)
+    snap = await record.get_validation(db_conn, vid, owner=OWNER)
     assert second != first
     assert (snap.cycle["cycle_id"], snap.cycle["checklist"], snap.cycle["origin"]) == (
         second, "built_on@1", "resubmit",
     )
     other = await _new(db_conn)  # the same product again, for another track
-    await _refused("validation_exists", record.confirm_track(db_conn, other, "built_on"))
+    await _refused("validation_exists", record.confirm_track(
+        db_conn, other, "built_on", owner=OWNER
+    ))
 
 
 async def _start_review(conn: psycopg.AsyncConnection) -> str:
@@ -502,13 +523,13 @@ async def test_saving_the_same_source_again_keeps_the_review_and_its_answers(
 ) -> None:
     for product, pinned in (("Newest", None), ("Pinned", COMMIT)):
         vid = await _new(db_conn, product)
-        await record.confirm_track(db_conn, vid, "connected_isv")
-        await record.set_source(db_conn, vid, repo="acme/sync", commit_sha=pinned)
+        await record.confirm_track(db_conn, vid, "connected_isv", owner=OWNER)
+        await record.set_source(db_conn, vid, repo="acme/sync", commit_sha=pinned, owner=OWNER)
         running = await _start_review(db_conn)
         assert await record.resolve_commit(db_conn, running, COMMIT) == COMMIT
         await _observe(db_conn, vid, SQL_ITEM, "repo", COMMIT, work=running)
-        await record.set_source(db_conn, vid, repo="https://github.com/acme/sync")
-        snap = await record.get_validation(db_conn, vid)
+        await record.set_source(db_conn, vid, repo="https://github.com/acme/sync", owner=OWNER)
+        snap = await record.get_validation(db_conn, vid, owner=OWNER)
         assert snap.cycle["commit_sha"] == COMMIT
         assert [w["work_id"] for w in snap.work if w["kind"] == "repo_review"] == [running]
         assert await _status(db_conn, vid, SQL_ITEM) == "verified"
@@ -519,15 +540,15 @@ async def test_going_back_to_a_source_still_under_review_does_not_review_it_twic
     db_conn: psycopg.AsyncConnection,
 ) -> None:
     vid = await _new(db_conn)
-    await record.confirm_track(db_conn, vid, "connected_isv")
-    await record.set_source(db_conn, vid, repo="acme/sync")
+    await record.confirm_track(db_conn, vid, "connected_isv", owner=OWNER)
+    await record.set_source(db_conn, vid, repo="acme/sync", owner=OWNER)
     first = await _start_review(db_conn)
     assert await record.resolve_commit(db_conn, first, COMMIT) == COMMIT
     await _observe(db_conn, vid, SQL_ITEM, "repo", COMMIT, work=first)
-    await record.set_source(db_conn, vid, repo="acme/other")
+    await record.set_source(db_conn, vid, repo="acme/other", owner=OWNER)
     assert await record.resolve_commit(db_conn, first, COMMIT) is None  # out of date
     assert await _status(db_conn, vid, SQL_ITEM) == "open"
-    await record.set_source(db_conn, vid, repo="acme/sync")
+    await record.set_source(db_conn, vid, repo="acme/sync", owner=OWNER)
     second = await _start_review(db_conn)
     # The first review already stands for this commit: the second has nothing to do
     assert await record.resolve_commit(db_conn, second, COMMIT) is None
@@ -539,8 +560,8 @@ async def test_a_bundle_is_reviewed_once_it_is_checked_and_bad_sources_are_refus
     db_conn: psycopg.AsyncConnection,
 ) -> None:
     vid = await _new(db_conn)
-    cycle_id = await record.confirm_track(db_conn, vid, "connected_isv")
-    await record.set_source(db_conn, vid, repo="acme/sync")
+    cycle_id = await record.confirm_track(db_conn, vid, "connected_isv", owner=OWNER)
+    await record.set_source(db_conn, vid, repo="acme/sync", owner=OWNER)
     running = await _start_review(db_conn)
     assert await record.resolve_commit(db_conn, running, COMMIT) == COMMIT
     assert await record.resolve_commit(db_conn, running, "d" * 40) == COMMIT  # after a crash
@@ -548,27 +569,31 @@ async def test_a_bundle_is_reviewed_once_it_is_checked_and_bad_sources_are_refus
 
     await _upload(db_conn, vid, "code", "repo_bundle", checked=False)
     await _finish_work(db_conn)
-    await record.set_source(db_conn, vid, file_id="code")
+    await record.set_source(db_conn, vid, file_id="code", owner=OWNER)
     assert await _live(db_conn, vid) == {}  # nothing waits for a file
     await record.mark_file_checked(db_conn, "code", media_type="application/x-git")
     assert ("repo_review", "code") in await _live(db_conn, vid)
     for bad in ({}, {"repo": "a/b", "file_id": "code"}, {"file_id": "code", "commit_sha": COMMIT}):
-        await _refused("one_source_needed", record.set_source(db_conn, vid, **bad))
-    await _refused("bad_repo", record.set_source(db_conn, vid, repo="https://example.com/a/b"))
-    await _refused("bad_commit", record.set_source(db_conn, vid, repo="a/b", commit_sha="main"))
-    await _refused("file_not_found", record.set_source(db_conn, vid, file_id="nope"))
+        await _refused("one_source_needed", record.set_source(db_conn, vid, owner=OWNER, **bad))
+    await _refused("bad_repo", record.set_source(
+        db_conn, vid, repo="https://example.com/a/b", owner=OWNER
+    ))
+    await _refused("bad_commit", record.set_source(
+        db_conn, vid, repo="a/b", commit_sha="main", owner=OWNER
+    ))
+    await _refused("not_found", record.set_source(db_conn, vid, file_id="nope", owner=OWNER))
 
 
 async def test_sending_sets_the_dates_and_a_renewal_opens_once(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
     vid = await _new(db_conn)
-    cycle_id = await record.confirm_track(db_conn, vid, "connected_isv")
+    cycle_id = await record.confirm_track(db_conn, vid, "connected_isv", owner=OWNER)
     await _upload(db_conn, vid, "demo1")
-    await record.set_source(db_conn, vid, repo="acme/sync")
-    await record.set_fact(db_conn, vid, "uses_genie", False, "No Genie")
-    assert await record.mark_sent(db_conn, cycle_id)
-    assert not await record.mark_sent(db_conn, cycle_id)
+    await record.set_source(db_conn, vid, repo="acme/sync", owner=OWNER)
+    await record.set_fact(db_conn, vid, "uses_genie", False, "No Genie", owner=OWNER)
+    assert await record.mark_sent(db_conn, cycle_id, owner=OWNER)
+    assert not await record.mark_sent(db_conn, cycle_id, owner=OWNER)
     assert await _live(db_conn, vid) == {}
     cur = await db_conn.execute(
         "SELECT valid_until = sent_at + INTERVAL '1 year', valid_until - next_check_at"
@@ -577,9 +602,9 @@ async def test_sending_sets_the_dates_and_a_renewal_opens_once(
     exact, before = await cur.fetchone() or (None, None)
     assert (exact, before.days) == (True, 30)
     for change in (
-        record.confirm_track(db_conn, vid, "mcpm"),
-        record.set_user_agent(db_conn, vid, "Acme"),
-        record.remove_file(db_conn, vid, "demo1"),
+        record.confirm_track(db_conn, vid, "mcpm", owner=OWNER),
+        record.set_user_agent(db_conn, vid, "Acme", owner=OWNER),
+        record.remove_file(db_conn, vid, "demo1", owner=OWNER),
     ):
         await _refused("no_open_cycle", change)
 
@@ -588,7 +613,7 @@ async def test_sending_sets_the_dates_and_a_renewal_opens_once(
     await db_conn.execute(due)
     assert await record.open_renewal(db_conn, vid) is not None
     assert await record.open_renewal(db_conn, vid) is None
-    snap = await record.get_validation(db_conn, vid)
+    snap = await record.get_validation(db_conn, vid, owner=OWNER)
     assert (snap.cycle["origin"], snap.cycle["repo"], snap.files, snap.work) == (
         "renewal", "acme/sync", [], [],
     )
@@ -596,7 +621,7 @@ async def test_sending_sets_the_dates_and_a_renewal_opens_once(
     # With a cycle open, only the date goes
     await db_conn.execute(due)
     assert await record.open_renewal(db_conn, vid) is None
-    after = await record.get_validation(db_conn, vid)
+    after = await record.get_validation(db_conn, vid, owner=OWNER)
     assert (after.cycle["number"], after.validation["next_check_at"]) == (2, None)
 
     # Each alert is raised once, and seen once
@@ -605,26 +630,32 @@ async def test_sending_sets_the_dates_and_a_renewal_opens_once(
         assert await record.raise_alert(
             db_conn, snap.cycle["cycle_id"], "no_longer_compliant", item
         )
-    alerts = (await record.get_validation(db_conn, vid)).alerts
+    alerts = (await record.get_validation(db_conn, vid, owner=OWNER)).alerts
     assert [(a["kind"], a["item_id"]) for a in alerts] == [
         ("renewal_started", None), ("no_longer_compliant", "a"), ("no_longer_compliant", "b"),
     ]
-    await record.mark_alert_seen(db_conn, vid, alerts[0]["alert_id"])
-    await _refused("alert_not_found", record.mark_alert_seen(db_conn, "x", alerts[1]["alert_id"]))
-    assert len((await record.get_validation(db_conn, vid)).alerts) == 2
+    await record.mark_alert_seen(db_conn, vid, alerts[0]["alert_id"], owner=OWNER)
+    await _refused("not_found", record.mark_alert_seen(
+        db_conn, "x", alerts[1]["alert_id"], owner=OWNER
+    ))
+    assert len((await record.get_validation(db_conn, vid, owner=OWNER)).alerts) == 2
 
 
 async def test_facts_need_a_reason_when_false_and_drop_their_items(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
     vid = await _new(db_conn)
-    await _refused("track_not_confirmed", record.set_fact(db_conn, vid, "uses_sql", True))
-    await record.confirm_track(db_conn, vid, "connected_isv")
-    await _refused("reason_needed", record.set_fact(db_conn, vid, "uses_sql", False, " "))
-    await _refused("fact_not_found", record.set_fact(db_conn, vid, "likes_sql", True))
-    await record.set_fact(db_conn, vid, "uses_sql", False, "REST only")
+    await _refused("track_not_confirmed", record.set_fact(
+        db_conn, vid, "uses_sql", True, owner=OWNER
+    ))
+    await record.confirm_track(db_conn, vid, "connected_isv", owner=OWNER)
+    await _refused("reason_needed", record.set_fact(
+        db_conn, vid, "uses_sql", False, " ", owner=OWNER
+    ))
+    await _refused("fact_not_found", record.set_fact(db_conn, vid, "likes_sql", True, owner=OWNER))
+    await record.set_fact(db_conn, vid, "uses_sql", False, "REST only", owner=OWNER)
     assert await _status(db_conn, vid, "connected.telemetry.sql") == "not_applicable"
-    await record.set_fact(db_conn, vid, "uses_sql", True)
+    await record.set_fact(db_conn, vid, "uses_sql", True, owner=OWNER)
     assert await _status(db_conn, vid, "connected.telemetry.sql") == "open"
 
 
@@ -647,15 +678,24 @@ async def test_a_volume_never_changes_role(db_conn: psycopg.AsyncConnection) -> 
     vid = await _new(db_conn)
     await put(OUTBOX, PRIVATE)  # nothing was stored yet, so they may still swap
     await put(PRIVATE, OUTBOX)
-    await _refused("same_volume", _upload(db_conn, vid, "f0", volume=OUTBOX))
+    for other in (OUTBOX, "/Volumes/main/pf/elsewhere"):
+        await _refused("not_private_volume", _upload(db_conn, vid, "f0", volume=other))
     await _upload(db_conn, vid, "f1")
-    await record.remove_file(db_conn, vid, "f1")  # a removed file still counts
+    await record.remove_file(db_conn, vid, "f1", owner=OWNER)  # a removed file still counts
     await _refused("volume_role_conflict", put(OUTBOX, "/Volumes/MAIN/pf/private"))
-    cycle_id = (await record.get_validation(db_conn, vid)).cycle["cycle_id"]
+    cycle_id = (await record.get_validation(db_conn, vid, owner=OWNER)).cycle["cycle_id"]
     await _insert(db_conn, "validation_packages", **{
         **GOOD["validation_packages"], "cycle_id": cycle_id, "outbox_path": f"{OUTBOX}/p.zip",
     })
     await _refused("volume_role_conflict", put(OUTBOX, "/Volumes/main/pf/third"))
+    # A deploy's own volumes win over the saved ones, in any spelling
+    deploy = "/Volumes/main/pf/Deploy"
+    await record.receive_file(
+        db_conn, vid, file_id="f2", kind="other", name="a.txt", media_type=None, size_bytes=1,
+        sha256="d" * 64, volume_path=f"{deploy}/f2", private_override=deploy, owner=OWNER,
+    )
+    files = (await record.get_validation(db_conn, vid, owner=OWNER)).files
+    assert files[-1]["volume_path"] == "/Volumes/main/pf/deploy/f2"
     # `private2` is another volume, not a file in `private`
     await record.check_volume_roles(db_conn, PRIVATE, "/Volumes/main/pf/private2")
     await record.check_volume_roles(db_conn, None, None)
@@ -674,22 +714,123 @@ async def test_answers_are_stored_once_and_the_list_shows_progress(
         await record.create_validation(
             pool, partner_name="Acme", product_name="Theirs", launched_by="other@example.com"
         )
-        await record.confirm_track(pool, vid, "mcpm")
+        await record.confirm_track(pool, vid, "mcpm", owner=OWNER)
         await _upload(db_conn, vid, "demo1")
         assert await _observe(db_conn, vid, "mcpm.demo", "demo", "demo1")
         assert not await _observe(db_conn, vid, "mcpm.demo", "demo", "demo1", "contradicts")
-        await _refused("file_not_found", record.mark_file_checked(pool, "x", media_type="a/b"))
-        await _refused("validation_not_found", record.get_validation(pool, "nope"))
+        await _refused("not_found", record.mark_file_checked(pool, "x", media_type="a/b"))
+        await _refused("not_found", record.get_validation(pool, "nope", owner=OWNER))
         await _refused("duplicate_file", record.receive_file(
             pool, vid, file_id="again", kind="demo", name="d.mp4", media_type=None, size_bytes=1,
-            sha256=(b"demo1".hex() * 64)[:64], volume_path=f"{PRIVATE}/{vid}/again",
+            sha256=(b"demo1".hex() * 64)[:64], volume_path=f"{PRIVATE}/{vid}/again", owner=OWNER,
         ))
 
-        second, first = await record.list_validations(pool, launched_by=OWNER)
+        second, first = await record.list_validations(pool, owner=OWNER)
         assert (second.validation["product_name"], second.progress) == ("Second", (0, 0))
         assert (first.progress, first.score) == ((1, 11), 10)
-        assert first.score == (await record.get_validation(pool, vid)).score
+        assert first.score == (await record.get_validation(pool, vid, owner=OWNER)).score
 
         # Two requests at once take turns: one new cycle each, never two open ones
-        await asyncio.gather(*(record.open_resubmit(pool, vid) for _ in range(2)))
-        assert (await record.get_validation(pool, vid)).cycle["number"] == 3
+        await asyncio.gather(*(record.open_resubmit(pool, vid, owner=OWNER) for _ in range(2)))
+        assert (await record.get_validation(pool, vid, owner=OWNER)).cycle["number"] == 3
+
+
+async def test_bad_input_is_refused_with_a_code(db_conn: psycopg.AsyncConnection) -> None:
+    def create(partner: str = "Acme", product: str = "Sync") -> Awaitable[str]:
+        return record.create_validation(
+            db_conn, partner_name=partner, product_name=product, launched_by=OWNER
+        )
+
+    def upload(**change: Any) -> Awaitable[None]:
+        return record.receive_file(db_conn, vid, owner=OWNER, **{
+            "file_id": "f", "kind": "demo", "name": "d.mp4", "media_type": None, "size_bytes": 1,
+            "sha256": SHA, "volume_path": f"{PRIVATE}/f", **change,
+        })
+
+    await _refused("partner_name_empty", create(partner=" "))
+    await _refused("partner_name_too_long", create(partner="x" * 81))
+    await _refused("product_name_too_long", create(product="x" * 121))
+    await _refused("product_name_invalid", create(product="a\x00b"))
+    vid = await create()
+    await _refused("volumes_not_set", upload())
+    await record.put_settings(
+        db_conn, private_volume=PRIVATE, outbox_volume=OUTBOX, warehouse_id=None, updated_by=OWNER
+    )
+    for path in ("f", PRIVATE, f"{PRIVATE}/", f"{PRIVATE}/../outbox/f", f"{PRIVATE}/a\nb"):
+        await _refused("bad_volume_path", upload(volume_path=path))
+    await _refused("bad_file_kind", upload(kind="zip"))
+    await _refused("file_name_too_long", upload(name="x" * 256))
+    await record.confirm_track(db_conn, vid, "connected_isv", owner=OWNER)
+
+    def point(**text: Any) -> Awaitable[str]:
+        return record.add_point(db_conn, vid, owner=OWNER, **{"title": "t", **text})
+
+    await _refused("title_empty", point(title=" "))
+    await _refused("title_too_long", point(title="x" * 201))
+    await _refused("detail_too_long", point(detail="x" * 2001))
+    for start in (-1.0, float("nan"), float("inf")):
+        await _refused("bad_start", point(start_s=start))
+    pid = await point()
+    await _refused("title_empty", record.update_point(
+        db_conn, vid, pid, state="confirmed", title="", owner=OWNER
+    ))
+    await _refused("expectations_too_long", record.confirm_expectations(
+        db_conn, vid, "x" * 8001, owner=OWNER
+    ))
+    await _refused("claim_too_long", record.add_claim(
+        db_conn, vid, "connected.docs", "x" * 4001, owner=OWNER
+    ))
+    await _refused("reason_too_long", record.set_fact(
+        db_conn, vid, "uses_sql", False, "x" * 1001, owner=OWNER
+    ))
+
+
+async def test_every_request_is_scoped_to_its_owner(db_conn: psycopg.AsyncConnection) -> None:
+    vid = await _new(db_conn)
+    cycle_id = await record.confirm_track(db_conn, vid, "connected_isv", owner=OWNER)
+    await _upload(db_conn, vid, "demo1")
+    pid = await record.add_point(db_conn, vid, title="t", owner=OWNER)
+    await record.raise_alert(db_conn, cycle_id, "lapsed")
+    alert = (await record.get_validation(db_conn, vid, owner=OWNER)).alerts[0]["alert_id"]
+    arguments: dict[str, Any] = {
+        "validation_id": vid, "cycle_id": cycle_id, "file_id": "demo1", "point_id": pid,
+        "alert_id": alert, "track": "mcpm", "text": "t", "product": "p", "fact_id": "uses_sql",
+        "value": True, "item_id": "connected.docs", "words": "w", "title": "t", "kind": "demo",
+        "name": "n", "media_type": None, "size_bytes": 1, "sha256": SHA, "state": "confirmed",
+        "volume_path": f"{PRIVATE}/x", "repo": "a/b",
+    }
+    ids = {"validation_id", "cycle_id", "file_id", "work_id"}
+    scoped = set()
+    for name, function in inspect.getmembers(record, inspect.iscoroutinefunction):
+        parameters = inspect.signature(function).parameters
+        if name.startswith("_") or function.__module__ != record.__name__ or not ids & set(
+            parameters
+        ):
+            continue
+        assert ("owner" in parameters) != (name in record.RUNNER_ONLY), name
+        if name in record.RUNNER_ONLY:
+            continue
+        scoped.add(name)
+        given = {k: v for k, v in arguments.items() if k in parameters}
+        if name == "set_source":
+            del given["file_id"]
+        # A caller that lost its owner is refused too, never let through unscoped
+        for stranger in ("other@example.com", None):
+            await _refused("not_found", function(db_conn, **given, owner=stranger))
+    assert len(scoped) == 15
+    assert len(await record.request_check(db_conn, vid, owner=OWNER)) == 1
+    assert set(await _live(db_conn, vid)) == {("read_demo", "demo1"), ("match_evidence", "demo1")}
+
+
+async def test_a_user_agent_set_after_the_track_starts_a_log_check(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    vid = await _new(db_conn)
+    await record.set_user_agent(db_conn, vid, "Acme", owner=OWNER)
+    assert await _live(db_conn, vid) == {}
+    await record.confirm_track(db_conn, vid, "connected_isv", owner=OWNER)
+    await _finish_work(db_conn)
+    await record.set_user_agent(db_conn, vid, "Acme_Sync", owner=OWNER)
+    live = await _live(db_conn, vid)
+    assert set(live) == {("log_check", "Acme_Sync")}
+    assert "connected.telemetry.sql" in live["log_check", "Acme_Sync"]

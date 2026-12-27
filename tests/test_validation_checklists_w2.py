@@ -146,3 +146,9 @@ def test_the_four_checklists_cover_their_guide_without_needing_code() -> None:
         assert all(
             set(group) - {"repo"} for i in items.values() if i.must_pass for group in i.proof
         )
+
+
+def test_the_mcp_tools_list_includes_the_planned_tools() -> None:
+    item = next(i for i in load_checklist("mcpm", 1)[0].items if i.id == "mcpm.tools_list")
+    assert "planned" in item.question and "plan" in item.ask
+    assert item.proof == (("document",),)  # code cannot show what is only planned
