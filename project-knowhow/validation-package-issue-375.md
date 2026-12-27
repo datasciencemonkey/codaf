@@ -20,9 +20,9 @@ Code: `backend/codaf/validation/package.py`, and "Packages" in `record.py`. Test
 - **Pass the deploy's volume overrides to both `approve` and `send`.** Without one the saved setting
   counts. A bundle refuses an empty value, so its default is the word `unconfigured`, which
   `config.py` reads as "not set". Wake the runner after `send`: it sets a date.
-- **Sending again is the recovery.** A cycle has one outbox path, and one manifest gives the same zip
-  byte for byte (no dates, stored, fixed attributes), so a retry replaces the zip instead of adding
-  one. Until then a zip can be in the outbox while the record says `approved` with an `outbox_path`:
+- **Sending again is the recovery.** Each approval has its own outbox path (`<cycle>-<package>.zip`) and
+  gives the same zip byte for byte (no dates, stored, fixed attributes), so a retry replaces the zip
+  instead of adding one. Until then a zip can be in the outbox while the record says `approved` with an `outbox_path`:
   read that as "maybe there". An app update in between changes `app_version` in the manifest, so the
   owner approves again.
 - **The write to the outbox holds the validation's row** (at most `WRITE_SECONDS`), so the
@@ -30,6 +30,16 @@ Code: `backend/codaf/validation/package.py`, and "Packages" in `record.py`. Test
   blocked. **`add_observation` takes no lock**: a reader's answer can be stored between the last check
   and "sent", so a sent cycle can hold an answer that its package does not. A lost database connection
   also ends the lock; the send is then not recorded, and sending again is the recovery.
+- **A write to the outbox can outlive its send.** Its lock can be lost, and the volume may finish it
+  after the client is gone. Seen on a real volume (2026-12-27): once all bytes were sent, the file
+  appeared 1 to 3 seconds after the client left; with fewer bytes it never did. Of two writes to one
+  path, the last to finish wins. A DELETE during a write does not stop it.
+- **So the package that was sent is the zip at the `written` row's `outbox_path`, with its `zip_sha256`.**
+  Never pick one by its cycle or its date: any other zip in the outbox is a leftover.
+- **On an `approved` row `written_at` means "a write began then, and may not have ended".** It is set with
+  the path, and cleared when the volume answered. While it is there, `take_back` removes the zip but
+  keeps the note, until `WRITE_SECONDS + ARRIVAL_SECONDS` have passed. A second try never clears what the
+  first one left open.
 - **Lock order: the settings row, then the validation**, as in `receive_file`.
 - **The partner can read `manifest.json` in their own outbox.** So it says `first` or `repeated`, never
   that a check was the yearly one; the cycle's row keeps that.

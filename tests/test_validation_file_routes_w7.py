@@ -290,7 +290,7 @@ async def test_a_file_leaves_only_in_the_package_the_owner_approved(
     assert not written["can_send"]
     ((path, body),) = api.within(OUTBOX).items()
     cycle = (await owner.ok("GET", ""))["cycle"]["cycle_id"]
-    assert path == f"{OUTBOX}/{cycle}.zip"
+    assert re.fullmatch(rf"{OUTBOX}/{cycle}-[0-9a-f]{{32}}\.zip", path)
     with zipfile.ZipFile(io.BytesIO(body)) as archive:
         manifest = archive.read("manifest.json")
         inside = {n.partition("-")[2]: archive.read(n) for n in archive.namelist()[1:]}
@@ -444,6 +444,10 @@ async def test_a_page_that_is_behind_cannot_send_what_it_does_not_show(owner: Ow
     old = {"json": {"manifest_sha256": first}}
     assert await _code(owner.client.post(at, **old)) == (409, "no_open_cycle")
     assert validations.ANSWERS["no_open_cycle"][1].startswith("This was already sent.")
+    # And so it stays once a new check is open, whether or not that one has a package yet
+    await owner.ok("POST", "/cycles")
+    assert await _code(owner.client.post(at, **named)) == (409, "no_open_cycle")
+    assert await _code(owner.client.post(at, **old)) == (409, "not_approved")
 
 
 async def test_an_approval_for_another_outbox_does_not_read_as_approved(owner: Owner) -> None:
@@ -896,6 +900,19 @@ async def _failed_send(owner: Owner) -> str:
     return path
 
 
+async def _time_passes(owner: Owner) -> None:
+    """Long enough that no write that began before can still be on its way."""
+    seconds = package.WRITE_SECONDS + package.ARRIVAL_SECONDS + 1
+    await owner.pool_run(
+        "UPDATE codaf.validation_packages SET written_at = written_at - make_interval(secs => %s)"
+        " WHERE state = 'approved'", seconds,
+    )
+
+
+async def _change(owner: Owner) -> Any:
+    return await owner.ok("POST", "/items/connected.docs/claim", {"words": "We do"})
+
+
 async def _withdraw(owner: Owner) -> None:
     demo = next(f for f in await owner.rows() if f["kind"] == "demo" and f["state"] == "checked")
     await owner.ok("DELETE", f"/files/{demo['file_id']}")
@@ -917,8 +934,11 @@ async def test_withdrawing_a_file_takes_back_a_package_a_failed_send_left(owner:
     assert (await owner.ok("GET", ""))["outbox_leftover"] == path
     assert await _packages(owner) == [("approved", False)]
     owner.files_api.can_delete = True
-    view = await owner.ok("POST", "/items/connected.docs/claim", {"words": "We do"})
-    assert view["outbox_leftover"] is None and owner.files_api.within(OUTBOX) == {}
+    # Removed, but the volume never answered the send, so for a while the zip could still land
+    assert (await _change(owner))["outbox_leftover"] == path
+    assert owner.files_api.within(OUTBOX) == {}
+    await _time_passes(owner)
+    assert (await _change(owner))["outbox_leftover"] is None
     assert await _packages(owner) == [("approved", True)]
 
 
@@ -929,54 +949,105 @@ async def test_a_package_left_in_an_older_outbox_is_taken_back_at_the_next_send(
     assert await _settings(owner, PRIVATE, OUTBOX + "2") == (200, None)
     assert await owner.refused("POST", "/package/send") == (409, "outbox_changed")
     assert owner.files_api.within(OUTBOX) == {}
+    await _time_passes(owner)
+    await _change(owner)
     assert await _packages(owner) == [("approved", True)]
 
 
 async def test_a_sent_package_is_never_taken_back(owner: Owner) -> None:
-    """Its path is also that of the failed one before it, which could not be removed."""
-    path = await _failed_send(owner)
+    """Not with the failed one before it, and not when the two have one path, as they once did."""
+    failed = await _failed_send(owner)
     owner.files_api.can_delete = False
-    await owner.ok("POST", "/items/connected.docs/claim", {"words": "We do"})
+    await _change(owner)
     sha256 = (await owner.ok("GET", "/package"))["manifest_sha256"]
     await owner.ok("POST", "/package/approve", {"manifest_sha256": sha256})
     await owner.ok("POST", "/package/send")
+    assert (await owner.ok("GET", ""))["outbox_leftover"] == failed
+    (path,) = set(owner.files_api.within(OUTBOX)) - {failed}
     owner.files_api.can_delete = True
+    await _time_passes(owner)
+    assert (await owner.ok("POST", "/cycles"))["outbox_leftover"] is None
+    assert list(owner.files_api.within(OUTBOX)) == [path]
     assert await _packages(owner) == [("approved", True), ("written", False)]
-    # Even if the record had not noticed that the failed one was replaced
-    await owner.pool_run("UPDATE codaf.validation_packages SET outbox_removed_at = NULL")
-    view = await owner.ok("POST", "/cycles")
+    await owner.pool_run(
+        "UPDATE codaf.validation_packages SET outbox_removed_at = NULL, outbox_path = %s", path
+    )
     await _withdraw(owner)
-    assert view["outbox_leftover"] is None and list(owner.files_api.within(OUTBOX)) == [path]
+    assert list(owner.files_api.within(OUTBOX)) == [path]
+
+
+async def _approve(owner: Owner) -> None:
+    sha256 = (await owner.ok("GET", "/package"))["manifest_sha256"]
+    await owner.ok("POST", "/package/approve", {"manifest_sha256": sha256})
+
+
+async def _lose_the_lock(owner: Owner) -> dict[str, bytes]:
+    """The database connection of a send dies while its zip is on its way. Returns that zip."""
+    api = owner.files_api
+    on_its_way = api.within(OUTBOX)
+    assert len(on_its_way) == 1
+    api.files = api.within(PRIVATE)  # not there yet
+    await owner.pool_run(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+        " WHERE state = 'idle in transaction'"
+    )
+    return on_its_way
 
 
 async def test_a_zip_that_lands_after_its_send_lost_the_lock_is_found_again(owner: Owner) -> None:
     await owner.ready()
-    sha256 = (await owner.ok("GET", "/package"))["manifest_sha256"]
-    await owner.ok("POST", "/package/approve", {"manifest_sha256": sha256})
-    landed = owner.files_api.files
+    await _approve(owner)
 
-    async def lose_the_lock() -> None:
-        ((path, body),) = owner.files_api.within(OUTBOX).items()
-        del landed[path]  # not there yet
-        await owner.pool_run(
-            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
-            " WHERE state = 'idle in transaction'"
-        )
+    async def land_late() -> None:
+        late = await _lose_the_lock(owner)
         await _withdraw(owner)
-        assert await _packages(owner) == [("approved", True)]
-        landed[path] = body
+        owner.files_api.files |= late
 
-    owner.files_api.on_put = lose_the_lock
+    owner.files_api.on_put = land_late
     assert await owner.refused("POST", "/package/send") == (503, "database_unavailable")
-    assert len(owner.files_api.within(OUTBOX)) == 1
-    assert (await owner.ok("GET", ""))["outbox_leftover"]
-    await owner.ok("POST", "/items/connected.docs/claim", {"words": "We do"})
+    assert [(await owner.ok("GET", ""))["outbox_leftover"]] == list(owner.files_api.within(OUTBOX))
+    # The volume did answer, so this write is over and one removal is enough
+    assert (await _change(owner))["outbox_leftover"] is None
     assert owner.files_api.within(OUTBOX) == {}
 
 
+async def test_an_old_write_that_lands_late_never_replaces_the_package_that_was_sent(
+    owner: Owner,
+) -> None:
+    await owner.ready()
+    await _approve(owner)
+    api = owner.files_api
+
+    async def send_another_meanwhile() -> None:
+        api.on_put = None
+        late = await _lose_the_lock(owner)
+        await _change(owner)
+        await _approve(owner)
+        assert (await owner.ok("POST", "/package/send"))["state"] == "written"
+        api.files |= late
+
+    api.on_put = send_another_meanwhile
+    await owner.call("POST", "/package/send")
+
+    async def sent() -> tuple[str, str]:
+        async with owner.pool.connection() as conn:
+            cur = await conn.execute("SELECT outbox_path, zip_sha256 FROM"
+                                     " codaf.validation_packages WHERE state = 'written'")
+            ((path, sha256),) = await cur.fetchall()
+        return path, sha256
+
+    path, sha256 = await sent()
+    assert hashlib.sha256(api.files[path]).hexdigest() == sha256
+    (leftover,) = set(api.within(OUTBOX)) - {path}
+    assert (await owner.ok("GET", ""))["outbox_leftover"] == leftover
+    assert (await owner.ok("POST", "/cycles"))["outbox_leftover"] is None
+    assert list(api.within(OUTBOX)) == [path] and await sent() == (path, sha256)
+
+
 @pytest.mark.parametrize("moment", ["during the write", "after it", "while recording it"])
+@pytest.mark.parametrize("lock", ["kept", "lost"])
 async def test_a_send_cut_off_by_a_stop_loses_nothing(
-    owner: Owner, monkeypatch: pytest.MonkeyPatch, moment: str
+    owner: Owner, monkeypatch: pytest.MonkeyPatch, moment: str, lock: str
 ) -> None:
     """A stop ends the request, and the app has no time left to note anything down. What was
     committed before the write has to be enough: to send again, and to take the zip back."""
@@ -993,12 +1064,12 @@ async def test_a_send_cut_off_by_a_stop_loses_nothing(
     async def no_time(*args: Any, **kwargs: Any) -> None:
         raise psycopg.OperationalError("the app is gone")
 
-    monkeypatch.setattr(record, "package_may_be_there", no_time)
+    monkeypatch.setattr(record, "end_package_write", no_time)
 
-    async def approve_and_cut_off() -> None:
-        sha256 = (await owner.ok("GET", "/package"))["manifest_sha256"]
-        await owner.ok("POST", "/package/approve", {"manifest_sha256": sha256})
+    async def cut_off(before: Callable[[], Awaitable[Any]] | None = None) -> dict[str, bytes]:
+        """Returns the zip, if the volume has not finished it yet."""
         reached.clear()
+        late: dict[str, bytes] = {}
         with monkeypatch.context() as patch:
             if moment == "while recording it":
                 patch.setattr(record, "mark_package_written", record_and_hang)
@@ -1007,24 +1078,42 @@ async def test_a_send_cut_off_by_a_stop_loses_nothing(
             sending = asyncio.create_task(owner.call("POST", "/package/send"))
             async with asyncio.timeout(10):
                 await reached.wait()
+            assert len(api.within(OUTBOX)) == 1
+            if lock == "lost":
+                on_its_way = await _lose_the_lock(owner)
+                if moment == "during the write":
+                    late = on_its_way
+                else:
+                    api.files |= on_its_way
+            elif moment == "during the write":
+                late, api.files = api.within(OUTBOX), api.within(PRIVATE)
+            if before is not None and lock == "lost":
+                await before()
             sending.cancel()
             await asyncio.wait([sending])
-        assert len(api.within(OUTBOX)) == 1
-        if moment == "during the write":
-            api.files = api.within(PRIVATE)  # a Files API upload that is cut off leaves nothing
-        assert (await owner.ok("GET", "/package"))["state"] == "approved"
-        assert (await owner.ok("GET", ""))["next_step"]["code"] == "send_package"
+            if before is not None and lock == "kept":
+                await before()
+        return late
 
     await owner.ready()
-    await approve_and_cut_off()
-    await _withdraw(owner)  # changing something takes the zip back
+    await _approve(owner)
+    late = await cut_off(lambda: _withdraw(owner))  # changing something takes the zip back
     assert api.within(OUTBOX) == {}
-    assert (await owner.ok("GET", ""))["outbox_leftover"] is None
+    api.files |= late  # the volume finished it although its client is gone
+    assert (await owner.ok("GET", ""))["outbox_leftover"]
+    await _time_passes(owner)
+    assert (await _change(owner))["outbox_leftover"] is None
+    assert api.within(OUTBOX) == {}
 
     await owner.checked("demo", "again.mp4", mp4(end=b"\0\0\0\x08free"))
     await owner.prove()
-    await approve_and_cut_off()
+    await _approve(owner)
+    late = await cut_off()
+    package_now = await owner.ok("GET", "/package")
+    assert (package_now["state"], package_now["written_at"]) == ("approved", None)
+    assert (await owner.ok("GET", ""))["next_step"]["code"] == "send_package"
     assert (await owner.ok("POST", "/package/send"))["state"] == "written"
+    api.files |= late  # the same path and the same bytes
     ((_, body),) = api.within(OUTBOX).items()
     with zipfile.ZipFile(io.BytesIO(body)) as archive:
         assert archive.testzip() is None
