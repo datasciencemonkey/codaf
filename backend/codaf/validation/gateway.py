@@ -58,11 +58,19 @@ T = TypeVar("T")
 
 
 class GatewayError(RuntimeError):
-    """A model call that gave no answer. ``code`` is safe to store and show."""
+    """A call that gave no answer. ``code`` is safe to store and show.
+
+    The log checks raise these too. One such run covers several items, so its error also carries
+    what every item came to: ``found`` (item to its answer), ``waiting`` (the evidence of those
+    with no rows yet) and ``failed`` (item to code).
+    """
 
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
+        self.found: dict[str, tuple[str, dict[str, Any]]] = {}
+        self.waiting: dict[str, dict[str, Any]] = {}
+        self.failed: dict[str, str] = {}
 
 
 class AuthExpired(GatewayError):
@@ -70,11 +78,17 @@ class AuthExpired(GatewayError):
 
 
 class AccessDenied(GatewayError):
-    """The token is good but may not use the model (403): someone must grant access first.
+    """The token is good but may not do this (403): someone must grant access first.
+
+    ``statement`` says what to ask for. It can name the owner, so show it to them, never log it.
 
     Not ``AuthExpired``: a new sign-in gets the same answer, so waiting for one would never end.
     Code that handles only ``AuthExpired``, ``TemporaryFailure`` and ``PermanentFailure`` misses it.
     """
+
+    def __init__(self, code: str, statement: str = "") -> None:
+        super().__init__(code)
+        self.statement = statement
 
 
 class TemporaryFailure(GatewayError):
@@ -118,6 +132,16 @@ def quote_untrusted(label: str, text: str) -> str:
 def visible(text: str) -> str:
     """``text`` without hidden characters; tabs and the like become a space, line breaks stay."""
     return _HIDDEN.sub("", _SPACES.sub(" ", text))
+
+
+def storable(value: Any) -> Any:
+    """``value`` with no hidden character in any text, tabs and line breaks kept, so that it can be
+    stored and reads as what it is. For evidence that must keep its spacing, such as code."""
+    if isinstance(value, str):
+        return "\t".join(_HIDDEN.sub("", part) for part in value.split("\t"))
+    if isinstance(value, dict):
+        return {key: storable(inner) for key, inner in value.items()}
+    return [storable(inner) for inner in value] if isinstance(value, list | tuple) else value
 
 
 def clip(text: str, limit: int = 500) -> str:
@@ -245,7 +269,9 @@ async def _post(
         if status == 401:
             raise AuthExpired(code)
         if status == 403:
-            raise AccessDenied("needs_grant")
+            raise AccessDenied(
+                "needs_grant", f"Ask a workspace admin for access to the model {EVIDENCE_MODEL}."
+            )
         if status in (408, 429) or status >= 500:
             raise TemporaryFailure(code)
         raise PermanentFailure(code)

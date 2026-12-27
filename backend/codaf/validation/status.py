@@ -62,8 +62,9 @@ def _is_current(obs: Observation, basis: Basis) -> bool:
     if obs.source == "repo":
         return obs.subject == basis.commit_sha
     if obs.source == "log":
-        product = basis.user_agent_product
-        return product is not None and obs.evidence.get("user_agent") == product
+        # The OpenSharing checks look at names a person chose, so they carry no User-Agent
+        searched_for = obs.evidence.get("user_agent")
+        return searched_for is None or searched_for == basis.user_agent_product
     return True
 
 

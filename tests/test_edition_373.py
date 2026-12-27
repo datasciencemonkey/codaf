@@ -37,7 +37,7 @@ from codaf.api.skills import SKILLS_READ_ONLY
 from codaf.app import create_main_app
 from codaf.auth.broker import OAuthTokenBundle
 from codaf.auth.secure_code import build_secure_code_broker
-from codaf.config import load_settings
+from codaf.config import ConfigurationError, load_settings
 from codaf.interfaces.main_agent import DEVELOPER_TOOLS, MAIN_AGENT_TOOLS, MainAgentTurn
 from codaf.llm.ticket_drafter import TicketDrafter
 from codaf.protocols import FakeCredentialBroker
@@ -236,6 +236,18 @@ async def test_the_validation_app_never_uses_a_stored_secure_code_session(
                 seen[edition] = (state, "disabled" if "disabled" in str(exc) else str(exc))
     assert seen["true"][1] == "stored"
     assert seen["false"] == ("INTERACTIVE_OBO_ONLY", "disabled")
+
+
+async def test_the_validation_app_refuses_to_start_with_a_stored_sign_in(
+    pg_dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If a later change wires the secure-code broker into the validation app, nothing is served."""
+    monkeypatch.setattr(runtime, "_default_broker", build_secure_code_broker)
+    settings = load_settings({"CODAF_DEV_MODE": "true", "CODAF_OWNER_USER": "o"})
+    served: list[Any] = []
+    with pytest.raises(ConfigurationError, match="stored sign-in.*developer mode is off"):
+        await asyncio.wait_for(serve_app(settings, pg_dsn, on_server=served.append), 30)
+    assert served == []
 
 
 async def test_the_validation_app_offers_no_skill_write_even_when_signed_in(

@@ -1,0 +1,400 @@
+"""What the runner does with each kind of work: fetch, ask the reader, store (#377).
+
+``make_handlers`` returns one handler per kind of ``validation_work``. A handler reads the record,
+gets the file or the code with the owner's token, calls the reader for each checklist item that has
+no answer yet, and stores each answer as soon as it has it. No reader logic lives here.
+
+Every way a reader can fail is turned into the classes of ``gateway.py`` in ``_translated``; the
+runner decides from those what happens to the row. What to ask an admin for is kept in the row's
+``input.needs`` for the screen. It can name the owner, so it is never logged.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import math
+import shutil
+import tempfile
+from collections.abc import AsyncIterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
+from functools import partial
+from pathlib import Path
+from typing import Any
+
+import httpx
+import httpx2
+import openai
+import psycopg
+from psycopg.types.json import Jsonb
+from psycopg_pool import AsyncConnectionPool
+
+from codaf.interfaces.main_agent import DEFAULT_MAIN_AGENT_MODEL
+from codaf.validation import demo, diagram, log_checks, record, repo_source, review
+from codaf.validation.file_checks import MAX_BYTES, CheckedFile, FileRefused, check_file
+from codaf.validation.gateway import (
+    AccessDenied,
+    AuthExpired,
+    GatewayError,
+    PermanentFailure,
+    TemporaryFailure,
+    clip,
+    storable,
+)
+from codaf.validation.log_checks import NoRowsYet
+from codaf.validation.record import Row, Snapshot
+from codaf.validation.runner import Handler, NotYet, Store, Work, WorkEnded
+from codaf.validation.volumes import download
+
+# One file is opened at a time in the whole process: a hostile pdf can take seconds of CPU and
+# hundreds of MB. A pool of one keeps that true when a check outlives the handler that asked for it.
+_ONE_CHECK = ThreadPoolExecutor(max_workers=1, thread_name_prefix="validation-check")
+# The code could not be read now, although the source may be fine
+_REPO_MAY_WORK_LATER = frozenset({"timed_out", "unreadable"})
+
+
+def make_handlers(
+    db: AsyncConnectionPool[Any],
+    *,
+    host: str,
+    review_model: str = DEFAULT_MAIN_AGENT_MODEL,
+    transport: httpx.AsyncBaseTransport | None = None,
+    review_transport: httpx2.AsyncBaseTransport | None = None,
+) -> dict[str, Handler]:
+    """The runner's ``handlers``. ``host`` is the workspace's https URL."""
+    use = _Handlers(db, host, review_model, transport, review_transport)
+    return {
+        "check_file": _translated(use.check_file),
+        "read_demo": _translated(use.read_demo),
+        "propose_track": _translated(use.propose_track),
+        "match_evidence": _translated(use.compare_file),
+        "read_diagram": _translated(use.compare_file),
+        "repo_review": _translated(use.repo_review),
+        "log_check": _translated(use.log_check),
+    }
+
+
+# --- Errors -------------------------------------------------------------------------------------
+
+
+def _translated(handler: Handler) -> Handler:
+    async def run(work: Work, token: str, store: Store) -> None:
+        try:
+            await handler(work, token, store)
+        except Exception as error:
+            known = _known(error)
+            if isinstance(known, AccessDenied) and known.statement:
+                needs = {"code": known.code, "statement": known.statement}
+                await store(_note, work.work_id, {"needs": needs})
+            if known is error:
+                raise
+            # ``from None``: the message of the other can quote a header, a path or a reply
+            raise known from None
+
+    return run
+
+
+def _known(error: Exception) -> Exception:
+    """``error`` as the runner knows it; one it does not know stays as it is."""
+    if isinstance(error, PermanentFailure) and error.code == "http_403":
+        return AccessDenied("needs_grant")
+    if isinstance(error, FileRefused):  # after it had passed: the stored file was changed
+        return PermanentFailure(error.code)
+    if isinstance(error, repo_source.RepoSourceError):
+        later = error.code in _REPO_MAY_WORK_LATER
+        return (TemporaryFailure if later else PermanentFailure)(error.code)
+    if isinstance(error, httpx.TimeoutException | openai.APITimeoutError):
+        return TemporaryFailure("timeout")
+    if isinstance(error, httpx.HTTPError | openai.APIConnectionError):
+        return TemporaryFailure("connection")
+    if isinstance(error, openai.APIStatusError):
+        status = error.status_code
+        code = f"http_{status}"
+        if status == 401:
+            return AuthExpired(code)
+        if status == 403:
+            return AccessDenied("needs_grant")
+        if status in (408, 409, 429) or status >= 500:
+            return TemporaryFailure(code)
+        return PermanentFailure(code)
+    if isinstance(error, openai.APIError):
+        return TemporaryFailure("unreadable_reply")
+    return error
+
+
+# --- Writes that ``record`` has no function for. Each runs inside ``store``. --------------------
+
+
+async def _note(tx: psycopg.AsyncConnection, work_id: str, values: Mapping[str, Any]) -> None:
+    """Add facts about a row's own run to its ``input``: never file text, never a token."""
+    await tx.execute(
+        "UPDATE codaf.validation_work SET input = input || %s WHERE work_id = %s",
+        (Jsonb(dict(values)), work_id),
+    )
+
+
+async def _reject(tx: psycopg.AsyncConnection, file: Row, code: str) -> None:
+    """Reject a file. A bundle stops being the cycle's source, so the owner is asked for one."""
+    if await record.mark_file_rejected(tx, file["file_id"], code):
+        await tx.execute(
+            "UPDATE codaf.validation_cycles SET source_file_id = NULL, commit_sha = NULL"
+            " WHERE cycle_id = %s AND source_file_id = %s",
+            (file["cycle_id"], file["file_id"]),
+        )
+
+
+async def _propose_points(
+    tx: psycopg.AsyncConnection, work: Work, points: Sequence[Row], sound: Mapping[str, Any]
+) -> None:
+    await record.propose_points(tx, work.input["file_id"], points)
+    if sound:
+        await _note(tx, work.work_id, sound)
+
+
+async def _propose_track(
+    tx: psycopg.AsyncConnection, work: Work, track: str | None, reason: str
+) -> None:
+    """A suggestion made while the owner chose is out of date, and is dropped."""
+    chosen = await (
+        await tx.execute(
+            "SELECT track FROM codaf.validations WHERE validation_id = %s", (work.validation_id,)
+        )
+    ).fetchone()
+    if chosen is not None and chosen[0] is None:
+        await record.store_proposed_track(tx, work.validation_id, track, reason)
+
+
+# --- The handlers -------------------------------------------------------------------------------
+
+
+class _Handlers:
+    def __init__(
+        self,
+        db: AsyncConnectionPool[Any],
+        host: str,
+        review_model: str,
+        transport: httpx.AsyncBaseTransport | None,
+        review_transport: httpx2.AsyncBaseTransport | None,
+    ) -> None:
+        self._db = db
+        self._host = host
+        self._review_model = review_model
+        self._transport = transport
+        self._review_transport = review_transport
+
+    async def check_file(self, work: Work, token: str, store: Store) -> None:
+        file = _file(await self._snapshot(work), work, state=None)
+        if file["state"] != "received":
+            return  # an earlier try got this far
+        try:
+            _, checked = await self._open(file, token)
+        except FileRefused as refused:
+            await store(_reject, file, refused.code)
+            return
+        # The length comes from the content, never from what the partner says
+        await store(
+            record.mark_file_checked, file["file_id"],
+            media_type=checked.media_type, duration_s=checked.duration_s,
+        )
+
+    async def read_demo(self, work: Work, token: str, store: Store) -> None:
+        file = _file(await self._snapshot(work), work)
+        content, checked = await self._open(file, token)
+        length = checked.duration_s or 0.0
+        points, sound = await demo.read_points(
+            content, length, media_type=checked.media_type, has_sound=checked.has_sound,
+            **self._as(token),
+        )
+        await store(_propose_points, work, _clean_points(points, length), sound)
+
+    async def propose_track(self, work: Work, token: str, store: Store) -> None:
+        now = await self._snapshot(work)
+        if now.validation["track"] is not None:
+            return
+        track, reason = await demo.propose_track(
+            _confirmed(now), now.validation["expectations"] or "", **self._as(token)
+        )
+        await store(_propose_track, work, track, clip(reason))
+
+    async def compare_file(self, work: Work, token: str, store: Store) -> None:
+        """One file against its items. What it is, not how it was labelled, picks the reader: a
+        clip uploaded as ``other`` is watched like a demo."""
+        now = await self._snapshot(work)
+        file = _file(now, work)
+        items = _unanswered(now, work)
+        if not items:
+            return
+        content, checked = await self._open(file, token)
+        is_clip = checked.duration_s is not None
+        source = "demo" if is_clip else record.FILE_SOURCE[file["kind"]]
+        expectations = now.validation["expectations"] or ""
+        points = _confirmed(now, file["file_id"])
+        for item in items:
+            if is_clip:
+                answer = await demo.match(
+                    content, checked.duration_s or 0.0, item, expectations, points,
+                    media_type=checked.media_type, has_sound=checked.has_sound, **self._as(token),
+                )
+            else:
+                answer = await diagram.read_diagram(
+                    content, checked.media_type, item, expectations, **self._as(token)
+                )
+            await _observe(store, item["id"], source, file["file_id"], answer)
+
+    async def repo_review(self, work: Work, token: str, store: Store) -> None:
+        now = await self._snapshot(work)
+        items = _unanswered(now, work)
+        if not items:
+            return
+        async with self._source(now, work, token) as source:
+            newest = work.input.get("commit_sha") or await repo_source.resolve_head(source)
+            commit = await store(record.resolve_commit, work.work_id, newest)
+            if commit is None:
+                return  # the source changed, or another row reviews this commit
+            async with repo_source.commit_tree(source, commit) as tree:
+                for item in items:
+                    try:
+                        answer = await review.review_item(
+                            tree, item, now.validation["expectations"] or "", token=token,
+                            workspace_host=self._host, model=self._review_model,
+                            transport=self._review_transport,
+                        )
+                    except openai.PermissionDeniedError:
+                        raise AccessDenied(
+                            "needs_grant",
+                            "Ask a workspace admin for access to the model"
+                            f" {self._review_model}.",
+                        ) from None
+                    await _observe(store, item["id"], "repo", commit, answer)
+
+    async def log_check(self, work: Work, token: str, store: Store) -> None:
+        items = _unanswered(await self._snapshot(work), work)
+        settings = await record.get_settings(self._db)
+        today = datetime.now(UTC).date()
+
+        async def keep(answers: Mapping[str, tuple[str, dict[str, Any]]]) -> None:
+            for item_id, answer in answers.items():
+                # The OpenSharing checks read what exists now, so they have no window
+                window = answer[1].get("window") or f"{today}/{today}"
+                await _observe(store, item_id, "log", window, answer)
+
+        try:
+            found = await log_checks.run_log_check(
+                items, user_agent=work.input.get("user_agent"),
+                warehouse_id=settings["warehouse_id"], **self._as(token),
+            )
+        except GatewayError as error:
+            await keep(error.found)
+            # An item that can never be answered must not end the wait of the others
+            if error.waiting and isinstance(error, NoRowsYet | PermanentFailure):
+                if not work.last_poll:
+                    raise NotYet from None
+                await keep({i: ("not_found", seen) for i, seen in error.waiting.items()})
+                if isinstance(error, NoRowsYet):
+                    return
+            raise
+        await keep(found)
+
+    # --- What they share --------------------------------------------------------------------------
+
+    def _as(self, token: str) -> dict[str, Any]:
+        return {"host": self._host, "token": token, "transport": self._transport}
+
+    async def _snapshot(self, work: Work) -> Snapshot:
+        """The validation as its owner sees it, or ``WorkEnded`` once the row's cycle is over."""
+        now = await record.get_validation(self._db, work.validation_id, owner=work.launched_by)
+        if now.cycle["cycle_id"] != work.cycle_id or not now.is_open:
+            raise WorkEnded
+        return now
+
+    async def _open(self, file: Row, token: str) -> tuple[bytes, CheckedFile]:
+        """The stored file, checked against what was uploaded every time it is read.
+
+        A reader gets the type, the length and the sound track from this too: they are not all in
+        the record, and the file in the volume can have been changed since.
+        """
+        parts = []
+        try:
+            async with contextlib.aclosing(
+                download(file["volume_path"], cap=MAX_BYTES[file["kind"]], **self._as(token))
+            ) as chunks:
+                async for chunk in chunks:
+                    parts.append(chunk)
+        except PermanentFailure as error:
+            if error.code == "too_large":  # the upload was not, so this is another file
+                raise FileRefused("file_changed") from None
+            if error.code == "http_403":
+                volume = "/".join(file["volume_path"].split("/")[:5])
+                raise AccessDenied(
+                    "needs_grant", f"Ask an admin for READ VOLUME on {volume}."
+                ) from None
+            raise
+        content = b"".join(parts)
+        parts.clear()
+        checked = await asyncio.get_running_loop().run_in_executor(
+            _ONE_CHECK,
+            partial(check_file, file["kind"], file["name"], content, size=file["size_bytes"],
+                    sha256=file["sha256"]),
+        )
+        return content, checked
+
+    @contextlib.asynccontextmanager
+    async def _source(
+        self, now: Snapshot, work: Work, token: str
+    ) -> AsyncIterator[str | Path]:
+        """The public repo, or the partner's bundle as a file that lasts as long as the block."""
+        if work.input.get("repo"):
+            yield work.input["repo"]
+            return
+        content, _ = await self._open(_file(now, work), token)
+        folder = Path(tempfile.mkdtemp(prefix="codaf_source_"))  # 0700
+        try:
+            path = folder / "source.bundle"
+            await asyncio.to_thread(path.write_bytes, content)
+            del content
+            yield path
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+def _file(now: Snapshot, work: Work, *, state: str | None = "checked") -> Row:
+    for file in now.files:
+        if file["file_id"] == work.input["file_id"] and state in (None, file["state"]):
+            return file
+    raise WorkEnded  # removed meanwhile
+
+
+def _unanswered(now: Snapshot, work: Work) -> list[dict[str, Any]]:
+    """The row's items that it has no answer for yet, whatever that answer was about."""
+    answered = {o["item_id"] for o in now.observations if o["work_id"] == work.work_id}
+    wanted = set(work.input.get("item_ids") or ()) - answered
+    items = now.checklist.items if now.checklist else ()
+    return [item.model_dump(mode="json") for item in items if item.id in wanted]
+
+
+def _confirmed(now: Snapshot, file_id: str | None = None) -> list[dict[str, Any]]:
+    """The confirmed integration points; with ``file_id``, not those of another file."""
+    return [
+        {"start_s": p["start_s"], "what": p["detail"] or p["title"]}
+        for p in now.points
+        if p["state"] == "confirmed" and (file_id is None or p["file_id"] in (None, file_id))
+    ]
+
+
+def _clean_points(points: Sequence[Mapping[str, Any]], length: float) -> list[Row]:
+    """The points that can be stored: some words, and a time inside the clip."""
+    clean = []
+    for point in points:
+        start, what = point.get("start_s"), clip(str(point.get("what") or ""), 2000)
+        is_time = isinstance(start, int | float) and not isinstance(start, bool)
+        if what and is_time and math.isfinite(start) and 0 <= start <= length:
+            evidence = clip(str(point.get("evidence") or ""))
+            clean.append({"start_s": float(start), "what": what, "evidence": evidence})
+    return clean
+
+
+async def _observe(
+    store: Store, item_id: str, source: str, subject: str, answer: tuple[str, dict[str, Any]]
+) -> None:
+    await store.observe(item_id, source, subject, answer[0], storable(answer[1]))
