@@ -8247,11 +8247,14 @@
               "fix_item",
               "prove_item",
               "wait_for_checks",
+              "check_again",
+              "review_facts",
               "review_package",
               "send_package",
               "wait_for_databricks"
             ],
-            "title": "Code"
+            "title": "Code",
+            "description": "check_again: a check failed or never ran, and only the owner's Check starts it"
           },
           "text": {
             "type": "string",
@@ -8764,7 +8767,8 @@
                 "no_diagram",
                 "must_pass_failed",
                 "must_pass_conflict",
-                "score_too_low"
+                "score_too_low",
+                "already_sent"
               ]
             },
             "type": "array",
@@ -8871,7 +8875,8 @@
           "file_id": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]{1,128}$"
               },
               {
                 "type": "null"
@@ -10967,7 +10972,8 @@
           "file_id": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]{1,128}$"
               },
               {
                 "type": "null"
@@ -12014,7 +12020,8 @@
                 "no_diagram",
                 "must_pass_failed",
                 "must_pass_conflict",
-                "score_too_low"
+                "score_too_low",
+                "already_sent"
               ]
             },
             "type": "array",

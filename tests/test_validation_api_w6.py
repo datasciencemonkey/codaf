@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import contextlib
+import dataclasses
 import inspect
 import json
 import re
@@ -18,7 +19,7 @@ import pytest
 
 from codaf.api import _validation_signals as signals
 from codaf.api import validations
-from codaf.api.validations import stage_and_next_step
+from codaf.api.validations import _progress, stage_and_next_step
 from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
@@ -40,11 +41,12 @@ def _snapshot(
     track: bool = True,
     files: dict[str, str] | None = None,
     points: tuple[str, ...] = (),
-    work: tuple[tuple[str, str], ...] = (),
+    work: tuple[tuple[Any, ...], ...] = (),
     answers: dict[str, str] | None = None,
     sent: bool = False,
 ) -> record.Snapshot:
-    """A snapshot as the record builds it. ``answers``: item id to what its first source says."""
+    """A snapshot as the record builds it. ``answers``: item id to what its first source says.
+    ``work``, oldest first: kind, state and, where it matters, what the row reads."""
     items = {i.id: i for i in load_ref(REF)[0].items}
     observations = []
     for n, (item_id, answer) in enumerate((answers or {}).items()):
@@ -59,25 +61,37 @@ def _snapshot(
         files = {"demo": "checked", "diagram": "checked", "other": "checked"}
     return record._snapshot(
         {
-            "validation_id": "v", "user_agent_product": None,
+            "validation_id": "v", "partner_name": "Acme", "product_name": "Sync",
+            "created_at": NOW, "track": "connected_isv" if track else None,
+            "user_agent_product": "Acme",
             "track_confirmed_at": NOW if track else None,
             "expectations_confirmed_at": NOW if said else None,
         },
         {
-            "cycle_id": "c", "checklist": REF if track else None,
+            "cycle_id": "c", "number": 1, "checklist": REF if track else None,
             "checklist_sha256": load_ref(REF)[1] if track else None, "commit_sha": COMMIT,
+            "repo": "acme/sync", "source_file_id": None,
             "sent_at": NOW if sent else None, "closed_at": None,
         },
         [],
         [{"file_id": kind, "kind": kind, "state": state} for kind, state in files.items()],
         [{"state": state} for state in points],
         observations,
-        [{"kind": kind, "state": state} for kind, state in work],
+        [{"kind": kind, "state": state, "input": given[0] if given else {}}
+         for kind, state, *given in work],
         [],
     )
 
 
 ALL = {i.id: "supports" for i in load_ref(REF)[0].items if i.proof}
+DEMO, DIAGRAM = {"file_id": "demo"}, {"file_id": "diagram"}
+MATCH = {**DEMO, "checklist": REF, "item_ids": ["connected.demo"]}
+LOGS = {"user_agent": "Acme", "checklist": REF, "item_ids": ["connected.telemetry.sql"]}
+REVIEW = {"repo": "acme/sync", "file_id": None, "commit_sha": COMMIT, "checklist": REF,
+          "item_ids": ["connected.telemetry.sql"]}
+ASK_DEMO = ("prove", "prove_item", "connected.demo")
+AGAIN = ("prove", "check_again", None)
+UNCHECKED = {"demo": "checked", "diagram": "received"}
 MUST = {i.id: "supports" for i in load_ref(REF)[0].items if i.must_pass}
 STAGES: list[tuple[str, dict[str, Any], tuple[str, str, str | None]]] = [
     ("new", {"said": False, "track": False, "files": {}},
@@ -85,8 +99,49 @@ STAGES: list[tuple[str, dict[str, Any], tuple[str, str, str | None]]] = [
     ("described", {"track": False, "files": {}}, ("show", "upload_demo", None)),
     ("rejected demo", {"files": {"demo": "rejected"}}, ("show", "upload_demo", None)),
     ("only a demo", {"files": {"demo": "received"}}, ("show", "upload_diagram", None)),
-    ("not checked yet", {"files": {"demo": "checked", "diagram": "received"}},
+    ("being checked first", {"files": UNCHECKED, "work": (("check_file", "ready", DIAGRAM),)},
      ("show", "wait_for_files", None)),
+    ("file check waits", {"files": UNCHECKED, "work": (("check_file", "waiting", DIAGRAM),)},
+     ("show", "wait_for_files", None)),
+    ("file check failed", {"files": UNCHECKED, "work": (("check_file", "failed", DIAGRAM),)},
+     ("show", "check_again", None)),
+    ("nothing checks the file", {"files": UNCHECKED}, ("show", "check_again", None)),
+    ("file check failed, another file's runs",
+     {"files": UNCHECKED,
+      "work": (("check_file", "failed", DIAGRAM), ("check_file", "running", {"file_id": "x"}))},
+     ("show", "check_again", None)),
+    ("file check failed, then retried",
+     {"files": UNCHECKED,
+      "work": (("check_file", "failed", DIAGRAM), ("check_file", "ready", DIAGRAM))},
+     ("show", "wait_for_files", None)),
+    ("one failed file beside a good one",
+     {"files": {"demo": "checked", "diagram": "checked", "other": "received"},
+      "work": (("check_file", "failed", {"file_id": "other"}),)}, ASK_DEMO),
+    ("demo not read", {"track": False, "work": (("read_demo", "failed", DEMO),)},
+     ("show", "check_again", None)),
+    ("demo not read, points by hand",
+     {"track": False, "points": ("confirmed",), "work": (("read_demo", "failed", DEMO),)},
+     ("show", "confirm_track", None)),
+    ("demo not read, then retried",
+     {"track": False, "work": (("read_demo", "failed", DEMO), ("read_demo", "ready", DEMO))},
+     ("show", "wait_for_demo", None)),
+    ("reader failed", {"work": (("match_evidence", "failed", MATCH),)}, AGAIN),
+    ("reader failed, then retried",
+     {"work": (("match_evidence", "failed", MATCH), ("match_evidence", "running", MATCH))},
+     ("prove", "wait_for_checks", None)),
+    ("reader failed, then done",
+     {"work": (("match_evidence", "failed", MATCH), ("match_evidence", "done", MATCH))}, ASK_DEMO),
+    ("reader of a removed file failed",
+     {"work": (("match_evidence", "failed", {**MATCH, "file_id": "gone"}),)}, ASK_DEMO),
+    ("log search failed", {"work": (("log_check", "failed", LOGS),)}, AGAIN),
+    ("log search for an older name failed",
+     {"work": (("log_check", "failed", {**LOGS, "user_agent": "Old"}),)}, ASK_DEMO),
+    ("code review failed", {"work": (("repo_review", "failed", REVIEW),)}, AGAIN),
+    ("review of an older commit failed",
+     {"work": (("repo_review", "failed", {**REVIEW, "commit_sha": "d" * 40}),)}, ASK_DEMO),
+    ("failed reader's items are settled",
+     {"answers": {"connected.demo": "supports"}, "work": (("match_evidence", "failed", MATCH),)},
+     ("prove", "prove_item", "connected.diagram")),
     ("demo being read", {"track": False, "work": (("read_demo", "running"),)},
      ("show", "wait_for_demo", None)),
     ("points to confirm", {"track": False, "points": ("confirmed", "proposed")},
@@ -122,6 +177,13 @@ def test_an_approved_package_is_ready_to_send() -> None:
     # Something changed after the approval: back to what stops it, never on to Send
     stage, _ = stage_and_next_step(_snapshot(), package_approved=True)
     assert stage == "prove"
+
+
+def test_answers_that_rule_out_every_item_send_the_owner_back_to_them() -> None:
+    now = _snapshot()
+    none = [dataclasses.replace(r, status="not_applicable") for r in now.results]
+    stage, step = stage_and_next_step(dataclasses.replace(now, results=none))
+    assert (stage, step.code, step.who) == ("prove", "review_facts", "you")
 
 
 # --- The routes, on real Postgres -------------------------------------------------------------
@@ -184,7 +246,11 @@ async def _refused(
     client: httpx.AsyncClient, method: str, path: str, body: Any = None
 ) -> tuple[int, str, str]:
     """Status, code and message, from a body that holds nothing else."""
-    reply = await client.request(method, ROOT + path, json=body)
+    # Escaped to ASCII, so that a body can carry a lone surrogate
+    sent = {} if body is None else {"content": json.dumps(body)}
+    reply = await client.request(
+        method, ROOT + path, headers={"Content-Type": "application/json"}, **sent
+    )
     assert set(reply.json()) == {"detail"}, reply.text
     assert set(reply.json()["detail"]) == {"code", "message"}
     return reply.status_code, reply.json()["detail"]["code"], reply.json()["detail"]["message"]
@@ -322,6 +388,10 @@ async def test_someone_elses_validation_is_not_found_on_every_route(
             ("POST", "/alerts/first/seen", None),
             ("POST", f"/alerts/{2**70}/seen", None),
             ("DELETE", "/files/a%00b", None),
+            ("PUT", "/source", {"file_id": "a\x00b"}),
+            ("PUT", "/source", {"file_id": "\ud800"}),
+            ("POST", "/points", {"title": "x", "file_id": "a\x00b"}),
+            ("POST", "/points", {"title": "x", "file_id": "\ud800"}),
         ):
             assert await _refused(client, method, f"/{mine}{path}", body) == (
                 404, "not_found", NOT_FOUND
@@ -367,11 +437,6 @@ async def test_a_refused_request_gets_its_code_and_never_a_raw_error(
         ):
             answer = await _refused(client, method, path, body)
             assert answer[:2] == expected, (path, answer)
-        # A lone surrogate cannot be written back out, so it must not be echoed
-        bad = await client.put(f"{ROOT}/{vid}/expectations", content=b'{"text": "\\ud800"}',
-                               headers={"Content-Type": "application/json"})
-        assert (bad.status_code, bad.json()["detail"]["code"]) == (422, "expectations_invalid")
-
         for error, expected in (
             (psycopg.OperationalError("host db.example refused"), (503, "database_unavailable")),
             (psycopg.errors.CheckViolation("row (secret)"), (500, "internal_error")),
@@ -383,6 +448,37 @@ async def test_a_refused_request_gets_its_code_and_never_a_raw_error(
             status, code, message = await _refused(client, "GET", f"/{vid}")
             assert (status, code) == expected
             assert "secret" not in message and "db.example" not in message
+
+
+async def test_text_postgres_cannot_hold_is_refused_in_every_field(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    vid = await record.create_validation(
+        db_conn, partner_name="Acme", product_name="Sync", launched_by=OWNER
+    )
+    await record.confirm_track(db_conn, vid, "connected_isv", owner=OWNER)
+    point = await record.add_point(db_conn, vid, title="Reads", owner=OWNER)
+    names = {"partner_name": "a", "product_name": "b"}
+    volumes = {"private_volume": PRIVATE, "outbox_volume": OUTBOX, "warehouse_id": "w"}
+    bodies: list[tuple[str, str, dict[str, Any], tuple[str, ...]]] = [
+        ("POST", "", names, tuple(names)),
+        ("PUT", "/settings", volumes, tuple(volumes)),
+        ("PUT", f"/{vid}/expectations", {"text": "x"}, ("text",)),
+        ("PUT", f"/{vid}/track", {"track": "mcpm"}, ("track",)),
+        ("PUT", f"/{vid}/user-agent", {"product": "x"}, ("product",)),
+        ("PUT", f"/{vid}/facts/uses_jdbc", {"value": True}, ("reason",)),
+        ("POST", f"/{vid}/points", {"title": "x"}, ("title", "detail", "file_id")),
+        ("PUT", f"/{vid}/points/{point}", {"state": "confirmed"}, ("title", "detail", "state")),
+        ("PUT", f"/{vid}/source", {"repo": "acme/sync"}, ("repo", "commit_sha")),
+        ("PUT", f"/{vid}/source", {}, ("file_id",)),
+        ("POST", f"/{vid}/items/connected.docs/claim", {"words": "x"}, ("words",)),
+    ]
+    async with _client(_app(db_conn)) as client:
+        for method, path, body, fields in bodies:
+            for field in fields:
+                for bad in ("a\x00b", "a\ud800b"):
+                    status, code, _ = await _refused(client, method, path, {**body, field: bad})
+                    assert status in (404, 422), (path, field, bad, code)
 
 
 def test_every_code_the_record_can_refuse_with_has_an_answer() -> None:
@@ -405,6 +501,11 @@ def test_no_route_calls_a_function_that_checks_no_owner() -> None:
     assert "get_validation" in used and not used & record.RUNNER_ONLY
 
 
+def test_a_sent_cycle_cannot_be_sent_again() -> None:
+    ready, sent = _progress(_snapshot(answers=MUST)), _progress(_snapshot(answers=MUST, sent=True))
+    assert (ready["can_send"], sent["can_send"]) == (True, False)
+
+
 async def test_an_item_lists_only_the_evidence_its_status_rests_on(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
@@ -416,6 +517,7 @@ async def test_an_item_lists_only_the_evidence_its_status_rests_on(
     await record.set_source(db_conn, vid, repo="acme/sync", commit_sha=COMMIT, owner=OWNER)
     await _upload(db_conn, vid, "demo1")
     await _upload(db_conn, vid, "demo2")
+    await _upload(db_conn, vid, "dia1", "diagram")
     cycle = (await record.get_validation(db_conn, vid, owner=OWNER)).cycle["cycle_id"]
 
     async def observe(source: str, subject: str, evidence: dict[str, Any],
@@ -435,11 +537,17 @@ async def test_an_item_lists_only_the_evidence_its_status_rests_on(
     await observe("log", "2026-12-05/2026-12-06", {"user_agent": "Other"}, "contradicts")
     await observe("demo", "demo1", {"moments": [{"start_s": 4, "end_s": 6, "what": "A table"}]})
     await observe("demo", "demo2", {"moments": "junk"}, "contradicts")
+    await observe("diagram", "dia1", {"page": True, "labels": ["Unity Catalog"]},
+                  item="connected.diagram")
     await observe("demo", "demo1", {}, "unusable")
     await record.remove_file(db_conn, vid, "demo2", owner=OWNER)
 
     async with _client(_app(db_conn)) as client:
-        item = _item(await _ok(client, "GET", f"/{vid}"), "connected.uc.namespace")
+        view = await _ok(client, "GET", f"/{vid}")
+    item, diagram = _item(view, "connected.uc.namespace"), _item(view, "connected.diagram")
+    assert (diagram["evidence"][0]["labels"], diagram["evidence"][0]["page"]) == (
+        ["Unity Catalog"], None,
+    )
     assert (item["status"], item["unmet"]) == ("verified", [])
     evidence = {e["source"]: e for e in item["evidence"]}
     assert len(item["evidence"]) == 3 and set(evidence) == {"repo", "log", "demo"}

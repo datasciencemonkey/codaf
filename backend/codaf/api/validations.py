@@ -81,6 +81,13 @@ _STEPS: Final[dict[str, tuple[Literal["you", "app", "databricks"], str]]] = {
     "fix_item": ("you", "The evidence speaks against this item: {title}. Fix it or show more."),
     "prove_item": ("you", "Show more for this item: {title}."),
     "wait_for_checks": ("app", "Your evidence is being compared with the checklist."),
+    "check_again": (
+        "you",
+        "A check did not finish. Check again. If that does not help, show it another way.",
+    ),
+    "review_facts": (
+        "you", "Your answers rule out every item, so nothing can be checked. Go over them again."
+    ),
     "review_package": ("you", "Read exactly what will be sent, then approve it."),
     "send_package": ("you", "Send the package you approved."),
     "wait_for_databricks": (
@@ -96,6 +103,49 @@ def _step(code: Any, item: Any = None) -> NextStepView:
         code=code, who=who, text=text.format(title=item.title) if item else text,
         item_id=item.id if item else None,
     )
+
+
+def _failed_readers(now: Snapshot) -> list[Row]:
+    """The reader rows that failed, were not tried again, and read what counts now."""
+    cycle = now.cycle
+    checked = {f["file_id"] for f in now.files if f["state"] == "checked"}
+    latest: dict[tuple[str, str | None], Row] = {}
+    for w in now.work:  # oldest first
+        given = w["input"]
+        if w["kind"] == "repo_review":
+            current = all(
+                given.get(k) == cycle[c]
+                for k, c in (("repo", "repo"), ("file_id", "source_file_id"),
+                             ("commit_sha", "commit_sha"), ("checklist", "checklist"))
+            )
+        elif w["kind"] == "log_check":
+            current = (given.get("user_agent"), given.get("checklist")) == (
+                now.validation["user_agent_product"], cycle["checklist"]
+            )
+        elif w["kind"] in ("match_evidence", "read_diagram"):
+            current = given.get("file_id") in checked and (
+                given.get("checklist") == cycle["checklist"]
+            )
+        else:
+            current = w["kind"] == "read_demo" and given.get("file_id") in checked
+        if current:
+            latest[w["kind"], given.get("file_id")] = w
+    return [w for w in latest.values() if w["state"] == "failed"]
+
+
+def _missed_items(now: Snapshot, failed: list[Row]) -> set[str]:
+    """Items a failed reader was to look at and could still prove, so that Check tries it again."""
+    kinds = {f["file_id"]: f["kind"] for f in now.files}
+    sources = {"repo_review": "repo", "log_check": "log"}
+    unmet = {r.item.id: {s for group in r.unmet for s in group} for r in now.results
+             if r.status in _UNPROVEN}
+    return {
+        item_id
+        for w in failed
+        for item_id in w["input"].get("item_ids", ())
+        if (sources.get(w["kind"]) or record.FILE_SOURCE.get(kinds.get(w["input"]["file_id"], "")))
+        in unmet.get(item_id, ())
+    }
 
 
 def stage_and_next_step(
@@ -119,10 +169,23 @@ def stage_and_next_step(
             return "show", _step(f"upload_{kind}")
     # Work that waits for a time can wait for hours, so only this holds the owner up
     busy = {w["kind"] for w in now.work if w["state"] in ("ready", "running")}
-    if any("checked" not in states[kind] for kind in ("demo", "diagram")):
+    being_checked = {
+        w["input"].get("file_id") for w in now.work
+        if w["kind"] == "check_file" and w["state"] in ("ready", "running", "waiting")
+    }
+    unchecked = [kind for kind in ("demo", "diagram") if "checked" not in states[kind]]
+    for kind in unchecked:
+        if not any(f["file_id"] in being_checked for f in now.files
+                   if f["kind"] == kind and f["state"] == "received"):
+            return "show", _step("check_again")
+    if unchecked:
         return "show", _step("wait_for_files")
     if "read_demo" in busy:
         return "show", _step("wait_for_demo")
+    failed = _failed_readers(now)
+    # Points added by hand do as well, so an unreadable demo never holds the owner up for good
+    if not now.points and not now.can_send and any(w["kind"] == "read_demo" for w in failed):
+        return "show", _step("check_again")
     if any(p["state"] == "proposed" for p in now.points):
         return "show", _step("confirm_points")
     if "track_not_confirmed" in now.stops:
@@ -136,12 +199,14 @@ def stage_and_next_step(
                 return "prove", _step("fix_item", r.item)
         if busy:
             return "prove", _step("wait_for_checks")
+        if _missed_items(now, failed):
+            return "prove", _step("check_again")
         for r in must + rest:
             if r.status in _UNPROVEN:
                 return "prove", _step("prove_item", r.item)
-        # Only a failed item that is not must-pass can still hold the score down
-        failed = next((r.item for r in rest if r.status in _BAD), None)
-        return "prove", _step("fix_item" if failed else "wait_for_checks", failed)
+        # Only a failed item that is not must-pass can still hold the score down, or no item at all
+        bad = next((r.item for r in rest if r.status in _BAD), None)
+        return "prove", _step("fix_item" if bad else "review_facts", bad)
     if busy:
         return "review", _step("wait_for_checks")
     if package_approved:
@@ -176,7 +241,8 @@ def _strings(value: Any) -> list[str]:
 
 
 def _one(value: Any, kind: type) -> Any:
-    return value if isinstance(value, kind) else None
+    # A boolean is an int to Python, but no page number or row count
+    return value if isinstance(value, kind) and not isinstance(value, bool) else None
 
 
 def _evidence_view(row: Row) -> EvidenceView:
@@ -233,7 +299,7 @@ def _progress(now: Snapshot) -> dict[str, Any]:
         "stage": stage,
         "next_step": next_step,
         "score": now.score,
-        "can_send": now.can_send,
+        "can_send": now.can_send and now.is_open,
         "items_verified": verified,
         "items_total": total,
         "cycle_number": now.cycle["number"],
@@ -257,7 +323,7 @@ def validation_view(now: Snapshot) -> ValidationView:
         expectations=said["expectations"],
         expectations_confirmed_at=_at(said["expectations_confirmed_at"]),
         user_agent_product=said["user_agent_product"],
-        stops=now.stops,  # type: ignore[arg-type]  # the codes of status.can_send
+        stops=[*now.stops, *([] if now.is_open else ["already_sent"])],  # type: ignore[list-item]
         cycle=ValidationCycleView(
             cycle_id=cycle["cycle_id"],
             number=cycle["number"],
@@ -382,6 +448,10 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
 }
 
 
+# Pydantic's errors for text that does not match the id pattern, or is not valid Unicode
+_NOT_AN_ID = frozenset({"string_pattern_mismatch", "string_unicode"})
+
+
 def _refusal(code: str) -> JSONResponse:
     if code not in ANSWERS:
         logger.error("No answer for the refusal %s", code)
@@ -404,8 +474,11 @@ class _Route(APIRoute):
                 return _refusal(exc.code)
             except RequestValidationError as exc:
                 # An id no route could have given out is not found, like any other wrong id
-                in_path = any(e["loc"][0] == "path" for e in exc.errors())
-                return _refusal("not_found" if in_path else "invalid_request")
+                errors = exc.errors()
+                wrong_id = any(e["loc"][0] == "path" for e in errors) or all(
+                    e["loc"] == ("body", "file_id") and e["type"] in _NOT_AN_ID for e in errors
+                )
+                return _refusal("not_found" if wrong_id else "invalid_request")
             except psycopg.Error as exc:
                 logger.error("Validation request failed in the database (%s)", type(exc).__name__)
                 down = isinstance(exc, psycopg.OperationalError)
@@ -420,7 +493,8 @@ router = APIRouter(
     prefix="/api/validations", tags=["validations"], route_class=_Route,
     responses={code: {"model": ValidationErrorView} for code in (404, 409, 422, 500, 503)},
 )
-Id = Annotated[str, Path(pattern=r"^[A-Za-z0-9._-]{1,128}$")]
+_ID = r"^[A-Za-z0-9._-]{1,128}$"
+Id = Annotated[str, Path(pattern=_ID)]
 AlertId = Annotated[int, Path(ge=1, le=2**63 - 1)]
 _BINARY: Final = {"schema": {"type": "string", "format": "binary"}}
 
@@ -460,7 +534,9 @@ class FactBody(_Body):
 class PointBody(_Body):
     title: str = Field(description="At most 200 characters")
     detail: str | None = Field(default=None, description="At most 2000 characters")
-    file_id: str | None = Field(default=None, description="The demo that shows it")
+    file_id: str | None = Field(
+        default=None, pattern=_ID, description="The demo that shows it"
+    )
     start_s: float | None = None
 
 
@@ -475,7 +551,7 @@ class SourceBody(_Body):
 
     repo: str | None = None
     commit_sha: str | None = Field(default=None, description="Left out: the repo's newest commit")
-    file_id: str | None = None
+    file_id: str | None = Field(default=None, pattern=_ID)
 
 
 class ClaimBody(_Body):
