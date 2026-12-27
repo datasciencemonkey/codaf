@@ -41,7 +41,8 @@ AlertKind = Literal["renewal_started", "no_longer_compliant", "needs_new_evidenc
 FILE_SOURCE = {"demo": "demo", "diagram": "diagram", "other": "document"}
 EVIDENCE_KINDS = ("match_evidence", "read_diagram", "repo_review", "log_check")
 RUNNER_ONLY = frozenset({
-    "open_renewal", "mark_file_checked", "mark_file_rejected", "propose_points", "add_observation",
+    "open_renewal", "mark_file_checked", "clip_has_sound", "mark_file_rejected", "propose_points",
+    "add_observation",
     "store_proposed_track", "resolve_commit", "raise_alert", "create_work_for",
 })
 # In place of an owner. Not None, so a request that lost its owner is refused, not let through.
@@ -1154,7 +1155,12 @@ async def open_renewal(db: DbTarget, validation_id: str) -> str | None:
 
 
 async def mark_file_checked(
-    db: DbTarget, file_id: str, *, media_type: str, duration_s: float | None = None
+    db: DbTarget,
+    file_id: str,
+    *,
+    media_type: str,
+    duration_s: float | None = None,
+    has_sound: bool | None = None,
 ) -> bool:
     """False when the file is no longer waiting to be checked, such as after its removal."""
     async with _tx(db) as conn:
@@ -1166,8 +1172,33 @@ async def mark_file_checked(
         )
         if done.rowcount == 0:
             return False
+        if has_sound is not None:  # kept with the check that found it; see clip_has_sound
+            await conn.execute(
+                "UPDATE codaf.validation_work SET input = input || %s"
+                " WHERE cycle_id = %s AND kind = 'check_file' AND input ->> 'file_id' = %s",
+                (Jsonb({"has_sound": has_sound}), cycle["cycle_id"], file_id),
+            )
         await create_work_for(conn, "file_checked", cycle_id=cycle["cycle_id"], file_id=file_id)
         return True
+
+
+async def clip_has_sound(db: DbTarget, file_id: str) -> bool | None:
+    """What ``mark_file_checked`` was told about a clip, for the demo reader. None: not known.
+
+    A file copied to the next cycle has a new id and is not checked again, so the check is found
+    by the stored object, which the copy shares.
+    """
+    async with acquire_connection(db) as conn:
+        row = await _one(
+            conn,
+            "SELECT (w.input ->> 'has_sound')::boolean AS sound FROM codaf.validation_files f"
+            " JOIN codaf.validation_files was ON was.volume_path = f.volume_path"
+            " JOIN codaf.validation_work w ON w.cycle_id = was.cycle_id"
+            " AND w.kind = 'check_file' AND w.input ->> 'file_id' = was.file_id"
+            " WHERE f.file_id = %s AND w.input ? 'has_sound' LIMIT 1",
+            file_id,
+        )
+    return row["sound"] if row else None
 
 
 async def mark_file_rejected(db: DbTarget, file_id: str, reject_code: str) -> bool:

@@ -397,6 +397,28 @@ async def test_work_is_not_doubled_and_ends_with_its_file(db_conn: psycopg.Async
     await _refused("not_found", record.remove_file(db_conn, vid, "demo1", owner=OWNER))
 
 
+async def test_whether_a_clip_has_sound_is_kept_for_its_reader(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """Also for the copy that the next cycle reads, which is never checked again."""
+    vid = await _new(db_conn)
+    await record.confirm_track(db_conn, vid, "connected_isv", owner=OWNER)
+    for file_id, sound in (("loud", True), ("silent", False), ("unknown", None)):
+        await _upload(db_conn, vid, file_id, checked=False)
+        assert await record.clip_has_sound(db_conn, file_id) is None
+        await record.mark_file_checked(
+            db_conn, file_id, media_type="video/mp4", duration_s=9, has_sound=sound
+        )
+    await record.open_resubmit(db_conn, vid, owner=OWNER)
+    copies = (await record.get_validation(db_conn, vid, owner=OWNER)).files
+    assert not {f["file_id"] for f in copies} & {"loud", "silent", "unknown"}
+    for file_id, name in [(n, n) for n in ("loud", "silent", "unknown")] + [
+        (f["file_id"], f["volume_path"].rpartition("/")[2]) for f in copies
+    ]:
+        expected = {"loud": True, "silent": False, "unknown": None}[name]
+        assert await record.clip_has_sound(db_conn, file_id) is expected, name
+
+
 async def test_check_picks_up_only_what_is_not_settled(db_conn: psycopg.AsyncConnection) -> None:
     vid = await _new(db_conn)
     await record.confirm_track(db_conn, vid, "connected_isv", owner=OWNER)
