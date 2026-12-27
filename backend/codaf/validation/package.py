@@ -26,14 +26,15 @@ import math
 import re
 import tempfile
 import zipfile
-from collections.abc import AsyncGenerator, Awaitable
-from typing import Any, BinaryIO, Protocol
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from typing import Any, BinaryIO, Protocol, TypeVar
 
+import httpx
 from psycopg_pool import AsyncConnectionPool
 
 from codaf import __version__
-from codaf.validation import record
-from codaf.validation.record import HeldForPackage, RecordError, Row, Snapshot
+from codaf.validation import record, volumes
+from codaf.validation.record import HeldForPackage, RecordError, Row, Snapshot, parse_volume
 from codaf.validation.status import FILE_SOURCES, Observation, _is_current
 
 # A repo bundle is not here, and never may be
@@ -42,6 +43,8 @@ MAX_NAME = 80
 MAX_FILE_BYTES = 24_000_000  # the largest upload of a shareable kind
 MAX_PACKAGE_BYTES = 250_000_000  # of files; the zip is built on the app's disk
 WRITE_SECONDS = 300.0  # the write to the outbox holds the validation's row
+WRITE_CHUNK_BYTES = 1024 * 1024
+_T = TypeVar("_T")
 _FILE_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
@@ -93,17 +96,33 @@ def shareable_files(snapshot: Snapshot) -> list[Row]:
     ]
 
 
-def _moments(evidence: Any) -> list[dict[str, float]]:
+def moment_times(moment: Any) -> dict[str, float | None] | None:
+    """When something was seen, or None if a model's answer gives no such time.
+
+    The screen lists moments by this too, so it shows the ones that are sent.
+    """
+    if not isinstance(moment, dict) or not {"start_s", "end_s"} <= moment.keys():
+        return None
+    start, end = moment["start_s"], moment["end_s"]
+    times = (start,) if end is None else (start, end)
+    if not all(isinstance(t, int | float) and not isinstance(t, bool) for t in times):
+        return None
+    try:
+        start, end = float(start), None if end is None else float(end)
+    except OverflowError:
+        return None
+    if not math.isfinite(start) or (end is not None and not start <= end < math.inf):
+        return None
+    return {"start_s": start, "end_s": end}
+
+
+def _moments(evidence: Any) -> list[dict[str, float | None]]:
     """Only the times. What was seen at them is the reader's reasoning, which stays."""
     moments = evidence.get("moments")
-    times = []
-    for moment in moments if isinstance(moments, list) else ():
-        # A model's answer: anything that is not a pair of times is left out
-        with contextlib.suppress(AttributeError, KeyError, TypeError, ValueError, OverflowError):
-            start, end = float(moment["start_s"]), float(moment["end_s"])
-            if math.isfinite(start) and math.isfinite(end):
-                times.append({"start_s": start, "end_s": end})
-    return times
+    return [
+        times for moment in (moments if isinstance(moments, list) else ())
+        if (times := moment_times(moment)) is not None
+    ]
 
 
 def _evidence(snapshot: Snapshot) -> tuple[dict[str, list[Row]], dict[str, str]]:
@@ -141,7 +160,8 @@ def _withdrawn(snapshot: Snapshot) -> list[Row]:
         if o["source"] in FILE_SOURCES and o["observation"] == "contradicts":
             against.setdefault(o["subject"], set()).add(o["item_id"])
     return [
-        {"name": _last_part(f["name"]), "kind": f["kind"], "sha256": f["sha256"],
+        {"file_id": f["file_id"], "name": _last_part(f["name"]), "kind": f["kind"],
+         "size_bytes": f["size_bytes"], "sha256": f["sha256"],
          "contradicted": sorted(against[f["file_id"]])}
         for f in snapshot.files
         if f["kind"] in SHAREABLE_KINDS and f["state"] == "removed" and f["file_id"] in against
@@ -233,6 +253,19 @@ def _check(now: Snapshot, approved_sha256: str) -> dict[str, Any]:
     return manifest
 
 
+def is_approved(now: Snapshot, outbox: str | None) -> bool:
+    """The owner's approval is of the package as it would be built and sent now."""
+    package = now.package
+    return (
+        package is not None
+        and package["state"] == "approved"
+        and now.is_open
+        and now.can_send
+        and package["outbox_path"] in (None, _path_in(outbox, now))
+        and package["manifest_sha256"] == build_manifest(now)[1]
+    )
+
+
 async def approve(
     db: AsyncConnectionPool,
     validation_id: str,
@@ -275,13 +308,16 @@ async def send(
     seen by the last check or waits until this ends. A reader's answer stored during the write
     itself does not wait, and is not in the package. Sending a package that was already sent
     changes nothing.
-    ``db`` is the pool, never a connection: the first two checks must commit before the write.
+    ``db`` is the pool, never a connection: the first two checks must commit before the write. The
+    write itself has a connection of its own, because it can take minutes and the pool is small.
     """
 
-    def hold() -> contextlib.AbstractAsyncContextManager[HeldForPackage]:
+    def hold(
+        db: record.DbTarget = db, *, hold_settings: bool = True
+    ) -> contextlib.AbstractAsyncContextManager[HeldForPackage]:
         return record.hold_for_package(
             db, validation_id, owner=owner, private_override=private_override,
-            outbox_override=outbox_override,
+            outbox_override=outbox_override, hold_settings=hold_settings,
         )
 
     async with hold() as held:
@@ -299,7 +335,7 @@ async def send(
         await _build_zip(content, manifest, files, read_private)
         size = content.tell()
         content.seek(0)
-        zip_sha256 = (await asyncio.to_thread(hashlib.file_digest, content, "sha256")).hexdigest()
+        zip_sha256 = (await _in_thread(hashlib.file_digest, content, "sha256")).hexdigest()
 
         async with hold() as held:
             if _was_sent(held, package_id):
@@ -308,7 +344,10 @@ async def send(
             path = _outbox_path(held)
             await record.set_package_path(held, path, zip_sha256)
 
-        async with hold() as held:
+        # The settings may change from here on: the committed path keeps this volume an outbox
+        async with (
+            record.own_connection(db) as conn, hold(conn, hold_settings=False) as held
+        ):
             if _was_sent(held, package_id):
                 return package_id
             _ready_to_send(held, package_id)
@@ -346,7 +385,11 @@ def _ready_to_send(held: HeldForPackage, package_id: str) -> dict[str, Any]:
 
 def _outbox_path(held: HeldForPackage) -> str:
     """One path per cycle, so a cycle can never have two packages in the outbox."""
-    return f"{held.outbox}/{held.now.cycle['cycle_id']}.zip"
+    return _path_in(held.outbox, held.now)
+
+
+def _path_in(outbox: str | None, now: Snapshot) -> str:
+    return f"{outbox}/{now.cycle['cycle_id']}.zip"
 
 
 def check_outbox_path(path: str, outbox: str) -> None:
@@ -354,6 +397,55 @@ def check_outbox_path(path: str, outbox: str) -> None:
     folder, _, name = path.rpartition("/")
     if folder != outbox or re.fullmatch(r"[A-Za-z0-9_-]+\.zip", name) is None:
         raise RecordError("outside_outbox")
+
+
+async def write_outbox(
+    path: str,
+    content: BinaryIO,
+    *,
+    size: int,
+    outbox: str,
+    host: str,
+    token: str,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> None:
+    """The ``OutboxWriter`` for a real volume, once ``outbox``, ``host`` and ``token`` are bound.
+
+    It is here, not in ``volumes.py``, because nothing but the owner's request may reach it. The
+    path is checked again against the ``outbox`` it was given. Fails with the errors of
+    ``volumes.py``.
+    """
+    check_outbox_path(path, parse_volume(outbox))
+    volumes._check_access(host, token)
+
+    async def pieces() -> AsyncIterator[bytes]:
+        while piece := await _in_thread(content.read, WRITE_CHUNK_BYTES):
+            yield piece
+
+    try:
+        async with volumes._client(token, transport) as client:
+            response = await client.put(
+                volumes._url(host, path), params={"overwrite": "true"}, content=pieces(),
+                headers={"Content-Length": str(size)},  # so that fewer bytes are an error
+            )
+    except httpx.HTTPError as error:
+        raise volumes._failure(error) from None
+    volumes._check_status(response, 200, 201, 204)
+
+
+async def _in_thread(work: Callable[..., _T], *args: Any) -> _T:
+    """Run ``work`` off the event loop. A cancelled caller still waits for it to end, because the
+    caller then closes the file that the thread is using."""
+    task = asyncio.create_task(asyncio.to_thread(work, *args))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        while not task.done():
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.wait([task])
+        if not task.cancelled():
+            task.exception()  # seen, so asyncio does not report it
+        raise
 
 
 async def _build_zip(
@@ -376,7 +468,7 @@ async def _build_zip(
                         if size > file["size_bytes"]:
                             raise RecordError("file_changed")
                         digest.update(chunk)
-                        out.write(chunk)
+                        await _in_thread(out.write, chunk)
             if size != file["size_bytes"] or digest.hexdigest() != file["sha256"]:
                 raise RecordError("file_changed")
 

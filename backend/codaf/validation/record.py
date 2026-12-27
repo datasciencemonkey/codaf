@@ -14,6 +14,7 @@ the end of the file, check no owner: never call one with an id that came from a 
 from __future__ import annotations
 
 import contextlib
+import inspect
 import math
 import re
 import uuid
@@ -25,6 +26,7 @@ import psycopg
 from psycopg import sql
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
+from psycopg_pool import AsyncConnectionPool
 
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.github.public_repo import repo_slug
@@ -247,6 +249,20 @@ async def get_settings(db: DbTarget) -> Row:
     if row is None:
         raise RecordError("settings_missing")
     return row
+
+
+async def volumes_in_use(
+    db: DbTarget, private_override: str | None, outbox_override: str | None
+) -> tuple[str, str]:
+    """The private volume and the outbox: the deploy's override if there is one, else the saved
+    setting. Both must be set, and neither may ever have had the other's role."""
+    settings = await get_settings(db)
+    private = private_override or settings["private_volume"]
+    outbox = outbox_override or settings["outbox_volume"]
+    if not private or not outbox:
+        raise RecordError("volumes_not_set")
+    await check_volume_roles(db, private, outbox)
+    return parse_volume(private), parse_volume(outbox)
 
 
 async def put_settings(
@@ -933,24 +949,35 @@ async def hold_for_package(
     owner: str,
     private_override: str | None = None,
     outbox_override: str | None = None,
+    hold_settings: bool = True,
 ) -> AsyncIterator[HeldForPackage]:
-    """One transaction with the owner's validation and the volume settings held.
+    """One transaction with the owner's validation and, unless told not to, the settings held.
 
     The volumes in use (the deploy's overrides, else the saved settings) are checked too: neither
     may ever have had the other's role.
     """
     async with _tx(db) as conn:
-        # The settings first, as in receive_file, so that the two cannot deadlock
-        await conn.execute("SELECT 1 FROM codaf.validation_settings WHERE id = 1 FOR SHARE")
+        if hold_settings:
+            # The settings first, as in receive_file, so that the two cannot deadlock
+            await conn.execute("SELECT 1 FROM codaf.validation_settings WHERE id = 1 FOR SHARE")
         validation = await _lock(conn, validation_id, owner)
-        settings = await get_settings(conn)
-        private = private_override or settings["private_volume"]
-        outbox = outbox_override or settings["outbox_volume"]
-        if not private or not outbox:
-            raise RecordError("volumes_not_set")
-        await check_volume_roles(conn, private, outbox)
+        _, outbox = await volumes_in_use(conn, private_override, outbox_override)
         now = (await _snapshots(conn, [validation], evidence=True))[0]
-        yield HeldForPackage(conn, now, parse_volume(outbox))
+        yield HeldForPackage(conn, now, outbox)
+
+
+@contextlib.asynccontextmanager
+async def own_connection(pool: AsyncConnectionPool) -> AsyncIterator[psycopg.AsyncConnection]:
+    """A new connection to the pool's database that is not one of the pool's, for a long hold."""
+    source: Any = pool.conninfo
+    if callable(source):  # Lakebase: a fresh password each time
+        source = source()
+        source = await source if inspect.isawaitable(source) else source
+    conn = await psycopg.AsyncConnection.connect(source, autocommit=True, connect_timeout=30)
+    try:
+        yield conn
+    finally:
+        await conn.close()
 
 
 async def approve_package(
