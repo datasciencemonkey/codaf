@@ -485,32 +485,66 @@ async def test_changing_the_track_before_and_after_the_first_answer(
     await _refused("validation_exists", record.confirm_track(db_conn, other, "built_on"))
 
 
-async def test_a_review_keeps_the_commit_it_resolved_and_notices_a_new_source(
+async def _start_review(conn: psycopg.AsyncConnection) -> str:
+    cur = await conn.execute(
+        "UPDATE codaf.validation_work SET state = 'running', leader_epoch = 1"
+        " WHERE kind = 'repo_review' AND state = 'ready' RETURNING work_id"
+    )
+    ((work_id,),) = await cur.fetchall()
+    return str(work_id)
+
+
+SQL_ITEM = "connected.telemetry.sql"
+
+
+async def test_saving_the_same_source_again_keeps_the_review_and_its_answers(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
-    async def row() -> str:
-        cur = await db_conn.execute(
-            "UPDATE codaf.validation_work SET state = 'running', leader_epoch = 1"
-            " WHERE kind = 'repo_review' AND state = 'ready' RETURNING work_id"
-        )
-        (work_id,), = await cur.fetchall()
-        return str(work_id)
+    for product, pinned in (("Newest", None), ("Pinned", COMMIT)):
+        vid = await _new(db_conn, product)
+        await record.confirm_track(db_conn, vid, "connected_isv")
+        await record.set_source(db_conn, vid, repo="acme/sync", commit_sha=pinned)
+        running = await _start_review(db_conn)
+        assert await record.resolve_commit(db_conn, running, COMMIT) == COMMIT
+        await _observe(db_conn, vid, SQL_ITEM, "repo", COMMIT, work=running)
+        await record.set_source(db_conn, vid, repo="https://github.com/acme/sync")
+        snap = await record.get_validation(db_conn, vid)
+        assert snap.cycle["commit_sha"] == COMMIT
+        assert [w["work_id"] for w in snap.work if w["kind"] == "repo_review"] == [running]
+        assert await _status(db_conn, vid, SQL_ITEM) == "verified"
+        await _finish_work(db_conn)
 
+
+async def test_going_back_to_a_source_still_under_review_does_not_review_it_twice(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    vid = await _new(db_conn)
+    await record.confirm_track(db_conn, vid, "connected_isv")
+    await record.set_source(db_conn, vid, repo="acme/sync")
+    first = await _start_review(db_conn)
+    assert await record.resolve_commit(db_conn, first, COMMIT) == COMMIT
+    await _observe(db_conn, vid, SQL_ITEM, "repo", COMMIT, work=first)
+    await record.set_source(db_conn, vid, repo="acme/other")
+    assert await record.resolve_commit(db_conn, first, COMMIT) is None  # out of date
+    assert await _status(db_conn, vid, SQL_ITEM) == "open"
+    await record.set_source(db_conn, vid, repo="acme/sync")
+    second = await _start_review(db_conn)
+    # The first review already stands for this commit: the second has nothing to do
+    assert await record.resolve_commit(db_conn, second, COMMIT) is None
+    assert await _status(db_conn, vid, SQL_ITEM) == "verified"
+    assert await record.resolve_commit(db_conn, first, COMMIT) == COMMIT
+
+
+async def test_a_bundle_is_reviewed_once_it_is_checked_and_bad_sources_are_refused(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
     vid = await _new(db_conn)
     cycle_id = await record.confirm_track(db_conn, vid, "connected_isv")
     await record.set_source(db_conn, vid, repo="acme/sync")
-    running = await row()
+    running = await _start_review(db_conn)
     assert await record.resolve_commit(db_conn, running, COMMIT) == COMMIT
     assert await record.resolve_commit(db_conn, running, "d" * 40) == COMMIT  # after a crash
-    await _observe(db_conn, vid, "connected.telemetry.sql", "repo", COMMIT)
-    assert await _status(db_conn, vid, "connected.telemetry.sql") == "verified"
     assert await record.create_work_for(db_conn, "check", cycle_id=cycle_id) == []
-
-    # The same repo again means its newest commit: a new row, and the old one is out of date
-    await record.set_source(db_conn, vid, repo="acme/sync")
-    assert await record.resolve_commit(db_conn, running, COMMIT) is None
-    assert await _status(db_conn, vid, "connected.telemetry.sql") == "open"
-    assert await record.resolve_commit(db_conn, await row(), "d" * 40) == "d" * 40
 
     await _upload(db_conn, vid, "code", "repo_bundle", checked=False)
     await _finish_work(db_conn)

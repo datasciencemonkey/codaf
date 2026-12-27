@@ -517,7 +517,11 @@ async def set_source(
     commit_sha: str | None = None,
     file_id: str | None = None,
 ) -> None:
-    """Point the review at a public GitHub repo (at a commit, or its newest one) or a bundle."""
+    """Point the review at a public GitHub repo (at a commit, or its newest one) or a bundle.
+
+    Saving the source it already has changes nothing: the commit it resolved, the review of it and
+    the answers all stay. A newer commit is asked for by name, or by a new cycle.
+    """
     if (repo is None) == (file_id is None) or (file_id is not None and commit_sha is not None):
         raise RecordError("one_source_needed")
     if repo is not None:
@@ -530,6 +534,10 @@ async def set_source(
     async with _tx(db) as conn:
         _, cycle = await _lock_open(conn, validation_id)
         cycle_id = cycle["cycle_id"]
+        if (repo, file_id) == (cycle["repo"], cycle["source_file_id"]) and commit_sha in (
+            None, cycle["commit_sha"]
+        ):
+            return
         if file_id is not None and await _one(
             conn,
             "SELECT 1 FROM codaf.validation_files WHERE file_id = %s AND cycle_id = %s"
@@ -784,7 +792,8 @@ async def store_proposed_track(
 async def resolve_commit(db: DbTarget, work_id: str, commit_sha: str) -> str | None:
     """The commit a ``repo_review`` row reads: the source's own, else ``commit_sha`` (its newest).
 
-    None when the source was changed after the row was created, so the row has nothing to do.
+    None when the row has nothing to do: the source was changed after it was created, or another
+    live row already reviews this commit.
     """
     async with _tx(db) as conn:
         work = await _one(
@@ -810,11 +819,15 @@ async def resolve_commit(db: DbTarget, work_id: str, commit_sha: str) -> str | N
         )
         # The row now stands for this commit, so asking again while it runs is no second review
         source = _source_input({**cycle, "commit_sha": commit_sha})
-        await conn.execute(
-            "UPDATE codaf.validation_work SET input = input || %s, updated_at = NOW()"
-            " WHERE work_id = %s",
-            (Jsonb(source), work_id),
-        )
+        try:
+            async with conn.transaction():
+                await conn.execute(
+                    "UPDATE codaf.validation_work SET input = input || %s, updated_at = NOW()"
+                    " WHERE work_id = %s",
+                    (Jsonb(source), work_id),
+                )
+        except psycopg.errors.UniqueViolation:
+            return None
         return commit_sha
 
 
