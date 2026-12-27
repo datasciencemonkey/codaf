@@ -109,6 +109,7 @@ ALLOWED = frozenset(
 # Exceptions an open pull request brings, with its number. Each may be present or absent, so the
 # order they land in does not matter; move a landed one to ALLOWED.
 PENDING = {
+    ("agentbricks.guidance", "validation.gateway"): 399,
     ("validation.file_checks", "evidence"): 392,
     ("validation.runner", "terminal.bearer_sidecar"): 395,
 }
@@ -233,8 +234,12 @@ def _crossings(sources: Mapping[str, str], packages: Set[str]) -> set[tuple[str,
 def _complaints(
     found: Set[tuple[str, str]], allowed: Set[tuple[str, str]], pending: Set[tuple[str, str]]
 ) -> list[str]:
+    # The top package has no name of its own once ``codaf.`` is dropped
     return [
-        *(f"{a} must not import {b}" for a, b in sorted(found - allowed - pending)),
+        *(
+            f"{a or 'codaf/__init__.py'} must not import {b}"
+            for a, b in sorted(found - allowed - pending)
+        ),
         *(f"{a} no longer imports {b}: delete the entry" for a, b in sorted(allowed - found)),
     ]
 
@@ -246,13 +251,6 @@ def test_no_part_imports_across_the_boundary() -> None:
         "VALIDATION if it belongs to that part. Never add to ALLOWED."
     )
     assert not complaints, "\n".join([*complaints, help_text])
-
-
-def test_every_developer_only_route_is_listed_as_developer() -> None:
-    """A new developer route would otherwise count as core."""
-    flag = re.compile(r'^MOUNTED_WHEN\b.*=\s*"developer_mode"', re.MULTILINE)
-    core = sorted(m for m, text in MODULES.items() if flag.search(text) and _part(m) != "developer")
-    assert not core, f"list these in DEVELOPER: {core}"
 
 
 def test_a_landed_pending_exception_gets_a_reminder() -> None:
@@ -304,29 +302,78 @@ def test_a_crossing_is_found_however_it_is_written(
 def test_new_and_stale_pairs_are_reported_and_pending_ones_may_come_and_go() -> None:
     old, new, pending = ("app", "gate"), ("app", "worker"), ("app", "cli")
     assert _complaints({old, pending}, {old}, {pending}) == []
+    assert _complaints({("", "worker")}, set(), set()) == [
+        "codaf/__init__.py must not import worker"
+    ]
     assert _complaints({new}, {old}, {pending}) == [
         "app must not import worker",
         "app no longer imports gate: delete the entry",
     ]
 
 
-def test_the_validation_boot_loads_exactly_the_developer_modules_it_still_needs() -> None:
-    """The import steps of a boot, in a fresh process with developer mode off."""
-    boot = """
-import json, sys
+BOOT = """
+import importlib, json, pkgutil, sys
 from types import SimpleNamespace
 import codaf.server, codaf.runtime
 from codaf.api.registry import discover_builtin_routers
 discover_builtin_routers(SimpleNamespace(developer_mode=False))
 codaf.runtime.build_component_registry().load_providers()
-print(json.dumps([m for m in sys.modules if m.startswith("codaf.")]))
+loaded = [m for m in sys.modules if m.startswith("codaf.")]
+
+# Every route module's real flag, and whether that flag can be on with developer mode off
+from codaf.config import load_settings
+codaf.api.__path__.append(sys.argv[1])
+developer_only = []
+for info in pkgutil.iter_modules(codaf.api.__path__):
+    flag = getattr(importlib.import_module(f"codaf.api.{info.name}"), "MOUNTED_WHEN", None)
+    if flag is not None:
+        env = {"CODAF_DEV_MODE": "true", "CODAF_BUILD_VARIANT": "dev"}
+        env |= {"CODAF_" + flag.upper(): "true", "CODAF_DEVELOPER_MODE": "false"}
+        if not getattr(load_settings(env), flag, False):
+            developer_only.append(f"api.{info.name}")
+print(json.dumps([loaded, developer_only]))
 """
+PROBES = {
+    "probe_quotes": "MOUNTED_WHEN = 'developer_mode'",
+    "probe_name": "FLAG = 'developer_mode'\nMOUNTED_WHEN = FLAG",
+    "probe_own_flag": "MOUNTED_WHEN = 'enable_run_terminal'",  # forced off without developer mode
+    "probe_open": "",
+}
+
+
+@pytest.fixture(scope="module")
+def boot(tmp_path_factory: pytest.TempPathFactory) -> tuple[set[str], set[str]]:
+    """The import steps of a boot, in a fresh process with developer mode off: the modules it
+    loaded, and the route modules (``PROBES`` too) that can only be mounted in developer mode."""
+    probes = tmp_path_factory.mktemp("probes")
+    for name, code in PROBES.items():
+        (probes / f"{name}.py").write_text(code, encoding="utf-8")
     done = subprocess.run(  # noqa: S603 - this test's own code
-        [sys.executable, "-c", boot], cwd=BACKEND, capture_output=True, text=True, timeout=60
+        [sys.executable, "-c", BOOT, str(probes)],
+        cwd=BACKEND,
+        capture_output=True,
+        text=True,
+        timeout=60,
     )
     assert done.returncode == 0, done.stderr
-    loaded = {m.removeprefix("codaf.") for m in json.loads(done.stdout.splitlines()[-1])}
-    developer = {m for m in loaded if _part(m) == "developer"}
+    loaded, developer_only = json.loads(done.stdout.splitlines()[-1])
+    return {m.removeprefix("codaf.") for m in loaded}, set(developer_only)
+
+
+def test_every_developer_only_route_is_listed_as_developer(
+    boot: tuple[set[str], set[str]],
+) -> None:
+    """A new developer route would otherwise count as core."""
+    probes = {m for m in boot[1] if m.startswith("api.probe_")}
+    assert probes == {"api.probe_quotes", "api.probe_name", "api.probe_own_flag"}
+    unlisted = sorted(m for m in boot[1] - probes if _part(m) != "developer")
+    assert not unlisted, f"list these in DEVELOPER: {unlisted}"
+
+
+def test_the_validation_boot_loads_exactly_the_developer_modules_it_still_needs(
+    boot: tuple[set[str], set[str]],
+) -> None:
+    developer = {m for m in boot[0] if _part(m) == "developer"}
     new = sorted(developer - LOADED_WITH_DEVELOPER_MODE_OFF)
     gone = sorted(LOADED_WITH_DEVELOPER_MODE_OFF - developer)
     assert not new, f"load these only with developer mode on: {new}"
