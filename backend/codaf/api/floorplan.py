@@ -28,6 +28,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from codaf.api.attention import latest_worker_heartbeat
 from codaf.api.sandboxes import settings_view
 from codaf.api.setup import injection_judge, sandbox_reachability
+from codaf.api.skills import SKILLS_READ_ONLY
 from codaf.api.views import (
     AgentReadiness,
     AgentView,
@@ -138,7 +139,9 @@ async def connections(request: Request) -> ConnectionsView:
     settings = request.app.state.settings
     bound = await request.app.state.install_owner.owner()
     service = sign_in_for(request.app.state.broker)
-    workspace_host = _hostname(service.workspace_host) if service else settings.app_host
+    # #373: without the sign-in service, the host the runtime was booted with
+    known_host = getattr(request.app.state, "workspace_host", None) or settings.app_host
+    workspace_host = _hostname(service.workspace_host if service else known_host)
     background = await _background(service)
     vault = getattr(request.app.state, "github_vault", None)
     gh = vault.status() if vault is not None else {}
@@ -233,6 +236,8 @@ async def _install(state: Any) -> InstallReadout | None:
 @router.get("/api/agent", response_model=AgentView)
 async def agent(request: Request) -> AgentView:
     owner = _owner(request)
+    # #373: the validation app has no worker, no Sandboxes and no route that adds a skill
+    developer_mode = request.app.state.settings.developer_mode
     # Started first: a cold Sandboxes cache waits for one probe (at most 4 s), which then overlaps
     # the reads below instead of adding to them. ``_install`` never raises.
     install = asyncio.ensure_future(_install(request.app.state))
@@ -252,8 +257,8 @@ async def agent(request: Request) -> AgentView:
         prefs = await PreferenceStore(conn).list_preferences(owner=owner)
         cur = await conn.execute("SELECT factory_id, config ->> 'repo' FROM codaf.factories")
         repos = {str(r[0]): r[1] for r in await cur.fetchall()}
-        heartbeat = await latest_worker_heartbeat(conn)
-        sandboxes = await settings_view(request, conn, owner)  # #290
+        heartbeat = await latest_worker_heartbeat(conn) if developer_mode else None
+        sandboxes = await settings_view(request, conn, owner) if developer_mode else None  # #290
     published, list_failed = (
         await _published_skills(access, settings) if signed_in else ([], None)
     )
@@ -300,7 +305,7 @@ async def agent(request: Request) -> AgentView:
                 source="added",
                 status={"published": "in_use", "failed": "failed"}.get(a["status"], "off"),
                 status_reason=a["failure_reason"] if a["status"] == "failed" else None,
-                can_remove=a["status"] == "published",
+                can_remove=developer_mode and a["status"] == "published",
             )
         )
     worker = getattr(request.app.state, "worker", None)
@@ -332,7 +337,9 @@ async def agent(request: Request) -> AgentView:
             catalog=settings["catalog"] if settings else None,
             schema=settings["schema"] if settings else None,
             can_write=signed_in,
-            blocked_reason=None if signed_in else SIGN_IN_FIRST,
+            blocked_reason=None if signed_in else (
+                SIGN_IN_FIRST if developer_mode else SKILLS_READ_ONLY
+            ),
             default_catalog=default_catalog,
             list_failed_reason=list_failed,
         ),

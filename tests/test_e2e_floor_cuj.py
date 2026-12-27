@@ -115,7 +115,7 @@ from codaf.protocols import FakeCredentialBroker
 from codaf.runtime import bootstrap_runtime
 from codaf.server import DualListenerServer
 from codaf.worker import messaging
-from cuj_matrix import FULL_MATRIX, THEMES, views
+from cuj_matrix import FULL_MATRIX, THEMES, developer_view, views
 from secure_code_idp import SecureCodeIdP, serve_http
 
 pytestmark = pytest.mark.chrome
@@ -1040,6 +1040,7 @@ def test_floor_preview_shell_in_real_chrome(
 
                 def _open(size: tuple[int, int], theme: str, path: str) -> Any:
                     ctx = browser.new_context(viewport={"width": size[0], "height": size[1]})
+                    developer_view(ctx)
                     ctx.add_init_script(f"window.localStorage.setItem('codaf-theme', '{theme}')")
                     ctx.add_init_script(_CSP_PROBE)
                     page = ctx.new_page()
@@ -1353,6 +1354,7 @@ def _open_page(
     init: str | None = None,
 ) -> tuple[Any, Any]:
     ctx = browser.new_context(viewport={"width": size[0], "height": size[1]})
+    developer_view(ctx)
     ctx.add_init_script(f"window.localStorage.setItem('codaf-theme', '{theme}')")
     ctx.add_init_script(_CSP_PROBE)
     if init:
@@ -3555,6 +3557,7 @@ def test_install_claim_states_in_real_chrome(
                     "X-Forwarded-Access-Token": f"fake-jwt:{sub}",
                 },
             )
+            developer_view(ctx)
             ctx.add_init_script(f"window.localStorage.setItem('codaf-theme', '{theme}')")
             ctx.add_init_script(_CSP_JS)
             page = ctx.new_page()

@@ -27,7 +27,7 @@ from codaf.server import DualListenerServer
 from codaf.terminal.bearer_source import Bearer, TerminalBearerSource
 from codaf.terminal.tool_install import ToolInstallError
 from codaf.terminal.ug_wiring import UgTerminalProvisioner
-from cuj_matrix import THEMES, views
+from cuj_matrix import THEMES, developer_view, views
 from test_e2e_floor_cuj import (
     CHROME_PATH,
     FRONTEND_DIST,
@@ -243,6 +243,7 @@ def test_terminal_truthful_readiness_and_disabled_in_real_chrome(
                 for view, viewport in views(VIEWS):
                     for theme in THEMES:
                         ctx = browser.new_context(viewport=viewport, device_scale_factor=2)
+                        developer_view(ctx)
                         ctx.add_init_script(
                             f"window.localStorage.setItem('codaf-theme', '{theme}')"
                         )

@@ -467,7 +467,10 @@ async def test_boot_binds_the_runtime_and_sandbox_runs_to_the_creator(
     monkeypatch.setattr(runtime, "COMPONENTS", runtime.build_component_registry())
     async with await psycopg.AsyncConnection.connect(pg_dsn, autocommit=True) as prep:
         await prep.execute("DROP SCHEMA IF EXISTS codaf CASCADE")
-    settings = _runtime_settings(CODAF_PATH_A_SOCKET=str(tmp_path / "s" / "a.sock"))
+    settings = _runtime_settings(
+        CODAF_BUILD_VARIANT="dev", CODAF_DEVELOPER_MODE="true",
+        CODAF_PATH_A_SOCKET=str(tmp_path / "s" / "a.sock"),
+    )
     async with runtime.bootstrap_runtime(
         settings,
         dsn=pg_dsn,

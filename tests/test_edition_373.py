@@ -6,20 +6,38 @@ The route lists are pinned in ``test_app_and_route_audit.py`` and the flag itsel
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+from pathlib import Path
 from typing import Any
 
+import httpx
 import psycopg
 import pytest
 from tests.agentbricks_support import MODEL, FakeGateway, text
+from tests.cred_key_support import FakeSecrets
+from tests.test_runtime_boot import (
+    APP_SP,
+    WS,
+    _app_yaml_env,
+    _fake_jwks,
+    _free_port,
+    _serve_until,
+)
 
+import codaf.runtime as runtime
 from codaf.a2ui.engine import A2UIEngine
+from codaf.agentbricks import build_main_agent
 from codaf.agentbricks.agent import AgentBricksMainAgent
 from codaf.agentbricks.prompt import MAIN_AGENT_SYSTEM_PROMPT, VALIDATION_SYSTEM_PROMPT
 from codaf.agentbricks.store import AGENTBRICKS_SCHEMA, build_engine
+from codaf.api.skills import SKILLS_READ_ONLY
+from codaf.auth.secure_code import build_secure_code_broker
+from codaf.config import load_settings
 from codaf.interfaces.main_agent import DEVELOPER_TOOLS, MAIN_AGENT_TOOLS, MainAgentTurn
 from codaf.llm.ticket_drafter import TicketDrafter
+from codaf.server import serve_app
 
 WS_HOST = "https://ws.cloud.databricks.com"
 VALIDATION_TOOLS = {"render_surface", "genie_ask", "list_skills", "load_skill", "read_skill_files"}
@@ -84,3 +102,104 @@ def test_the_validation_instructions_name_nothing_the_build_does_not_have() -> N
     for gone in ("Sandbox", "Needs you", "the Floor", "Start on", "GitHub"):
         assert gone not in VALIDATION_SYSTEM_PROMPT, gone
     assert "Needs you" in MAIN_AGENT_SYSTEM_PROMPT  # developer mode keeps its own
+
+
+async def test_the_validation_app_boots_from_app_yaml_with_no_developer_component(
+    pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A real boot from app.yaml's env: the developer components are never built, no loopback
+    socket is bound, and what the owner uses (readiness, the readouts, the chat) works."""
+    monkeypatch.setattr(runtime, "COMPONENTS", runtime.build_component_registry())
+    gateway = FakeGateway([text("Hello from the validation app.")])
+
+    def _agent_on_the_fake_gateway(ctx: Any) -> Any:
+        assert (ctx.sandbox_client, ctx.prepare_worker, ctx.github_vault) == (None, None, None)
+        agent = build_main_agent(ctx)
+        agent._transport = gateway.transport
+        return agent
+
+    def _never(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("a developer component was built")
+
+    runtime.register_component("main_agent", _agent_on_the_fake_gateway)
+    monkeypatch.setattr(
+        runtime.COMPONENTS, "load_providers", lambda: None
+    )  # their real factories cannot replace the ones below
+    for slot in ("sandbox_client", "prepare_worker", "target_resolver", "publisher"):
+        runtime.register_component(slot, _never)
+    runtime.register_component("broker", build_secure_code_broker)
+    for name in ("FactoryWorker", "GitHubTokenVault", "OmnigentHostSupervisor"):
+        monkeypatch.setattr(runtime, name, _never)
+
+    async with await psycopg.AsyncConnection.connect(pg_dsn, autocommit=True) as prep:
+        await prep.execute(f"DROP SCHEMA IF EXISTS {AGENTBRICKS_SCHEMA} CASCADE")
+        await prep.execute(
+            f"DO $$ BEGIN CREATE ROLE \"{APP_SP}\"; EXCEPTION WHEN duplicate_object THEN NULL; "
+            "END $$"
+        )
+    port = _free_port()
+    _app_yaml_env(monkeypatch, tmp_path, port)
+    # Every developer flag asks to be on; the edition wins
+    for name in ("TERMINAL", "OMNIGENT_HOST"):
+        monkeypatch.setenv(f"CODAF_ENABLE_{name}", "true")
+    monkeypatch.setenv("CODAF_OWNER_USER", "77")
+    monkeypatch.setenv("CODAF_JWKS_SUBJECT", "owner@example.com")
+    box: list[Any] = []
+    task = await _serve_until(
+        serve_app(
+            load_settings(), pg_dsn, secrets_backend=FakeSecrets(), jwks_verifier=_fake_jwks,
+            on_server=box.append,
+        ),
+        box,
+        port,
+    )
+    owner = {"X-Forwarded-User": f"77@{WS}", "X-Forwarded-Access-Token": "tok:owner@example.com"}
+    try:
+        names = {t.get_name() for t in asyncio.all_tasks()}
+        assert "codaf-tcp" in names and not names & {"codaf-worker", "codaf-path-a-uds"}
+        assert box[0].path_a_app is None
+        assert not (tmp_path / "s").exists()  # neither the socket nor its directory
+        async with httpx.AsyncClient(
+            base_url=f"http://127.0.0.1:{port}", headers=owner, timeout=20.0
+        ) as http:
+            ready = await http.get("/api/health/ready")
+            assert (ready.status_code, ready.json()["worker"]) == (200, {"configured": False})
+            me = (await http.get("/api/me")).json()
+            assert me["developer_mode"] is False
+
+            agent = (await http.get("/api/agent")).json()
+            assert agent["agent"]["ready"] is True
+            assert agent["install"] is None and agent["sandboxes"] is None
+            assert agent["worker"] == {"paused": False, "online": None, "last_seen_at": None}
+            assert agent["skills_location"]["can_write"] is False
+            # No next step this build does not have
+            assert agent["skills_location"]["blocked_reason"] == SKILLS_READ_ONLY
+            assert (await http.get("/api/skills")).json()["read_only_reason"] == SKILLS_READ_ONLY
+
+            setup = (await http.get("/api/setup/status")).json()
+            assert (setup["sandboxes"], setup["injection_judge"]) == (None, None)
+            assert setup["databricks_auth_state"] == "INTERACTIVE_OBO_ONLY"
+
+            conn = (await http.get("/api/connections")).json()
+            assert conn["databricks"]["background"]["state"] == "unavailable"
+            assert conn["github"]["state"] == "not_set_up"
+            # A Genie answer links to the workspace, so its host stays known without the sign-in
+            assert conn["workspace_host"] == "ws.cloud.databricks.com"
+            assert "ws.cloud.databricks.com" in conn["allowed_link_hosts"]
+
+            sent = await http.post(
+                "/api/a2ui/turn",
+                json={"prompt": "Hello"},
+                headers={
+                    "Origin": f"https://codaf-{WS}.aws.databricksapps.com",
+                    "X-CoDAF-CSRF": me["csrf_token"],
+                },
+            )
+            assert sent.status_code == 202, sent.text
+            stream = (await http.get(sent.json()["stream_url"])).text
+            assert "Hello from the validation app." in stream and "event: end" in stream
+            turns = (await http.get("/api/conversation")).json()["turns"]
+            assert [t["status"] for t in turns] == ["done", "done"]
+    finally:
+        box[0].request_shutdown()
+        await asyncio.wait_for(task, 15)
