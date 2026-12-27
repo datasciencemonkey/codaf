@@ -3,7 +3,8 @@
 ``check_file`` runs on every upload before a reader sees it and before it can be packaged. It
 returns the type and length found in the content, or raises ``FileRefused``. Code and archives are
 refused outside ``repo_bundle``, because only videos, pictures and documents may leave the owner's
-workspace. Code pasted into prose, or shown in a picture, cannot be found here: the owner sees and
+workspace. This guards against sending code by accident. Code pasted into prose, shown in a picture,
+or put on purpose in the private metadata of a picture or video can get through: the owner sees and
 approves the exact files before they are sent.
 
 Files are hostile input. Every parser below only moves forward through the bytes, never calls
@@ -38,7 +39,8 @@ MAX_BYTES = {
     "repo_bundle": 100_000_000,
 }
 MAX_PARTS = 100_000  # boxes, chunks, segments or elements in one file
-MAX_UNPACKED_BYTES = 64 * 1024 * 1024  # from all the compressed objects of one pdf
+MAX_UNPACKED_BYTES = 512 * 1024 * 1024  # from all the streams of one pdf, a little at a time
+MAX_PDF_WORK = 200_000_000  # for reading dictionaries: bytes passed over, plus 100 a token
 MAX_BUNDLE_HEADER_BYTES = 4 * 1024 * 1024
 MAX_DURATION_S = 24 * 60 * 60
 GIT_TIMEOUT_SECONDS = 60.0
@@ -68,7 +70,10 @@ REFUSALS = {
     "pdf_unreadable": (
         "Parts of the pdf cannot be read. Print it to a new pdf and upload that one."
     ),
-    "no_duration": "The video does not say how long it is. Export it again as mp4.",
+    "no_duration": (
+        "The video does not say how long it is, as is common for one recorded in a browser. Open "
+        "it in a video editor, export a new mp4 there and upload that one."
+    ),
     "no_video": "The file has no picture, only sound. Upload a screen recording.",
     "not_a_bundle": (
         "This is not a git bundle. Make one with: git bundle create repo.bundle HEAD --all."
@@ -126,13 +131,17 @@ def check_file(kind: str, name: str, content: bytes, *, size: int, sha256: str) 
 
 # --- code and archives -----------------------------------------------------------------------
 
-_GIT_BUNDLE = re.compile(rb"# v\d+ git bundle\r?\n")
+# With the first line that names a commit: the title alone can be a heading in a document
+_GIT_BUNDLE = re.compile(
+    rb"# v\d{1,3} git bundle\r?\n(?:@[^\n]{0,200}\n){0,20}-?[0-9a-f]{40}(?:[0-9a-f]{24})?[ \r\n]"
+)
+# None of these can begin a text. What is left out (such as cpio) has NULs, so it is refused anyway
 _ARCHIVE_STARTS = (
     b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08",  # zip
     b"\x1f\x8b", b"\x1f\x9d", b"\x1f\xa0",  # gzip, compress
-    b"BZh", b"\xfd7zXZ\x00", b"7z\xbc\xaf\x27\x1c", b"Rar!\x1a\x07", b"\x28\xb5\x2f\xfd",
-    b"\x04\x22\x4d\x18", b"LZIP", b"MSCF", b"xar!", b"!<arch>\n",
-    b"070701", b"070702", b"070707", b"\xc7\x71", b"\x71\xc7",  # cpio
+    b"\xfd7zXZ\x00", b"7z\xbc\xaf\x27\x1c", b"Rar!\x1a\x07", b"\x28\xb5\x2f\xfd",
+    b"\x04\x22\x4d\x18", b"LZIP\x01", b"MSCF\0", b"xar!\0", b"!<arch>\n",
+    *(b"BZh%d1AY&SY" % level for level in range(1, 10)),
 )
 # A zip's last record, for one that is not split. ``is_zipfile`` looks only near the end.
 _ZIP_END = b"PK\x05\x06\0\0\0\0"
@@ -142,7 +151,7 @@ _PATCH = re.compile(r"^(?:diff --git|--- [^\n]*\n\+\+\+ )", re.MULTILINE)
 def _is_archive(content: bytes) -> bool:
     if (
         content.startswith(_ARCHIVE_STARTS)
-        or content[257:262] == b"ustar"
+        or content[257:265] in (b"ustar\x0000", b"ustar  \0")
         or _ZIP_END in content
     ):
         return True
@@ -170,22 +179,26 @@ def _text(media_type: str) -> Callable[[bytes], CheckedFile]:
 # --- pictures --------------------------------------------------------------------------------
 
 
-class _Parts:
-    """Counts the parts of one file, so that millions of tiny ones are refused."""
+class _Limit:
+    """What one file may still use up; past that it is refused with ``code``."""
 
-    def __init__(self) -> None:
-        self.left = MAX_PARTS
+    def __init__(self, left: int, code: str) -> None:
+        self.left, self.code = left, code
 
-    def take(self) -> None:
-        self.left -= 1
+    def take(self, used: int = 1) -> None:
+        self.left -= used
         if self.left < 0:
-            raise FileRefused("broken_file")
+            raise FileRefused(self.code)
+
+
+def _parts() -> _Limit:
+    return _Limit(MAX_PARTS, "broken_file")
 
 
 def _png(content: bytes) -> CheckedFile:
     if not content.startswith(b"\x89PNG\r\n\x1a\n"):
         raise FileRefused("wrong_content")
-    view, parts, seen = memoryview(content), _Parts(), set()
+    view, parts, seen = memoryview(content), _parts(), set()
     pos = 8
     while b"IEND" not in seen:
         parts.take()
@@ -218,7 +231,7 @@ _JPEG_FRAMES = frozenset(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}
 def _jpeg(content: bytes) -> CheckedFile:
     if not content.startswith(b"\xff\xd8\xff"):
         raise FileRefused("wrong_content")
-    parts = _Parts()
+    parts = _parts()
     pos, frame, scan = 2, False, False
     while True:
         parts.take()
@@ -257,8 +270,15 @@ _PDF_ATTACHMENT = re.compile(
     + b"|" + _pdf_name("EF") + rb"[\s\0]{0,32}(?:<<|\d{1,10}[\s\0]{1,32}\d{1,10}[\s\0]{1,32}R)"
 )
 _PDF_ENCRYPT = re.compile(_pdf_name("Encrypt") + rb"[\s\0]{0,32}(?:<<|\d)")
-_PDF_PACKED = re.compile(_pdf_name("ObjStm"))
-_PDF_STREAM = re.compile(rb"stream\r?\n")
+_PDF_OVERLAP = 200  # more than the longest match, for one that crosses two pieces
+_PDF_OBJECT = re.compile(rb"(?<!end)obj[\s\0]*+(?=<<|%)")
+_PDF_STREAM = re.compile(rb"(?<!end)stream[\s\0]*+")  # no deflated data begins with a space
+_PDF_DATA = re.compile(rb"[\s\0]*+(?:stream[\s\0]*+|(%))")  # a comment may hide the keyword
+_PDF_DELIMITER = re.compile(rb"[%(<>]")
+_PDF_STRING = re.compile(rb"[()]|\\.", re.DOTALL)
+_PDF_LINE_END = re.compile(rb"[\r\n]|\Z")
+_PDF_WORD = re.compile(rb"/?[^\s\0/<>\[\](){}%]+|/|[\[\]]|<<|>>")
+_PDF_ESCAPE = re.compile(rb"#([0-9A-Fa-f]{2})")
 _PDF_PACKED_START = re.compile(rb"\s*\d+\s+\d+\s")
 
 
@@ -274,32 +294,127 @@ def _pdf(content: bytes) -> CheckedFile:
         raise FileRefused("pdf_locked")
     if _PDF_ATTACHMENT.search(content):
         raise FileRefused("attachment")
-    for objects in _packed_objects(content):
-        if _PDF_ATTACHMENT.search(objects):
-            raise FileRefused("attachment")
+    packed = _object_streams(content)
+    left = _Limit(MAX_UNPACKED_BYTES, "pdf_unreadable")
+    streams = _Limit(MAX_PARTS, "pdf_unreadable")
+    # Every stream, found by its keyword wherever that is, so nothing rests on how it is labelled
+    for start in sorted(packed | {match.end() for match in _PDF_STREAM.finditer(content)}):
+        if _is_deflated(content, start):
+            streams.take()
+            _scan_stream(content, start, left, packed=start in packed)
+        elif start in packed:
+            raise FileRefused("pdf_unreadable")
     return CheckedFile("application/pdf")
 
 
-def _packed_objects(content: bytes) -> Iterator[bytes]:
-    """Unpack each object stream: a pdf can keep the list of its attachments in one.
+def _is_deflated(content: bytes, start: int) -> bool:
+    header = content[start : start + 2]
+    return len(header) == 2 and header[0] & 15 == 8 and int.from_bytes(header, "big") % 31 == 0
 
-    One that is not simply deflated is refused, because what is in it would go unseen.
+
+def _scan_stream(content: bytes, start: int, left: _Limit, *, packed: bool) -> None:
+    """Look for an attachment in what the stream unpacks to, a piece at a time.
+
+    Other data can look deflated, so only an object stream (``packed``) must unpack to its end.
     """
-    left, pos = MAX_UNPACKED_BYTES, 0
-    while packed := _PDF_PACKED.search(content, pos):
-        start = _PDF_STREAM.search(content, packed.end())
-        pos = content.find(b"endstream", start.end()) if start else -1
-        if start is None or pos < 0:
-            raise FileRefused("pdf_unreadable")
-        inflater = zlib.decompressobj()
+    inflater, view = zlib.decompressobj(), memoryview(content)
+    tail, first = b"", True
+    while not inflater.eof:
+        data = inflater.unconsumed_tail
+        if not data:
+            data, start = view[start : start + 65536], start + 65536
         try:
-            objects = inflater.decompress(content[start.end() : pos], left + 1)
+            piece = inflater.decompress(data, 1 << 20) if len(data) else b""
         except zlib.error:
-            raise FileRefused("pdf_unreadable") from None
-        left -= len(objects)
-        if left < 0 or not inflater.eof or (objects and not _PDF_PACKED_START.match(objects)):
+            break
+        if not len(data):
+            break
+        left.take(len(piece))
+        if packed and first and piece and not _PDF_PACKED_START.match(piece):
             raise FileRefused("pdf_unreadable")
-        yield objects
+        first = first and not piece
+        if _PDF_ATTACHMENT.search(tail + piece):
+            raise FileRefused("attachment")
+        tail = (tail + piece)[-_PDF_OVERLAP:]
+    if packed and not inflater.eof:
+        raise FileRefused("pdf_unreadable")
+
+
+def _object_streams(content: bytes) -> set[int]:
+    """Where the data of each object stream starts. A pdf can list its attachments in one.
+
+    One with any filter but plain deflate is refused, because what is in it would go unseen.
+    """
+    found = set()
+    work = _Limit(MAX_PDF_WORK, "pdf_unreadable")
+    for match in _PDF_OBJECT.finditer(content):
+        text, end = _dictionary(content, match.end(), work)
+        data = _PDF_DATA.match(content, end)
+        words = [
+            _PDF_ESCAPE.sub(lambda code: bytes((int(code[1], 16),)), word)
+            if b"#" in word else word
+            for word in _PDF_WORD.findall(text)
+        ]
+        if b"/ObjStm" not in words and not (data and b"/N" in words and b"/First" in words):
+            continue
+        # /N, /First and exactly this filter are what a reader needs; /Type is only a label
+        at = words.index(b"/Filter") + 1 if words.count(b"/Filter") == 1 else len(words)
+        plain = words[at : at + 1] == [b"/FlateDecode"] or words[at : at + 3] == [
+            b"[", b"/FlateDecode", b"]"
+        ]
+        if data is None or data[1] or not plain or b"/DecodeParms" in words:
+            raise FileRefused("pdf_unreadable")
+        found.add(data.end())
+    return found
+
+
+def _dictionary(content: bytes, pos: int, work: _Limit) -> tuple[bytes, int]:
+    """The dictionary at ``pos`` without its strings and comments, and where it ends.
+
+    ``(b"", pos)`` when there is none. One that never closes is refused.
+    """
+    pieces: list[bytes] = []
+    depth = 0
+    while True:
+        delimiter = _PDF_DELIMITER.search(content, pos)
+        if delimiter is None:
+            raise FileRefused("pdf_unreadable")
+        at = delimiter.start()
+        work.take(at - pos + 100)
+        if not depth and content[pos:at].strip(b"\0\t\n\f\r "):
+            return b"", pos
+        pieces.append(content[pos:at])
+        pair = content[at : at + 2]
+        if pair in (b"<<", b">>"):
+            depth += 1 if pair == b"<<" else -1
+            pieces.append(pair)
+            pos = at + 2
+            if depth <= 0:
+                return b"".join(pieces), pos
+        elif pair[:1] == b"%":
+            line_end = _PDF_LINE_END.search(content, at)
+            pos = line_end.end() if line_end else len(content)
+            work.take(pos - at)
+            pieces.append(b" ")
+        elif not depth:
+            return b"", pos
+        elif pair[:1] == b"(":
+            pos = _string_end(content, at, work)
+            pieces.append(b" ")
+        else:  # a hex string, whose digits do no harm
+            pos = at + 1
+            pieces.append(b" ")
+
+
+def _string_end(content: bytes, pos: int, work: _Limit) -> int:
+    depth = 0
+    while mark := _PDF_STRING.search(content, pos):
+        work.take(mark.end() - pos + 100)
+        pos = mark.end()
+        depth += {b"(": 1, b")": -1}.get(mark[0], 0)
+        if not depth:
+            return pos
+    raise FileRefused("pdf_unreadable")
 
 
 # --- clips -----------------------------------------------------------------------------------
@@ -320,7 +435,7 @@ _MP4_FIRST = (b"ftyp", b"moov", b"mdat", b"free", b"skip", b"wide", b"pnot")
 def _mp4(content: bytes) -> CheckedFile:
     if content[4:8] not in _MP4_FIRST:
         raise FileRefused("wrong_content")
-    parts = _Parts()
+    parts = _parts()
     movies = []
     # To the end, although the movie may come first: the boxes must add up to the file
     for kind, start, end in _boxes(content, 0, len(content), parts):
@@ -343,7 +458,7 @@ def _mp4(content: bytes) -> CheckedFile:
     return _clip(media_type, duration_s, tracks, b"vide", b"soun")
 
 
-def _boxes(content: bytes, pos: int, end: int, parts: _Parts) -> Iterator[tuple[bytes, int, int]]:
+def _boxes(content: bytes, pos: int, end: int, parts: _Limit) -> Iterator[tuple[bytes, int, int]]:
     """``(type, start, end)`` of the content of each box. They must fill ``pos`` to ``end``.
 
     A size of 0 ("up to the end of the file") is refused: anything added to the file would then
@@ -380,7 +495,7 @@ _ATTACHMENTS = b"\x19\x41\xa4\x69"
 def _webm(content: bytes) -> CheckedFile:
     if not content.startswith(_EBML):
         raise FileRefused("wrong_content")
-    parts = _Parts()
+    parts = _parts()
     header_end = 0
     for _, start, header_end, _ in _elements(content, 0, len(content), parts):
         fields = dict(_fields(content, start, header_end, parts))
@@ -410,11 +525,12 @@ def _webm(content: bytes) -> CheckedFile:
 
 
 def _elements(
-    content: bytes, pos: int, end: int, parts: _Parts
+    content: bytes, pos: int, end: int, parts: _Limit
 ) -> Iterator[tuple[bytes, int, int, bool]]:
     """``(id, start, end, size is known)`` of each element. They must fill ``pos`` to ``end``.
 
-    A live recording leaves sizes unknown. Such an element is taken to run to ``end``.
+    A live recording leaves sizes unknown. What is inside such an element comes next, in the same
+    row, because only the next element of its own level says where it ended.
     """
     while pos < end:
         parts.take()
@@ -427,7 +543,7 @@ def _elements(
         if stop > end:
             raise FileRefused("broken_file")
         yield content[pos:name_end], start, stop, known
-        pos = stop
+        pos = stop if known else start
 
 
 def _vint_length(content: bytes, pos: int, end: int, longest: int) -> int:
@@ -438,7 +554,7 @@ def _vint_length(content: bytes, pos: int, end: int, longest: int) -> int:
     return length
 
 
-def _fields(content: bytes, pos: int, end: int, parts: _Parts) -> Iterator[tuple[bytes, bytes]]:
+def _fields(content: bytes, pos: int, end: int, parts: _Limit) -> Iterator[tuple[bytes, bytes]]:
     """The short values in an element; a number or a type name is at most 8 bytes."""
     for name, start, stop, _ in _elements(content, pos, end, parts):
         if stop - start <= 8:

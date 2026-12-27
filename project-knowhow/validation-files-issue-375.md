@@ -15,17 +15,23 @@ Code: `backend/codaf/validation/{volumes,file_checks}.py`. Tests: `tests/test_va
 - **Run `record.check_volume_roles` before every upload.** `upload` refuses paths outside the volume it is given, but only the record knows which volume is the private one.
 - **Give every upload a new file id.** After any failure except 409, the path is deleted.
 - **State the range `read_range` really returned.** It stops at 2 MiB, so `Content-Range` comes from the length of the answer. A player asks for the rest by itself. Turn a suffix range (`bytes=-500`) into numbers with the recorded size.
-- **Call `check_file` in a thread.** The slowest 19 MB file tried took about 1.2 s of CPU.
+- **Call `check_file` in a thread.** The slowest 19 MB file tried, a hostile pdf, took about 5 s of CPU. A paper of 7 MB took 1.7 s.
 - **`has_sound` has no column yet.** `mark_file_checked` does not take it.
 
 ## Files that look fine and are refused
 - **Screen recordings made in a browser** (`MediaRecorder`) and fragmented mp4 carry no length: `no_duration`.
 - **An mp4 box of size 0** ("to the end of the file"): anything added to the file would count as part of it.
 - **Phone photos with a second picture or maker data after the JPEG end marker:** `trailing_data`.
-- **A pdf whose packed objects (`/ObjStm`) are not plain deflate, or an encrypted one:** an attachment could hide there.
+- **A pdf whose object streams are not plain deflate (any other filter, a chain, or decode parameters), or an encrypted one:** an attachment could hide there. Pdfs from Chrome, pdfTeX, cairo, matplotlib, ReportLab, MuPDF, qpdf and pypdf pass. LibreOffice was not tried.
+
+## Accepted limit (ruling of 2026-12-27)
+The checks guard against sending code **by accident**. An archive or code that a partner puts on purpose in the private metadata of a picture or video can get through, like code pasted into prose: the partner approves the exact files. A plain zip or git bundle is found wherever it is, but do not build more for this.
 
 ## Traps
 - **`/Type /EmbeddedFile` is optional in a pdf**, names can be written with `#` escapes, and the list of attachments can sit inside a compressed object stream. A search of the raw bytes misses all three.
+- **Never find a pdf stream by the next `stream` keyword.** A string or a comment in the dictionary can hold that word. `_object_streams` reads the dictionary to its own end. As a second layer every stream that unpacks is searched, labelled or not.
+- **`httpx` logs every request URL at INFO**, which has the volume path. `volumes.py` adds a filter to the `httpx` logger that drops only its own lines.
+- **An unknown-size WebM cluster ends where the next element of its own level starts**, so the walk goes on inside it. Skipping to the end would hide attachments.
 - **`zipfile.is_zipfile` looks only at the last 64 KB**, and older Python 3.11 releases can raise `BadZipFile` from it.
 - **`git bundle verify` reads only the header.** A cut-off bundle passes, so the pack's own SHA-1 is compared too.
 - **Give byte parameters short pytest ids.** The default id prints the bytes, which was 10 MB of output for one run.

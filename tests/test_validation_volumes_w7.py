@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
@@ -183,6 +184,37 @@ async def test_a_failed_removal_does_not_hide_why_the_upload_stopped() -> None:
     assert failed.value.code == "connection"
 
 
+@pytest.mark.parametrize("answer", [httpx.Response(403), httpx.ConnectError(f"{URL} {TOKEN}")])
+async def test_a_failed_removal_is_logged_without_the_path_or_the_token(
+    answer: httpx.Response | Exception, caplog: pytest.LogCaptureFixture
+) -> None:
+    def refuse(request: httpx.Request) -> httpx.Response:
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    access = {**FakeVolume().access, "transport": httpx.MockTransport(refuse)}
+    with caplog.at_level(logging.WARNING), pytest.raises(GatewayError):
+        await volumes.upload(chunks(b"x"), private_volume=PRIVATE, path=PATH, cap=10, **access)
+    reason = "ConnectError" if isinstance(answer, Exception) else "status=403"
+    assert caplog.messages == [f"partial upload not removed: {reason}"]
+
+
+async def test_httpx_does_not_log_where_a_file_is(caplog: pytest.LogCaptureFixture) -> None:
+    fake = FakeVolume()
+    with caplog.at_level(logging.INFO):
+        await upload(fake, chunks(b"helloworld"))
+        await download(fake)
+        await volumes.read_range(PATH, 0, 1, **fake.access)
+        with pytest.raises(PermanentFailure):
+            await upload(fake, chunks(b"far too long"))
+        assert caplog.messages == []
+        other = httpx.MockTransport(lambda request: httpx.Response(200))
+        async with httpx.AsyncClient(transport=other) as client:
+            await client.get(f"{HOST}/api/2.0/other")
+        assert len(caplog.messages) == 1  # everyone else's requests are still logged
+
+
 async def test_a_file_already_there_is_kept() -> None:
     fake = FakeVolume(lambda request: httpx.Response(409))
     with pytest.raises(PermanentFailure) as refused:
@@ -208,6 +240,7 @@ def _raise(error: Exception) -> Callable[[httpx.Request], httpx.Response]:
         (lambda request: httpx.Response(429), TemporaryFailure, "http_429"),
         (lambda request: httpx.Response(503), TemporaryFailure, "http_503"),
         (lambda request: httpx.Response(403), PermanentFailure, "http_403"),
+        (lambda request: httpx.Response(404), PermanentFailure, "http_404"),
         # Not followed: the token would go to wherever the reply points
         (
             lambda request: httpx.Response(307, headers={"Location": "https://other.example.com"}),

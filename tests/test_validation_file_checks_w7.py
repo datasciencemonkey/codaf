@@ -40,9 +40,12 @@ def chunk(kind: bytes, data: bytes = b"") -> bytes:
     return struct.pack(">I", len(data)) + kind + data + crc
 
 
+PIXEL = zlib.compress(b"\0\xff\0\0")
+
+
 def png(*extra: bytes) -> bytes:
     header = chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
-    pixels = chunk(b"IDAT", zlib.compress(b"\0\xff\0\0"))
+    pixels = chunk(b"IDAT", PIXEL)
     return b"\x89PNG\r\n\x1a\n" + header + b"".join(extra) + pixels + chunk(b"IEND")
 
 
@@ -65,9 +68,16 @@ def pdf(*objects: bytes, end: bytes = b"%%EOF\r\n") -> bytes:
     return b"%PDF-1.7\n" + body + b"\nstartxref\n0\n" + end
 
 
-def object_stream(text: bytes, *, packed: bytes | None = None) -> bytes:
-    data = zlib.compress(text) if packed is None else packed
-    return b"9 0 obj\n<</Type/ObjStm/Filter/FlateDecode>>stream\n" + data + b"\nendstream\nendobj"
+PLAIN = b"/Type/ObjStm/N 1/First 4/Filter/FlateDecode"
+NAMES = b"1 0 << /Names << /EmbeddedFiles 5 0 R >> >>"
+
+
+def stream(entries: bytes, data: bytes, between: bytes = b"") -> bytes:
+    return b"9 0 obj\n<<" + entries + b">>" + between + b"stream\n" + data + b"\nendstream\nendobj"
+
+
+def object_stream(text: bytes, entries: bytes = PLAIN) -> bytes:
+    return stream(entries, zlib.compress(text))
 
 
 def box(kind: bytes, *parts: bytes) -> bytes:
@@ -91,6 +101,7 @@ def mp4(
 
 
 def element(name: str, *parts: bytes, size: int | None = None) -> bytes:
+    """``size`` replaces the true one, which may be ``UNKNOWN_SIZE``."""
     data = b"".join(parts)
     return bytes.fromhex(name) + ((1 << 56) | (size or len(data))).to_bytes(8, "big") + data
 
@@ -103,6 +114,10 @@ VIDEO, SOUND = (element("ae", element("83", bytes((number,)))) for number in (1,
 def info(duration: float | None = 5400.0, *extra: bytes) -> bytes:
     length = b"" if duration is None else element("4489", struct.pack(">d", duration))
     return element("1549a966", *extra, length)
+
+
+# A block, in a cluster whose end the recorder did not know yet
+LIVE_CLUSTER = element("1f43b675", element("a3", b"frame"), size=UNKNOWN_SIZE)
 
 
 def webm(*parts: bytes, size: int | None = None, header: bytes = EBML) -> bytes:
@@ -168,13 +183,27 @@ def case_id(value: object) -> str | None:
          webm(info(54.0, element("2ad7b1", b"\x05\xf5\xe1\x00")), element("1654ae6b", VIDEO)),
          CheckedFile("video/webm", 5.4, False)),
         ("demo", "live.webm", webm(size=UNKNOWN_SIZE), CheckedFile("video/webm", 5.4, True)),
+        ("demo", "live.webm",
+         webm(info(), element("1654ae6b", VIDEO), LIVE_CLUSTER, LIVE_CLUSTER, size=UNKNOWN_SIZE),
+         CheckedFile("video/webm", 5.4, False)),
         ("diagram", "a.png", png(), CheckedFile("image/png")),
         ("diagram", "a.jpeg", jpeg(segment(0xE1, b"camera \xff\xd9")), CheckedFile("image/jpeg")),
         ("diagram", "a.pdf", pdf(object_stream(b"1 0 << /Title (x) >>")),
          CheckedFile("application/pdf")),
         ("other", "clip.mp4", mp4(), CheckedFile("video/mp4", 5.4, True)),
         ("other", "a.md", "# Title\n--- \nnaïve".encode(), CheckedFile("text/markdown")),
+        ("diagram", "a.pdf", pdf(
+            object_stream(b"1 0 <<>>", b"/Type /Obj#53tm /Filter [ /FlateDecode ] /N 1 /First 4"),
+            # Any other stream may have any filter, and its text may look like a dictionary
+            stream(b"/Filter [/ASCII85Decode /FlateDecode] /DecodeParms [null null]", b"Gb~>"),
+            b"4 0 obj << /First 5 0 R /A << /S /Named /N /NextPage >> >> endobj",  # an outline
+            stream(b"/Title (an \\( >> stream\n\\) (nested)) /ID <28> % ( <<\n", b"BT ET"),
+        ), CheckedFile("application/pdf")),
         ("other", "a.txt", b"the diff --git header", CheckedFile("text/plain")),
+        ("other", "a.md", b"# v2 git bundle\n\nHow the format works", CheckedFile("text/markdown")),
+        ("other", "a.txt", b"LZIP is a format", CheckedFile("text/plain")),
+        ("other", "a.txt", b"070701 is a part number", CheckedFile("text/plain")),
+        ("other", "a.txt", b"x" * 257 + b"ustar", CheckedFile("text/plain")),
     ],
     ids=case_id,
 )
@@ -208,7 +237,7 @@ def test_each_kind_has_its_cap(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_every_refusal_says_what_to_do_next() -> None:
-    assert "mp4" in REFUSALS["no_duration"]
+    assert "editor" in REFUSALS["no_duration"]  # the file may already be an mp4
     for text in REFUSALS.values():
         assert len(re.findall(r"[.](?: |$)", text)) >= 2, text  # what is wrong, then the next step
 
@@ -245,8 +274,10 @@ def test_code_and_archives_are_refused(kind: str, name: str, content: bytes, cod
     assert refusal(kind, name, content) == code
 
 
-def test_a_zip_record_that_some_python_versions_raise_on_is_still_refused() -> None:
-    split = struct.pack("<4sLQL", b"PK\x06\x07", 1, 0, 2) + b"PK\x05\x06\x01" + bytes(17)
+def test_the_end_of_a_split_zip_is_refused_also_where_python_raises_on_it() -> None:
+    last = b"PK\x05\x06\x01" + bytes(17)  # says it is disk 1, so only ``is_zipfile`` knows it
+    assert refusal("diagram", "a.png", png() + last) == "archive"
+    split = struct.pack("<4sLQL", b"PK\x06\x07", 1, 0, 2) + last
     assert refusal("diagram", "a.png", png() + split) in {"archive", "trailing_data"}
 
 
@@ -275,7 +306,7 @@ def test_a_git_bundle_is_only_ever_a_repo_bundle(
         ("a.png", png() + b"\n", "trailing_data"),
         ("a.png", png()[:-1], "broken_file"),
         ("a.png", png()[:30], "broken_file"),
-        ("a.png", png().replace(b"IDAT", b"IDAX"), "broken_file"),  # its checksum is now wrong
+        ("a.png", png().replace(PIXEL, bytes(len(PIXEL))), "broken_file"),  # checksum is now wrong
         ("a.png", png(chunk(b"teXt") * file_checks.MAX_PARTS), "broken_file"),
         ("a.png", b"\x89PNG\r\n\x1a\n" + chunk(b"IEND"), "broken_file"),
         ("a.jpg", png(), "wrong_content"),
@@ -293,11 +324,42 @@ def test_a_git_bundle_is_only_ever_a_repo_bundle(
         ("a.pdf", pdf(b"<< /Type /Embedded#46ile >>"), "attachment"),
         ("a.pdf", pdf(b"<< /Type /Filespec /EF << /F 5 0 R >> >>"), "attachment"),
         ("a.pdf", pdf(b"<< /Type /Filespec /EF 5 0 R >>"), "attachment"),
-        ("a.pdf", pdf(object_stream(b"1 0 << /Names << /EmbeddedFiles 5 0 R >> >>")), "attachment"),
-        ("a.pdf", pdf(object_stream(b"", packed=b"not deflate")), "pdf_unreadable"),
-        ("a.pdf", pdf(object_stream(b"", packed=zlib.compress(b"1 0 x")[:-6])), "pdf_unreadable"),
+        ("a.pdf", pdf(object_stream(NAMES)), "attachment"),
+        # No /Type, and one that nothing marks as an object stream: every stream is unpacked
+        ("a.pdf", pdf(object_stream(NAMES, b"/N 1/First 4/Filter/FlateDecode")), "attachment"),
+        ("a.pdf", pdf(object_stream(NAMES, b"/Filter/FlateDecode")), "attachment"),
+        ("a.pdf", pdf(object_stream(bytes(1 << 20) + NAMES, b"/Filter/FlateDecode")), "attachment"),
+        ("a.pdf", pdf(object_stream(bytes((1 << 20) - 25) + NAMES, b"/X/Y")), "attachment"),
+        # Inside another stream, where a reader can still be pointed to
+        ("a.pdf", pdf(stream(b"/Length 99", object_stream(NAMES))), "attachment"),
+        # Words that look like the start of the data, before the real one
+        ("a.pdf", pdf(object_stream(NAMES, PLAIN + b"/T (stream\n)")), "attachment"),
+        ("a.pdf", pdf(object_stream(NAMES, PLAIN + b"% >>stream\n")), "attachment"),
+        ("a.pdf", pdf(object_stream(NAMES, PLAIN + b"/T (>>stream\nendstream)")), "attachment"),
+        # Any filter but plain deflate
+        ("a.pdf", pdf(stream(
+            b"/Type/ObjStm/N 1/First 4/Filter[/ASCIIHexDecode/FlateDecode]",
+            zlib.compress(NAMES).hex().encode())), "pdf_unreadable"),
+        ("a.pdf", pdf(stream(
+            b"/N 1/First 4/Filter[/ASCIIHexDecode/FlateDecode]",
+            zlib.compress(NAMES).hex().encode())), "pdf_unreadable"),
+        ("a.pdf", pdf(object_stream(
+            zlib.compress(NAMES), b"/Type/ObjStm/N 1/First 4/Filter[/FlateDecode/FlateDecode]")),
+         "pdf_unreadable"),
+        ("a.pdf", pdf(object_stream(b"1 0 x", PLAIN + b"/Filter/LZWDecode")), "pdf_unreadable"),
+        ("a.pdf", pdf(object_stream(b"1 0 x", b"/Type/ObjStm/Filter 5 0 R")), "pdf_unreadable"),
+        ("a.pdf", pdf(object_stream(b"1 0 x", b"/Type/ObjStm/Filter/Fl")), "pdf_unreadable"),
+        ("a.pdf", pdf(stream(b"/Type/ObjStm/N 1/First 4", b"1 0 x")), "pdf_unreadable"),
+        ("a.pdf", pdf(object_stream(b"1 0 x", PLAIN + b"/DecodeParms<</Predictor 12>>")),
+         "pdf_unreadable"),
+        ("a.pdf", pdf(stream(PLAIN, b"not deflate")), "pdf_unreadable"),
+        ("a.pdf", pdf(stream(PLAIN, zlib.compress(b"1 0 x")[:-6])), "pdf_unreadable"),
         ("a.pdf", pdf(object_stream(b"\x02\x01\x05")), "pdf_unreadable"),
-        ("a.pdf", pdf(b"<< /Type /ObjStm >>"), "pdf_unreadable"),
+        ("a.pdf", pdf(stream(PLAIN, zlib.compress(b"1 0 x"), b" % note\n")), "pdf_unreadable"),
+        ("a.pdf", pdf(stream(b"/N 1/First 4/Filter/Any", b"1 0 x", b" %\n")), "pdf_unreadable"),
+        ("a.pdf", pdf(b"5 0 obj << /Type /ObjStm >>"), "pdf_unreadable"),
+        ("a.pdf", pdf(b"5 0 obj << /Title (never closed >>"), "pdf_unreadable"),
+        ("a.pdf", pdf(b"5 0 obj << /Kids [ "), "pdf_unreadable"),
         ("a.pdf", pdf(b"<< /Root 1 0 R /Encrypt 5 0 R >>"), "pdf_locked"),
     ],
     ids=case_id,
@@ -311,6 +373,22 @@ def test_a_small_pdf_cannot_unpack_without_end(monkeypatch: pytest.MonkeyPatch) 
     assert check("diagram", "a.pdf", pdf(packed)).media_type == "application/pdf"
     monkeypatch.setattr(file_checks, "MAX_UNPACKED_BYTES", 1000)
     assert refusal("diagram", "a.pdf", pdf(packed, packed)) == "pdf_unreadable"  # one shared limit
+
+
+def test_dictionaries_inside_each_other_do_not_take_quadratic_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    nested = b"1 0 obj<<" * 200 + b">>" * 200
+    assert check("diagram", "a.pdf", pdf(nested)).media_type == "application/pdf"
+    monkeypatch.setattr(file_checks, "MAX_PDF_WORK", 1_000_000)
+    assert refusal("diagram", "a.pdf", pdf(nested)) == "pdf_unreadable"
+
+
+def test_the_number_of_unpacked_streams_is_limited(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(file_checks, "MAX_PARTS", 2)
+    small = object_stream(b"1 0 x")
+    assert check("diagram", "a.pdf", pdf(small, small)).media_type == "application/pdf"
+    assert refusal("diagram", "a.pdf", pdf(small, small, small)) == "pdf_unreadable"
 
 
 # --- clips -----------------------------------------------------------------------------------
@@ -355,6 +433,14 @@ def test_a_small_pdf_cannot_unpack_without_end(monkeypatch: pytest.MonkeyPatch) 
         ("a.webm", webm(info(float("inf")), element("1654ae6b", VIDEO)), "no_duration"),
         ("a.webm", webm(element("1549a966", element("4489", b"abc")), VIDEO), "no_duration"),
         ("a.webm", webm(info(), element("1654ae6b", SOUND)), "no_video"),
+        ("a.webm", webm(info(), element("1654ae6b", VIDEO), LIVE_CLUSTER, element("1941a469")),
+         "attachment"),
+        ("a.webm",
+         webm(info(), element("1654ae6b", VIDEO), LIVE_CLUSTER, b"junk", size=UNKNOWN_SIZE),
+         "broken_file"),
+        # Only a cluster may leave its size open
+        ("a.webm", webm(info(), element("1654ae6b", VIDEO), element("ec", size=UNKNOWN_SIZE)),
+         "broken_file"),
         ("a.webm", webm(info(), element("1654ae6b", VIDEO), element("1941a469")), "attachment"),
     ],
     ids=case_id,

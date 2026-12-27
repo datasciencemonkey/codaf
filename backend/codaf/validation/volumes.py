@@ -5,8 +5,9 @@ nothing in it can write to the outbox: ``upload`` takes the private volume and r
 that is not one of its uploaded files. The caller runs ``record.check_volume_roles`` first, which
 is what makes that volume the private one. ``package.py`` is the only writer of the outbox.
 
-Failures use the error classes of ``gateway.py``: sign in again, try later, or give up. Paths hold
-only ids, and neither a path nor the token is ever logged or put in an error.
+Failures use the error classes of ``gateway.py``: sign in again, try later, or give up. Neither a
+path nor the token is ever logged or put in an error; ``httpx`` logs every URL, so its lines about
+these requests are dropped.
 """
 
 from __future__ import annotations
@@ -36,7 +37,15 @@ MAX_RANGE_BYTES = 2 * 1024 * 1024
 
 _ID = r"[A-Za-z0-9_-]{1,64}"
 _FILE_RE = re.compile(rf"(/Volumes/[^/]+/[^/]+/[^/]+)/validations/{_ID}/{_ID}")
+_FILES_API = "/api/2.0/fs/files"
 _cleanups: set[asyncio.Task[None]] = set()  # the event loop keeps only weak references
+
+
+def _not_about_a_volume(record: logging.LogRecord) -> bool:
+    return f"{_FILES_API}/Volumes/" not in record.getMessage()
+
+
+logging.getLogger("httpx").addFilter(_not_about_a_volume)
 
 
 def private_path(volume: str, validation_id: str, file_id: str) -> str:
@@ -203,7 +212,7 @@ def _client(token: str, transport: httpx.AsyncBaseTransport | None) -> httpx.Asy
 
 
 def _url(host: str, path: str) -> str:
-    return f"{host.rstrip('/')}/api/2.0/fs/files{path}"
+    return f"{host.rstrip('/')}{_FILES_API}{path}"
 
 
 def _check_status(response: httpx.Response, *expected: int) -> None:
