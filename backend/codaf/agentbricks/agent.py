@@ -420,8 +420,6 @@ class AgentBricksMainAgent:
                     ephemeral=True,
                 )
             route_ctx = await route_task
-        notes: list[dict[str, Any]] = [{} for _ in self._parts]
-        state_ctx = await self._parts_context(turn, notes)
         instructions = (
             self._system_prompt
             + (f"\n\n{pref_ctx}" if pref_ctx else "")
@@ -432,8 +430,8 @@ class AgentBricksMainAgent:
             conversation_id=conv_id,
             instructions=instructions,
             token=token,
-            notes=notes,
-            context="\n\n".join(filter(None, (summary_ctx, state_ctx))),
+            notes=[{} for _ in self._parts],
+            context=summary_ctx,
         )
 
         await self.start()
@@ -925,6 +923,9 @@ class AgentBricksMainAgent:
         session = conversation_session(
             self._engine, owner=state.turn.owner_user, conversation_id=state.conversation_id
         )
+        # Here and not when the turn arrived: it may have waited for an earlier turn since
+        state_ctx = await self._parts_context(state.turn, state.notes)
+        state.context = "\n\n".join(filter(None, (state.context, state_ctx)))
         started = time.monotonic()
         calls: list[tuple[str, Any]] = []  # (model, raw response) for every paid model call
         fallback = self._refusal_fallback_model

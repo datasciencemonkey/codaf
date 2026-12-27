@@ -12,6 +12,7 @@ import json
 import re
 from typing import Any
 
+import httpx2
 import psycopg
 import pytest
 import pytest_asyncio
@@ -859,10 +860,13 @@ class _State(AgentPart):
         return await self.answer()
 
 
-def _state_agent(conn: Any, engine: Any, gateway: FakeGateway, part: AgentPart) -> Any:
+def _state_agent(
+    conn: Any, engine: Any, gateway: FakeGateway, part: AgentPart, transport: Any = None
+) -> Any:
     return AgentBricksMainAgent(
         conn=conn, a2ui_engine=A2UIEngine(workspace_host="127.0.0.1:8000", db=conn),
-        workspace_host=WS, engine=engine, parts=[part], model=MODEL, transport=gateway.transport,
+        workspace_host=WS, engine=engine, parts=[part], model=MODEL,
+        transport=transport or gateway.transport,
     )
 
 
@@ -890,6 +894,48 @@ async def test_what_a_part_reads_for_a_turn_goes_in_every_model_call_as_untruste
         assert len(context["content"]) < 9_000
     # Only sent: the next turn must read it again, never replay it
     assert "stage: show" not in await _agentbricks_dump(seeded)
+
+
+async def test_a_turn_that_waited_for_an_earlier_one_starts_from_the_state_as_it_is_then(
+    seeded: psycopg.AsyncConnection, ab_engine: Any, pg_dsn: str
+) -> None:
+    """An owner's turns run one at a time, so what is read when a turn arrives can be old."""
+    stage, first_asks, release = "old", asyncio.Event(), asyncio.Event()
+
+    async def answer() -> str:
+        return f"stage: {stage}"
+
+    gateway = FakeGateway([text("ok")])
+
+    async def model(request: Any) -> Any:
+        response = gateway(request)
+        if len(gateway.requests) == 1:
+            first_asks.set()
+            await release.wait()
+        return response
+
+    part = _State(answer)
+    async with AsyncConnectionPool(pg_dsn, min_size=1, max_size=4, open=False) as pool:
+        agent = _state_agent(pool, ab_engine, gateway, part, httpx2.MockTransport(model))
+        try:
+            first = asyncio.create_task(_run(agent, _turn("first")))
+            await asyncio.wait_for(first_asks.wait(), 15)
+            second = asyncio.create_task(_run(agent, _turn("second")))
+            async with asyncio.timeout(15):
+                while len(agent._admitted) < 2:
+                    await asyncio.sleep(0.01)
+            await asyncio.sleep(0.3)
+            assert len(gateway.requests) == 1  # the second one waits
+            stage = "new"
+            release.set()
+            events = await asyncio.wait_for(asyncio.gather(first, second), 30)
+        finally:
+            release.set()
+            await agent.aclose()
+    assert [e[-1].payload["outcome"] for e in events] == ["ok", "ok"]
+    seen = [re.findall(r"stage: \w+", gateway.messages_dump(n)) for n in (0, 1)]
+    assert seen == [["stage: old"], ["stage: new"]]
+    assert len(part.asked) == 2  # still one read a turn
 
 
 async def test_a_part_that_fails_or_hangs_does_not_hold_the_turn_and_the_agent_is_told(
