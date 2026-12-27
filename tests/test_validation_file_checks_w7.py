@@ -333,6 +333,10 @@ def test_a_git_bundle_is_only_ever_a_repo_bundle(
         ("a.pdf", pdf(object_stream(NAMES, b"/Filter/FlateDecode")), "attachment"),
         ("a.pdf", pdf(object_stream(bytes(1 << 20) + NAMES, b"/Filter/FlateDecode")), "attachment"),
         ("a.pdf", pdf(object_stream(bytes((1 << 20) - 25) + NAMES, b"/X/Y")), "attachment"),
+        ("a.pdf", pdf(object_stream(b"1 0 <</#45mbeddedFiles 5 0 R>>")), "attachment"),
+        ("a.pdf", pdf(object_stream(b"1 0 <</#45#46<</F 5 0 R>>>>")), "attachment"),
+        ("a.pdf", pdf(object_stream(b"1 0 <</Subtype/#46ileAttachment>>")), "attachment"),
+        ("a.pdf", pdf(object_stream(b"1 0 <</Subtype/FileAttachment>>")), "attachment"),
         # Inside another stream, where a reader can still be pointed to
         ("a.pdf", pdf(stream(b"/Length 99", object_stream(NAMES))), "attachment"),
         # Words that look like the start of the data, before the real one
@@ -376,11 +380,25 @@ def test_a_broken_or_loaded_document_is_refused(name: str, content: bytes, code:
     assert refusal("diagram", name, content) == code
 
 
-def test_a_small_pdf_cannot_unpack_without_end(monkeypatch: pytest.MonkeyPatch) -> None:
-    packed = object_stream(b"1 0 " + bytes(600))
-    assert check("diagram", "a.pdf", pdf(packed)).media_type == "application/pdf"
-    monkeypatch.setattr(file_checks, "MAX_UNPACKED_BYTES", 1000)
-    assert refusal("diagram", "a.pdf", pdf(packed, packed)) == "pdf_unreadable"  # one shared limit
+def test_what_a_pdf_unpacks_to_is_limited(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert file_checks.MAX_UNPACKED_BYTES > 80 * 3840 * 2160 * 3  # a deck of 80 4K screenshots
+    picture = stream(b"/Subtype/Image/Filter/FlateDecode", zlib.compress(bytes(6000)))
+    monkeypatch.setattr(file_checks, "MAX_UNPACKED_BYTES", 10_000)
+    assert refusal("diagram", "a.pdf", pdf(picture, picture)) == "pdf_too_detailed"  # one limit
+    assert "split it" in REFUSALS["pdf_too_detailed"]  # and that does help
+    assert check("diagram", "a.pdf", pdf(picture)).media_type == "application/pdf"
+
+
+def test_searching_unpacked_data_for_names_is_limited(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each near match costs far more than a byte."""
+    monkeypatch.setattr(file_checks, "MAX_UNPACKED_BYTES", 100_000)
+    for data, near in ((b"/" * 50_000, False), (b"/EF 1 " * 1000, True), (b"/F" * 1000, True),
+                       (b"/#45" * 1000, True)):
+        content = pdf(stream(b"/Filter/FlateDecode", zlib.compress(data)))
+        if near:
+            assert refusal("diagram", "a.pdf", content) == "pdf_too_detailed"
+        else:
+            assert check("diagram", "a.pdf", content).media_type == "application/pdf"
 
 
 def test_dictionaries_inside_each_other_do_not_take_quadratic_time(
@@ -418,6 +436,23 @@ def test_streams_inside_each_other_are_not_read_again_and_again(
     content = pdf(start + stored * 299 + b"\0\0\0\xff\xff" * 100_000)
     assert refusal("diagram", "a.pdf", content) == "pdf_unreadable"
     assert fed < 8 * len(content)  # 300 times without the limit
+
+
+def test_splitting_a_dictionary_into_words_is_limited(monkeypatch: pytest.MonkeyPatch) -> None:
+    """50 dictionaries inside each other, so that the same 10,000 names are split 50 times."""
+    monkeypatch.setattr(file_checks, "MAX_PDF_WORK", 5_000_000)
+    for names in (b"/First" + b"/a" * 10_000, b"/" + b"#41" * 10_000):
+        assert check("diagram", "a.pdf", pdf(b"obj<<" + names + b">>")).media_type
+        nested = b"obj<<" * 50 + names + b">>" * 50
+        assert refusal("diagram", "a.pdf", pdf(nested)) == "pdf_unreadable"
+
+
+def test_data_that_fails_to_unpack_counts_as_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(file_checks, "MAX_PDF_READS", 0)  # leaves 1 MiB; a failed start reads 4 KB
+    broken = b"stream\n\x78\x01\xff"
+    padding = b"a" * 4096
+    assert check("diagram", "a.pdf", pdf(broken * 200 + padding)).media_type == "application/pdf"
+    assert refusal("diagram", "a.pdf", pdf(broken * 300 + padding)) == "pdf_unreadable"
 
 
 def test_one_huge_dictionary_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:

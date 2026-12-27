@@ -39,8 +39,10 @@ MAX_BYTES = {
     "repo_bundle": 100_000_000,
 }
 MAX_PARTS = 100_000  # boxes, chunks, segments or elements in one file
-MAX_UNPACKED_BYTES = 512 * 1024 * 1024  # from all the streams of one pdf, a little at a time
-MAX_PDF_WORK = 200_000_000  # for reading dictionaries: bytes passed over, plus 100 a token
+# From all the streams of one pdf, a little at a time: room for some 85 screenshots in 4K
+MAX_UNPACKED_BYTES = 2 * 1024 * 1024 * 1024
+# For reading dictionaries, in bytes passed over (about 10 ns); slower steps count as more
+MAX_PDF_WORK = 400_000_000
 MAX_PDF_READS = 4  # how many times over the packed data of one pdf may be read
 MAX_PDF_DICTIONARY_BYTES = 4 * 1024 * 1024
 MAX_BUNDLE_HEADER_BYTES = 4 * 1024 * 1024
@@ -71,6 +73,10 @@ REFUSALS = {
     "pdf_locked": "The pdf is encrypted. Save it without a password and upload it again.",
     "pdf_unreadable": (
         "Parts of the pdf cannot be read. Print it to a new pdf and upload that one."
+    ),
+    "pdf_too_detailed": (
+        "The pictures in the pdf are too large once unpacked. Save it with smaller or compressed "
+        "pictures, or split it into two files. Then upload it again."
     ),
     "no_duration": (
         "The video does not say how long it is, as is common for one recorded in a browser. Open "
@@ -261,16 +267,29 @@ def _jpeg(content: bytes) -> CheckedFile:
 
 
 def _pdf_name(name: str) -> bytes:
-    """A pattern for a pdf name; any of its letters may be written as ``#`` and two hex digits."""
-    return b"/" + b"".join(b"(?:%c|(?i:#%02x))" % (letter, letter) for letter in name.encode())
+    return b"/" + _pdf_letters(name)
 
 
-# /EF alone is short enough to turn up in compressed data, so what follows it must fit too
-_PDF_ATTACHMENT = re.compile(
-    _pdf_name("EmbeddedFile")
-    + b"|" + _pdf_name("FileAttachment")
-    + b"|" + _pdf_name("EF") + rb"[\s\0]{0,32}(?:<<|\d{1,10}[\s\0]{1,32}\d{1,10}[\s\0]{1,32}R)"
-)
+def _pdf_letters(text: str) -> bytes:
+    """A pattern for part of a pdf name; any letter may be written as ``#`` and two hex digits."""
+    return b"".join(b"(?:%c|(?i:#%02x))" % (letter, letter) for letter in text.encode())
+
+
+def _pdf_attachment_patterns() -> dict[bytes, re.Pattern[bytes]]:
+    """What names an attachment, by how it begins. Counting the beginnings is cheap, so the
+    patterns run only where there are some. One pattern for all took 30 ns for every ``/``."""
+    # /EF alone is short enough to turn up in compressed data, so what follows it must fit too
+    reference = rb"[\s\0]{0,32}(?:<<|\d{1,10}[\s\0]{1,32}\d{1,10}[\s\0]{1,32}R)"
+    after_e = b"(?:%s|%s%s)" % (_pdf_letters("mbeddedFile"), _pdf_letters("F"), reference)
+    after_f = _pdf_letters("ileAttachment")
+    return {
+        b"/E": re.compile(b"/E" + after_e),
+        b"/F": re.compile(b"/F" + after_f),
+        b"/#4": re.compile(b"/#4(?:5%s|6%s)" % (after_e, after_f)),
+    }
+
+
+_PDF_ATTACHMENT = _pdf_attachment_patterns()
 _PDF_ENCRYPT = re.compile(_pdf_name("Encrypt") + rb"[\s\0]{0,32}(?:<<|\d)")
 _PDF_OVERLAP = 200  # more than the longest match, for one that crosses two pieces
 _PDF_OBJECT = re.compile(rb"(?<!end)obj[\s\0]*+(?=<<|%)")
@@ -294,10 +313,9 @@ def _pdf(content: bytes) -> CheckedFile:
         raise FileRefused("trailing_data")
     if _PDF_ENCRYPT.search(content):
         raise FileRefused("pdf_locked")
-    if _PDF_ATTACHMENT.search(content):
-        raise FileRefused("attachment")
+    left = _Limit(MAX_UNPACKED_BYTES, "pdf_too_detailed")
+    _refuse_attachment(content, left)
     packed = _object_streams(content)
-    left = _Limit(MAX_UNPACKED_BYTES, "pdf_unreadable")
     streams = _Limit(MAX_PARTS, "pdf_unreadable")
     # Streams can lie inside each other, so what goes in is limited as well as what comes out
     reads = _Limit(MAX_PDF_READS * len(content) + (1 << 20), "pdf_unreadable")
@@ -309,6 +327,15 @@ def _pdf(content: bytes) -> CheckedFile:
         elif start in packed:
             raise FileRefused("pdf_unreadable")
     return CheckedFile("application/pdf")
+
+
+def _refuse_attachment(data: bytes, left: _Limit) -> None:
+    left.take(len(data))
+    for beginning, pattern in _PDF_ATTACHMENT.items():
+        if count := data.count(beginning):
+            left.take(600 * count)  # a near match takes up to 2 microseconds
+            if pattern.search(data):
+                raise FileRefused("attachment")
 
 
 def _is_deflated(content: bytes, start: int) -> bool:
@@ -337,13 +364,12 @@ def _scan_stream(
             reads.take(len(data))
             break
         reads.take(len(data) - len(inflater.unconsumed_tail) - len(inflater.unused_data))
-        left.take(len(piece))
         if packed and first and piece and not _PDF_PACKED_START.match(piece):
             raise FileRefused("pdf_unreadable")
         first = first and not piece
-        if _PDF_ATTACHMENT.search(tail + piece):
-            raise FileRefused("attachment")
-        tail = (tail + piece)[-_PDF_OVERLAP:]
+        joined = tail + piece
+        _refuse_attachment(joined, left)
+        tail = joined[-_PDF_OVERLAP:]
     if packed and not inflater.eof:
         raise FileRefused("pdf_unreadable")
 
@@ -359,11 +385,15 @@ def _object_streams(content: bytes) -> set[int]:
     for match in _PDF_OBJECT.finditer(content):
         text, end = _dictionary(content, match.end(), work)
         data = _PDF_DATA.match(content, end)
+        if not any(mark in text for mark in (b"/First", b"/ObjStm", b"#")):
+            continue  # neither name is there, also not in another spelling
+        work.take(50 * text.count(b"#"))
         words = [
             _PDF_ESCAPE.sub(lambda code: bytes((int(code[1], 16),)), word)
             if b"#" in word else word
             for word in _PDF_WORD.findall(text)
         ]
+        work.take(30 * len(words))
         # /N and /First are what a reader needs; /Type is only a label
         labelled = b"/ObjStm" in words or (
             _has_number(words, b"/N") and _has_number(words, b"/First")
@@ -419,7 +449,7 @@ def _dictionary(content: bytes, pos: int, work: _Limit) -> tuple[bytes, int]:
         elif pair[:1] == b"%":
             line_end = _PDF_LINE_END.search(content, at)
             pos = line_end.end() if line_end else len(content)
-            work.take(pos - at)
+            work.take(2 * (pos - at))
             pieces.append(b" ")
         elif not depth:
             return b"", pos
