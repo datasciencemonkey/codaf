@@ -44,6 +44,12 @@ variables:
   github_client_id:
     description: "GitHub OAuth App Client ID (with Device Flow enabled) for in-memory PR publishing. Runs need it: with 'unconfigured' (GitHub device flow off) every run waits queued, since no run starts until GitHub is connected (#258)"
     default: "unconfigured"
+  validation_private_volume:
+    description: "The volume partner uploads land in and stay in, as /Volumes/<catalog>/<schema>/<volume> (#375). 'unconfigured': the owner chooses it on the app's setup screen"
+    default: "unconfigured"
+  validation_outbox_volume:
+    description: "The volume an approved package is written to (#375), never the one above. 'unconfigured': the owner chooses it on the app's setup screen"
+    default: "unconfigured"
   cred_key_secret_scope:
     description: "Databricks secret scope holding CODAF_CRED_KEY"
     default: codaf
@@ -111,6 +117,10 @@ resources:
             value: ${var.orchestrator_model}
           - name: CODAF_GITHUB_CLIENT_ID
             value: ${var.github_client_id}
+          - name: CODAF_VALIDATION_PRIVATE_VOLUME
+            value: ${var.validation_private_volume}
+          - name: CODAF_VALIDATION_OUTBOX_VOLUME
+            value: ${var.validation_outbox_volume}
           - name: CODAF_APP_SOURCE_PATH
             value: ${var.app_source_path}
           - name: CODAF_CRED_KEY
