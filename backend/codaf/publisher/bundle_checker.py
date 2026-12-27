@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from codaf.github.client import FileChange
+from codaf.security.secret_patterns import SECRET_PATTERNS
 
 # Case-insensitive denied path patterns (relative POSIX paths)
 DENIED_PATH_PATTERNS: tuple[str, ...] = (
@@ -29,15 +30,6 @@ DENIED_PATH_PATTERNS: tuple[str, ...] = (
     ".vscode/*",
     ".husky/**",
     ".husky/*",
-)
-
-SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("databricks_pat", re.compile(r"\bdapi[0-9a-fA-F]{24,}\b")),
-    ("github_token", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b")),
-    ("github_fine_grained", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
-    ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
-    ("private_key_pem", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
-    ("openai_or_anthropic_key", re.compile(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{24,}\b")),
 )
 
 LFS_POINTER_HEADER = b"version https://git-lfs.github.com/spec/v1"
