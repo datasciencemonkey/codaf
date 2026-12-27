@@ -138,12 +138,12 @@ def _skip_reason(path: str, mode: str, size: int, limits: TreeLimits) -> str | N
     return None
 
 
-def _may_be_source(path: str, mode: str) -> bool:
+def may_be_source(path: str) -> bool:
+    """Whether ``path`` names code, or anything but media in ``dist/`` or ``build/``."""
     *dirs, name = path.lower().split("/")
     suffix = os.path.splitext(name)[1]
     return (
-        mode == "160000"
-        or suffix in _SOURCE_SUFFIXES
+        suffix in _SOURCE_SUFFIXES
         or name in _SOURCE_NAMES
         or (suffix not in _MEDIA_SUFFIXES and not _BUILD_DIRS.isdisjoint(dirs))
     )
@@ -250,7 +250,7 @@ def _write_commit_tree(
                 incomplete += 1
             if len(skipped) < _MAX_SKIPPED_LISTED:
                 skipped.append((path, reason))
-            if _may_be_source(path, mode):
+            if mode == "160000" or may_be_source(path):
                 unread_source.append(path)
             continue
         dirs.update(new_dirs)
