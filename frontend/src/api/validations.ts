@@ -31,6 +31,9 @@ export type ValidationSettings = Schemas["ValidationSettingsView"];
 /** What the server says for a part of the app that is still to come. */
 export const NOT_READY = "not_available_yet";
 
+/** Refused, because another package of this check already went out. */
+export const ALREADY_SENT = "no_open_cycle";
+
 export interface ValidationsApi {
   list(): Promise<ValidationSummary[]>;
   get(id: string): Promise<ValidationView>;

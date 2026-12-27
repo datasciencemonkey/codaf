@@ -96,6 +96,40 @@ describe("reading and sending the package", () => {
     expect(screen.queryByText(/Send it again|approve it again/i)).toBeNull();
   });
 
+  // Another tab changed, approved and already sent the package this tab still shows
+  it.each([
+    ["the page finds out when it asks", false, false],
+    ["the server refuses it", true, false],
+    ["the server refuses it and nothing can be read after that", true, true],
+  ])("ends on what was sent when another package went out first: %s", async (_how, between, readsFail) => {
+    const api = createFakeApi("validations");
+    const shown = await api.validations.getPackage("approved");
+    const PACKAGE = "GET /api/validations/approved/package";
+    open(api, "approved");
+    await screen.findByRole("button", { name: "Hold to send" });
+    await otherTabApproves(api, "approved");
+    const other = await api.validations.getPackage("approved");
+    Object.assign(world(api, "approved"), { sent: { ...other, state: "written", can_send: false }, sentAt: "2026-12-20T10:00:00Z" }); // and no word of it
+    if (between) vi.spyOn(api.validations, "getPackage").mockResolvedValueOnce(shown);
+    if (readsFail) Object.assign(api.fake.world.failures, { [PACKAGE]: BAD_GATEWAY, "GET /api/validations/approved": BAD_GATEWAY });
+    await hold();
+    await screen.findByText("This was already sent. Start a new check to change anything.");
+    expect(screen.queryByRole("button", { name: /Hold to send|Approve this/ })).toBeNull();
+    expect(screen.queryByText(/Send it again|It has not been sent yet|do not know yet/)).toBeNull();
+    if (readsFail) {
+      for (const key of Object.keys(api.fake.world.failures)) delete api.fake.world.failures[key];
+      await press("Check again");
+    }
+    await sent();
+    const panel = await screen.findByRole("region", { name: "What was sent" });
+    await within(panel).findByText("Another tab wrote this.");
+    // Why the press did not send is still there to read
+    expect(screen.getByText("This was already sent. Start a new check to change anything.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Hold to send|Approve this/ })).toBeNull();
+    expect(sends(api, "approved")).toBe(between ? 1 : 0);
+    expect(world(api, "approved").sent!.manifest_sha256).toBe(other.manifest_sha256);
+  });
+
   it("does not offer to send another tab's approval of another package", async () => {
     const api = createFakeApi("validations");
     open(api, "approved");

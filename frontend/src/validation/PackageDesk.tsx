@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useApi } from "../api/context";
 import { ApiError } from "../api/views";
-import { NOT_READY, type PackageView } from "../api/validations";
+import { ALREADY_SENT, NOT_READY, type PackageView } from "../api/validations";
 import { HoldButton } from "../components/HoldButton";
 import { NewCheck } from "./NewCheck";
 import { changedParts, PackageContents, Stops, type Part } from "./PackageContents";
@@ -28,8 +28,9 @@ function usePackage() {
  * both name the hash of what is on screen, so nobody can send something they were not shown: another
  * tab may have changed and approved the package since, and this tab may not have heard of it.
  * `sent` is the package of this check once it went out: that stays true, whatever is read later.
+ * `onLate` hears that another one went out before this one: then there is nothing left to send here.
  */
-export function PackageDesk({ sent, onSent }: { sent: PackageView | null; onSent(sent: PackageView): void }) {
+export function PackageDesk({ sent, onSent, onLate }: { sent: PackageView | null; onSent(sent: PackageView): void; onLate(error: ApiError): void }) {
   const { id, view, read } = usePage();
   const { validations } = useApi();
   const latest = usePackage();
@@ -74,6 +75,13 @@ export function PackageDesk({ sent, onSent }: { sent: PackageView | null; onSent
   // What was read last is not what is true now: with no newer answer, nothing can be sent
   const unchecked = latest.error !== null && !sending.busy;
 
+  const failed = approving.error ?? sending.error;
+  const late = failed?.code === ALREADY_SENT;
+  const heard = (err: unknown) => {
+    if (err instanceof ApiError && err.code === ALREADY_SENT) onLate(err);
+    return err;
+  };
+
   const showNew = () => {
     if (!now) return;
     setChanged(changedParts(shown.manifest, now.manifest));
@@ -88,6 +96,8 @@ export function PackageDesk({ sent, onSent }: { sent: PackageView | null; onSent
       try {
         latest.put(await validations.approvePackage(id, shown.manifest_sha256));
         setChanged([]);
+      } catch (err) {
+        throw heard(err);
       } finally {
         // Refused because it changed: the newer one is what to read next
         latest.read();
@@ -103,7 +113,12 @@ export function PackageDesk({ sent, onSent }: { sent: PackageView | null; onSent
         throw err;
       });
       latest.put(before);
-      if (before.state === "written" || before.manifest_sha256 !== shown.manifest_sha256) return;
+      if (before.state === "written") read(); // this page had not heard
+      if (before.manifest_sha256 !== shown.manifest_sha256) {
+        if (before.state === "written") throw heard(new ApiError(409, "This was already sent. Start a new check to change anything.", ALREADY_SENT));
+        return;
+      }
+      if (before.state === "written") return;
       if (before.state !== "approved") throw new ApiError(409, "Your approval no longer counts. Approve the package again.", "not_approved");
       try {
         latest.put(await validations.sendPackage(id, shown.manifest_sha256));
@@ -115,7 +130,7 @@ export function PackageDesk({ sent, onSent }: { sent: PackageView | null; onSent
         else latest.read(); // still no answer? Then the button goes until there is one
         const { status, code } = err as { status?: number; code?: string };
         if (status === 0 || (status !== undefined && status >= 500 && !REFUSED.includes(code))) setUnsure(true);
-        throw err;
+        throw heard(err);
       } finally {
         read();
       }
@@ -126,7 +141,7 @@ export function PackageDesk({ sent, onSent }: { sent: PackageView | null; onSent
       <p className="fp-val-lede">
         {!approved
           ? "This is what a Databricks partner engineer will get. Your code is not in it."
-          : unsure || unchecked || sending.busy
+          : unsure || unchecked || late || sending.busy
             ? "You approved this package."
             : "You approved this package. It has not been sent yet."}
       </p>
@@ -138,13 +153,15 @@ export function PackageDesk({ sent, onSent }: { sent: PackageView | null; onSent
       )}
       {changed.length > 0 && !stale && <p className="fp-val-took" role="status">This is the new version. The parts that changed are open and marked.</p>}
       <PackageContents key={shown.manifest_sha256} manifest={shown.manifest} facts={view.facts} changed={changed} />
-      {!stale && !approved && (
+      {/* Sent already, and what was sent could not be read yet: all there is to do is to read it */}
+      {late && <button type="button" className="fp-val-quiet fp-val-start" onClick={() => { latest.read(); read(); }}>Check again</button>}
+      {!late && !stale && !approved && (
         <div className="fp-val-row fp-val-actions">
           <Go type="button" primary busy={approving.busy} busyLabel="Approving" disabled={!now?.can_send} onClick={approve}>Approve this package</Go>
           <p className="fp-val-note">Approving does not send it. That is the next step.</p>
         </div>
       )}
-      {approved && (
+      {!late && approved && (
         <div className="fp-val-send">
           <p className="fp-val-note" id="val-send-what">
             It is written to the volume you chose for approved packages. To change anything after that, you start a new check.
@@ -162,17 +179,17 @@ export function PackageDesk({ sent, onSent }: { sent: PackageView | null; onSent
           {sending.busy && <p className="fp-val-note" role="status">This can take a few minutes. Keep this page open.</p>}
         </div>
       )}
-      {stale || (unsure && unchecked) ? null : unsure && approved ? (
+      {late || stale || (unsure && unchecked) ? null : unsure && approved ? (
         <p className="fp-val-soon" role="alert">
           We do not know yet if it arrived. Send it again: it is the same package in the same place, so it can never be there twice.
         </p>
       ) : (
         <>
-          <Outcome error={approving.error ?? sending.error} />
-          <Stops stops={(approving.error ?? sending.error)?.stops ?? []} />
+          <Outcome error={failed} />
+          <Stops stops={failed?.stops ?? []} />
         </>
       )}
-      {latest.error && !approving.error && !sending.error && <Outcome error={latest.error} />}
+      {latest.error && !failed && <Outcome error={latest.error} />}
     </div>
   );
 }
