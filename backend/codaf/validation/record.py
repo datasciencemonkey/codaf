@@ -1068,7 +1068,7 @@ def _items_to_check(now: Snapshot, source: str, *, everything: bool) -> list[str
 
 
 def _plan(event: Event, now: Snapshot, file_id: str | None) -> list[tuple[str, dict[str, Any]]]:
-    """The event table of the runner's design: which rows, and what each one reads."""
+    """Which rows an event calls for, and what each one reads."""
     cycle, ref = now.cycle, now.cycle["checklist"]
     checked = {f["file_id"]: f for f in now.files if f["state"] == "checked"}
 

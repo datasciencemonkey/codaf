@@ -63,7 +63,7 @@ REFUSED: dict[str, dict[str, Any]] = {
 }
 
 
-def test_the_loader_refuses_everything_section_5_does() -> None:
+def test_the_loader_refuses_every_broken_checklist() -> None:
     accepted = []
     for name, raw in REFUSED.items():
         try:
