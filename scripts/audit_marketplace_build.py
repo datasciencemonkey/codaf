@@ -74,6 +74,7 @@ LABS_ONLY_FLAGS = {
 LABS_TARGET = "dev"
 # #373: a listing boots from app.yaml, so the edition is written there, exactly once and "false"
 OFF_IN_APP_YAML = "CODAF_DEVELOPER_MODE"
+MANIFEST_NAMES = frozenset({"manifest.yaml", "manifest.yml"})  # at the root, any case
 # #348: a Marketplace listing boots from app.yaml, so these never appear there, not even "false"
 ABSENT_FROM_APP_YAML = ("CODAF_ENABLE_RUN_TERMINAL", "CODAF_ENABLE_LOCAL_TERMINAL")
 
@@ -262,6 +263,13 @@ def _audit_app_yaml_flags(app_yaml: dict[str, Any]) -> list[str]:
     return errors
 
 
+def _audit_manifest(name: str, text: str) -> list[str]:
+    """#373: a listing's manifest (none exists yet) never names the edition, on or off."""
+    if re.search(r"developer_mode", text, re.IGNORECASE):
+        return [f"{name} must not set developer mode: app.yaml keeps it off for a listing"]
+    return []
+
+
 def _matches_any(rel_posix: str, patterns: list[str]) -> bool:
     for raw in patterns:
         pat = raw.strip()
@@ -366,6 +374,9 @@ def audit_repo(root: Path) -> list[str]:
     )
     if any(p.name.lower() == "app.yml" for p in root.iterdir() if p.is_file()):
         errors.append("Forbidden app.yml: Databricks Apps reads it too; use app.yaml only")
+    for path in root.iterdir():
+        if path.is_file() and path.name.lower() in MANIFEST_NAMES:
+            errors.extend(_audit_manifest(path.name, path.read_text("utf-8", errors="replace")))
 
     # 2. Verify zero Night Owl / PAT-rotation files or symbols in ANY file under backend/codaf/
     core_dir = root / "backend" / "codaf"
@@ -586,6 +597,8 @@ def audit_git_ref(root: Path, ref: str) -> list[str]:
             errors.append(f"Forbidden Git LFS pointer in release tree (content not audited): {rel}")
             continue
         text = data.decode("utf-8", errors="replace")
+        if rel.lower() in MANIFEST_NAMES:
+            errors.extend(_audit_manifest(rel, text))
         for label, pattern in CREDENTIAL_PATTERNS:
             if pattern.search(text):
                 errors.append(f"Credential pattern '{label}' found in release tree file: {rel}")
