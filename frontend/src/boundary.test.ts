@@ -166,7 +166,22 @@ function crossings(sources: Record<string, string>): Pair[] {
     .sort();
 }
 
-/** Two ways to load a file that `importsOf` cannot follow, so no shipped file may use them. */
+/** Whether a file has an `import()` whose path is put together at run time. */
+function buildsAPath(file: string, text: string): boolean {
+  if (!/\bimport\b[^;]*\(/.test(text)) return false;
+  let found = false;
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      found ||= !node.arguments[0] || !ts.isStringLiteralLike(node.arguments[0]);
+    }
+    ts.forEachChild(node, visit);
+  };
+  const kind = file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  visit(ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false, kind));
+  return found;
+}
+
+/** Three ways to load a file that `importsOf` cannot follow, so no shipped file may use them. */
 function untraceable(sources: Record<string, string>, packages: readonly string[]): string[] {
   const known = (name: string) => packages.some((p) => name === p || name.startsWith(`${p}/`));
   return Object.entries(sources)
@@ -174,8 +189,9 @@ function untraceable(sources: Record<string, string>, packages: readonly string[
       const glob = /import\.meta\.glob/.test(text) ? [`${file}: import.meta.glob`] : [];
       if (file.endsWith(".css")) return glob;
       // A bare name that is no installed package is an alias
+      const built = buildsAPath(file, text) ? [`${file}: import() of a path built at run time`] : [];
       const names = ts.preProcessFile(text, true, true).importedFiles.map((f) => f.fileName);
-      return [...glob, ...names.filter((n) => !/^(\.|\/src\/)/.test(n) && !known(n)).map((n) => `${file}: ${n}`)];
+      return [...glob, ...built, ...names.filter((n) => !/^(\.|\/src\/)/.test(n) && !known(n)).map((n) => `${file}: ${n}`)];
     })
     .sort();
 }
@@ -191,14 +207,17 @@ describe("the boundary between the validation and developer screens", () => {
     expect(complaints(crossings(SOURCES), ALLOWED), HELP).toEqual({ forbidden: [], stale: [] });
   });
 
-  it("ships no import.meta.glob and no import alias: neither can be followed", () => {
+  it("ships no import.meta.glob, import alias or built import() path: none can be followed", () => {
     expect(untraceable(SOURCES, Object.keys(pkg.dependencies))).toEqual([]);
     const tree = {
       "a.ts": 'const all = import.meta.glob("./cell/*.tsx");',
       "b.ts": 'import { x } from "@/cell/LiveCell";\nimport "react/jsx-runtime";\nimport "./c";',
       "c.ts": 'import {\n  y,\n} from "#cell";\nconst z = () => import("~/cell/LiveCell");',
+      "d.tsx": "const load = (n: string) => import(`./cell/${n}.tsx`);",
+      "e.ts": 'const load = (n: string) => import(/* @vite-ignore */ "./cell/" + n + ".tsx");',
+      "f.ts": 'const a = () => import("./a");\nconst b = () => import(\n  `./b`\n);\n// import(`./${n}`)\ntype T = import("./t").T;',
     };
-    expect(untraceable(tree, ["react"])).toEqual(["a.ts: import.meta.glob", "b.ts: @/cell/LiveCell", "c.ts: #cell", "c.ts: ~/cell/LiveCell"]);
+    expect(untraceable(tree, ["react"])).toEqual(["a.ts: import.meta.glob", "b.ts: @/cell/LiveCell", "c.ts: #cell", "c.ts: ~/cell/LiveCell", "d.tsx: import() of a path built at run time", "e.ts: import() of a path built at run time"]);
   });
 
   it("lists only parts that exist, so a rename never turns a file into core unseen", () => {
