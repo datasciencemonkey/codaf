@@ -114,6 +114,8 @@ def _parse_validation_volumes(source: Mapping[str, Any]) -> tuple[str | None, st
     found: list[str | None] = []
     for name in ("CODAF_VALIDATION_PRIVATE_VOLUME", "CODAF_VALIDATION_OUTBOX_VOLUME"):
         raw = (source.get(name) or "").strip()
+        if raw == "unconfigured":  # the bundle's default: a bundle refuses an empty value
+            raw = ""
         match = _VOLUME_RE.fullmatch(raw)
         if raw and match is None:
             raise ConfigurationError(
