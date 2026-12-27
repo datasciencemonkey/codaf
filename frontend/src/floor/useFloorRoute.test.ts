@@ -31,6 +31,17 @@ describe("the Floor's hash", () => {
     // The validation view (#378): the Agent sheet is its one overlay, and only the fake is kept
     expect(parseFloorHash("#validations").route).toMatchObject({ validations: true, overlay: null });
     expect(parseFloorHash("#validations/agent?fake=firstRun&repo=a%2Fb").canonical).toBe("#validations/agent?fake=firstRun");
+    // One validation (#379), the sheet over it, and a new one filled in from a link
+    expect(parseFloorHash("#validations/v%201").route).toMatchObject({ validation: "v 1", overlay: null });
+    expect(parseFloorHash("#validations/v1/agent").route).toMatchObject({ validation: "v1", overlay: "agent" });
+    expect(parseFloorHash("#validations/new?product=Acme%20Sync&type=mcpm").route.draft).toEqual({ product: "Acme Sync", type: "mcpm" });
+    for (const hash of ["#validations/v%201", "#validations/v1/agent", "#validations/new?product=Acme+Sync&type=mcpm"]) {
+      expect(parseFloorHash(hash).canonical).toBe(hash);
+    }
+    // A broken id or a deeper path is the list, and an open one's query is not kept
+    expect(parseFloorHash("#validations/%E0").canonical).toBe("#validations");
+    expect(parseFloorHash("#validations/v1/x/y").canonical).toBe("#validations");
+    expect(parseFloorHash("#validations/v1?product=x").canonical).toBe("#validations/v1");
   });
 
   it("redirects every legacy hash, bare or under #floor, to its destination (§2.1 table)", () => {
