@@ -1263,6 +1263,13 @@ async def _cancel(
     )
 
 
+# The input of a live row ``w`` once it also has the items of ``more``
+_TAKES_ON = """w.input || jsonb_build_object('item_ids', (
+    SELECT jsonb_agg(DISTINCT i) FROM jsonb_array_elements(
+      COALESCE(w.input -> 'item_ids', '[]') || ({more} -> 'item_ids')) AS i))
+  || CASE WHEN w.state = 'running' THEN '{{"again": true}}'::jsonb ELSE '{{}}'::jsonb END"""
+
+
 def _source_input(cycle: Row) -> dict[str, Any]:
     """What a ``repo_review`` row reads. ``target`` is what makes two live rows the same work."""
     where = cycle["repo"] or cycle["source_file_id"]
@@ -1274,20 +1281,36 @@ def _source_input(cycle: Row) -> dict[str, Any]:
 
 
 def _items_to_check(
-    now: Snapshot, source: str, *, everything: bool, only: Collection[str] | None = None
+    now: Snapshot, source: str, subject: str | None, *, everything: bool,
+    only: Collection[str] | None = None,
 ) -> list[str]:
-    """Items ``source`` can prove: all that apply, or only those not settled yet. With ``only``,
-    those of them that this source has not answered yet."""
-    answered = {o["item_id"] for o in now.observations if o["source"] == source}
+    """Items that ``source`` can prove or speak against, and that count.
+
+    All of them, or those not settled yet and those never compared with this ``subject`` (the file,
+    the commit; None for the logs). With ``only``, just the ones of these never compared with it.
+    What another file or source says about an item is no reason to leave it out: this one may
+    contradict it.
+    """
+    answered = {
+        o["item_id"] for o in now.observations
+        if o["source"] == source and (
+            o["subject"] == subject if subject is not None
+            else o["evidence"].get("user_agent") in (None, now.basis.user_agent_product)
+        )
+    }
     wanted = []
     for r in now.results:
-        if r.status == "not_applicable":
-            continue
-        if only is not None and (r.item.id not in only or r.item.id in answered):
-            continue
         item: Item = r.item
-        again = everything or r.status in ("failed", "conflict")
-        if any(source in group for group in (item.proof if again else r.unmet)):
+        if r.status == "not_applicable" or not any(source in group for group in item.proof):
+            continue
+        never = item.id not in answered
+        if only is not None:
+            if never and item.id in only:
+                wanted.append(item.id)
+        elif (
+            everything or never or r.status in ("failed", "conflict")
+            or any(source in group for group in r.unmet)
+        ):
             wanted.append(item.id)
     return wanted
 
@@ -1310,21 +1333,23 @@ def _plan(
         source = "demo" if is_clip else FILE_SOURCE.get(file["kind"])
         if source is None:
             return []
-        items = _items_to_check(now, source, everything=everything, only=only)
+        items = _items_to_check(now, source, fid, everything=everything, only=only)
         kind = "match_evidence" if source == "demo" else "read_diagram"
         given = {"file_id": fid, "checklist": ref, "target": f"{ref}|{fid}", "item_ids": items}
         return [(kind, given)] if items else []
 
     def review(everything: bool) -> list[tuple[str, dict[str, Any]]]:
         ready = cycle["repo"] is not None or cycle["source_file_id"] in checked
-        items = _items_to_check(now, "repo", everything=everything, only=only) if ready else []
+        items = _items_to_check(
+            now, "repo", cycle["commit_sha"] or "newest", everything=everything, only=only
+        ) if ready else []
         return [("repo_review", {**_source_input(cycle), "item_ids": items})] if items else []
 
     def search_logs(everything: bool) -> list[tuple[str, dict[str, Any]]]:
         product = now.validation["user_agent_product"]
         # Only what a query can decide; without a User-Agent, only what is not found by it
         items = [
-            i for i in _items_to_check(now, "log", everything=everything, only=only)
+            i for i in _items_to_check(now, "log", None, everything=everything, only=only)
             if i in CHECKS and (product or not CHECKS[i].tables)
         ]
         given = {"user_agent": product, "checklist": ref, "target": f"{ref}|{product or ''}",
@@ -1356,8 +1381,8 @@ def _plan(
     if event == "expectations_confirmed":
         return propose()
     if event == "points_confirmed":
-        states = {p["state"] for p in now.points if p["file_id"] == file_id}
-        if "proposed" in states or "confirmed" not in states:
+        # Dismissing them all counts as well: the clip can still speak against an item
+        if any(p["state"] == "proposed" for p in now.points if p["file_id"] == file_id):
             return []
         return propose() + (read_file(file_id, True) if file_id in checked else [])
     if event not in ("track_confirmed", "cycle_copied", "check", "items_count_again"):
@@ -1493,6 +1518,10 @@ async def propose_points(db: DbTarget, file_id: str, points: Sequence[Mapping[st
                 start_s=point.get("start_s"),
                 evidence_text=str(point.get("evidence") or "")[:500] or None, state="proposed",
             )
+        # With nothing to confirm in it, the clip is compared at once
+        await create_work_for(
+            conn, "points_confirmed", cycle_id=file["cycle_id"], file_id=file_id
+        )
         return True
 
 
@@ -1572,6 +1601,14 @@ async def resolve_commit(db: DbTarget, work_id: str, commit_sha: str) -> str | N
                     (Jsonb(source), work_id),
                 )
         except psycopg.errors.UniqueViolation:
+            # The other row may have been made when fewer items counted
+            await conn.execute(
+                "UPDATE codaf.validation_work w SET input = "  # noqa: S608 - a constant
+                f"{_TAKES_ON.format(more='%s::jsonb')} WHERE cycle_id = %s"
+                " AND kind = 'repo_review' AND input ->> 'target' = %s AND work_id <> %s"
+                " AND state IN ('waiting', 'ready', 'running')",
+                (Jsonb(made_for), cycle["cycle_id"], source["target"], work_id),
+            )
             return None
         return commit_sha
 
@@ -1598,8 +1635,9 @@ async def create_work_for(
     """Create, or end, the background work an event calls for; returns the new rows' ids.
 
     Call it in the event's own transaction, after the change it reports. A row that is still live
-    for the same reader and the same thing to read is not doubled: one that has not started takes
-    on the new items instead. A cycle that is closed or sent gets no work.
+    for the same reader and the same thing to read is not doubled: it takes on the new items
+    instead. One that is running may have passed them already, so it runs once more after this
+    (``again``). A cycle that is closed or sent gets no work.
     """
     async with _tx(db) as conn:
         validation, _ = await _lock_cycle(conn, cycle_id, _RUNNER)
@@ -1613,18 +1651,16 @@ async def create_work_for(
         for kind, given in _plan(event, now, file_id, only):
             row = await _one(
                 conn,
-                """
+                f"""
                 INSERT INTO codaf.validation_work AS w
                   (work_id, cycle_id, team_id, launched_by, factory_id, kind, state, input)
                 VALUES (%s, %s, %s, %s, %s, %s, 'ready', %s)
                 ON CONFLICT (cycle_id, kind, (input ->> 'target'))
                   WHERE state IN ('waiting', 'ready', 'running')
-                DO UPDATE SET updated_at = NOW(), input = w.input || jsonb_build_object(
-                  'item_ids', (SELECT jsonb_agg(DISTINCT i) FROM jsonb_array_elements(
-                    (w.input -> 'item_ids') || (EXCLUDED.input -> 'item_ids')) AS i))
-                WHERE w.state <> 'running' AND EXCLUDED.input ? 'item_ids'
+                DO UPDATE SET updated_at = NOW(), input = {_TAKES_ON.format(more='EXCLUDED.input')}
+                WHERE EXCLUDED.input ? 'item_ids'
                 RETURNING work_id, xmax = 0 AS is_new
-                """,
+                """,  # noqa: S608 - constants
                 _new_id(), cycle_id, validation["team_id"], validation["launched_by"],
                 validation["factory_id"], kind, Jsonb(given),
             )

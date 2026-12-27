@@ -675,7 +675,8 @@ class ValidationRunner:
                     f"""
                     UPDATE codaf.validation_work w
                     SET state = CASE WHEN {_LIVE} THEN 'running' ELSE 'cancelled' END,
-                        leader_epoch = %s, error_code = NULL, updated_at = NOW()
+                        leader_epoch = %s, error_code = NULL, updated_at = NOW(),
+                        input = w.input - 'again'
                     FROM codaf.validation_cycles c
                     WHERE c.cycle_id = w.cycle_id AND w.work_id = (
                       SELECT work_id FROM codaf.validation_work WHERE state = 'ready'
@@ -807,14 +808,19 @@ class ValidationRunner:
         polls: int | None = None,
         retries: int | None = None,
     ) -> None:
+        """Work that was added while the row ran (``again``) may have come too late for this run,
+        so then it is ready once more instead of over."""
         async with fence.tx(lock_seconds=MOVE_LOCK_SECONDS) as tx:
             await tx.execute(
-                "UPDATE codaf.validation_work SET state = %s, waiting_for = %s,"
+                "UPDATE codaf.validation_work SET state = CASE WHEN %s::text IN"
+                " ('done', 'cancelled') AND input ? 'again' THEN 'ready' ELSE %s END,"
+                " waiting_for = %s,"
                 " due_at = NOW() + make_interval(secs => %s), error_code = %s,"
                 " polls = COALESCE(%s, polls), retries = COALESCE(%s, retries),"
                 " leader_epoch = NULL, updated_at = NOW() WHERE work_id = %s AND state = 'running'"
                 " AND leader_epoch = %s",
-                (state, waiting_for, seconds, error, polls, retries, work.work_id, fence.epoch),
+                (state, state, waiting_for, seconds, error, polls, retries, work.work_id,
+                 fence.epoch),
             )
         self._changed(work.validation_id)
 

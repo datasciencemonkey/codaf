@@ -279,6 +279,8 @@ class _Handlers:
                 window = answer[1].get("window") or f"{today}/{today}"
                 await _observe(store, item_id, "log", window, answer)
 
+        if not items:
+            return
         try:
             found = await log_checks.run_log_check(
                 items, user_agent=work.input.get("user_agent"),
