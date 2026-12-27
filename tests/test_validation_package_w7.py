@@ -720,6 +720,57 @@ async def test_a_write_stays_noted_unless_the_volume_refused_it(
     assert ((await _package(pool, vid))["written_at"] is None) == over
 
 
+async def test_a_write_that_ended_does_not_end_the_note_of_a_later_one(
+    pool: AsyncConnectionPool,
+) -> None:
+    """Two sends of one package lose their lock. The volume answers the first while the second is
+    still on its way."""
+    vid, first, second = await _ready(pool), Volumes(), Volumes()
+    await _approve(pool, vid)
+    on_its_way, lost = asyncio.Event(), asyncio.Event()
+    sending: list[asyncio.Task[str]] = []
+
+    async def write_second() -> None:
+        on_its_way.set()
+        await lost.wait()
+        raise TemporaryFailure("connection")
+
+    async def write_first() -> None:
+        await _run(pool, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+                         " WHERE state = 'idle in transaction'")
+        sending.append(asyncio.create_task(second.send(pool, vid)))
+        async with asyncio.timeout(10):
+            await on_its_way.wait()
+
+    first.on_write, second.on_write = write_first, write_second
+    with pytest.raises(psycopg.OperationalError):
+        await first.send(pool, vid)
+    began = (await _package(pool, vid))["written_at"]
+    lost.set()
+    with pytest.raises(TemporaryFailure):
+        await sending[0]
+    assert began is not None and (await _package(pool, vid))["written_at"] == began
+
+
+async def test_the_sent_time_is_when_the_package_was_there(pool: AsyncConnectionPool) -> None:
+    """Not when the write began, which can be minutes before."""
+    vid, volumes = await _ready(pool), Volumes()
+    await _approve(pool, vid)
+    landed: list[Any] = []
+
+    async def land() -> None:
+        landed.extend(await _run(
+            pool, "SELECT clock_timestamp(), clock_timestamp() + INTERVAL '1 year'"
+        ))
+
+    volumes.on_write = land
+    await volumes.send(pool, vid)
+    ((at, a_year_later),) = landed
+    now = await record.get_validation(pool, vid, owner=OWNER)
+    assert (await _package(pool, vid))["written_at"] > at and now.cycle["sent_at"] > at
+    assert now.validation["valid_until"] > a_year_later
+
+
 async def _raise() -> None:
     raise ConnectionError("killed")
 
