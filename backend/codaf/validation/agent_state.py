@@ -1,0 +1,334 @@
+"""Where the owner's validations stand, as the agent is told it (#380).
+
+``read_state`` is the only door to the database the agent has here. It runs in a READ ONLY
+transaction, so nothing the agent calls can change the record, whatever a later change gets wrong.
+The stage and the next step come from ``api/validations.py``, as on the screens.
+
+What a partner, a file or a model wrote is wrapped as ``{"untrusted": ...}`` and shortened.
+Everything else is this app's own words, or a value the database or the checklist limits.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Iterator, Mapping
+from datetime import datetime
+from types import SimpleNamespace
+from typing import Any, Final, NamedTuple
+from urllib.parse import quote, urlencode
+
+import psycopg
+
+from codaf.api.validations import _package_approved, stage_and_next_step
+from codaf.db.pool import DbTarget, acquire_connection
+from codaf.security.untrusted_text import clip
+from codaf.validation import record
+from codaf.validation.checklist import TRACKS
+from codaf.validation.record import RecordError, Row, Snapshot
+
+MAX_STATE_BYTES = 7000  # as JSON in ASCII, so that a tool result (8 KiB) is never cut
+MAX_NAME_CHARS = 80
+MAX_OTHERS = 5
+MAX_ROWS = 10
+_ID = re.compile(r"[A-Za-z0-9._-]{1,128}")
+_ENDED = ("done", "failed")
+
+NO_RUNNER = (
+    "Background checks are not running in this app right now, so nothing that waits for the app "
+    "will finish by itself."
+)
+_TYPES: Final[dict[str, str]] = {
+    "connected_isv": "Connected product",
+    "built_on": "Built on Databricks",
+    "delta_sharing": "Data sharing",
+    "mcpm": "MCP server",
+}
+assert set(_TYPES) == set(TRACKS)
+_WORK: Final[dict[str, str]] = {
+    "check_file": "checking a file",
+    "read_demo": "reading the demo",
+    "propose_track": "working out the partner type",
+    "match_evidence": "comparing a file with the checklist",
+    "read_diagram": "reading the diagram",
+    "repo_review": "reading the code",
+    "log_check": "looking for the product's traffic in the logs",
+}
+# As the screens say it. None of these may read as a verdict.
+_STATUS: Final[dict[str, str]] = {
+    "failed": "the evidence speaks against it",
+    "conflict": "the evidence disagrees",
+    "open": "nothing shown yet",
+    "unclear": "looked for and not found",
+    "shown": "seen, but it needs another kind of proof",
+    "partly": "partly shown",
+    "claimed": "only claimed",
+}
+_ANSWERS = {"supports": "shown", "contradicts": "spoken_against", "not_found": "not_found"}
+_ALERTS: Final[dict[str, str]] = {
+    "renewal_started": "It is time to check this again.",
+    "no_longer_compliant": "Something shown before no longer holds.",
+    "needs_new_evidence": "This needs newer evidence.",
+    "lapsed": "This needs to be checked again before it counts.",
+}
+
+
+class State(NamedTuple):
+    told: dict[str, Any] | None  # None: the owner has no validation
+    finished: frozenset[str]  # every row that has ended, for the next turn's "since"
+
+
+def untrusted(text: Any, limit: int = MAX_NAME_CHARS) -> dict[str, str]:
+    return {"untrusted": clip(str(text), limit)}
+
+
+def screen_link(app_host: str, validation_id: str = "") -> str | None:
+    """The address of a screen of this app, or None where the chat could not open it (no https)."""
+    if not app_host or app_host in ("localhost", "127.0.0.1"):
+        return None
+    return f"https://{app_host}/#validations{f'/{quote(validation_id)}' if validation_id else ''}"
+
+
+def new_link(app_host: str, product: str, track: str | None) -> str | None:
+    start = screen_link(app_host, "new")
+    filled = {"product": product, **({"type": track} if track else {})}
+    return f"{start}?{urlencode(filled)}" if start else None
+
+
+async def read_state(
+    db: DbTarget,
+    *,
+    owner: str,
+    settings: Any,
+    running: bool,
+    validation_id: str | None = None,
+    told_before: frozenset[str] | None = None,
+) -> State:
+    """The validation with ``validation_id``, else the open one that something happened in last,
+    and one line about each of a few others.
+
+    ``running``: this app has a runner. ``told_before``: the ``finished`` of the last turn that was
+    answered. None after a restart: then the time of the newest stored turn decides.
+    """
+    async with acquire_connection(db) as conn, conn.transaction():
+        await conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        found = await record.list_validations(conn, owner=owner)
+        since = await _newest_turn(conn, owner) if found and told_before is None else None
+        if validation_id is None:
+            main = max(found, key=lambda now: (now.is_open, _touched(now)), default=None)
+        else:
+            main = next((n for n in found if n.validation["validation_id"] == validation_id), None)
+            if main is None or not _ID.fullmatch(validation_id):
+                raise RecordError("not_found")
+        if main is None:
+            return State(None, frozenset())
+        others = sorted((n for n in found if n is not main), key=_touched, reverse=True)
+        shown = [
+            (now, await _is_approved(conn, now, owner, settings))
+            for now in (main, *others[:MAX_OTHERS])
+        ]
+    finished = frozenset(w["work_id"] for now in found for w in now.work if w["state"] in _ENDED)
+
+    def is_news(work: Row) -> bool:
+        if work["state"] not in _ENDED:
+            return False
+        if told_before is not None:
+            return work["work_id"] not in told_before
+        return since is not None and work["updated_at"] > since
+
+    host = str(getattr(settings, "app_host", "") or "")
+    told = _in_full(*shown[0], running=running, host=host, is_news=is_news)
+    told["other_validations"] = [
+        {
+            **_in_short(now, approved, running=running, host=host),
+            "finished_since_last_message": sum(map(is_news, now.work)),
+        }
+        for now, approved in shown[1:]
+    ]
+    if len(others) > MAX_OTHERS:
+        told["other_validations_not_listed"] = len(others) - MAX_OTHERS
+    return State(_fit(told), finished)
+
+
+async def _newest_turn(conn: psycopg.AsyncConnection, owner: str) -> datetime | None:
+    """When the chat last answered, less five minutes: a turn is stored when it ends, and what
+    finished while it ran was not in it. Saying something twice is better than never."""
+    cur = await conn.execute(
+        "SELECT MAX(created_at) - INTERVAL '5 minutes' FROM codaf.turns WHERE launched_by = %s",
+        (owner,),
+    )
+    row = await cur.fetchone()
+    return row[0] if row else None
+
+
+async def _is_approved(
+    conn: psycopg.AsyncConnection, now: Snapshot, owner: str, settings: Any
+) -> bool:
+    if now.package is None or now.package["state"] != "approved":
+        return False
+    # An approval covers what each observation cites, which the list leaves out
+    whole = await record.get_validation(conn, now.validation["validation_id"], owner=owner)
+    request: Any = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(settings=settings)))
+    return await _package_approved(conn, whole, request)
+
+
+def _touched(now: Snapshot) -> datetime:
+    said = now.validation
+    times = [
+        said["created_at"], said["track_confirmed_at"], said["expectations_confirmed_at"],
+        now.cycle["started_at"], now.cycle["sent_at"],
+        *(w["updated_at"] for w in now.work),
+        *(f["received_at"] for f in now.files),
+        *(o["observed_at"] for o in now.observations),
+    ]
+    return max(t for t in times if t is not None)
+
+
+def _in_short(now: Snapshot, approved: bool, *, running: bool, host: str) -> dict[str, Any]:
+    stage, step = stage_and_next_step(now, package_approved=approved)
+    said = now.validation
+    text = step.text
+    if step.who == "app" and not running:
+        text = f"Nothing to do, and nothing is running. {NO_RUNNER} Restarting the app may help."
+    return {
+        "validation_id": said["validation_id"],
+        "product": untrusted(said["product_name"]),
+        "partner_type": _TYPES.get(said["track"] or "", "not confirmed yet"),
+        "stage": stage,
+        "next_step": {"who": step.who, "what": text, "item_id": step.item_id},
+        "screen": screen_link(host, said["validation_id"]),
+    }
+
+
+def _in_full(
+    now: Snapshot, approved: bool, *, running: bool, host: str, is_news: Any
+) -> dict[str, Any]:
+    said = now.validation
+    files = {f["file_id"]: f for f in now.files}
+    proven, counted = now.progress
+    told = {
+        **_in_short(now, approved, running=running, host=host),
+        "partner": untrusted(said["partner_name"]),
+        "finished_since_last_message": [_ended(w, now, files) for w in _newest(now.work, is_news)],
+        "running": [
+            _work(w, files) for w in now.work
+            if running and w["state"] in ("ready", "running")
+        ],
+        "waiting": [
+            {**_work(w, files), "why": _why(w)} for w in now.work if w["state"] == "waiting"
+        ],
+        "not_started": [
+            _work(w, files) for w in now.work
+            if not running and w["state"] in ("ready", "running")
+        ],
+        "did_not_finish": [
+            {**_work(w, files), "why": _failure(w)} for w in _stuck(now.work)
+        ],
+        "alerts": [
+            {"what": _ALERTS.get(a["kind"], ""), "item_id": a["item_id"]} for a in now.alerts
+        ],
+        "score": f"{now.score} of 100. It shows how much evidence is here and decides nothing.",
+        "items_with_evidence": f"{proven} of {counted}",
+        "items_to_work_on": list(_items(now)),
+        "points_in_the_demo": {
+            state: sum(p["state"] == state for p in now.points)
+            for state in ("proposed", "confirmed")
+        },
+        "files": [
+            {
+                "name": untrusted(f["name"]), "kind": f["kind"], "state": f["state"],
+                **({"refused_because": f["reject_code"]} if f["state"] == "rejected" else {}),
+            }
+            for f in now.files if f["state"] != "removed"
+        ],
+        "may_be_sent": now.can_send and now.is_open,
+        "sent": now.cycle["sent_at"] is not None,
+    }
+    if said["proposed_track"] and not said["track"]:
+        told["suggested_partner_type"] = {
+            "type": _TYPES.get(said["proposed_track"], ""),
+            "reason": untrusted(said["proposed_track_reason"] or "", 200),
+        }
+    if claims := sum(r.status == "claimed" for r in now.results):
+        told["items_only_claimed"] = (
+            f"{claims}. A claim earns nothing until Databricks checks it."
+        )
+    if not running:
+        told["background_checks"] = NO_RUNNER
+    return told
+
+
+def _newest(work: list[Row], keep: Any) -> list[Row]:
+    return sorted(filter(keep, work), key=lambda w: w["updated_at"], reverse=True)[:MAX_ROWS]
+
+
+def _stuck(work: list[Row]) -> list[Row]:
+    """The failed rows that no later row of the same kind, for the same thing, took over."""
+    last = {(w["kind"], w["input"].get("target")): w for w in work}  # oldest first
+    return [w for w in last.values() if w["state"] == "failed"]
+
+
+def _work(work: Row, files: Mapping[str, Row]) -> dict[str, Any]:
+    file = files.get(work["input"].get("file_id") or "")
+    return {
+        "what": _WORK.get(work["kind"], "a check"),
+        **({"file": untrusted(file["name"])} if file else {}),
+    }
+
+
+def _ended(work: Row, now: Snapshot, files: Mapping[str, Row]) -> dict[str, Any]:
+    told = _work(work, files)
+    if work["state"] == "failed":
+        return {**told, "result": "did not finish"}
+    file = files.get(work["input"].get("file_id") or "")
+    if work["kind"] == "check_file" and file:
+        return {**told, "result": "refused" if file["state"] == "rejected" else "can be opened"}
+    answers = [o["observation"] for o in now.observations if o["work_id"] == work["work_id"]]
+    counts = {name: answers.count(a) for a, name in _ANSWERS.items() if a in answers}
+    return {**told, "result": "finished", **({"checklist_items": counts} if counts else {})}
+
+
+def _why(work: Row) -> str:
+    if work["waiting_for"] == "owner":
+        return "It needs a new sign-in. Reloading the page is enough."
+    again = f"It looks again by itself at {work['due_at']:%Y-%m-%d %H:%M} UTC."
+    if work["kind"] == "log_check" and not work["retries"]:
+        return f"There is nothing in the logs yet, and they can be hours late. {again}"
+    return f"A service did not answer. {again}"
+
+
+def _failure(work: Row) -> str:
+    if work["error_code"] == "needs_grant":
+        return "It has no access to something it must read. An admin may have to grant it."
+    return "It ended with an error. The owner can check again, or show it another way."
+
+
+def _items(now: Snapshot) -> Iterator[dict[str, Any]]:
+    """What stops or lowers the evidence, worst and must-pass first."""
+    order = list(_STATUS)
+    for r in sorted(
+        (r for r in now.results if r.status in _STATUS),
+        key=lambda r: (r.status not in ("failed", "conflict"), not r.item.must_pass,
+                       order.index(r.status)),
+    )[:MAX_ROWS]:
+        yield {
+            "item_id": r.item.id, "title": r.item.title, "must_pass": r.item.must_pass,
+            "now": _STATUS[r.status], "ask": r.item.ask, "guidance": r.item.source_url,
+        }
+
+
+def _size(value: Any) -> int:
+    return len(json.dumps(value))
+
+
+def _fit(told: dict[str, Any]) -> dict[str, Any]:
+    """Shorten the largest list until everything fits, and say so."""
+    left_out = 0
+    while _size(told) > MAX_STATE_BYTES:
+        lists = [v for v in told.values() if isinstance(v, list) and v]
+        if not lists:
+            break
+        max(lists, key=_size).pop()
+        left_out += 1
+        told["lines_left_out"] = left_out
+    return told

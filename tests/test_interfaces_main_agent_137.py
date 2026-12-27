@@ -37,6 +37,11 @@ def test_tool_allowlist_is_exactly_spec_5_1() -> None:
             "list_skills",
             "load_skill",
             "read_skill_files",
+            # #380: the validation part's: they read, and wake work that already waits
+            "get_validation",
+            "continue_validation",
+            "propose_validation",
+            "lookup_guidance",
         }
     )
 
