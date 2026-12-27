@@ -80,7 +80,9 @@ async def test_an_upload_is_checked_and_read_and_check_starts_the_rest(
     async def read() -> Any:
         view = await owner.ok("GET", "")
         done = {f["state"] for f in view["files"]} == {"checked"}
-        return view if view["points"] and done else None
+        # The points are stored a moment before their row is done
+        busy = any(w["state"] in ("ready", "running") for w in view["work"])
+        return view if view["points"] and done and not busy else None
 
     view = await _until(read)
     assert view["next_step"]["code"] == "confirm_points"
