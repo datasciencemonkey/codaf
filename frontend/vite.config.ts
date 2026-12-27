@@ -17,6 +17,7 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     globals: true,
+    setupFiles: ["./src/testSetup.ts"],
     // Vitest blanks stylesheets by default; the style guards read the real source via ?raw
     // (styles.css, *.styles.css, the Floor's floor.css and the self-hosted @font-face files).
     // Only the ?raw reads: a sheet a component imports stays blank in jsdom (#316). Injected,

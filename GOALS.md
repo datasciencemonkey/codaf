@@ -29,7 +29,7 @@ The goal is a delightful, intuitive experience that feels like playing a game or
 Non-goals. These are decided:
 
 - a second main agent: Agent Bricks is the only one;
-- runs inside the app;
+- runs inside the app. A read-only review that only reads code, and never runs or changes it, is not a run (owner, 2026-12-27);
 - factories to register: repos come from chat;
 - a thread list: one current conversation, with memory in Lakebase, and the runs are the history; starting a fresh one is optional (New conversation), and earlier ones stay read-only;
 - per-skill switches: built-in skills are on by default, with one switch for the whole pack;

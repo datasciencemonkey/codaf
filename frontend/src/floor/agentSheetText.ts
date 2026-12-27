@@ -38,6 +38,10 @@ export const BUILTIN_NOTE =
 /** The pack, off (#280): read at Sandbox prepare, so a run already going keeps its skills. */
 export const BUILTIN_OFF_NOTE = "Off: new runs and the agent in chat won't use built-in skills.";
 
+/** The same switch in the validation view (#378), where there are no runs. */
+export const BUILTIN_NOTE_CHAT = "The agent in chat uses these: the Databricks skills and the Partner AI Dev-Kit.";
+export const BUILTIN_OFF_NOTE_CHAT = "Off: the agent in chat won't use built-in skills.";
+
 type Install = NonNullable<AgentView["install"]>;
 
 /**

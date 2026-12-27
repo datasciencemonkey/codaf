@@ -2,7 +2,8 @@
 
 ``ask`` posts to Unity Gateway's chat completions with the owner's token, and returns a reply
 validated with Pydantic. It raises a typed error for everything else, so a caller can tell "sign in
-again" from "try later" from "this will never work" from "the model gave no usable answer".
+again" from "ask for access" from "try later" from "this will never work" from "the model gave no
+usable answer".
 
 Uploaded content, replies and tokens are never logged or put in an error. Errors are raised
 ``from None`` on purpose: httpx and Pydantic messages can quote a header or the reply.
@@ -13,13 +14,14 @@ here may take more than linear time on it. A slow match would stop every other r
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
 import re
 import secrets
 from dataclasses import dataclass
-from typing import Any, Generic, TypeVar
+from typing import Any, Generic, NamedTuple, TypeVar
 
 import httpx
 from pydantic import TypeAdapter
@@ -30,7 +32,10 @@ EVIDENCE_MODEL = "system.ai.gemini-4-argon"
 # Over this the gateway cuts the connection instead of answering, so it is checked before sending.
 MAX_REQUEST_BYTES = 32 * 1024 * 1024
 MAX_REPLY_BYTES = 256 * 1024
-TIMEOUT_SECONDS = 180.0
+TIMEOUT_SECONDS = 180.0  # for each read or write
+# For one whole request, so a reply that trickles in cannot hold a worker. A reader sends up to
+# three for one item.
+CALL_SECONDS = 300.0
 # Text costs at most one token a byte. The least seen live was one per 31 bytes (8000 spaces).
 MAX_TEXT_BYTES_PER_TOKEN = 40
 
@@ -64,6 +69,14 @@ class AuthExpired(GatewayError):
     """The owner's token was refused (401)."""
 
 
+class AccessDenied(GatewayError):
+    """The token is good but may not use the model (403): someone must grant access first.
+
+    Not ``AuthExpired``: a new sign-in gets the same answer, so waiting for one would never end.
+    Code that handles only ``AuthExpired``, ``TemporaryFailure`` and ``PermanentFailure`` misses it.
+    """
+
+
 class TemporaryFailure(GatewayError):
     """Rate limit, server error, timeout or a cut connection: the same call may work later."""
 
@@ -81,6 +94,11 @@ class Reply(Generic[T]):
     value: T
     input_tokens: int
     parts: list[dict[str, Any]]  # what this reply answered, with any request to try again
+
+
+class FileTokens(NamedTuple):
+    count: int
+    exact: bool  # False: the files cost at least this
 
 
 def text_part(text: str) -> dict[str, Any]:
@@ -134,7 +152,7 @@ async def file_tokens(
     host: str,
     token: str,
     transport: httpx.AsyncBaseTransport | None = None,
-) -> int:
+) -> FileTokens:
     """Input tokens spent on the attached files, not on the text around them: 0 if unproven.
 
     A file the gateway dropped can still get a confident answer, and only this shows it. When the
@@ -149,13 +167,13 @@ async def file_tokens(
     )
     at_least = reply.input_tokens - text_bytes
     if at_least >= enough:
-        return at_least
+        return FileTokens(at_least, exact=False)
     counted = _input_tokens(
         await _post(_body(texts, max_tokens=1), host=host, token=token, transport=transport)
     )
     if counted < text_bytes / MAX_TEXT_BYTES_PER_TOKEN:
-        return 0  # not a believable count, so it proves nothing
-    return max(0, reply.input_tokens - counted)
+        return FileTokens(0, exact=False)  # not a believable count, so it proves nothing
+    return FileTokens(max(0, reply.input_tokens - counted), exact=True)
 
 
 def _body(parts: list[dict[str, Any]], **options: Any) -> bytes:
@@ -192,6 +210,7 @@ async def _post(
     received = bytearray()
     try:
         async with (
+            asyncio.timeout(CALL_SECONDS),
             httpx.AsyncClient(transport=transport, timeout=TIMEOUT_SECONDS) as client,
             client.stream(
                 "POST",
@@ -209,7 +228,7 @@ async def _post(
                     received += chunk
                     if len(received) > MAX_REPLY_BYTES:
                         break
-    except httpx.TimeoutException:
+    except (TimeoutError, httpx.TimeoutException):
         raise TemporaryFailure("timeout") from None
     except httpx.TransportError:
         raise TemporaryFailure("connection") from None
@@ -225,6 +244,8 @@ async def _post(
         code = f"http_{status}"
         if status == 401:
             raise AuthExpired(code)
+        if status == 403:
+            raise AccessDenied("needs_grant")
         if status in (408, 429) or status >= 500:
             raise TemporaryFailure(code)
         raise PermanentFailure(code)

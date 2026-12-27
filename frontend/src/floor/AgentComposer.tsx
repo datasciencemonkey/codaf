@@ -18,6 +18,7 @@ export interface AgentComposerProps {
    * a new `key` puts them in again. Never sent on its own.
    */
   prefill?: { text: string; key: number } | null;
+  placeholder?: string;
 }
 
 /** The field grows with its text up to this many lines, then scrolls. */
@@ -25,7 +26,7 @@ const MAX_LINES = 6;
 const LINE_PX = 24;
 
 export const AgentComposer = forwardRef<HTMLTextAreaElement, AgentComposerProps>(function AgentComposer(
-  { busy, notReadyReason, onSend, onType, prefill = null },
+  { busy, notReadyReason, onSend, onType, prefill = null, placeholder = "Tell the agent what to validate…" },
   ref
 ) {
   const [draft, setDraft] = useState("");
@@ -79,7 +80,7 @@ export const AgentComposer = forwardRef<HTMLTextAreaElement, AgentComposerProps>
         rows={1}
         aria-label="Message to the agent"
         aria-describedby={notReadyReason ? reasonId : undefined}
-        placeholder="Tell the agent what to validate…"
+        placeholder={placeholder}
         value={draft}
         onChange={(e) => {
           setDraft(e.target.value);
