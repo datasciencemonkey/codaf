@@ -589,3 +589,14 @@ async def test_nothing_about_the_owner_the_token_or_the_traffic_is_logged(caplog
     assert caplog.records
     for private in ("owner@example.com", "owner-token", "Acme_Sync"):
         assert private not in caplog.text
+
+
+async def test_the_user_agent_is_read_once_for_the_whole_run(monkeypatch):
+    read = []
+    monkeypatch.setattr(
+        log_checks, "parse_user_agent", lambda text: read.append(text) or ("Acme_Sync", None)
+    )
+    await Workspace({CHECKS[i].sql: [1, 1, 0] for i in (SQL_ITEM, API_ITEM)}).check(
+        SQL_ITEM, API_ITEM
+    )
+    assert read == ["Acme_Sync"]
