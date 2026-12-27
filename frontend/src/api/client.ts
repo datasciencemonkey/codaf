@@ -9,6 +9,7 @@ import { createSandboxesApi, type SandboxesApi } from "./sandboxes";
 import { createSessionApi, type SessionApi } from "./session";
 import { createSkillsApi, type SkillsApi } from "./skills";
 import { createTerminalApi, type TerminalApi } from "./terminal";
+import { createValidationsApi, type ValidationsApi } from "./validations";
 import { createViewsApi, type ViewsApi } from "./views";
 
 /**
@@ -30,6 +31,8 @@ export interface PartyFactApi {
   /** The Sandbox setting and the owner's reusable Sandboxes (#290). */
   sandboxes: SandboxesApi;
   terminal: TerminalApi;
+  /** Partner validations (#374, #379): the validation view's whole backend. */
+  validations: ValidationsApi;
   /** Open terminal on a run (#349): its worker pane, view-only, over the relay's WebSocket. */
   runTerminal: RunTerminalApi;
   /** The Skills transport for a session whose CSRF token `csrf()` returns. */
@@ -38,10 +41,11 @@ export interface PartyFactApi {
 
 export function createHttpApi(transport: Transport = liveTransport): PartyFactApi {
   const http = createHttp(transport);
+  const session = createSessionApi(http);
   return {
     http,
     views: createViewsApi(http),
-    session: createSessionApi(http),
+    session,
     runs: createRunsApi(http),
     attention: createAttentionApi(http),
     connections: createConnectionsApi(http),
@@ -50,6 +54,7 @@ export function createHttpApi(transport: Transport = liveTransport): PartyFactAp
     sandboxes: createSandboxesApi(http),
     terminal: createTerminalApi(http),
     runTerminal: createRunTerminalApi(http),
+    validations: createValidationsApi(http, session),
     skills: (csrf) => createSkillsApi(http, csrf),
   };
 }

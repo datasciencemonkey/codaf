@@ -29,6 +29,8 @@ export interface Transport {
    * has none. Optional: a transport without it has no sockets.
    */
   openSocket?(path: string): Socket | null;
+  /** `fetch` for a request with a body worth watching: `onSent` hears how many bytes have gone. */
+  upload?(input: string, init: RequestInit, onSent: (bytes: number) => void): Promise<Response>;
 }
 
 /**
@@ -46,6 +48,26 @@ export const liveTransport: Transport = {
     ws.binaryType = "arraybuffer";
     return ws;
   },
+  // `fetch` cannot say how much of a body has gone, so an upload is the one XMLHttpRequest (#379)
+  upload: (input, init, onSent) =>
+    new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open(init.method ?? "POST", input);
+      new Headers(init.headers).forEach((value, name) => xhr.setRequestHeader(name, value));
+      xhr.upload.onprogress = (e) => onSent(e.loaded);
+      xhr.onload = () => {
+        const type = xhr.getResponseHeader("Content-Type") ?? "";
+        // A Response with one of these statuses throws if it is given a body, even an empty one
+        const body = [204, 205, 304].includes(xhr.status) ? null : xhr.responseText;
+        resolve(new Response(body, { status: xhr.status, headers: { "Content-Type": type } }));
+      };
+      xhr.onerror = () => reject(new TypeError("The upload did not finish"));
+      const stopped = () => reject(new DOMException("The upload was stopped", "AbortError"));
+      xhr.onabort = stopped;
+      if (init.signal?.aborted) return stopped();
+      init.signal?.addEventListener("abort", () => xhr.abort(), { once: true });
+      xhr.send(init.body as XMLHttpRequestBodyInit);
+    }),
 };
 
 /** A GET's outcome. `data` is the parsed, shape-checked body on a 2xx, else null. */
@@ -72,6 +94,8 @@ export interface Http {
   get(path: string, timeoutMs?: number): Promise<Response>;
   /** A write with the JSON content type and the `X-CoDAF-CSRF` header. */
   send(method: WriteMethod, path: string, csrf: string, body?: unknown): Promise<Response>;
+  /** A write whose body is a file, sent as it is. `onSent` hears how many bytes have gone. */
+  upload(path: string, csrf: string, file: Blob, opts?: { onSent?: (bytes: number) => void; signal?: AbortSignal }): Promise<Response>;
   /** GET + parse: rejects only on a network error. */
   read<T>(path: string, parse: (body: unknown) => T, timeoutMs?: number): Promise<Read<T>>;
   /** send + parse: rejects only on a network error. */
@@ -196,13 +220,17 @@ export function createHttp(transport: Transport = liveTransport): Http {
    * before the route, so the refused write never happened and the retry is safe. Only this
    * origin's paths (`/…`) carry a token at all.
    */
-  async function guardedFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  async function guardedFetch(
+    path: string,
+    init: RequestInit = {},
+    via: Transport["fetch"] = (p, i) => transport.fetch(p, i)
+  ): Promise<Response> {
     const method = (init.method ?? "GET").toUpperCase();
     const own = path.startsWith("/") && !path.startsWith("//");
     if (method === "GET" || method === "HEAD" || !own) return transport.fetch(path, init);
     const given = new Headers(init.headers).get(CSRF_HEADER) ?? "";
     const sentToken = fresh !== null && stale.has(given) ? fresh : given;
-    let resp = await transport.fetch(path, sentToken === given ? init : withToken(init, sentToken));
+    let resp = await via(path, sentToken === given ? init : withToken(init, sentToken));
     if (await refusedForCsrf(resp)) {
       await drain(resp);
       const next = await freshToken();
@@ -213,7 +241,7 @@ export function createHttp(transport: Transport = liveTransport): Http {
       stale.add(sentToken);
       stale.delete(next);
       fresh = next;
-      resp = await transport.fetch(path, withToken(init, next));
+      resp = await via(path, withToken(init, next));
       if (await refusedForCsrf(resp)) {
         await drain(resp);
         setRestarted(true);
@@ -233,9 +261,15 @@ export function createHttp(transport: Transport = liveTransport): Http {
 
   return {
     transport,
-    fetch: guardedFetch,
+    fetch: (path, init) => guardedFetch(path, init),
     get,
     send,
+    upload: (path, csrf, file, { onSent = () => {}, signal } = {}) =>
+      guardedFetch(
+        path,
+        { method: "POST", headers: { "Content-Type": "application/octet-stream", [CSRF_HEADER]: csrf }, body: file, signal },
+        (p, i = {}) => (transport.upload ? transport.upload(p, i, onSent) : transport.fetch(p, i))
+      ),
     async read<T>(path: string, parse: (body: unknown) => T, timeoutMs?: number) {
       const resp = await get(path, timeoutMs);
       if (!resp.ok) return { status: resp.status, data: null };

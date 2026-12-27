@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:b53a7edb69130ac71d72b6fc0b483a3383f0b09a8a9ccfea32c4f889b32271ec
+// shared/openapi.json sha256:15db2b5b1b3bff35b59283ca6e8255ac79f772a3a8f4f3a088c409861b9a7794
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -3457,6 +3457,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/skills/additions/{addition_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    addition_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": unknown;
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/skills/settings": {
         parameters: {
             query?: never;
@@ -3582,52 +3628,6 @@ export interface paths {
                 };
             };
         };
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/skills/additions/{addition_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: {
-            parameters: {
-                query?: never;
-                header?: never;
-                path: {
-                    addition_id: string;
-                };
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description Successful Response */
-                200: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": unknown;
-                    };
-                };
-                /** @description Validation Error */
-                422: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["HTTPValidationError"];
-                    };
-                };
-            };
-        };
-        put?: never;
-        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4050,6 +4050,1922 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/validations/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationSettingsView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["ValidationSettingsBody"];
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationSettingsView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/validations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationsView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["NewValidationBody"];
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/validations/{validation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/validations/{validation_id}/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/event-stream": unknown;
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/event-stream": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/event-stream": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/event-stream": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/event-stream": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/event-stream": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/validations/{validation_id}/cycles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/validations/{validation_id}/alerts/{alert_id}/seen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                    alert_id: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/validations/{validation_id}/expectations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["ExpectationsBody"];
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/validations/{validation_id}/track": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["TrackBody"];
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/validations/{validation_id}/user-agent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["UserAgentBody"];
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/validations/{validation_id}/facts/{fact_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                    fact_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["FactBody"];
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/validations/{validation_id}/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query: {
+                    kind: "demo" | "diagram" | "repo_bundle" | "other";
+                    /** @description At most 255 characters */
+                    name: string;
+                };
+                header?: never;
+                path: {
+                    validation_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/validations/{validation_id}/files/{file_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                    file_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/validations/{validation_id}/files/{file_id}/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: {
+                    /** @description One range, to seek in a video */
+                    Range?: string | null;
+                };
+                path: {
+                    validation_id: string;
+                    file_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/octet-stream": string;
+                    };
+                };
+                /** @description Partial Content */
+                206: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/octet-stream": string;
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/validations/{validation_id}/points": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["PointBody"];
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/validations/{validation_id}/points/{point_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                    point_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["PointAnswerBody"];
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/validations/{validation_id}/source": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["SourceBody"];
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/validations/{validation_id}/items/{item_id}/claim": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                    item_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["ClaimBody"];
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/validations/{validation_id}/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/validations/{validation_id}/package": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PackageView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/validations/{validation_id}/package/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["ApprovePackageBody"];
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PackageView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/validations/{validation_id}/package/send": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PackageView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -4121,6 +6037,20 @@ export interface components {
             install: components["schemas"]["InstallReadout"] | null;
             /** @description The Sandbox setting and the owner's reusable Sandboxes (#290) */
             sandboxes: components["schemas"]["SandboxSettingsView"] | null;
+        };
+        /** AlertView */
+        AlertView: {
+            /** Alert Id */
+            alert_id: number;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "renewal_started" | "no_longer_compliant" | "needs_new_evidence" | "lapsed";
+            /** Item Id */
+            item_id: string | null;
+            /** Created At */
+            created_at: string;
         };
         /**
          * ApprovalCommand
@@ -4291,6 +6221,11 @@ export interface components {
             /** Expected Mcp Service */
             expected_mcp_service: string;
         };
+        /** ApprovePackageBody */
+        ApprovePackageBody: {
+            /** Manifest Sha256 */
+            manifest_sha256: string;
+        };
         /**
          * ApproveProposalRequest
          * @description The reviewed hash, paths and dependencies of every ticket in the proposal.
@@ -4458,6 +6393,70 @@ export interface components {
              * @description PRs opened after pr merged while the chat was open, oldest first; later pushes go to the newest
              */
             follow_up_prs: components["schemas"]["PullRequestLink"][];
+        };
+        /** ChecklistItemView */
+        ChecklistItemView: {
+            /** Item Id */
+            item_id: string;
+            /** Title */
+            title: string;
+            /** Why */
+            why: string;
+            /**
+             * Ask
+             * @description What to show or upload
+             */
+            ask: string;
+            /**
+             * Source Url
+             * @description The public page the requirement comes from
+             */
+            source_url: string;
+            /** Must Pass */
+            must_pass: boolean;
+            /**
+             * Who
+             * @description Who proves it
+             * @enum {string}
+             */
+            who: "app" | "partner_proof" | "partner_confirms" | "databricks";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "not_applicable" | "databricks" | "conflict" | "failed" | "verified" | "partly" | "shown" | "claimed" | "unclear" | "open";
+            /**
+             * Applies When
+             * @description fact_id values that must all be true
+             */
+            applies_when: string[];
+            /**
+             * Unmet
+             * @description What is still missing: one source from each group
+             */
+            unmet: ("repo" | "log" | "demo" | "diagram" | "document")[][];
+            /** Evidence */
+            evidence: components["schemas"]["EvidenceView"][];
+        };
+        /**
+         * CitationView
+         * @description Untrusted: a line of the partner's code.
+         */
+        CitationView: {
+            /** Path */
+            path: string;
+            /** Line */
+            line: number;
+            /** Text */
+            text: string;
+        };
+        /** ClaimBody */
+        ClaimBody: {
+            /**
+             * Words
+             * @description At most 4000 characters
+             */
+            words: string;
         };
         /**
          * CloseRunReply
@@ -4692,6 +6691,120 @@ export interface components {
             stored_in: string | null;
         };
         /**
+         * EvidenceView
+         * @description One answer an item's status rests on. An answer about a removed file, an older commit or
+         *     another User-Agent does not count, so it is not listed. Every text in it is untrusted.
+         */
+        EvidenceView: {
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "repo" | "log" | "demo" | "diagram" | "document" | "partner";
+            /**
+             * Answer
+             * @enum {string}
+             */
+            answer: "supports" | "contradicts" | "not_found";
+            /** Observed At */
+            observed_at: string;
+            /**
+             * File Id
+             * @description demo, diagram, document: the file
+             */
+            file_id: string | null;
+            /**
+             * Commit Sha
+             * @description repo: the commit
+             */
+            commit_sha: string | null;
+            /**
+             * Words
+             * @description partner: the claim. Databricks will check it
+             */
+            words: string | null;
+            /**
+             * Reasoning
+             * @description repo
+             */
+            reasoning: string | null;
+            /**
+             * Citations
+             * @description repo
+             */
+            citations: components["schemas"]["CitationView"][];
+            /**
+             * Not Read
+             * @description repo: paths the review could not read
+             */
+            not_read: string[];
+            /**
+             * Moments
+             * @description demo: open the video at start_s
+             */
+            moments: components["schemas"]["MomentView"][];
+            /**
+             * Labels
+             * @description diagram, document: the words it was found by
+             */
+            labels: string[];
+            /**
+             * Page
+             * @description diagram, document
+             */
+            page: number | null;
+            /**
+             * Log Window
+             * @description log: <from>/<to>, ISO dates
+             */
+            log_window: string | null;
+            /**
+             * Log Rows
+             * @description log: how many rows matched
+             */
+            log_rows: number | null;
+        };
+        /** ExpectationsBody */
+        ExpectationsBody: {
+            /**
+             * Text
+             * @description At most 8000 characters
+             */
+            text: string;
+        };
+        /** FactBody */
+        FactBody: {
+            /** Value */
+            value: boolean;
+            /**
+             * Reason
+             * @description Needed when value is false
+             */
+            reason?: string | null;
+        };
+        /**
+         * FactView
+         * @description A yes/no question that decides which items apply. Unanswered counts as yes.
+         */
+        FactView: {
+            /** Fact Id */
+            fact_id: string;
+            /** Question */
+            question: string;
+            /**
+             * Value
+             * @description null: not answered
+             */
+            value: boolean | null;
+            /**
+             * Reason
+             * @description Needed for a no; it goes to the partner engineer
+             */
+            reason: string | null;
+            /** Answered At */
+            answered_at: string | null;
+        };
+        /**
          * FactoryConfig
          * @description Versioned factory configuration a client sends (workers load no factory MCP services).
          */
@@ -4747,6 +6860,33 @@ export interface components {
             partner_name?: string | null;
             /** Tps Ticket */
             tps_ticket?: string | null;
+        };
+        /** FileView */
+        FileView: {
+            /** File Id */
+            file_id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "demo" | "diagram" | "repo_bundle" | "other";
+            /** Name */
+            name: string;
+            /** Media Type */
+            media_type: string | null;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Duration S */
+            duration_s: number | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "received" | "checked" | "rejected" | "removed";
+            /** Reject Code */
+            reject_code: string | null;
+            /** Received At */
+            received_at: string;
         };
         /**
          * FloorStatsView
@@ -4890,6 +7030,20 @@ export interface components {
             /** Already Active */
             already_active: boolean;
         };
+        /**
+         * MomentView
+         * @description Untrusted: what a model saw in the demo.
+         */
+        MomentView: {
+            /** Start S */
+            start_s: number;
+            /** End S */
+            end_s: number | null;
+            /** What */
+            what: string;
+            /** On Screen */
+            on_screen: string | null;
+        };
         /** NeedsYou */
         NeedsYou: {
             /**
@@ -4903,6 +7057,44 @@ export interface components {
              * @description ApprovalView.approval_id values for this run
              */
             approval_ids: string[];
+        };
+        /** NewValidationBody */
+        NewValidationBody: {
+            /**
+             * Partner Name
+             * @description At most 80 characters
+             */
+            partner_name: string;
+            /**
+             * Product Name
+             * @description At most 120 characters
+             */
+            product_name: string;
+        };
+        /**
+         * NextStepView
+         * @description The one thing to do now, computed together with the stage.
+         */
+        NextStepView: {
+            /**
+             * Code
+             * @description check_again: a check failed or never ran, and only the owner's Check starts it
+             * @enum {string}
+             */
+            code: "describe_expectations" | "upload_demo" | "upload_diagram" | "wait_for_files" | "wait_for_demo" | "confirm_points" | "confirm_track" | "fix_item" | "prove_item" | "wait_for_checks" | "check_again" | "review_facts" | "review_package" | "send_package" | "wait_for_databricks";
+            /** Text */
+            text: string;
+            /**
+             * Who
+             * @description Who acts next
+             * @enum {string}
+             */
+            who: "you" | "app" | "databricks";
+            /**
+             * Item Id
+             * @description The checklist item, for fix_item and prove_item
+             */
+            item_id: string | null;
         };
         /** OmniSessionLink */
         OmniSessionLink: {
@@ -4922,6 +7114,233 @@ export interface components {
             user_name: string;
             /** Display Name */
             display_name: string | null;
+        };
+        /**
+         * PackageEvidenceView
+         * @description Only where an answer came from: no code, repo path or reasoning leaves the install.
+         */
+        PackageEvidenceView: {
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "repo" | "log" | "demo" | "diagram" | "document" | "partner";
+            /**
+             * Answer
+             * @enum {string}
+             */
+            answer: "supports" | "contradicts" | "not_found";
+            /** File Id */
+            file_id: string | null;
+            /** Moments */
+            moments: components["schemas"]["PackageMomentView"][];
+        };
+        /** PackageFactView */
+        PackageFactView: {
+            /** Fact Id */
+            fact_id: string;
+            /** Value */
+            value: boolean;
+            /** Reason */
+            reason: string | null;
+        };
+        /** PackageFileView */
+        PackageFileView: {
+            /** File Id */
+            file_id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "demo" | "diagram" | "repo_bundle" | "other";
+            /** Name */
+            name: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Sha256 */
+            sha256: string;
+        };
+        /** PackageItemView */
+        PackageItemView: {
+            /** Item Id */
+            item_id: string;
+            /** Title */
+            title: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "not_applicable" | "databricks" | "conflict" | "failed" | "verified" | "partly" | "shown" | "claimed" | "unclear" | "open";
+            /**
+             * Claim
+             * @description The partner's words. Databricks will check it
+             */
+            claim: string | null;
+            /** Evidence */
+            evidence: components["schemas"]["PackageEvidenceView"][];
+        };
+        /**
+         * PackageManifestView
+         * @description Exactly what is sent.
+         */
+        PackageManifestView: {
+            /** Partner Name */
+            partner_name: string;
+            /** Product Name */
+            product_name: string;
+            /**
+             * Track
+             * @enum {string}
+             */
+            track: "connected_isv" | "mcpm" | "built_on" | "delta_sharing";
+            /** Cycle Number */
+            cycle_number: number;
+            /** Checklist */
+            checklist: string;
+            /** Checklist Sha256 */
+            checklist_sha256: string;
+            /** Score */
+            score: number;
+            /** Expectations */
+            expectations: string;
+            /** Files */
+            files: components["schemas"]["PackageFileView"][];
+            /**
+             * Removed Files
+             * @description Withdrawn files that had contradicted an item. Listed, not included
+             */
+            removed_files: components["schemas"]["PackageFileView"][];
+            /** Points */
+            points: components["schemas"]["PackagePointView"][];
+            /** Facts */
+            facts: components["schemas"]["PackageFactView"][];
+            /** Items */
+            items: components["schemas"]["PackageItemView"][];
+            /** Commit Sha */
+            commit_sha: string | null;
+            /** App Version */
+            app_version: string;
+        };
+        /** PackageMomentView */
+        PackageMomentView: {
+            /** Start S */
+            start_s: number;
+            /** End S */
+            end_s: number | null;
+        };
+        /** PackagePointView */
+        PackagePointView: {
+            /** Title */
+            title: string;
+            /** Detail */
+            detail: string | null;
+            /** File Id */
+            file_id: string | null;
+            /** Start S */
+            start_s: number | null;
+        };
+        /**
+         * PackageView
+         * @description The package as it would be sent now.
+         */
+        PackageView: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "draft" | "approved" | "written";
+            manifest: components["schemas"]["PackageManifestView"];
+            /**
+             * Manifest Sha256
+             * @description Approve sends this back, to approve what was shown
+             */
+            manifest_sha256: string;
+            /** Can Send */
+            can_send: boolean;
+            /** Stops */
+            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent")[];
+            /** Approved At */
+            approved_at: string | null;
+            /** Written At */
+            written_at: string | null;
+        };
+        /** PointAnswerBody */
+        PointAnswerBody: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "confirmed" | "dismissed";
+            /**
+             * Title
+             * @description Left out: unchanged
+             */
+            title?: string | null;
+            /**
+             * Detail
+             * @description Left out: unchanged
+             */
+            detail?: string | null;
+        };
+        /** PointBody */
+        PointBody: {
+            /**
+             * Title
+             * @description At most 200 characters
+             */
+            title: string;
+            /**
+             * Detail
+             * @description At most 2000 characters
+             */
+            detail?: string | null;
+            /**
+             * File Id
+             * @description The demo that shows it
+             */
+            file_id?: string | null;
+            /** Start S */
+            start_s?: number | null;
+        };
+        /**
+         * PointView
+         * @description An integration point: something the product does with Databricks.
+         */
+        PointView: {
+            /** Point Id */
+            point_id: string;
+            /**
+             * Title
+             * @description Untrusted when source is demo
+             */
+            title: string;
+            /**
+             * Detail
+             * @description Untrusted when source is demo
+             */
+            detail: string | null;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "demo" | "partner";
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "proposed" | "confirmed" | "dismissed";
+            /** File Id */
+            file_id: string | null;
+            /**
+             * Start S
+             * @description Where the demo shows it
+             */
+            start_s: number | null;
+            /**
+             * Evidence Text
+             * @description Untrusted: what was seen or said
+             */
+            evidence_text: string | null;
         };
         /**
          * PrUpdatedView
@@ -5728,6 +8147,21 @@ export interface components {
              */
             list_failed_reason: string | null;
         };
+        /**
+         * SourceBody
+         * @description A public GitHub repo, or an uploaded git bundle. One of the two.
+         */
+        SourceBody: {
+            /** Repo */
+            repo?: string | null;
+            /**
+             * Commit Sha
+             * @description Left out: the repo's newest commit
+             */
+            commit_sha?: string | null;
+            /** File Id */
+            file_id?: string | null;
+        };
         /** SuggestPreferenceRequest */
         SuggestPreferenceRequest: {
             /**
@@ -5784,6 +8218,14 @@ export interface components {
          * @enum {string}
          */
         Track: "connected_isv" | "mcpm" | "built_on" | "delta_sharing";
+        /** TrackBody */
+        TrackBody: {
+            /**
+             * Track
+             * @enum {string}
+             */
+            track: "connected_isv" | "mcpm" | "built_on" | "delta_sharing";
+        };
         /** TurnRequest */
         TurnRequest: {
             /**
@@ -5901,6 +8343,71 @@ export interface components {
             name: string;
             config: components["schemas"]["FactoryConfig"];
         };
+        /** UserAgentBody */
+        UserAgentBody: {
+            /**
+             * Product
+             * @description The User-Agent's product name, without a version
+             */
+            product: string;
+        };
+        /**
+         * ValidationChangedView
+         * @description This validation changed, or the stream has just (re)connected: read it again.
+         */
+        ValidationChangedView: {
+            /** Validation Id */
+            validation_id: string;
+        };
+        /**
+         * ValidationCycleView
+         * @description One round of checking, from the first demo to the package that was sent.
+         */
+        ValidationCycleView: {
+            /** Cycle Id */
+            cycle_id: string;
+            /** Number */
+            number: number;
+            /**
+             * Origin
+             * @enum {string}
+             */
+            origin: "first" | "resubmit" | "renewal";
+            /**
+             * Is Open
+             * @description false: it was sent, so a change needs a new cycle
+             */
+            is_open: boolean;
+            /** Started At */
+            started_at: string;
+            /**
+             * Checklist
+             * @description <track>@<version>; null until a track is set
+             */
+            checklist: string | null;
+            /** Checklist Status */
+            checklist_status: ("draft" | "approved") | null;
+            /**
+             * Checklist Changed
+             * @description The checklist file is no longer the one this cycle started with
+             */
+            checklist_changed: boolean;
+            /**
+             * Repo
+             * @description owner/name of the public repo that is reviewed
+             */
+            repo: string | null;
+            /**
+             * Source File Id
+             * @description Or the uploaded git bundle
+             */
+            source_file_id: string | null;
+            /**
+             * Commit Sha
+             * @description The commit under review; null until a review has looked it up
+             */
+            commit_sha: string | null;
+        };
         /** ValidationError */
         ValidationError: {
             /** Location */
@@ -5913,6 +8420,251 @@ export interface components {
             input?: unknown;
             /** Context */
             ctx?: Record<string, never>;
+        };
+        /** ValidationErrorDetail */
+        ValidationErrorDetail: {
+            /**
+             * Code
+             * @description Stable; switch on this
+             */
+            code: string;
+            /**
+             * Message
+             * @description What went wrong and what to do next, in plain words
+             */
+            message: string;
+        };
+        /**
+         * ValidationErrorView
+         * @description The body of every refusal by a ``/api/validations`` route.
+         */
+        ValidationErrorView: {
+            detail: components["schemas"]["ValidationErrorDetail"];
+        };
+        /** ValidationSettingsBody */
+        ValidationSettingsBody: {
+            /** Private Volume */
+            private_volume: string;
+            /** Outbox Volume */
+            outbox_volume: string;
+            /** Warehouse Id */
+            warehouse_id?: string | null;
+        };
+        /**
+         * ValidationSettingsView
+         * @description Where uploads and packages go. Each is ``/Volumes/<catalog>/<schema>/<volume>``.
+         */
+        ValidationSettingsView: {
+            /**
+             * Private Volume
+             * @description Uploads land here and stay here
+             */
+            private_volume: string | null;
+            /**
+             * Outbox Volume
+             * @description Only an approved package is written here
+             */
+            outbox_volume: string | null;
+            /**
+             * Warehouse Id
+             * @description Runs the log checks; null: not chosen
+             */
+            warehouse_id: string | null;
+            /**
+             * Set By Deploy
+             * @description Set by the deployment, so they cannot be changed on the screen
+             */
+            set_by_deploy: ("private_volume" | "outbox_volume")[];
+            /**
+             * Ready
+             * @description Both volumes are set; until then nothing can be uploaded
+             */
+            ready: boolean;
+        };
+        /**
+         * ValidationSummaryView
+         * @description One card of the task list.
+         */
+        ValidationSummaryView: {
+            /** Validation Id */
+            validation_id: string;
+            /** Partner Name */
+            partner_name: string;
+            /** Product Name */
+            product_name: string;
+            /** Created At */
+            created_at: string;
+            /**
+             * Track
+             * @description null until the owner confirms it
+             */
+            track: ("connected_isv" | "mcpm" | "built_on" | "delta_sharing") | null;
+            /**
+             * Stage
+             * @enum {string}
+             */
+            stage: "describe" | "show" | "prove" | "review" | "send";
+            next_step: components["schemas"]["NextStepView"];
+            /**
+             * Score
+             * @description 0 to 100: how complete the evidence is, not a verdict
+             */
+            score: number;
+            /** Can Send */
+            can_send: boolean;
+            /**
+             * Items Verified
+             * @description Of items_total
+             */
+            items_verified: number;
+            /**
+             * Items Total
+             * @description Items that count toward the score
+             */
+            items_total: number;
+            /** Cycle Number */
+            cycle_number: number;
+            /**
+             * Sent At
+             * @description When the newest cycle's package was sent
+             */
+            sent_at: string | null;
+            /** Open Alerts */
+            open_alerts: number;
+        };
+        /**
+         * ValidationView
+         * @description One validation, with its newest cycle. The reply of every write to it.
+         */
+        ValidationView: {
+            /** Validation Id */
+            validation_id: string;
+            /** Partner Name */
+            partner_name: string;
+            /** Product Name */
+            product_name: string;
+            /** Created At */
+            created_at: string;
+            /**
+             * Track
+             * @description null until the owner confirms it
+             */
+            track: ("connected_isv" | "mcpm" | "built_on" | "delta_sharing") | null;
+            /**
+             * Stage
+             * @enum {string}
+             */
+            stage: "describe" | "show" | "prove" | "review" | "send";
+            next_step: components["schemas"]["NextStepView"];
+            /**
+             * Score
+             * @description 0 to 100: how complete the evidence is, not a verdict
+             */
+            score: number;
+            /** Can Send */
+            can_send: boolean;
+            /**
+             * Items Verified
+             * @description Of items_total
+             */
+            items_verified: number;
+            /**
+             * Items Total
+             * @description Items that count toward the score
+             */
+            items_total: number;
+            /** Cycle Number */
+            cycle_number: number;
+            /**
+             * Sent At
+             * @description When the newest cycle's package was sent
+             */
+            sent_at: string | null;
+            /** Track Confirmed At */
+            track_confirmed_at: string | null;
+            /**
+             * Proposed Track
+             * @description A suggestion; the owner confirms a track
+             */
+            proposed_track: ("connected_isv" | "mcpm" | "built_on" | "delta_sharing") | null;
+            /**
+             * Proposed Track Reason
+             * @description Untrusted: model-written
+             */
+            proposed_track_reason: string | null;
+            /**
+             * Expectations
+             * @description The partner's own words
+             */
+            expectations: string | null;
+            /** Expectations Confirmed At */
+            expectations_confirmed_at: string | null;
+            /**
+             * User Agent Product
+             * @description What the logs are searched for
+             */
+            user_agent_product: string | null;
+            /**
+             * Stops
+             * @description Everything that keeps can_send false
+             */
+            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent")[];
+            cycle: components["schemas"]["ValidationCycleView"];
+            /**
+             * Items
+             * @description Empty until a track is confirmed
+             */
+            items: components["schemas"]["ChecklistItemView"][];
+            /** Facts */
+            facts: components["schemas"]["FactView"][];
+            /** Points */
+            points: components["schemas"]["PointView"][];
+            /** Files */
+            files: components["schemas"]["FileView"][];
+            /** Work */
+            work: components["schemas"]["ValidationWorkView"][];
+            /**
+             * Alerts
+             * @description Raised and not marked as seen
+             */
+            alerts: components["schemas"]["AlertView"][];
+        };
+        /**
+         * ValidationWorkView
+         * @description One piece of background work of this cycle.
+         */
+        ValidationWorkView: {
+            /** Work Id */
+            work_id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "check_file" | "read_demo" | "propose_track" | "match_evidence" | "read_diagram" | "repo_review" | "log_check";
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "waiting" | "ready" | "running" | "done" | "failed" | "cancelled";
+            /**
+             * Waiting For
+             * @description owner: it goes on once the owner is back in the app
+             */
+            waiting_for: ("owner" | "time") | null;
+            /** File Id */
+            file_id: string | null;
+            /** Error Code */
+            error_code: string | null;
+            /** Updated At */
+            updated_at: string;
+        };
+        /** ValidationsView */
+        ValidationsView: {
+            /**
+             * Validations
+             * @description Newest first
+             */
+            validations: components["schemas"]["ValidationSummaryView"][];
         };
         /**
          * WorkerMessageRequest
