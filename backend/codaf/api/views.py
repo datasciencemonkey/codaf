@@ -1329,7 +1329,9 @@ class ValidationWorkView(View):
 
 class AlertView(View):
     alert_id: int
-    kind: Literal["new_check_started", "no_longer_compliant", "needs_new_evidence", "lapsed"]
+    kind: Literal[
+        "new_check_started", "no_longer_compliant", "needs_new_evidence", "time_to_check_again"
+    ]
     item_id: str | None
     created_at: str
 

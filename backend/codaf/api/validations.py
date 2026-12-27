@@ -353,6 +353,10 @@ def _stops(now: Snapshot) -> list[Any]:
     return [*now.stops, *([] if now.is_open else ["already_sent"])]
 
 
+# The record's words that would tell the partner of our dates, as the API says them
+_ALERT_KINDS = {"renewal_started": "new_check_started", "lapsed": "time_to_check_again"}
+
+
 def _origin(origin: str) -> Literal["first", "repeated"]:
     """The partner never learns what started a repeated check, so not that we renew on a date."""
     return "first" if origin == "first" else "repeated"
@@ -422,7 +426,7 @@ def validation_view(
         alerts=[
             AlertView(
                 alert_id=a["alert_id"], item_id=a["item_id"],
-                kind="new_check_started" if a["kind"] == "renewal_started" else a["kind"],
+                kind=_ALERT_KINDS.get(a["kind"], a["kind"]),
                 created_at=a["created_at"].isoformat(),
             )
             for a in now.alerts

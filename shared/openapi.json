@@ -5681,7 +5681,7 @@
               "new_check_started",
               "no_longer_compliant",
               "needs_new_evidence",
-              "lapsed"
+              "time_to_check_again"
             ],
             "title": "Kind"
           },

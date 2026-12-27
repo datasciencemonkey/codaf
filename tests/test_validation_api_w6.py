@@ -352,7 +352,13 @@ async def test_the_owner_takes_a_validation_through_every_working_route(
         view = await _ok(client, "GET", at)
         assert (view["cycle"]["number"], view["cycle"]["origin"]) == (3, "repeated")
         assert [a["kind"] for a in view["alerts"]] == ["new_check_started"]
-        assert "renewal" not in json.dumps(view)
+        # Nor, a month later, that the one that was sent has run out
+        await db_conn.execute("UPDATE codaf.validations SET valid_until = NOW()")
+        assert await record.raise_alert(db_conn, view["cycle"]["cycle_id"], "lapsed")
+        reply = json.dumps(view := await _ok(client, "GET", at)).lower()
+        assert [a["kind"] for a in view["alerts"]] == ["new_check_started", "time_to_check_again"]
+        for word in ("renewal", "resubmit", "lapsed", "expire", "valid_until"):
+            assert word not in reply
 
 
 async def test_someone_elses_validation_is_not_found_on_every_route(
