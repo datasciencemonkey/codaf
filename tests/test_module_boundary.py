@@ -115,13 +115,12 @@ ALLOWED = frozenset(
         ("validation.repo_source", "evidence"),
         ("validation.repo_source", "evidence.runner"),
         ("validation.review", "evidence"),
+        ("validation.runner", "terminal.bearer_sidecar"),
     }
 )
 # Exceptions an open pull request brings, with its number. Each may be present or absent, so the
 # order they land in does not matter; move a landed one to ALLOWED.
-PENDING = {
-    ("validation.runner", "terminal.bearer_sidecar"): 395,
-}
+PENDING: dict[tuple[str, str], int] = {}
 # Developer modules the validation app still loads at boot. This list only shrinks too.
 LOADED_WITH_DEVELOPER_MODE_OFF = frozenset(
     """
