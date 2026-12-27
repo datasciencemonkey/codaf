@@ -115,6 +115,20 @@ async def test_an_upload_is_checked_and_read_and_check_starts_the_rest(
     await owner.client.aclose()
 
 
+@pytest.mark.parametrize("how", ["told to stop", "cancelled"])
+async def test_the_runner_ends_with_run_itself(runtime: ValidationRuntime, how: str) -> None:
+    stop = asyncio.Event()
+    running = asyncio.create_task(runtime.run(stop))
+    assert runtime.runner is not None
+    while runtime.runner._main is None:
+        await asyncio.sleep(0)
+    if how == "cancelled":
+        running.cancel()
+    stop.set()
+    await asyncio.wait({running}, timeout=8)
+    assert running.done() and runtime.runner._main.done()  # without the later ``stop()``
+
+
 async def test_a_boot_that_failed_can_still_stop_it(runtime: ValidationRuntime) -> None:
     await runtime.stop()
     await ValidationRuntime(SimpleNamespace()).stop()
