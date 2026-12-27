@@ -9,17 +9,20 @@ import hashlib
 import io
 import json
 import tempfile
+import threading
 import zipfile
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any, BinaryIO
 
+import httpx
 import psycopg
 import pytest
 from psycopg_pool import AsyncConnectionPool
 
 import codaf
 from codaf.validation import package, record
+from codaf.validation.gateway import AuthExpired, PermanentFailure, TemporaryFailure
 
 OWNER = "owner@example.com"
 PRIVATE, OUTBOX = "/Volumes/main/pf/private", "/Volumes/main/pf/outbox"
@@ -165,9 +168,10 @@ async def test_the_manifest_holds_what_the_design_lists_and_nothing_private(
         {"id": "uses_sql", "value": True, "reason": None},
     ]
     assert manifest["claims"] == [{"item_id": "connected.docs", "words": "We use OAuth"}]
-    assert [(f["name"], f["contradicted"]) for f in manifest["withdrawn_files"]] == [
-        ("old.mp4", ["connected.demo"])
-    ]
+    assert [
+        (f["file_id"], f["name"], f["size_bytes"], f["contradicted"])
+        for f in manifest["withdrawn_files"]
+    ] == [("bad1", "old.mp4", len(_bytes("bad1")), ["connected.demo"])]
     items = _items(manifest)
     assert {i: r["status"] for i, r in items.items()} == {
         r.item.id: r.status for r in snap.results
@@ -189,8 +193,12 @@ def test_only_real_times_are_taken_from_a_readers_moments() -> None:
         None, "x", 3, [1, 2], {}, {"start_s": 1}, {"start_s": None, "end_s": 1},
         {"start_s": "LEAK", "end_s": 1}, {"start_s": 10**400, "end_s": 1},
         {"start_s": 1, "end_s": float("nan")}, {"start_s": 1, "end_s": [2]},
+        {"start_s": "1", "end_s": 2}, {"start_s": 1, "end_s": "2"},
+        {"start_s": True, "end_s": 2}, {"start_s": 0, "end_s": True}, {"start_s": 3, "end_s": 2},
     ]
-    assert package._moments({"moments": [*bad, good]}) == [{"start_s": 1.0, "end_s": 2.5}]
+    assert package._moments({"moments": [*bad, good, {"start_s": 3, "end_s": None}]}) == [
+        {"start_s": 1.0, "end_s": 2.5}, {"start_s": 3.0, "end_s": None},
+    ]
     for shape in (None, "text", 5, good):
         assert package._moments({"moments": shape}) == []
 
@@ -463,6 +471,9 @@ async def test_a_change_while_sending_stops_it(
     _before_check(monkeypatch, number, withdraw if change == "file withdrawn" else approve_another)
     await _refused("package_changed", volumes.send(pool, vid))
     assert volumes.writes == []
+    # The second check stops it before the outbox is even recorded; only the third comes after
+    paths = await _run(pool, "SELECT outbox_path FROM codaf.validation_packages")
+    assert any(path for (path,) in paths) == (number == 3)
 
 
 async def _prove_twice(db: AsyncConnectionPool, vid: str) -> None:
@@ -658,6 +669,131 @@ async def test_a_slow_outbox_is_given_up_on(
     volumes.on_write = lambda: asyncio.sleep(30)
     await _refused("outbox_timeout", volumes.send(pool, vid))
     assert (await record.get_validation(pool, vid, owner=OWNER)).is_open
+
+
+async def test_a_long_write_holds_up_only_its_own_validation(
+    db_conn: psycopg.AsyncConnection, pg_dsn: str
+) -> None:
+    """The app has few pooled connections, and the settings belong to every validation."""
+    async with AsyncConnectionPool(
+        pg_dsn, min_size=1, max_size=1, open=False, timeout=5, kwargs={"autocommit": True}
+    ) as pool:
+        vid, volumes = await _ready(pool), Volumes()
+        await _approve(pool, vid)
+        withdrawn: list[asyncio.Task[Any]] = []
+
+        async def meanwhile() -> None:
+            await record.put_settings(
+                pool, private_volume=PRIVATE, outbox_volume=OUTBOX, warehouse_id="w",
+                updated_by=OWNER,
+            )
+            withdrawn.append(asyncio.create_task(
+                record.remove_file(db_conn, vid, "doc1", owner=OWNER)
+            ))
+            await asyncio.sleep(0.2)
+            assert not withdrawn[0].done()  # this validation is still held
+
+        volumes.on_write = meanwhile
+        await asyncio.wait_for(volumes.send(pool, vid), 20)
+        await _refused("no_open_cycle", withdrawn[0])
+        assert len(volumes.writes) == 1
+
+
+async def test_a_thread_never_outlives_the_file_it_works_on() -> None:
+    """A stopped send closes its temporary file, so it waits for a write that has begun."""
+    started, finish, ended = threading.Event(), threading.Event(), []
+
+    def work() -> None:
+        started.set()
+        finish.wait(5)
+        ended.append(True)
+
+    task = asyncio.create_task(package._in_thread(work))
+    await asyncio.to_thread(started.wait, 5)
+    for _ in range(3):  # asked again and again, as a cancelled scope does
+        task.cancel()
+        await asyncio.sleep(0.01)
+    assert not task.done()
+    finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert ended == [True]
+
+
+async def test_the_zip_is_built_and_hashed_off_the_event_loop(
+    pool: AsyncConnectionPool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vid, volumes = await _ready(pool), Volumes()
+    await _approve(pool, vid)
+    loop, threads = threading.get_ident(), []
+    write, digest = zipfile._ZipWriteFile.write, hashlib.file_digest
+
+    def seen(real: Callable[..., Any]) -> Callable[..., Any]:
+        def call(*args: Any) -> Any:
+            threads.append(threading.get_ident())
+            return real(*args)
+        return call
+
+    monkeypatch.setattr(zipfile._ZipWriteFile, "write", seen(write))
+    monkeypatch.setattr(hashlib, "file_digest", seen(digest))
+    # The manifest is small and is written with the archive's header, on the loop
+    monkeypatch.setattr(zipfile.ZipFile, "writestr", lambda self, entry, data: None)
+    await volumes.send(pool, vid)
+    assert len(threads) > len(FILES) and loop not in threads
+
+
+# --- The writer -------------------------------------------------------------------------------
+
+ACCESS = {"host": "https://workspace.example.com", "token": "owner-token-value"}
+
+
+class Outbox(httpx.AsyncBaseTransport):
+    def __init__(self, status: int = 204) -> None:
+        self.status, self.requests, self.bodies = status, [], []
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        self.bodies.append(b"".join([part async for part in request.stream]))
+        return httpx.Response(self.status)
+
+
+async def test_the_writer_replaces_the_package_and_sends_all_of_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(package, "WRITE_CHUNK_BYTES", 7)
+    outbox, body = Outbox(), b"zip bytes " * 5
+    await package.write_outbox(
+        f"{OUTBOX}/c1.zip", io.BytesIO(body), size=len(body), outbox="/Volumes/Main/pf/OUTBOX",
+        transport=outbox, **ACCESS,
+    )
+    (request,) = outbox.requests
+    assert (request.method, request.url.path, dict(request.url.params)) == (
+        "PUT", f"/api/2.0/fs/files{OUTBOX}/c1.zip", {"overwrite": "true"},
+    )
+    assert outbox.bodies == [body]
+    assert request.headers["content-length"] == str(len(body))
+    assert "transfer-encoding" not in request.headers
+
+
+async def test_the_writer_can_reach_nothing_but_a_package_in_the_outbox() -> None:
+    outbox = Outbox()
+    for path in (f"{PRIVATE}/c1.zip", f"{PRIVATE}/validations/v1/f1", f"{OUTBOX}/a/b.zip",
+                 f"{OUTBOX}/../private/a.zip", f"{OUTBOX}/a.zip?x=1", f"{OUTBOX}/client.py"):
+        await _refused("outside_outbox", package.write_outbox(
+            path, io.BytesIO(b"x"), size=1, outbox=OUTBOX, transport=outbox, **ACCESS,
+        ))
+    assert outbox.requests == []
+
+
+@pytest.mark.parametrize(("status", "kind"), [
+    (401, AuthExpired), (403, PermanentFailure), (503, TemporaryFailure),
+])
+async def test_a_refused_write_is_an_error(status: int, kind: type[Exception]) -> None:
+    with pytest.raises(kind):
+        await package.write_outbox(
+            f"{OUTBOX}/c1.zip", io.BytesIO(b"x"), size=1, outbox=OUTBOX, transport=Outbox(status),
+            **ACCESS,
+        )
 
 
 async def test_only_the_owner_approves_and_sends(pool: AsyncConnectionPool) -> None:

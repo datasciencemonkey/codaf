@@ -95,6 +95,7 @@ The hidden Browser Terminal's CUJs import their shared helpers from here (``TERM
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import os
@@ -103,6 +104,7 @@ import shutil
 import socket
 import threading
 import time
+import zlib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -119,9 +121,14 @@ from codaf.github.vault import GitHubTokenVault
 from codaf.protocols import FakeCredentialBroker
 from codaf.runtime import bootstrap_runtime
 from codaf.server import DualListenerServer
+from codaf.validation import volumes
+from codaf.validation.file_checks import check_file
 from codaf.worker import messaging
 from cuj_matrix import FULL_MATRIX, THEMES, developer_view, views
 from secure_code_idp import SecureCodeIdP, serve_http
+from test_validation_file_checks_w7 import png
+from test_validation_file_routes_w7 import TOKEN as VOLUME_TOKEN
+from test_validation_file_routes_w7 import FilesApi
 
 pytestmark = pytest.mark.chrome
 
@@ -1860,39 +1867,61 @@ def _check_partner_build_378(browser: Any, origin: str, seen: _Seen, shots: Path
             ctx.close()
 
 
-def _demo_was_read(pg_dsn: str) -> None:
-    """What an upload and the background runner leave behind, until they are part of the app."""
+# A real clip that Chrome plays: a minute of one colour (3 KB; ffmpeg, h264, 1 frame a second)
+_CLIP = zlib.decompress(base64.b64decode(
+    b"eNrdVWtoHEUcn9wlfZnaFFJpaSETmgrR3GX3LgnJ6WpiiB6lYlWsUAvb2d253JLd283s5HEVNCHF5oMi1AdSSn3gm2"
+    b"h8IH5RVLzTSs2HfhBaWnx8SVuh9kMFo9ac/9m7y21rmkb6QXC42fn//vN/zG/+M3MIIZziWdf0HBuhEBIj9BgZ1mXb"
+    b"bZMRqmm3HWcYIWTZw2kDXdbCZxH6eS+qQuJXaVWXW12Ju9GSLYRQ9X7OyADIe/iAnzP8z2iQFy2dZ9G8L0Hf7cMman"
+    b"APxi3U8njFQ8QdK/mGL9mGSUDAtnEld4i2DqGHcj6IpA2LlWeGTYMGLXcBdpIkY1hU2ITfsM1MCoT6YdsPGlxmk1Gc"
+    b"22IwmgrQqB1iFi7K4X6PaxbIX3rcMwI2H4qiXWUrBPHdKAljsmxRuwPssWVqo7GOtsUKsbFQgG8XWPVWGai28BPa3A"
+    b"/jFKu+66nfpfWiKmI5KLSuvnn/3iq0Mn22d+Lg0ff+mpsT7nUu8dzSUkSv1zgr7/P3pb7R434Nyku+vVQlDNTK+urS"
+    b"XB30BuhRgJJe8Wsqzo8VY4RKY3EDwpUY3SV9ab5sv3DmutH/OM4W2E89sM+lvfZvbjXM7QuUHfShWeSfbrT2Gn3DIr"
+    b"qO6/Bt/4/y1ntcdyr7UyPurzJkcHH3223qj6I1Bu85vA2MuK4VvDOrzOJjsirFKARZ8bRtEMChd1fUFApvn+479+ns"
+    b"yeTHz7ecwCe3/nJB3DwcwbrDKJZBZHFZ6sRxmcpdqS6YSEbBoPXenX33RNpwz65esDSoDhO9jpu1aIrjmCTFIzEpFg"
+    b"dlmnM30do6MjISFU+QY5FM1GH9rSJLNM1tC2wcl5tOxktgnWhEV2QMz4wid2CDapajDyhyQkpImGSIlfWoIo3GE9Ko"
+    b"HI9jmypDdhp7QxpIsoRdLwvO8FWZochRCbzgg21zlBqqHxNcVEYy/VSJtWE9zRybqMIXc0Yty/SUGO4c7TR0Dip90F"
+    b"YkWAMx9jkZcJBbZBmniMdV1xswXWFRDDDoqk4q5VGuRGKYpxl4eEocW44zQNIA1LJOxp5l6rSikHCG+Tl00yZcrMPM"
+    b"cMosAkag16whRrKq7tgu4YB12CT4DzIzEAIMGRE2KUZs6imdWFPdLMimASQ0lRjE5b6kmURkgnNBgVccj1CzP801SO"
+    b"a4NKP2Oy7MFpUuOAzQLMRW5PaSpMIfg1i5TjNUH+JKm4T93GJDGfXS4Mx0dYGscGS6orMUtuFtpYIUAHCLSnhQUFGk"
+    b"aAeIrojrj2RU6egCwePUVdqw6UKJ4EBABSEXGYTyi1r6b4hEJ8dR+M75o588Pr5j6kDtM5Nbz8xNnN/+aMPLT/w4bT"
+    b"Q44499MaM9eO50Omygxu6zm8Hnhp5DqyOTtxYu4pUtAFf3HKk7UKcXwrcJUHVk480wV5MrgbsFyJdAKgjeSQbATBCc"
+    b"T1YCbFpbBut7Dm36pj0UOh57oe5hkTxSTN5IcxsWzJv7XllTAU8eXLMQtXmqDGJ0cmwMnSnMn3rkYstr09tHGpjx2Z"
+    b"7EB7+5b3UffzZ+jH90Som/Ofvr+/cfRn+gVUe7vupZgnUiyDofZJ0Lss5dlXUuyDofZJ1fjHVLkHV++axlv9IvLp90"
+    b"9/WXOre8Uv9L0peVOh8knQuSzi2U+kJh/ofYXP13r75u36cd/nbb1/rgyC351hkyf8cJckz6XH/ugegUvnEnGgz9Ob"
+    b"3AWi5c2l81sTzWuase8NzySn2NA35ToWbb8kqd+xtoVqUN"
+))
+
+
+def _files_were_checked(pg_dsn: str, files_api: FilesApi) -> None:
+    """The real check of each uploaded file, and what a reader finds in the demo. The background
+    runner does this once it is part of the app."""
     with psycopg.connect(pg_dsn, autocommit=True) as db:
-        for kind, name, media, digit in (
-            ("demo", "demo.mp4", "video/mp4", "a"),
-            ("diagram", "plan.png", "image/png", "b"),
-        ):
+        stored = db.execute(
+            "SELECT file_id, kind, name, volume_path, size_bytes, sha256"
+            " FROM codaf.validation_files WHERE state = 'received'"
+        ).fetchall()
+        assert {kind for _, kind, *_ in stored} == {"demo", "diagram"}
+        for file_id, kind, name, path, size, sha256 in stored:
+            found = check_file(kind, name, files_api.files[path], size=size, sha256=sha256)
             db.execute(
-                "INSERT INTO codaf.validation_files (file_id, cycle_id, team_id, launched_by, kind,"
-                " name, media_type, size_bytes, sha256, duration_s, volume_path, state, checked_at)"
-                " SELECT %s, cycle_id, team_id, launched_by, %s, %s, %s, 1000, %s, %s, %s,"
-                " 'checked', NOW() FROM codaf.validation_cycles",
-                (f"cuj-{kind}", kind, name, media, digit * 64, 96 if kind == "demo" else None,
-                 f"/Volumes/main/partyfact/partyfact_uploads/{kind}"),
+                "UPDATE codaf.validation_files SET state = 'checked', checked_at = NOW(),"
+                " media_type = %s, duration_s = %s WHERE file_id = %s",
+                (found.media_type, found.duration_s, file_id),
             )
+        db.execute("UPDATE codaf.validation_work SET state = 'done'")
         seen = ((6, "Signs in <img src=x onerror=window.__xss=1>"), (44, "Runs a SQL query"))
         for n, (start, title) in enumerate(seen):
             db.execute(
                 "INSERT INTO codaf.validation_points (point_id, cycle_id, team_id, launched_by,"
                 " title, source, file_id, start_s, state)"
-                " SELECT %s, cycle_id, team_id, launched_by, %s, 'demo', 'cuj-demo', %s, 'proposed'"
-                " FROM codaf.validation_cycles",
+                " SELECT %s, cycle_id, team_id, launched_by, %s, 'demo', file_id, %s, 'proposed'"
+                " FROM codaf.validation_files WHERE kind = 'demo'",
                 (f"cuj-point-{n}", title, start),
             )
 
 
-def _not_yet(route: Any) -> None:
-    detail = {"code": "not_available_yet", "message": "Not available yet."}
-    route.fulfill(status=503, json={"detail": detail})
-
-
 def _check_validation_screens_379(
-    browser: Any, origin: str, seen: _Seen, shots: Path, pg_dsn: str
+    browser: Any, origin: str, seen: _Seen, shots: Path, pg_dsn: str, files_api: FilesApi
 ) -> None:
     """From nothing to a shorter checklist, one next step at a time."""
     for theme in THEMES:
@@ -1903,8 +1932,9 @@ def _check_validation_screens_379(
                     "UPDATE codaf.validation_settings"
                     " SET private_volume = NULL, outbox_volume = NULL"
                 )
-            logged = _Seen()
-            ctx, page = _open_page(browser, origin, logged, size, theme, "/")
+            ctx, page = _open_page(browser, origin, seen, size, theme, "/")
+            # As the Databricks Apps proxy sends it: the volumes are used with the owner's token
+            ctx.set_extra_http_headers({"X-Forwarded-Access-Token": VOLUME_TOKEN})
 
             def _shot(step: str, page: Any = page, end: str = f"{name}-{theme}") -> None:
                 assert page.evaluate(_COLUMN_VIOLATIONS_JS) == [], step
@@ -1934,17 +1964,24 @@ def _check_validation_screens_379(
             # Saved: a reload comes back to the same step
             page.reload()
             page.get_by_role("button", name="Choose a recording").wait_for()
-            # The file goes out as it is, and a part that is still to come is said calmly
-            page.route(re.compile(r"/files\?"), _not_yet)
             page.locator("input[type=file]").set_input_files(
-                {"name": "demo.mp4", "mimeType": "video/mp4", "buffer": b"clip" * 100_000}
+                {"name": "demo.mp4", "mimeType": "video/mp4", "buffer": _CLIP}
             )
-            page.get_by_text("This part of the app is not ready yet.").wait_for()
+            _step("Upload an architecture diagram of the integration.")
             _shot("upload")
+            page.locator("input[type=file]").set_input_files(
+                {"name": "plan.png", "mimeType": "image/png", "buffer": png()}
+            )
+            _step("Your files are being checked.")
 
-            _demo_was_read(pg_dsn)
+            _files_were_checked(pg_dsn, files_api)
             page.evaluate("window.dispatchEvent(new Event('focus'))")
             _step("Confirm what the demo shows, or correct it.")
+            # The page plays the uploaded clip back, at the moment it asks about
+            page.wait_for_function(
+                "() => { const v = document.querySelector('video');"
+                " return v && v.readyState >= 2 && v.duration === 60 && v.currentTime === 6 }"
+            )
             _shot("points")
             page.get_by_role("button", name="Yes, that is right").click()
             page.get_by_text("2 of 2, at 0:44").wait_for()
@@ -1982,12 +2019,6 @@ def _check_validation_screens_379(
                 ).fetchall() == [("confirmed",), ("dismissed",)]
                 facts = db.execute("SELECT value, reason FROM codaf.validation_facts").fetchall()
                 assert facts == [(False, "Our product does not do this.")]
-            # Playback is not served yet, so the made-up demo gets a 503: nothing else may fail, and
-            # the page's own rules must let the player ask
-            playing = re.compile(r"status of 503")
-            seen.console.extend(m for m in logged.console if not playing.search(m))
-            seen.page.extend(logged.page)
-            seen.foreign.extend(logged.foreign)
             seen.csp.extend(page.evaluate("window.__csp"))
             ctx.close()
 
@@ -2103,7 +2134,10 @@ def test_floor_agent_panel_in_real_chrome(
             executable_path=CHROME_PATH, headless=True, args=["--no-sandbox"]
         )
         _check_partner_build_378(browser, origin, seen, shots)
-        _check_validation_screens_379(browser, origin, seen, shots, pg_dsn)
+        files_api, client = FilesApi(), volumes._client
+        monkeypatch.setattr(volumes, "_client", lambda token, _: client(token, files_api))
+        monkeypatch.setenv("DATABRICKS_HOST", "workspace.example.com")
+        _check_validation_screens_379(browser, origin, seen, shots, pg_dsn, files_api)
         browser.close()
     seen.assert_clean()
 
