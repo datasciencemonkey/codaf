@@ -1,0 +1,279 @@
+"""#394: the validation app and the developer app are separate parts over a shared core.
+
+Both parts may import core. Core imports neither part, and the parts never import each other.
+Every import counts: at the top of a file, inside a function, under ``TYPE_CHECKING``, and a
+module named in a string (``"codaf.x"``, ``-m codaf.x``). Importing ``codaf.a.b`` also runs
+``codaf/a/__init__.py``, so that counts too when it holds code.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import re
+import subprocess
+import sys
+from collections.abc import Mapping
+from functools import cache
+from pathlib import Path
+
+import pytest
+
+BACKEND = Path(__file__).resolve().parent.parent / "backend"
+
+# A name covers the module and everything under it; the longest match wins. A module that is on
+# no list is core, so a new developer or validation file outside these folders is added here.
+DEVELOPER = (
+    "agentbricks.routing",
+    "api.attention",
+    "api.auth_secure_code",
+    "api.factories",
+    "api.floor_stream",
+    "api.floor_views",
+    "api.github",
+    "api.mcp",
+    "api.omnigent",
+    "api.path_a_app",
+    "api.run_archive",
+    "api.run_chat",
+    "api.run_terminal",
+    "api.run_terminal_control",
+    "api.runs",
+    "api.sandboxes",
+    "api.skills_write",
+    "api.terminal",
+    "auth.secure_code",
+    "cli",
+    "db.repos",
+    "evidence",
+    "execution",
+    "gate",
+    "github",
+    "llm.client",
+    "llm.plan_handoff",
+    "llm.ticket_drafter",
+    "omnigent",
+    "publisher",
+    "skills.publish",
+    "skills.sources",
+    "terminal",
+    "worker",
+)
+VALIDATION = ("api._validation_signals", "api.validations", "validation")
+CORE_INSIDE_A_PART = ("evidence.tree", "github.public_repo")
+
+# Today's exceptions, (importer, imported). Never add one: this list only shrinks, and #394 is
+# done when it is empty.
+ALLOWED = frozenset(
+    {
+        ("agentbricks", "agentbricks.routing"),
+        ("agentbricks", "github.vault"),
+        ("agentbricks.agent", "agentbricks.routing"),
+        ("agentbricks.agent", "github.vault"),
+        ("agentbricks.agent", "llm.plan_handoff"),
+        ("agentbricks.agent", "llm.ticket_drafter"),
+        ("agentbricks.bounded", "db.repos"),
+        ("agentbricks.bounded", "execution.sandbox_sdk"),
+        ("agentbricks.bounded", "llm.ticket_drafter"),
+        ("agentbricks.cards", "db.repos"),
+        ("agentbricks.cards", "llm.plan_handoff"),
+        ("agentbricks.tools", "db.repos"),
+        ("agentbricks.tools", "evidence"),
+        ("agentbricks.tools", "evidence.store"),
+        ("agentbricks.tools", "github.parser"),
+        ("api.floorplan", "api.attention"),
+        ("api.floorplan", "api.sandboxes"),
+        ("api.floorplan", "auth.secure_code"),
+        ("api.floorplan", "github.vault"),
+        ("api.setup", "execution.sandbox_sdk"),
+        ("api.setup", "execution.worker_bootstrap"),
+        ("api.setup", "execution.worker_bootstrap.files"),
+        ("github.public_repo", "execution.sandbox"),
+        ("interfaces.components", "auth.secure_code"),
+        ("interfaces.components", "execution.sandbox"),
+        ("interfaces.components", "execution.worker_bootstrap"),
+        ("interfaces.components", "publisher.run_publisher"),
+        ("memory.conversation", "db.repos"),
+        ("runtime", "execution.sandbox"),
+        ("runtime", "github.vault"),
+        ("runtime", "llm.ticket_drafter"),
+        ("runtime", "omnigent.supervisor"),
+        ("runtime", "terminal.bearer_sidecar"),
+        ("runtime", "terminal.bearer_source"),
+        ("runtime", "terminal.manager"),
+        ("runtime", "terminal.metadata_service"),
+        ("runtime", "terminal.ug_wiring"),
+        ("runtime", "worker.loop"),
+        ("server", "api.path_a_app"),
+        ("skills.service", "auth.secure_code"),
+        ("skills.service", "skills.publish"),
+        ("validation.findings", "evidence"),
+        ("validation.findings", "publisher.bundle_checker"),
+        ("validation.repo_source", "evidence"),
+        ("validation.repo_source", "evidence.runner"),
+        ("validation.review", "evidence"),
+    }
+)
+# Exceptions an open pull request brings, with its number. Each may be present or absent, so the
+# order they land in does not matter; move a landed one to ALLOWED.
+PENDING = {
+    ("validation.file_checks", "evidence"): 392,
+    ("validation.runner", "terminal.bearer_sidecar"): 395,
+}
+# Developer modules the validation app still loads at boot. Lower it when it drops; never raise it.
+LOADED_WITH_DEVELOPER_MODE_OFF = 87
+
+
+def _read_modules() -> dict[str, str]:
+    """Source text by dotted name without the ``codaf.`` prefix; a package is its ``__init__``."""
+    found = {}
+    for path in (BACKEND / "codaf").rglob("*.py"):
+        parts = path.relative_to(BACKEND).with_suffix("").parts
+        if parts[-1] == "__init__":
+            parts = parts[:-1]
+        found[".".join(parts[1:])] = path.read_text(encoding="utf-8")
+    return found
+
+
+MODULES = _read_modules()
+
+
+def _part(module: str) -> str:
+    names = {
+        **dict.fromkeys(DEVELOPER, "developer"),
+        **dict.fromkeys(VALIDATION, "validation"),
+        **dict.fromkeys(CORE_INSIDE_A_PART, "core"),
+    }
+    while module:
+        if module in names:
+            return names[module]
+        module = module.rpartition(".")[0]
+    return "core"
+
+
+# The whole string is a module (or ``module:attribute``), or a command runs one with ``-m``
+MODULE_STRING = re.compile(r"^codaf(?:\.\w+)+(?=(?::\w+)?$)|(?<=-m )codaf(?:\.\w+)+")
+
+
+def _is_docstring(node: ast.AST) -> bool:
+    return isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+
+
+@cache
+def _named_in_code(module: str, source: str, is_package: bool) -> frozenset[str]:
+    """Every absolute dotted name the file imports or holds as a module string."""
+    tree = ast.parse(source)
+    names: set[str] = set()
+    docstrings = {id(n.value) for n in ast.walk(tree) if _is_docstring(n)}
+    package = ["codaf", *module.split(".")] if module else ["codaf"]
+    if not is_package:
+        package = package[:-1]
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = package[: len(package) - node.level + 1] if node.level else []
+            origin = ".".join([*base, *([node.module] if node.module else [])])
+            names.update(f"{origin}.{alias.name}" for alias in node.names)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if id(node) not in docstrings:
+                names.update(MODULE_STRING.findall(node.value))
+    return frozenset(names)
+
+
+@cache
+def _runs_code(source: str) -> bool:
+    return any(not _is_docstring(node) for node in ast.parse(source).body)
+
+
+def _imports(module: str, sources: Mapping[str, str]) -> set[str]:
+    """The ``codaf`` modules that loading or running ``module`` can load directly."""
+    # A module that is also the prefix of another is a package
+    is_package = any(name.startswith(f"{module}.") for name in sources) or not module
+    found: set[str] = set()
+    for name in _named_in_code(module, sources[module], is_package):
+        if not name.startswith("codaf."):
+            continue
+        target = name.removeprefix("codaf.")
+        while target and target not in sources:  # drop the class or function name
+            target = target.rpartition(".")[0]
+        if not target:
+            continue
+        found.add(target)
+        while target := target.rpartition(".")[0]:
+            if _runs_code(sources.get(target, "")):
+                found.add(target)
+    return found - {module}
+
+
+def _crossings(sources: Mapping[str, str]) -> set[tuple[str, str]]:
+    return {
+        (module, target)
+        for module in sources
+        for target in _imports(module, sources)
+        if _part(target) not in ("core", _part(module))
+    }
+
+
+def _complaints(found: set[tuple[str, str]]) -> list[str]:
+    return [
+        *(f"{a} must not import {b}" for a, b in sorted(found - ALLOWED - PENDING.keys())),
+        *(f"{a} no longer imports {b}: delete the entry" for a, b in sorted(ALLOWED - found)),
+    ]
+
+
+def test_no_part_imports_across_the_boundary() -> None:
+    assert _complaints(_crossings(MODULES)) == []
+
+
+def test_every_listed_part_still_exists() -> None:
+    """A renamed module would otherwise turn into core without a word."""
+    listed = {*DEVELOPER, *VALIDATION, *CORE_INSIDE_A_PART}
+    assert sorted(listed - MODULES.keys()) == []
+
+
+@pytest.mark.parametrize(
+    ("importer", "code", "imported"),
+    [
+        ("app", "from codaf.worker.loop import FactoryWorker", "worker.loop"),
+        ("app", "def f():\n    import codaf.worker.loop", "worker.loop"),
+        ("app", "if TYPE_CHECKING:\n    from codaf.worker import loop", "worker.loop"),
+        ("genie.client", "from ..worker import loop", "worker.loop"),
+        ("app", 'PROVIDERS = ("codaf.worker.loop",)', "worker.loop"),
+        ("app", 'CMD = "python -m codaf.worker.loop --once"', "worker.loop"),
+        ("app", "from codaf.evidence.tree import HeadTree", "evidence"),  # the package's own code
+        ("app", "from codaf.validation import status", "validation.status"),
+        ("validation.status", "import codaf.worker.loop", "worker.loop"),
+        ("worker.loop", "import codaf.validation.status", "validation.status"),
+    ],
+)
+def test_a_new_crossing_is_reported(importer: str, code: str, imported: str) -> None:
+    found = _crossings({**MODULES, importer: code})
+    assert f"{importer} must not import {imported}" in _complaints(found)
+
+
+def test_a_stale_exception_is_reported() -> None:
+    found = _crossings({**MODULES, "server": ""})
+    assert _complaints(found) == [
+        "server no longer imports api.path_a_app: delete the entry"
+    ]
+
+
+def test_the_validation_boot_loads_exactly_the_developer_modules_it_still_needs() -> None:
+    """The import steps of a boot, in a fresh process with developer mode off."""
+    boot = """
+import json, sys
+from types import SimpleNamespace
+import codaf.server, codaf.runtime
+from codaf.api.registry import discover_builtin_routers
+discover_builtin_routers(SimpleNamespace(developer_mode=False))
+codaf.runtime.build_component_registry().load_providers()
+print(json.dumps([m for m in sys.modules if m.startswith("codaf.")]))
+"""
+    done = subprocess.run(  # noqa: S603 - this test's own code
+        [sys.executable, "-c", boot], cwd=BACKEND, capture_output=True, text=True, timeout=60
+    )
+    assert done.returncode == 0, done.stderr
+    loaded = {m.removeprefix("codaf.") for m in json.loads(done.stdout.splitlines()[-1])}
+    developer = sorted(m for m in loaded if _part(m) == "developer")
+    assert len(developer) == LOADED_WITH_DEVELOPER_MODE_OFF, developer
