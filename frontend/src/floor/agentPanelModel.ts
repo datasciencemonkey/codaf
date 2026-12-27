@@ -132,3 +132,8 @@ export function formatElapsed(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
+
+/** A turn as the validation view shows it (#378): what it said, without the runs and approvals it named. */
+export function withoutRuns(turn: TurnView): TurnView {
+  return { ...turn, run_ids: [], approval_ids: [] };
+}

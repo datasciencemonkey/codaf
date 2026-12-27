@@ -253,7 +253,7 @@ describe("the palette (#161)", () => {
   });
 
   it("styles every fp-* class the Floor renders, in floor.css or a slice's floor/*.styles.css", () => {
-    const floorSheets = [floorCss, ...Object.entries(componentCss).filter(([f]) => f.startsWith("./floor/")).map(([, css]) => css)];
+    const floorSheets = [floorCss, ...Object.entries(componentCss).filter(([f]) => /^\.\/(floor|validation)\//.test(f)).map(([, css]) => css)];
     const defined = new Set(floorSheets.join("\n").match(/\.fp-[a-z0-9-]+/g)?.map((c) => c.slice(1)));
     const missing = new Set<string>();
     for (const [file, src] of Object.entries(sources)) {
