@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import os
 import tempfile
 import time
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 
@@ -14,6 +16,12 @@ from codaf.protocols import CredentialBroker
 from codaf.terminal.bearer_source import TerminalBearerSource, obo_bearer_source
 
 DEFAULT_OBO_TTL_SECONDS = 3300.0  # Databricks Apps OBO tokens live ~1h; refresh continuously
+# More than one: two open tabs can take turns sending two tokens that were both refused
+_REJECTED_KEPT = 16
+
+
+def _digest(token: str) -> bytes:
+    return hashlib.sha256(token.encode("utf-8", "surrogatepass")).digest()
 
 
 class OboTokenCache:
@@ -30,6 +38,7 @@ class OboTokenCache:
         self._token: str | None = None
         self._expires_at: float = 0.0
         self._listeners: list[Callable[[], None]] = []
+        self._rejected: deque[bytes] = deque(maxlen=_REJECTED_KEPT)
 
     def add_listener(self, callback: Callable[[], None]) -> None:
         """Call ``callback`` (no args, never the token) when a bearer becomes available."""
@@ -38,6 +47,8 @@ class OboTokenCache:
     def update(self, token: str | None) -> None:
         cleaned = (token or "").strip()
         if not cleaned or "\n" in cleaned or "\r" in cleaned:
+            return
+        if self._rejected and _digest(cleaned) in self._rejected:
             return
         was_valid = self.get() is not None
         self._token = cleaned
@@ -65,7 +76,21 @@ class OboTokenCache:
             return 0.0
         return max(0.0, self._expires_at - self._clock())
 
-    def clear(self) -> None:
+    def clear(self, token: str | None = None) -> None:
+        """Forget the cached token.
+
+        With ``token``, a Databricks service answered 401 to that one: forget it only if it is
+        still the cached one, and ignore it if a browser sends it again. Otherwise every request
+        would announce it as a new sign-in and restart the work it just failed. Whether a request
+        is let in never depends on this cache.
+        """
+        if token is not None:
+            cleaned = token.strip()
+            digest = _digest(cleaned)
+            if digest not in self._rejected:
+                self._rejected.append(digest)
+            if cleaned != self._token:
+                return
         self._token = None
         self._expires_at = 0.0
 
