@@ -181,6 +181,7 @@ async def test_a_demo_goes_from_upload_to_answers(case: Case) -> None:
     # Both from the content: the upload said another type, and nothing said a length
     assert (file["state"], file["media_type"], file["duration_s"]) == ("checked", "video/mp4", 10)
     assert (point["title"], point["start_s"], point["state"]) == ("Writes a table", 3, "proposed")
+    assert await record.clip_has_sound(case.db, fid) is True
     (read,) = [w for w in now.work if w["kind"] == "read_demo"]
     assert (read["state"], read["input"]["sound_read"]) == ("done", True)
 
@@ -221,6 +222,40 @@ async def test_the_file_itself_picks_the_reader(
         else {"answer": "supports", "labels": ["Acme\u0007 Sync"], "page": None})
     await case.run()
     assert await case.answers() == [(SQL, source, fid, "supports")]
+
+
+@pytest.mark.parametrize("state", ["received", "rejected", "removed"])
+async def test_a_file_that_did_not_pass_its_check_is_never_opened(case: Case, state: str) -> None:
+    await case.open()
+    fid = await case.upload("demo", "demo.mp4", CLIP)
+    await case.sql("UPDATE codaf.validation_files SET state = %s, reject_code = 'x'", state)
+    now = await case.now()
+    work = Work("w1", "match_evidence", now.cycle["cycle_id"], case.vid, OWNER,
+                {"file_id": fid, "item_ids": [SQL]}, 0, 0)
+    ready = handlers.make_handlers(
+        case.db, host=HOST, transport=httpx.MockTransport(case.fake))
+    for kind in ("match_evidence", "read_demo", "read_diagram"):
+        with pytest.raises(WorkEnded):
+            await ready[kind](work, "token-1", None)  # type: ignore[arg-type]
+    assert case.fake.tokens == set()  # nothing was asked of the volume or the model
+
+
+async def test_a_demo_is_compared_with_its_own_confirmed_points(case: Case) -> None:
+    await case.open()
+    fid, other = [
+        await case.upload("demo", f"{n}.mp4", CLIP + b"\0\0\0\x08free" * n, checked=True)
+        for n in range(2)]
+    for n, (file_id, state) in enumerate(
+        ((fid, "confirmed"), (None, "confirmed"), (other, "confirmed"), (fid, "proposed"),
+         (fid, "dismissed"))):
+        await case.rig.insert(
+            "validation_points", point_id=f"p{n}", cycle_id=(await case.now()).cycle["cycle_id"],
+            title=f"Point {n}", source="demo", file_id=file_id, state=state,
+            team_id="default", launched_by=OWNER)
+    await case.work("match_evidence", SQL, file_id=fid)
+    await case.run()
+    (asked,) = case.fake.asked
+    assert [n for n in range(5) if f"Point {n}" in asked] == [0, 1]
 
 
 async def test_points_that_cannot_be_stored_are_dropped(
@@ -471,6 +506,12 @@ async def test_an_item_that_cannot_be_answered_does_not_end_the_wait_of_another(
         assert [(a[0], a[3]) for a in await case.answers()] == [(API, "not_found")]
     else:
         assert (row["state"], row["polls"]) == ("waiting", 1) and await case.answers() == []
+        assert (await case.now()).work[0]["input"]["failed_items"] == {SQL: "statement_failed"}
+        # Once it can be answered, it no longer counts as failed
+        case.fake.sql.answers = {}
+        await case.rig.make_due()
+        await case.run()
+        assert (await case.now()).work[0]["input"]["failed_items"] == {}
 
 
 async def test_a_missing_grant_keeps_its_statement_for_the_screen_only(

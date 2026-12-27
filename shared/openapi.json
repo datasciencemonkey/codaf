@@ -12267,6 +12267,26 @@
             ],
             "title": "Error Code"
           },
+          "needs": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Needs",
+            "description": "What to ask an admin for, when access is missing: a sentence, or the exact SQL to run. It can name the owner, so show it only to them"
+          },
+          "failed_items": {
+            "items": {
+              "$ref": "#/components/schemas/WorkItemErrorView"
+            },
+            "type": "array",
+            "title": "Failed Items",
+            "description": "log_check: items that could not be checked, also while it waits for others"
+          },
           "updated_at": {
             "type": "string",
             "title": "Updated At"
@@ -12281,6 +12301,8 @@
           "waiting_for",
           "file_id",
           "error_code",
+          "needs",
+          "failed_items",
           "updated_at"
         ],
         "title": "ValidationWorkView",
@@ -12303,6 +12325,25 @@
           "validations"
         ],
         "title": "ValidationsView"
+      },
+      "WorkItemErrorView": {
+        "properties": {
+          "item_id": {
+            "type": "string",
+            "title": "Item Id"
+          },
+          "error_code": {
+            "type": "string",
+            "title": "Error Code"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "item_id",
+          "error_code"
+        ],
+        "title": "WorkItemErrorView"
       },
       "WorkerMessageRequest": {
         "properties": {

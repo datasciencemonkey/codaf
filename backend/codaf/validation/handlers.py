@@ -196,6 +196,7 @@ class _Handlers:
         await store(
             record.mark_file_checked, file["file_id"],
             media_type=checked.media_type, duration_s=checked.duration_s,
+            has_sound=checked.has_sound,
         )
 
     async def read_demo(self, work: Work, token: str, store: Store) -> None:
@@ -286,6 +287,9 @@ class _Handlers:
             )
         except GatewayError as error:
             await keep(error.found)
+            # For the owner: one item can fail while the row goes on waiting for the others
+            if error.failed or work.input.get("failed_items"):
+                await store(_note, work.work_id, {"failed_items": error.failed})
             # An item that can never be answered must not end the wait of the others
             if error.waiting and isinstance(error, NoRowsYet | PermanentFailure):
                 if not work.last_poll:
