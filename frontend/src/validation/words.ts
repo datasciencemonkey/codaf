@@ -1,4 +1,4 @@
-import type { ChecklistItem, Evidence, FileKind, ItemStatus, PartnerType, ProofSource, ValidationStage, ValidationView } from "../api/validations";
+import type { ChecklistItem, Evidence, FileKind, ItemStatus, PartnerType, ProofSource, Stop, ValidationStage, ValidationView } from "../api/validations";
 import type { MarkKind } from "../floor/StateMark";
 
 /**
@@ -98,10 +98,25 @@ const REJECTED: Readonly<Record<string, string>> = {
 export const rejectedWords = (code: string | null) => REJECTED[code ?? ""] ?? "This file could not be opened. Export it again and upload the new one.";
 
 export const ALERT: Readonly<Record<ValidationView["alerts"][number]["kind"], string>> = {
-  renewal_started: "It is time to check this again.",
+  new_check_started: "A new check has started.",
   no_longer_compliant: "Something you showed before no longer holds.",
   needs_new_evidence: "This needs newer evidence.",
-  lapsed: "This needs to be checked again before it counts.",
+  time_to_check_again: "It is time to check this again.",
+};
+
+/** What the server says once a package is sent; said here too, until the page has read it. */
+export const SENT = "Ready for Databricks to review. A partner engineer makes the final decision.";
+
+/** What keeps a package from being sent, and where to do something about it. */
+export const STOP: Readonly<Record<Stop, string>> = {
+  track_not_confirmed: "The partner type is not confirmed yet.",
+  expectations_not_confirmed: "The description is not written yet.",
+  no_demo: "There is no demo that could be opened yet.",
+  no_diagram: "There is no diagram that could be opened yet.",
+  must_pass_failed: "Something you showed speaks against a must-have item.",
+  must_pass_conflict: "Your evidence disagrees about a must-have item.",
+  score_too_low: "The score is under 60.",
+  already_sent: "This was already sent.",
 };
 
 /** "1:12": a moment in a clip. */

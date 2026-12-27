@@ -179,6 +179,8 @@
   border: 1px solid var(--rule);
   background: var(--surface);
   scroll-margin-top: calc(var(--bar-h) + var(--space-4));
+  /* Names have no length to rely on, and nothing in the step may widen it */
+  overflow-wrap: anywhere;
 }
 
 /* The approval card's two crop corners: this is the sheet's callout */
@@ -227,7 +229,8 @@
 
 /* It takes focus when a step is done, to be read; it is not a control */
 .fp-val-desk-title:focus-visible,
-.fp-val-ask-title:focus-visible {
+.fp-val-ask-title:focus-visible,
+.fp-val-took:focus-visible {
   outline: none;
 }
 
@@ -314,7 +317,7 @@
   display: inline-flex;
   align-items: center;
   min-height: 40px;
-  padding: 0 var(--space-4);
+  padding: var(--space-2) var(--space-4);
   border-radius: var(--radius);
   background: var(--accent);
   color: var(--on-accent);
@@ -379,6 +382,10 @@ a.fp-val-quiet:hover {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2) var(--space-3);
+}
+
+.fp-val-row > .fp-text-btn {
+  flex: none;
 }
 
 .fp-val-start {
@@ -846,6 +853,8 @@ span.fp-val-time {
   grid-template-columns: 112px minmax(0, 1fr);
   gap: var(--space-2) var(--space-4);
   margin: var(--space-2) 0 0;
+  /* File names, ids and hashes often have nowhere to break */
+  overflow-wrap: anywhere;
 }
 
 .fp-val-facts > dt {
@@ -1205,6 +1214,141 @@ span.fp-val-time {
   overflow-wrap: anywhere;
 }
 
+/* ---------------------------------------------------------------- the package */
+
+.fp-val-plain {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+.fp-val-package {
+  border-top: 1px solid var(--rule);
+}
+
+.fp-val-part {
+  border-bottom: 1px solid var(--rule);
+}
+
+.fp-val-part > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--space-3);
+  min-height: 44px;
+  padding: var(--space-2) 0;
+  cursor: pointer;
+  list-style: none;
+}
+
+.fp-val-part > summary::-webkit-details-marker {
+  display: none;
+}
+
+/* The checklist's chevron, drawn here because a summary cannot hold state */
+.fp-val-part > summary::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: 0 var(--space-1) 0 2px;
+  border-right: 1.25px solid var(--ink-muted);
+  border-bottom: 1.25px solid var(--ink-muted);
+  transform: rotate(-45deg);
+  transition: transform var(--dur-1) var(--ease-out);
+}
+
+.fp-val-part[open] > summary::before {
+  transform: rotate(45deg);
+}
+
+.fp-val-part-title {
+  font-weight: 500;
+}
+
+.fp-val-part-count {
+  margin-left: auto;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-secondary);
+}
+
+/* Said in a word and drawn in ink: the amber is for things that are wrong */
+.fp-val-changed {
+  padding: 0 var(--space-2);
+  border-radius: var(--radius);
+  background: var(--ink);
+  color: var(--canvas);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.fp-val-part-body {
+  display: grid;
+  gap: var(--space-3);
+  padding: 0 0 var(--space-4) 24px;
+}
+
+.fp-val-part-body .fp-val-mono {
+  overflow-wrap: anywhere;
+}
+
+.fp-val-stale,
+.fp-val-confirm {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--rule-strong);
+  background: var(--surface);
+}
+
+.fp-val-stale {
+  grid-template-columns: minmax(0, 1fr);
+  border-color: var(--warn-border);
+}
+
+.fp-val-stale.fp-val-toast {
+  margin-bottom: var(--space-5);
+}
+
+.fp-val-stale .fp-val-mono {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.fp-val-send {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-4);
+  padding-bottom: var(--space-1);
+}
+
+.fp-val-review:focus-visible {
+  outline: none;
+}
+
+.fp-val-message {
+  padding: var(--space-3);
+  border: 1px solid var(--rule-strong);
+  background: var(--canvas);
+  font-size: 13px;
+  line-height: 20px;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.fp-val-unread {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.fp-val-unread > ul {
+  gap: 0;
+}
+
 /* ---------------------------------------------------------------- the list */
 
 .fp-val-tasks {
@@ -1328,6 +1472,35 @@ span.fp-val-time {
 @media (max-width: 640px) {
   .fp-val-page {
     padding: var(--space-3) var(--space-4) var(--space-7);
+  }
+
+  /*
+   * The resting composer would lie over the next step's button. Here it stands at the end of the
+   * page instead, at the bottom of the screen when the page is short. Opened, it is the same sheet.
+   */
+  .fp-shell:has(.fp-val-page) {
+    display: flex;
+    flex-direction: column;
+    min-height: 100svh;
+  }
+
+  .fp-shell:has(.fp-val-page) > .fp-stage.fp-home {
+    flex: 1;
+    min-height: 0;
+  }
+
+  .fp-shell:has(.fp-val-page) > .fp-agent[data-size="pill"] {
+    position: relative;
+    right: auto;
+    bottom: auto;
+    left: auto;
+    flex: none;
+    margin: 0 var(--space-3) calc(var(--space-3) + env(safe-area-inset-bottom, 0px));
+    box-shadow: none;
+  }
+
+  .fp-shell:has(> .fp-agent[data-size="pill"]) .fp-val-page {
+    padding-bottom: var(--space-7);
   }
 
   .fp-val-back {

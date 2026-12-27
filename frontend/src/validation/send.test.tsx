@@ -1,0 +1,473 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiProvider } from "../api/context";
+import { createFakeApi, type FakeApi } from "../api/fake";
+import { ApiError } from "../api/views";
+import { FloorShell } from "../floor/FloorShell";
+import { splitSupplier, withSupplier } from "./colleague";
+
+// Review, send, a new check and asking a colleague (#379), through the real client on the fake.
+
+const open = (api: FakeApi, id: string) => {
+  window.history.replaceState(null, "", `#validations/${id}`);
+  return render(
+    <ApiProvider api={api}>
+      <FloorShell />
+    </ApiProvider>
+  );
+};
+const press = async (name: string | RegExp) => {
+  const [found] = await screen.findAllByRole("button", { name });
+  await act(async () => fireEvent.click(found));
+};
+const world = (api: FakeApi, id: string) => api.fake.world.validations.list.find((v) => v.id === id)!;
+const count = (api: FakeApi, request: string) => api.fake.requests.filter((r) => r === request).length;
+const part = (name: string) => document.querySelector<HTMLDetailsElement>(`details[data-part="${name}"]`)!;
+const sent = () => screen.findByRole("heading", { level: 3, name: "Ready for Databricks to review. A partner engineer makes the final decision." });
+/** The two-step path of the held button: a press, then a second one. */
+const hold = async () => {
+  await press("Hold to send");
+  await press("Confirm send");
+};
+
+beforeEach(() => window.localStorage.setItem("pf-view", "validation"));
+afterEach(() => {
+  vi.useRealTimers();
+  window.sessionStorage.clear();
+  window.history.replaceState(null, "", window.location.pathname);
+});
+
+const BAD_GATEWAY = { status: 502, body: { detail: "Bad gateway" } };
+/** Another tab changes the package and approves what it then is. `signal`: this page is told of it. */
+async function otherTabApproves(api: FakeApi, id: string, { signal = false, readsFail = false } = {}) {
+  world(api, id).expectations = "Another tab wrote this.";
+  const { manifest_sha256 } = await api.validations.getPackage(id);
+  if (readsFail) api.fake.world.failures[`GET /api/validations/${id}/package`] = BAD_GATEWAY;
+  if (signal) await act(async () => void (await api.validations.approvePackage(id, manifest_sha256)));
+  else world(api, id).approved = manifest_sha256;
+}
+const sends = (api: FakeApi, id: string) => count(api, `POST /api/validations/${id}/package/send`);
+
+describe("reading and sending the package", () => {
+  it("cannot send what another tab approved while this tab's reads fail", async () => {
+    const api = createFakeApi("validations");
+    open(api, "approved");
+    await screen.findByRole("button", { name: "Hold to send" });
+    await otherTabApproves(api, "approved", { signal: true, readsFail: true });
+    await screen.findByText(/could not check that this is still the package you approved/);
+    expect(screen.queryByText(/It has not been sent yet/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Hold to send" })).toBeNull();
+    delete api.fake.world.failures["GET /api/validations/approved/package"];
+    await press("Check again");
+    await screen.findByText(/Something changed since you opened this/);
+    expect(screen.queryByRole("button", { name: "Hold to send" })).toBeNull();
+    expect(sends(api, "approved")).toBe(0);
+  });
+
+  it("asks before it sends, so an approval it never heard of is found, and sends nothing if it cannot ask", async () => {
+    const api = createFakeApi("validations");
+    open(api, "approved");
+    await screen.findByRole("button", { name: "Hold to send" });
+    api.fake.world.failures["GET /api/validations/approved/package"] = BAD_GATEWAY;
+    await hold();
+    await screen.findByText(/could not check/);
+    expect(screen.queryByText(/do not know yet if it arrived/)).toBeNull();
+    delete api.fake.world.failures["GET /api/validations/approved/package"];
+    await press("Check again");
+    await screen.findByRole("button", { name: "Hold to send" });
+    await otherTabApproves(api, "approved"); // and no word of it
+    await hold();
+    await screen.findByText(/Something changed since you opened this/);
+    expect(sends(api, "approved")).toBe(0);
+  });
+
+  it("says nothing about a send from the failed check until the package was read again", async () => {
+    const api = createFakeApi("validations");
+    const shown = await api.validations.getPackage("approved");
+    open(api, "approved");
+    await screen.findByRole("button", { name: "Hold to send" });
+    expect(screen.getByText(/It has not been sent yet/)).toBeTruthy();
+    let answer = (_: typeof shown) => {};
+    vi.spyOn(api.validations, "getPackage")
+      .mockRejectedValueOnce(new ApiError(502, "Bad gateway"))
+      .mockImplementation(() => new Promise((done) => (answer = done)));
+    await hold();
+    await screen.findByText("Bad gateway");
+    expect(screen.queryByText(/It has not been sent yet/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Hold to send" })).toBeNull();
+    await act(async () => answer(shown));
+    await screen.findByRole("button", { name: "Hold to send" });
+    expect(screen.getByText(/It has not been sent yet/)).toBeTruthy();
+    expect(sends(api, "approved")).toBe(0);
+  });
+
+  it("names what it showed when it sends, so the server refuses a change in between", async () => {
+    const api = createFakeApi("validations");
+    const shown = await api.validations.getPackage("approved");
+    open(api, "approved");
+    await screen.findByRole("button", { name: "Hold to send" });
+    await otherTabApproves(api, "approved");
+    vi.spyOn(api.validations, "getPackage").mockResolvedValueOnce(shown);
+    const send = vi.spyOn(api.validations, "sendPackage");
+    await hold();
+    await screen.findByText(/Something changed since you opened this/);
+    expect(send).toHaveBeenCalledWith("approved", shown.manifest_sha256);
+    expect(world(api, "approved").sent).toBeNull();
+    // One thing to do, and it is not to send again
+    expect(screen.queryByText(/Send it again|approve it again/i)).toBeNull();
+  });
+
+  // Another tab changed, approved and already sent the package this tab still shows
+  it.each([
+    ["the page finds out when it asks", false, false],
+    ["the server refuses it", true, false],
+    ["the server refuses it and nothing can be read after that", true, true],
+  ])("ends on what was sent when another package went out first: %s", async (_how, between, readsFail) => {
+    const api = createFakeApi("validations");
+    const shown = await api.validations.getPackage("approved");
+    const PACKAGE = "GET /api/validations/approved/package";
+    open(api, "approved");
+    await screen.findByRole("button", { name: "Hold to send" });
+    await otherTabApproves(api, "approved");
+    const other = await api.validations.getPackage("approved");
+    Object.assign(world(api, "approved"), { sent: { ...other, state: "written", can_send: false }, sentAt: "2026-12-20T10:00:00Z" }); // and no word of it
+    if (between) vi.spyOn(api.validations, "getPackage").mockResolvedValueOnce(shown);
+    if (readsFail) Object.assign(api.fake.world.failures, { [PACKAGE]: BAD_GATEWAY, "GET /api/validations/approved": BAD_GATEWAY });
+    await hold();
+    await screen.findByText("This was already sent. Start a new check to change anything.");
+    expect(screen.queryByRole("button", { name: /Hold to send|Approve this/ })).toBeNull();
+    expect(screen.queryByText(/Send it again|It has not been sent yet|do not know yet/)).toBeNull();
+    if (readsFail) {
+      for (const key of Object.keys(api.fake.world.failures)) delete api.fake.world.failures[key];
+      await press("Check again");
+    }
+    await sent();
+    const panel = await screen.findByRole("region", { name: "What was sent" });
+    await within(panel).findByText("Another tab wrote this.");
+    // Why the press did not send is still there to read
+    expect(screen.getByText("This was already sent. Start a new check to change anything.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Hold to send|Approve this/ })).toBeNull();
+    expect(sends(api, "approved")).toBe(between ? 1 : 0);
+    expect(world(api, "approved").sent!.manifest_sha256).toBe(other.manifest_sha256);
+  });
+
+  it("does not offer to send another tab's approval of another package", async () => {
+    const api = createFakeApi("validations");
+    open(api, "approved");
+    await screen.findByRole("button", { name: "Hold to send" });
+    await otherTabApproves(api, "approved", { signal: true });
+    await screen.findByText(/Something changed since you opened this/);
+    expect(screen.queryByRole("button", { name: "Hold to send" })).toBeNull();
+    expect(part("description").textContent).not.toContain("Another tab wrote this.");
+  });
+
+  it("asks for a new approval when the old one no longer counts", async () => {
+    const api = createFakeApi("validations");
+    open(api, "approved");
+    await screen.findByRole("button", { name: "Hold to send" });
+    world(api, "approved").approved = null;
+    await hold();
+    expect((await screen.findByRole("alert")).textContent).toBe("Your approval no longer counts. Approve the package again.");
+    expect(screen.getByRole("button", { name: "Approve this package" })).toBeTruthy();
+    expect(sends(api, "approved")).toBe(0);
+  });
+
+  it.each([
+    ["was answered", null],
+    ["lost its answer", { status: 504, code: "", message: "Gateway timeout", anyway: true }],
+  ])("says it was sent when the send %s and the page cannot be read again", async (_how, answer) => {
+    const api = createFakeApi("validations");
+    api.fake.world.validations.sendAnswers = answer;
+    open(api, "approved");
+    await screen.findByRole("button", { name: "Hold to send" });
+    api.fake.world.failures["GET /api/validations/approved"] = BAD_GATEWAY;
+    await hold();
+    await sent();
+    expect(screen.getByText("It was sent. This is what went out.")).toBeTruthy();
+    expect(screen.queryByText(/You approved this package|do not know yet/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Approve this|Hold to send/ })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Send the package you approved." })).toBeNull();
+  });
+
+  it("shows every field the server gives, then approves and sends once", async () => {
+    const api = createFakeApi("validations");
+    open(api, "review");
+    const approve = await screen.findByRole("button", { name: "Approve this package" });
+    const { manifest } = await api.validations.getPackage("review");
+    const text = document.querySelector(".fp-val-package")!.textContent!;
+    // Each leaf of the manifest is on the page, as it is or in its words
+    for (const leaf of [
+      manifest.partner_name, manifest.product_name, manifest.expectations, manifest.checklist, manifest.checklist_sha256, manifest.commit_sha!,
+      manifest.app_version, `score ${manifest.score}`, ...manifest.points.map((p) => p.title), ...manifest.items.map((i) => i.title),
+      ...[...manifest.files, ...manifest.removed_files].flatMap((f) => [f.name, f.sha256, f.file_id]), "The product does not do this.", "We keep table names only",
+    ]) expect(text).toContain(leaf);
+    expect(text).toContain("It spoke against: Writes to managed tables by default");
+    expect(screen.getByRole("main").textContent).not.toMatch(/this is everything|passed|certified/i);
+
+    fireEvent.click(approve);
+    fireEvent.click(approve);
+    await screen.findByRole("button", { name: "Hold to send" });
+    expect(count(api, "POST /api/validations/review/package/approve")).toBe(1);
+    expect(count(api, "POST /api/validations/review/package/send")).toBe(0);
+    await hold();
+    await sent();
+    expect(count(api, "POST /api/validations/review/package/send")).toBe(1);
+    const panel = await screen.findByRole("region", { name: "What was sent" });
+    await within(panel).findByText("setup-guide.pdf", { exact: false, selector: "li" });
+    expect(within(panel).queryByRole("button", { name: /send|approve/i })).toBeNull();
+  });
+
+  it("never swaps the package under the reader, or approves one that was not shown", async () => {
+    const api = createFakeApi("validations");
+    open(api, "review");
+    await screen.findByRole("button", { name: "Approve this package" });
+    // Another tab changes the description
+    await act(async () => void (await api.validations.setExpectations("review", "It also reads Genie answers.")));
+    expect((await screen.findByRole("alert")).textContent).toContain("Something changed since you opened this");
+    expect(part("description").textContent).not.toContain("Genie");
+    expect(screen.queryByRole("button", { name: "Approve this package" })).toBeNull();
+    await press("Show what changed");
+    expect(part("description").textContent).toContain("It also reads Genie answers.");
+    expect([...document.querySelectorAll(".fp-val-part")].filter((p) => p.textContent!.includes("Changed")).map((p) => p.getAttribute("data-part"))).toEqual(["description"]);
+    await press("Approve this package");
+    await screen.findByRole("button", { name: "Hold to send" });
+
+    // The same after approving: the approval no longer counts, and says so
+    await act(async () => void (await api.validations.setExpectations("review", "And writes tables.")));
+    await screen.findByText(/Something changed since you opened this/);
+    expect(screen.queryByRole("button", { name: "Hold to send" })).toBeNull();
+  });
+
+  it("is refused by the server if the change was not seen yet, and then shows it", async () => {
+    const api = createFakeApi("validations");
+    open(api, "review");
+    await screen.findByRole("button", { name: "Approve this package" });
+    world(api, "review").expectations = "Changed with no signal yet."; // no frame
+    const approve = vi.spyOn(api.validations, "approvePackage");
+    await press("Approve this package");
+    await screen.findByText(/Something changed since you opened this/);
+    // It named what was on screen, not what the server has now
+    expect(approve).toHaveBeenCalledTimes(1);
+    expect(approve.mock.calls[0][1]).not.toBe((await api.validations.getPackage("review")).manifest_sha256);
+    expect(world(api, "review").approved).toBeNull();
+  });
+
+  it("says a send that did not finish is safe to repeat, and one that did finish is not repeated", async () => {
+    const api = createFakeApi("validations");
+    const lost = { status: 504, code: "", message: "Gateway timeout" };
+    api.fake.world.validations.sendAnswers = lost;
+    const { unmount } = open(api, "approved");
+    await hold();
+    expect((await screen.findByRole("alert")).textContent).toMatch(/do not know yet if it arrived.*never be there twice/);
+    await hold();
+    await sent();
+    unmount();
+
+    // The answer was lost, but it had gone out: no second send, no error
+    const other = createFakeApi("validations");
+    other.fake.world.validations.sendAnswers = { ...lost, anyway: true };
+    open(other, "approved");
+    await hold();
+    await sent();
+    expect(count(other, "POST /api/validations/approved/package/send")).toBe(1);
+    expect(screen.queryByText(/do not know yet/)).toBeNull();
+  });
+
+  it("says why a send was refused", async () => {
+    const api = createFakeApi("validations");
+    api.fake.world.validations.sendAnswers = { status: 409, code: "cannot_send", message: "This is not ready to send.", stops: ["no_diagram", "a_new_one"] };
+    open(api, "approved");
+    await hold();
+    expect((await screen.findByRole("alert")).textContent).toBe("This is not ready to send.");
+    expect(screen.getByText("There is no diagram that could be opened yet.")).toBeTruthy();
+  });
+
+  it.each(["storage_refused", "outside_outbox", "settings_missing"])("shows the server's own words for %s, which is no doubt about a send", async (code) => {
+    const api = createFakeApi("validations");
+    api.fake.world.validations.sendAnswers = { status: 500, code, message: "The server's own words." };
+    open(api, "approved");
+    await hold();
+    expect((await screen.findByRole("alert")).textContent).toBe("The server's own words.");
+    expect(screen.queryByText(/do not know yet/)).toBeNull();
+    expect(screen.getByText(/It has not been sent yet/)).toBeTruthy();
+  });
+
+  it("claims nothing about a send that got no answer while the package cannot be read", async () => {
+    const api = createFakeApi("validations");
+    api.fake.world.validations.sendAnswers = { status: 504, code: "", message: "Gateway timeout" };
+    open(api, "approved");
+    await screen.findByRole("button", { name: "Hold to send" });
+    const send = api.validations.sendPackage;
+    vi.spyOn(api.validations, "sendPackage").mockImplementationOnce((...a) => {
+      api.fake.world.failures["GET /api/validations/approved/package"] = BAD_GATEWAY;
+      return send(...a);
+    });
+    await hold();
+    await screen.findByText("We do not know yet if it arrived. Check again to find out.");
+    expect(screen.queryByText(/It has not been sent yet/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Hold to send" })).toBeNull();
+    delete api.fake.world.failures["GET /api/validations/approved/package"];
+    await press("Check again");
+    await screen.findByRole("button", { name: "Hold to send" });
+  });
+
+  it("says where a send that failed may have left an older package", async () => {
+    const api = createFakeApi("validations");
+    world(api, "review").leftover = "/Volumes/main/partyfact/outbox/c1.zip";
+    open(api, "review");
+    expect((await screen.findByText(/may have left an older package/)).closest("[role=status]")!.textContent).toContain("/Volumes/main/partyfact/outbox/c1.zip");
+  });
+
+  it("follows a send from another tab", async () => {
+    const api = createFakeApi("validations");
+    open(api, "approved");
+    await screen.findByRole("button", { name: "Hold to send" });
+    await act(async () => void (await api.validations.sendPackage("approved", (await api.validations.getPackage("approved")).manifest_sha256)));
+    await sent();
+    expect(screen.queryByRole("button", { name: "Hold to send" })).toBeNull();
+  });
+
+  it("is calm while the server has no package yet", async () => {
+    const api = createFakeApi("validations");
+    api.fake.world.validations.soon = true;
+    open(api, "review");
+    expect(await screen.findByText(/not ready yet/)).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
+describe("a new check", () => {
+  it("says what stays and what goes before it starts, from the code and after sending", async () => {
+    const api = createFakeApi("validations");
+    open(api, "sent");
+    await sent();
+    await press("Check my latest code");
+    const box = screen.getByRole("group", { name: "Start a new check" });
+    expect(document.activeElement).toBe(within(box).getByRole("button", { name: "Cancel" }));
+    expect(box.textContent).toMatch(/newest commit in acme\/reports.*words about 1 item does not carry over.*already sent is not changed/);
+    expect(count(api, "POST /api/validations/sent/cycles")).toBe(0);
+    await act(async () => fireEvent.click(within(box).getByRole("button", { name: "Start a new check" })));
+    await waitFor(() => expect(world(api, "sent")).toMatchObject({ cycle: 2, sentAt: null, commit: null }));
+    await screen.findByRole("heading", { level: 3, name: /^Show more for this item/ });
+  });
+});
+
+describe("a new check on the page that sent the last one", () => {
+  const ID = "approved";
+  /** The page says what the server says, and never that this check's package went out. */
+  const agrees = async (api: FakeApi, code: string) => {
+    const { next_step } = await api.validations.get(ID);
+    expect(next_step.code).toBe(code);
+    await waitFor(() => expect(document.querySelector(".fp-val-desk-title")!.textContent).toBe(next_step.text));
+    expect(document.querySelector(".fp-val-desk-who")!.textContent).toBe("Your next step");
+    expect(screen.queryByText(/It was sent/)).toBeNull();
+  };
+  /** The checks of the new round are done, and nothing is missing. */
+  const checked = (api: FakeApi, before: Pick<ReturnType<typeof world>, "evidence" | "commit">) =>
+    act(async () => {
+      Object.assign(world(api, ID), before);
+      await api.validations.setExpectations(ID, "The second round.");
+    });
+
+  it.each(["at once", "slowly"])("follows the server to review and to send when reads answer %s", async (how) => {
+    const api = createFakeApi("validations");
+    if (how === "slowly") {
+      const { get, getPackage } = api.validations;
+      const late = <T,>(value: T) => new Promise<T>((done) => setTimeout(() => done(value), 60));
+      vi.spyOn(api.validations, "get").mockImplementation((id) => get(id).then(late));
+      vi.spyOn(api.validations, "getPackage").mockImplementation((id) => getPackage(id).then(late));
+    }
+    const { evidence, commit } = world(api, ID);
+    open(api, ID);
+    await screen.findByRole("button", { name: "Hold to send" });
+    await hold();
+    await sent();
+    await press(/^(Check my latest code|Start a new check)$/);
+    await act(async () => fireEvent.click(within(screen.getByRole("group", { name: "Start a new check" })).getByRole("button", { name: "Start a new check" })));
+    await checked(api, { evidence, commit });
+    await screen.findByRole("button", { name: "Approve this package" });
+    await agrees(api, "review_package");
+    await press("Approve this package");
+    await screen.findByRole("button", { name: "Hold to send" });
+    await agrees(api, "send_package");
+    await hold();
+    await sent();
+    expect(sends(api, ID)).toBe(2);
+  });
+
+  it("follows the server when this page never heard that the validation was sent", async () => {
+    const api = createFakeApi("validations");
+    const { evidence, commit } = world(api, ID);
+    open(api, ID);
+    await screen.findByRole("button", { name: "Hold to send" });
+    api.fake.world.failures[`GET /api/validations/${ID}`] = BAD_GATEWAY;
+    await hold();
+    await sent();
+    // Another tab starts the next check, and it is ready for review before this page can read again
+    await act(async () => void (await api.validations.startNewCheck(ID)));
+    await checked(api, { evidence, commit });
+    expect(screen.getByText("It was sent. This is what went out.")).toBeTruthy();
+    delete api.fake.world.failures[`GET /api/validations/${ID}`];
+    await press("Read it again");
+    await screen.findByRole("button", { name: "Approve this package" });
+    await agrees(api, "review_package");
+    // It is this check's package, not a newer version of the one that went out
+    expect(screen.queryByText(/Something changed/)).toBeNull();
+    await press("Approve this package");
+    await screen.findByRole("button", { name: "Hold to send" });
+    await agrees(api, "send_package");
+  });
+});
+
+describe("asking a colleague", () => {
+  it("gives a message about the item, and keeps who supplied the answer", async () => {
+    const written: string[] = [];
+    vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { writeText: async (t: string) => void written.push(t) } }));
+    const api = createFakeApi("validations");
+    open(api, "prove");
+    await press("Ask a colleague");
+    await press("Copy the message");
+    expect(written[0]).toContain("Acme Pipeline");
+    expect(written[0]).toContain("SQL connections carry your User-Agent");
+    expect(written[0]).toContain("https://isvpartners.databricks.com/");
+    vi.unstubAllGlobals();
+    screen.getByRole("button", { name: "Note who supplied it" }).focus();
+    await press("Note who supplied it");
+    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "In your own words" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "In your own words" }), { target: { value: "The driver sets it." } });
+    fireEvent.change(screen.getByRole("textbox", { name: /^Who supplied/ }), { target: { value: "Dana, platform team." } });
+    await press("Save what you said");
+    await waitFor(() => expect(world(api, "prove").evidence["connected.telemetry.sql"][0].words).toBe("The driver sets it.\n\nSupplied by Dana, platform team."));
+    // Opened again, both are there to change
+    await press("Tell us instead");
+    expect((screen.getByRole("textbox", { name: /^Who supplied/ }) as HTMLInputElement).value).toBe("Dana, platform team");
+  });
+
+  it("keeps words and supplier apart, whatever the words are", () => {
+    expect(splitSupplier(withSupplier("a", "Dana"))).toEqual({ words: "a", from: "Dana" });
+    expect(splitSupplier("Supplied by us")).toEqual({ words: "Supplied by us", from: "" });
+    expect(splitSupplier("a\n\nSupplied by b\nmore")).toEqual({ words: "a\n\nSupplied by b\nmore", from: "" });
+  });
+});
+
+it("lists unread files, five at most and the number of the rest", async () => {
+  const api = createFakeApi("validations");
+  const [e] = world(api, "prove").evidence["connected.demo"];
+  world(api, "prove").evidence["connected.telemetry.sql"] = [{ ...e, source: "repo", answer: "not_found", moments: [], not_read: Array.from({ length: 8 }, (_, i) => `src/f${i}.py`) }];
+  open(api, "prove");
+  expect(await screen.findByText("8 files could not be read:")).toBeTruthy();
+  expect(screen.getByText("and 3 more")).toBeTruthy();
+  expect(screen.queryByText("src/f5.py")).toBeNull();
+});
+
+it("goes back to the list from the brand, and to the open validation after the developer view", async () => {
+  const api = createFakeApi("validations");
+  api.fake.world.me.developer_mode = true;
+  open(api, "prove");
+  await screen.findByTestId("validation-page");
+  expect(screen.getByRole("link", { name: "PartyFact" }).getAttribute("href")).toBe("#validations");
+  await press("Developer");
+  await waitFor(() => expect(window.location.hash).toBe("#home"));
+  await press("Validation");
+  await waitFor(() => expect(window.location.hash).toBe("#validations/prove"));
+});

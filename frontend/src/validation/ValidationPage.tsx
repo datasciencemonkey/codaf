@@ -5,7 +5,10 @@ import { DescribePanel } from "./Describe";
 import { FilesPanel } from "./Files";
 import { NextStepDesk } from "./NextStepDesk";
 import { PageContext, usePage, type Page } from "./page";
-import { Outcome, Panel, StageTrack } from "./parts";
+import { Copy, Outcome, Panel, StageTrack } from "./parts";
+import { CodePanel } from "./NewCheck";
+import { SentPanel } from "./PackageDesk";
+import { Stops } from "./PackageContents";
 import { PartnerTypePanel } from "./PartnerType";
 import { DemoPanel } from "./Points";
 import { QuestionsPanel } from "./QuestionSet";
@@ -17,8 +20,8 @@ export function ValidationPage({ id, listHref }: { id: string; listHref: string 
   const { view, error, read, write, live } = useValidation(id);
   const settings = useSettings();
   const page = useMemo<Page | null>(
-    () => view && { id, view, write, editable: view.cycle.is_open, settings: settings.view, settingsError: settings.error, readSettings: settings.read, onSettings: settings.put },
-    [id, view, write, settings.view, settings.error, settings.read, settings.put]
+    () => view && { id, view, write, read, editable: view.cycle.is_open, settings: settings.view, settingsError: settings.error, readSettings: settings.read, onSettings: settings.put },
+    [id, view, write, read, settings.view, settings.error, settings.read, settings.put]
   );
   const back = (
     <a className="fp-val-back" href={listHref}>
@@ -75,6 +78,18 @@ function Alerts() {
           <button type="button" className="fp-text-btn" disabled={busy} onClick={() => void run(() => write((api, id) => api.markAlertSeen(id, a.alert_id)))}>Got it</button>
         </p>
       ))}
+      {view.outbox_leftover && (
+        <div className="fp-val-stale fp-val-toast" role="status">
+          <p>
+            A send that did not finish may have left an older package in your outbox. It is no longer what you approved. PartyFact removes
+            it at your next change or send, or you can delete it yourself:
+          </p>
+          <div className="fp-val-row">
+            <span className="fp-val-mono">{view.outbox_leftover}</span>
+            <Copy text={view.outbox_leftover} label="Copy the path" />
+          </div>
+        </div>
+      )}
       <Outcome error={error} />
     </>
   );
@@ -111,18 +126,18 @@ function Body() {
         <>
           <QuestionsPanel key={String(answers)} open={answers} />
           <ChecklistPanel />
+          <CodePanel />
         </>
       )}
-      {(shown === "review" || shown === "send") && (
+      {(shown === "review" || shown === "send") && view.sent_at === null && !["review_package", "send_package"].includes(step) && (
         <Panel
-          title={shown === "review" ? "Before anything is sent" : view.sent_at ? "What was sent" : "Sending"}
-          note={
-            view.sent_at
-              ? "A Databricks partner engineer reads your package and makes the final decision."
-              : "You read the exact package first: your description, your demo and files, your answers and each item's evidence. Your code never goes in. Nothing is sent until you approve it."
-          }
-        />
+          title="Before anything is sent"
+          note="You read the package first: your description, your demo and files, your answers and each item's evidence. Your code never goes in. Nothing is sent until you approve it and then send it."
+        >
+          <Stops stops={view.stops} />
+        </Panel>
       )}
+      {(shown === "review" || shown === "send") && view.sent_at !== null && <SentPanel />}
     </>
   );
 }

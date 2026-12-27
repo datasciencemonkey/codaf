@@ -12,7 +12,7 @@ command approval is a browser-side re-hash).
   `receipts`. `pending` leaves out anything decided in this tab.
 - `frontend/src/floor/ApprovalCard.tsx`: `ApprovalCard` for every `ApprovalView.kind`, plus
   `StoppedRunCard` (a `RunView` whose `needs_you.reason` is `stopped`) and `AgentText`.
-- `frontend/src/floor/HoldButton.tsx`, `NeedsYou.tsx`, `approvalText.ts` (titles, receipt
+- `frontend/src/components/HoldButton.tsx`, `NeedsYou.tsx`, `approvalText.ts` (titles, receipt
   words, `revealHidden`, `allowedHref`, `cardAnchorId`) and `needsYou.styles.css`.
 - `floorModel.waiting` is now a list of keys (approval ids and `stopped:<run_id>`), and
   `floorModel.stoppedAsks` lists the stopped runs. S0's `WaitingRow` and its CSS are gone.
