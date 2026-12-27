@@ -21,9 +21,8 @@ import secrets
 import threading
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
-from dataclasses import dataclass
 from datetime import UTC, timedelta
-from typing import Any, Literal, Protocol, TypeVar
+from typing import Any, Protocol, TypeVar
 
 from codaf.interfaces.credentials import CredentialProvider, CredentialUnavailableError
 from codaf.interfaces.sandbox import (
@@ -38,6 +37,7 @@ from codaf.interfaces.sandbox import (
     SandboxInfo,
     SandboxNotFoundError,
     SandboxNotRunningError,
+    SandboxReachability,
     SandboxSpec,
     SandboxState,
     is_reusable_sandbox_name,
@@ -165,19 +165,6 @@ def _resource(sandbox_id: str) -> str:
     if not sandbox_id or "/" in sandbox_id:
         raise SandboxNotFoundError(f"sandbox {sandbox_id!r} not found")
     return f"sandboxes/{sandbox_id}"
-
-
-@dataclass(frozen=True, slots=True)
-class SandboxReachability:
-    """What the Sandboxes API last answered, for the Launch readout (#163).
-
-    ``error`` is the SDK error's type name only (never its message, which may echo request
-    detail). ``checked_at`` is epoch seconds.
-    """
-
-    state: Literal["reachable", "unreachable", "needs_sign_in"]
-    checked_at: float | None = None
-    error: str | None = None
 
 
 _NEEDS_SIGN_IN = SandboxReachability(state="needs_sign_in")

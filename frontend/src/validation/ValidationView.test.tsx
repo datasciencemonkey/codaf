@@ -24,7 +24,7 @@ function partnerApi(): FakeApi {
 }
 
 const settled = (api: FakeApi) => waitFor(() => expect(api.fake.requests).toContain("GET /api/conversation"));
-const PARTNER_READS = ["GET /api/agent", "GET /api/conversation", "GET /api/me"];
+const PARTNER_READS = ["GET /api/agent", "GET /api/conversation", "GET /api/me", "GET /api/validations"];
 const viewSwitch = () => screen.findByRole("group", { name: "View" });
 const pick = async (name: string) => fireEvent.click(within(await viewSwitch()).getByRole("button", { name }));
 
@@ -41,7 +41,8 @@ describe("the validation view", () => {
     const api = partnerApi();
     // An old link to a run lands here too
     renderApp(api, "#floor/run/run_05conn");
-    const home = await screen.findByTestId("validation-home");
+    await screen.findByText("A demo recording");
+    const home = screen.getByTestId("validation-home");
     await settled(api);
     expect(window.location.hash).toBe("#validations");
     expect(home.textContent).toContain("A demo recording");

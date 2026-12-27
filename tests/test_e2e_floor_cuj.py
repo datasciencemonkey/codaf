@@ -41,7 +41,9 @@ workstation, Home/Launch, secure-code and v1-loop CUJs into it (Floorplan spec Â
   focus, the next (narrow) reply brings it back to the dock, and on a phone the pill opens into
   a bottom sheet. The view switch (#378) rides it: a developer build opened on the validation
   view goes to the Floor and back while a reply streams, and the reply lands in the same panel;
-  then a build without developer mode shows no switch, no error and no failed request.
+  then a build without developer mode shows no switch, no error and no failed request. There a
+  partner starts a validation (#379), describes it, names the two volumes, confirms what the demo
+  shows and the partner type, and shortens the checklist, all on the real API and Postgres.
 - The Agent sheet (S5, #223), signed in on an in-memory Unity Catalog (``FakeUc``): the 57
   built-in skills are in use before any catalog is chosen, and nothing of them is published
   (#264); choose where skills are stored, add a SKILL.md upload, read it as plain text and
@@ -202,6 +204,9 @@ _FLOOR_VIOLATIONS_JS = """() => {
     }
     return out;
 }"""
+
+# The same on a validation's page (#379)
+_COLUMN_VIOLATIONS_JS = _FLOOR_VIOLATIONS_JS.replace(".fp-home-col", ".fp-val-col")
 
 # Two repos (so the repo bar shows), one run at each kind of station, plus one shipped. No
 # worker runs in this harness, so the seeded states hold. Bay numbers follow start order:
@@ -1852,6 +1857,138 @@ def _check_partner_build_378(browser: Any, origin: str, seen: _Seen, shots: Path
             ctx.close()
 
 
+def _demo_was_read(pg_dsn: str) -> None:
+    """What an upload and the background runner leave behind, until they are part of the app."""
+    with psycopg.connect(pg_dsn, autocommit=True) as db:
+        for kind, name, media, digit in (
+            ("demo", "demo.mp4", "video/mp4", "a"),
+            ("diagram", "plan.png", "image/png", "b"),
+        ):
+            db.execute(
+                "INSERT INTO codaf.validation_files (file_id, cycle_id, team_id, launched_by, kind,"
+                " name, media_type, size_bytes, sha256, duration_s, volume_path, state, checked_at)"
+                " SELECT %s, cycle_id, team_id, launched_by, %s, %s, %s, 1000, %s, %s, %s,"
+                " 'checked', NOW() FROM codaf.validation_cycles",
+                (f"cuj-{kind}", kind, name, media, digit * 64, 96 if kind == "demo" else None,
+                 f"/Volumes/main/partyfact/partyfact_uploads/{kind}"),
+            )
+        seen = ((6, "Signs in <img src=x onerror=window.__xss=1>"), (44, "Runs a SQL query"))
+        for n, (start, title) in enumerate(seen):
+            db.execute(
+                "INSERT INTO codaf.validation_points (point_id, cycle_id, team_id, launched_by,"
+                " title, source, file_id, start_s, state)"
+                " SELECT %s, cycle_id, team_id, launched_by, %s, 'demo', 'cuj-demo', %s, 'proposed'"
+                " FROM codaf.validation_cycles",
+                (f"cuj-point-{n}", title, start),
+            )
+
+
+def _not_yet(route: Any) -> None:
+    detail = {"code": "not_available_yet", "message": "Not available yet."}
+    route.fulfill(status=503, json={"detail": detail})
+
+
+def _check_validation_screens_379(
+    browser: Any, origin: str, seen: _Seen, shots: Path, pg_dsn: str
+) -> None:
+    """From nothing to a shorter checklist, one next step at a time."""
+    for theme in THEMES:
+        for name, size in views(VIEWS).items():
+            with psycopg.connect(pg_dsn, autocommit=True) as db:
+                db.execute("TRUNCATE codaf.validations CASCADE")
+                db.execute(
+                    "UPDATE codaf.validation_settings"
+                    " SET private_volume = NULL, outbox_volume = NULL"
+                )
+            logged = _Seen()
+            ctx, page = _open_page(browser, origin, logged, size, theme, "/")
+
+            def _shot(step: str, page: Any = page, end: str = f"{name}-{theme}") -> None:
+                assert page.evaluate(_COLUMN_VIOLATIONS_JS) == [], step
+                page.wait_for_timeout(300)
+                page.screenshot(path=str(shots / f"379-{step}-{end}.png"), full_page=True)
+
+            def _step(text: str, page: Any = page) -> None:
+                page.get_by_role("heading", name=text, level=3).wait_for()
+
+            page.get_by_role("link", name="Start a validation").click()
+            page.get_by_role("textbox", name="Your company").fill("Acme")
+            page.get_by_role("textbox", name="Your product").fill("Acme Sync")
+            page.get_by_role("button", name="Start the validation").click()
+            _step("Say in your own words what the integration should do.")
+            page.get_by_role("textbox", name="What it does with Databricks").fill(
+                "A person signs in and our product cleans their tables."
+            )
+            page.get_by_role("textbox", name="The User-Agent").fill("Driver/3 (Acme_Sync/1.2)")
+            _shot("describe")
+            page.get_by_role("button", name="Save the description").click()
+            _step("Upload a recording that shows the product working with Databricks.")
+            page.get_by_role("textbox", name="A catalog you can use").fill("main")
+            page.get_by_role("textbox", name="A schema in it").fill("partyfact")
+            _shot("volumes")
+            page.get_by_role("button", name="I ran it, use these").click()
+            page.get_by_role("button", name="Choose a recording").wait_for()
+            # Saved: a reload comes back to the same step
+            page.reload()
+            page.get_by_role("button", name="Choose a recording").wait_for()
+            # The file goes out as it is, and a part that is still to come is said calmly
+            page.route(re.compile(r"/files\?"), _not_yet)
+            page.locator("input[type=file]").set_input_files(
+                {"name": "demo.mp4", "mimeType": "video/mp4", "buffer": b"clip" * 100_000}
+            )
+            page.get_by_text("This part of the app is not ready yet.").wait_for()
+            _shot("upload")
+
+            _demo_was_read(pg_dsn)
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
+            _step("Confirm what the demo shows, or correct it.")
+            _shot("points")
+            page.get_by_role("button", name="Yes, that is right").click()
+            page.get_by_text("2 of 2, at 0:44").wait_for()
+            page.get_by_role("button", name="No, leave it out").click()
+            _step("Confirm the partner type. It decides which checklist applies.")
+            page.get_by_role("radio", name=re.compile("^Connected product")).check()
+            page.get_by_role("button", name="Confirm Connected product").click()
+            _step("Your evidence is being compared with the checklist.")
+            _shot("waiting")
+            with psycopg.connect(pg_dsn, autocommit=True) as db:
+                db.execute("UPDATE codaf.validation_work SET state = 'cancelled'")
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
+            page.get_by_role("heading", name=re.compile("^Show more for this item")).wait_for()
+            asked = page.get_by_role("region", name="Make your list shorter")
+            assert asked.get_by_role("radiogroup").count() == 3  # of 26, and the rest unseen
+            assert page.locator("[data-group=todo] .fp-val-check").count() == 3  # of 44
+            asked.get_by_role("radio", name="No", exact=True).first.check()
+            asked.get_by_role("button", name=re.compile("^Use ")).click()
+            asked.get_by_role("button", name="Save answers").first.click()
+            page.get_by_text(re.compile(r"That took \d+ items? off your list")).wait_for()
+            _shot("prove")
+            assert page.evaluate("window.__xss") is None
+            assert page.locator("main img").count() == 0
+
+            with psycopg.connect(pg_dsn) as db:
+                assert db.execute(
+                    "SELECT product_name, track, user_agent_product, private_volume"
+                    " FROM codaf.validations, codaf.validation_settings"
+                ).fetchall() == [
+                    ("Acme Sync", "connected_isv", "Acme_Sync",
+                     "/Volumes/main/partyfact/partyfact_uploads")
+                ]
+                assert db.execute(
+                    "SELECT state FROM codaf.validation_points ORDER BY start_s"
+                ).fetchall() == [("confirmed",), ("dismissed",)]
+                facts = db.execute("SELECT value, reason FROM codaf.validation_facts").fetchall()
+                assert facts == [(False, "Our product does not do this.")]
+            # Playback is not served yet, so the made-up demo gets a 503: nothing else may fail, and
+            # the page's own rules must let the player ask
+            playing = re.compile(r"status of 503")
+            seen.console.extend(m for m in logged.console if not playing.search(m))
+            seen.page.extend(logged.page)
+            seen.foreign.extend(logged.foreign)
+            seen.csp.extend(page.evaluate("window.__csp"))
+            ctx.close()
+
+
 def test_floor_agent_panel_in_real_chrome(
     pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1963,6 +2100,7 @@ def test_floor_agent_panel_in_real_chrome(
             executable_path=CHROME_PATH, headless=True, args=["--no-sandbox"]
         )
         _check_partner_build_378(browser, origin, seen, shots)
+        _check_validation_screens_379(browser, origin, seen, shots, pg_dsn)
         browser.close()
     seen.assert_clean()
 

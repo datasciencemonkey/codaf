@@ -465,6 +465,19 @@ def test_audit_keeps_developer_mode_off_everywhere_but_dev(tmp_path: Path) -> No
         (root / "app.yaml").write_text(yaml.safe_dump(app, sort_keys=False))
         errors = audit_repo(root)
         assert any(flag in e and "app.yaml" in e for e in errors), (entries, errors)
+    shutil.copy(REPO_ROOT / "app.yaml", root / "app.yaml")
+
+    # A listing's manifest, once there is one, has no business naming the edition at all
+    for name, text in (
+        ("manifest.yaml", f"env:\n  - name: {flag}\n    value: 'true'\n"),
+        ("Manifest.yml", "developer_mode: true\n"),
+    ):
+        (root / name).write_text("version: 1\nname: codaf\n")
+        assert audit_repo(root) == []
+        (root / name).write_text(text)
+        errors = audit_repo(root)
+        assert any(name in e and "developer mode" in e for e in errors), (name, errors)
+        (root / name).unlink()
 
 
 # --- #136 review fixes: no way to turn the flags back on that the audit cannot see ---
@@ -715,6 +728,10 @@ def test_tag_tree_audit_treats_docs_tests_skills_knowhow_and_scripts_as_data(
 
     root = _tag_tree_repo(tmp_path)
     assert audit_git_ref(root, "HEAD") == []
+    # #373: the manifest rule holds for the tree a listing ships too
+    (root / "manifest.yaml").write_text("CODAF_DEVELOPER_MODE: 'true'\n")
+    _commit_all(root)
+    assert any("manifest.yaml" in e for e in audit_git_ref(root, "HEAD"))
 
 
 def test_tag_tree_audit_reads_the_ref_not_the_working_tree(tmp_path: Path) -> None:

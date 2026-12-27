@@ -2,18 +2,13 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from fastapi import APIRouter, Request
 
 from codaf.bootstrap.verifier import MIN_DATABRICKS_CLI_VERSION, inspect_installed_tools
-from codaf.execution.worker_bootstrap.files import (
-    INJECTION_BLOCK_THRESHOLD,
-    INJECTION_FLAG_THRESHOLD,
-)
-
-if TYPE_CHECKING:
-    from codaf.execution.sandbox_sdk import SandboxReachability
+from codaf.interfaces.sandbox import SandboxReachability
+from codaf.interfaces.worker import INJECTION_BLOCK_THRESHOLD, INJECTION_FLAG_THRESHOLD
 
 router = APIRouter(prefix="/api/setup", tags=["setup"])
 

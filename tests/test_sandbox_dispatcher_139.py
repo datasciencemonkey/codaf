@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from tests.fake_sandbox import ExecCall, InMemorySandboxClient
 
+from codaf.db.repos import FactoryConfig
 from codaf.execution import codaf_wrapper
 from codaf.execution.base import ExecutionTarget
 from codaf.execution.sandbox import (
@@ -228,11 +229,21 @@ def test_public_clone_url_accepts_slugs_and_plain_github_https_only() -> None:
         "http://github.com/acme/c",
         "git@github.com:acme/c.git",
         "acme/../c",
+        "acme/..",
+        "https://github.com/acme/..",
         "--upload-pack=x/y",
         "https://github.com/acme/c?x=1",
     ):
         with pytest.raises(SandboxRunError):
             public_clone_url(bad)
+
+
+@pytest.mark.parametrize("repo", ["acme/.git", "https://github.com/acme/.git", "acme/.git.git"])
+def test_a_saved_repo_with_no_name_is_refused_at_launch(repo: str) -> None:
+    """The factory keeps what it was given, so the launch must be the one to refuse it."""
+    with pytest.raises(SandboxRunError) as refused:
+        public_clone_url(FactoryConfig(intent="x", repo=repo).repo)
+    assert refused.value.failure_reason == "unsupported_repo"
 
 
 def test_agent_argv_starts_with_the_raw_binary() -> None:

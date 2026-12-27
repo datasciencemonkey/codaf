@@ -355,7 +355,8 @@ class SandboxBridgeBackend:
             raise TerminalRefusedError(*_UNREACHABLE) from None
         stream = BridgeStream(process, mode, ping_seconds=self._ping_seconds)
         try:
-            await asyncio.wait_for(stream.ready(), self._ready_timeout)
+            async with asyncio.timeout(self._ready_timeout):  # not wait_for: see TerminalRelay
+                await stream.ready()
         except BaseException as exc:
             await stream.close()
             if isinstance(exc, TimeoutError):

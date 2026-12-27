@@ -14,7 +14,11 @@ validation app; on needs `CODAF_BUILD_VARIANT=dev` or a local `CODAF_DEV_MODE=tr
   `prepare_worker` and `omnigent_supervisor`, and `DualListenerServer.path_a_app`. `attach_to`
   takes the None.
 - **The broker is OBO only there.** With the secure-code broker, a session stored before an
-  upgrade would still be used, with no route left to sign it out.
+  upgrade would still be used, with no route left to sign it out. `bootstrap_runtime` refuses to
+  start the validation app with a broker whose `uses_stored_sign_in` is true.
+- **Where the edition is written:** `app.yaml` ("false", what a listing boots from) and
+  `databricks.yml` (`targets.dev.variables`: `developer_mode: "true"` with `build_variant: dev`).
+  The audit holds both, and refuses a root `manifest.yaml` that names the flag at all.
 - **The workspace host used to come from the secure-code service.** Without it,
   `/api/connections` fell back to the app's own host, which would have dropped the workspace from
   `allowed_link_hosts` and blocked Genie's links. The runtime now sets `app.state.workspace_host`.
