@@ -338,11 +338,27 @@ async def test_the_owner_takes_a_validation_through_every_working_route(
         assert view["alerts"] == []
 
         view = await _ok(client, "POST", f"{at}/cycles", status=201)
-        assert (view["cycle"]["number"], view["cycle"]["origin"]) == (2, "resubmit")
+        assert (view["cycle"]["number"], view["cycle"]["origin"]) == (2, "repeated")
         # The claim is not carried over; the no, and its reason, are
         assert _item(view, "connected.docs")["status"] == "open"
         assert _item(view, "connected.jdbc.driver")["status"] == "not_applicable"
         assert await _ok(client, "GET", at) == view
+
+        # The yearly check opens the next one, and nothing in the reply says that it did
+        cycle = view["cycle"]["cycle_id"]
+        assert await record.mark_sent(db_conn, cycle, owner=OWNER)
+        await db_conn.execute("UPDATE codaf.validations SET next_check_at = NOW()")
+        assert await record.open_renewal(db_conn, new["validation_id"])
+        view = await _ok(client, "GET", at)
+        assert (view["cycle"]["number"], view["cycle"]["origin"]) == (3, "repeated")
+        assert [a["kind"] for a in view["alerts"]] == ["new_check_started"]
+        # Nor, a month later, that the one that was sent has run out
+        await db_conn.execute("UPDATE codaf.validations SET valid_until = NOW()")
+        assert await record.raise_alert(db_conn, view["cycle"]["cycle_id"], "lapsed")
+        reply = json.dumps(view := await _ok(client, "GET", at)).lower()
+        assert [a["kind"] for a in view["alerts"]] == ["new_check_started", "time_to_check_again"]
+        for word in ("renewal", "resubmit", "lapsed", "expire", "valid_until"):
+            assert word not in reply
 
 
 async def test_someone_elses_validation_is_not_found_on_every_route(
