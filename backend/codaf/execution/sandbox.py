@@ -78,7 +78,6 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, NoReturn, TypeVar
-from urllib.parse import urlsplit
 
 from codaf.execution import approvals, omni, reusable
 from codaf.execution.artifacts import (
@@ -99,6 +98,7 @@ from codaf.execution.sandbox_sdk import (
     SdkSandboxClient,
     WorkspaceRunFolderReader,
 )
+from codaf.github.public_repo import UnsupportedRepoError, clone_url
 from codaf.interfaces.components import (
     SLOT_SANDBOX_CLIENT,
     SLOT_TARGET_RESOLVER,
@@ -182,8 +182,6 @@ SECURE_CODE_REQUIRED_MESSAGE = (
 )
 
 _SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
-_REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-_URL_PATH_RE = re.compile(r"^/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?(\.git)?$")
 _PID_RE = re.compile(r"^[1-9][0-9]{0,9}$")
 # Never let a token-shaped string from a Sandbox log reach the app log.
 _TOKEN_SHAPES = re.compile(r"eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]+|dapi[0-9a-f]{16,}|Bearer\s+\S+")
@@ -389,30 +387,11 @@ class SandboxAttemptRecord:
 
 
 def public_clone_url(repo: str) -> str:
-    """HTTPS clone URL for a public GitHub repo given as ``owner/name`` or a plain https URL.
-
-    No credentials, query, fragment or custom port are accepted: workers never hold git
-    credentials, and private repos (the app-built bundle, spec §8) are deferred past v1.
-    """
-    repo = (repo or "").strip()
-    if _REPO_SLUG_RE.match(repo) and ".." not in repo:
-        return f"https://github.com/{repo.removesuffix('.git')}.git"
-    parts = urlsplit(repo)
-    if (
-        parts.scheme == "https"
-        and parts.hostname == "github.com"
-        and parts.username is None
-        and parts.password is None
-        and parts.port is None
-        and not parts.query
-        and not parts.fragment
-        and _URL_PATH_RE.match(parts.path)
-        and ".." not in parts.path
-    ):
-        return f"https://github.com{parts.path.removesuffix('.git')}.git"
-    raise SandboxRunError(
-        "unsupported_repo", f"only public GitHub repos are supported in v1, got {repo!r}"
-    )
+    """``codaf.github.public_repo.clone_url``, failing the run as ``unsupported_repo``."""
+    try:
+        return clone_url(repo)
+    except UnsupportedRepoError as exc:
+        raise SandboxRunError("unsupported_repo", str(exc)) from None
 
 
 def agent_argv(prepared: PreparedWorker, prompt: str) -> list[str]:

@@ -93,8 +93,7 @@ from codaf.agentbricks.tools import (
 )
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.genie.client import GenieOneClient
-from codaf.github.public_repo import lookup_public_repo
-from codaf.github.vault import DEFAULT_GITHUB_HOST
+from codaf.github.public_repo import DEFAULT_GITHUB_HOST, lookup_public_repo
 from codaf.interfaces.main_agent import (
     DEFAULT_MAIN_AGENT_MODEL,
     DEVELOPER_TOOLS,

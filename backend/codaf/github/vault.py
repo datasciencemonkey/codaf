@@ -16,8 +16,8 @@ from codaf.github.errors import (
     parse_retry_after_seconds,
     translate_transport_errors,
 )
+from codaf.github.public_repo import DEFAULT_GITHUB_HOST
 
-DEFAULT_GITHUB_HOST = "github.com"
 DEFAULT_DEVICE_SCOPES: tuple[str, ...] = ("repo", "read:org")
 FORBIDDEN_SCOPES = frozenset({"workflow"})
 MAX_PENDING_DEVICE_FLOWS = 8

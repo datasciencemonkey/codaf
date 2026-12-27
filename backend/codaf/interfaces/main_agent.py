@@ -43,6 +43,8 @@ from enum import StrEnum
 from typing import Any, Protocol, runtime_checkable
 
 DEFAULT_MAIN_AGENT_MODEL = "system.ai.claude-opus-5-5"
+# `dispatch_run` proposals (#182, #184): resolved only by the owner in Needs you
+MAIN_AGENT_INTAKE_SOURCE = "main_agent"
 
 MAIN_AGENT_TOOLS: frozenset[str] = frozenset(
     {
