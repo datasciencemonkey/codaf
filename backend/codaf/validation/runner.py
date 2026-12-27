@@ -45,6 +45,7 @@ from codaf.db.leader import (
 from codaf.terminal.bearer_sidecar import OboTokenCache
 from codaf.validation import record
 from codaf.validation.gateway import AccessDenied, AuthExpired, GatewayError, TemporaryFailure
+from codaf.validation.status import ItemResult, Observation, _is_current
 
 logger = logging.getLogger(__name__)
 
@@ -172,15 +173,22 @@ class _Fence:
             if conn not in self.taken_back:  # or the pool would replace it twice
                 await self.pool.putconn(conn)
 
-    async def take_back(self, conn: psycopg.AsyncConnection) -> None:
-        """Close a connection that its user will not give back. The pool replaces it."""
+    async def take_back(
+        self, conn: psycopg.AsyncConnection, still_held: Callable[[], bool]
+    ) -> None:
+        """Close a connection that its user will not give back. The pool replaces it.
+
+        ``still_held`` is asked again after each wait: once its user let go, it may be another's.
+        """
         async with asyncio.timeout(ABORT_SECONDS):
-            if conn.pgconn.transaction_status == TransactionStatus.ACTIVE:
+            if still_held() and conn.pgconn.transaction_status == TransactionStatus.ACTIVE:
                 await conn.cancel_safe(timeout=ABORT_SECONDS)
             # Not while a statement still waits on the socket: its number could be reused
             async with conn.lock:
+                if not still_held():
+                    return
+                self.taken_back.add(conn)
                 await conn.close()
-            self.taken_back.add(conn)
             await self.pool.putconn(conn)
 
 
@@ -199,6 +207,95 @@ async def _lapse(tx: psycopg.AsyncConnection, validation_id: str) -> None:
         validation_id,
     ):
         await record.raise_alert(tx, row["cycle_id"], "lapsed")
+
+
+async def _alert_on_changes(
+    tx: psycopg.AsyncConnection, validation_id: str, owner: str
+) -> bool:
+    """Compare an open renewal with the last package written. True when an alert was raised.
+
+    With the manifest, not with statuses worked out again: what an old cycle's answers count for
+    can change with the validation. An item that manifest does not have is new, not changed.
+    """
+    await tx.execute(
+        "SELECT 1 FROM codaf.validations WHERE validation_id = %s FOR NO KEY UPDATE",
+        (validation_id,),
+    )
+    sent = await _rows(
+        tx,
+        "SELECT p.manifest -> 'items' AS items FROM codaf.validation_packages p"
+        " JOIN codaf.validation_cycles c USING (cycle_id)"
+        " WHERE c.validation_id = %s AND p.state = 'written' ORDER BY c.number DESC LIMIT 1",
+        validation_id,
+    )
+    now = await record.get_validation(tx, validation_id, owner=owner)
+    if not sent or not now.is_open or now.cycle["origin"] != "renewal":
+        return False
+    before = {item["id"]: item["status"] for item in sent[0]["items"]}
+    busy = any(w["state"] in ("ready", "running") for w in now.work)
+    unsettled = _unsettled_items(now)
+    raised = False
+    for result in now.results:
+        item_id, was = result.item.id, before.get(result.item.id)
+        kind: record.AlertKind
+        if result.status in ("failed", "conflict"):
+            if was is None or was in ("failed", "conflict"):
+                continue
+            kind = "no_longer_compliant"
+        elif was == "verified" and not busy and _looked_for_in_vain(now, result):
+            if item_id in unsettled:
+                continue
+            kind = "needs_new_evidence"
+        else:
+            continue
+        raised |= await record.raise_alert(tx, now.cycle["cycle_id"], kind, item_id)
+    return raised
+
+
+def _still_asked(now: record.Snapshot, work: Row) -> bool:
+    """Whether a row reads something that still counts: not a removed file, or an old source."""
+    given = work["input"]
+    if work["kind"] == "repo_review":
+        source = (now.cycle["repo"], now.cycle["source_file_id"], now.cycle["commit_sha"])
+        return (given.get("repo"), given.get("file_id"), given.get("commit_sha")) == source
+    if work["kind"] == "log_check":
+        return given.get("user_agent") in (None, now.basis.user_agent_product)
+    return given.get("file_id") in now.basis.checked_files
+
+
+def _unsettled_items(now: record.Snapshot) -> set[str]:
+    """Items a reader still owes an answer: its newest row waits, or failed before it got there.
+
+    A row about something that no longer counts owes nothing: no other row would ever replace it.
+    """
+    newest = {(w["kind"], w["input"].get("target")): w for w in now.work}  # oldest first
+    answered = {(o["work_id"], o["item_id"]) for o in now.observations}
+    return {
+        item_id
+        for w in newest.values() if w["state"] in ("waiting", "failed") and _still_asked(now, w)
+        for item_id in w["input"].get("item_ids") or ()
+        if (w["work_id"], item_id) not in answered
+    }
+
+
+def _looked_for_in_vain(now: record.Snapshot, result: ItemResult) -> bool:
+    """Whether a source that could prove what is missing was read and did not show it.
+
+    No answer yet is no reason to ask the partner for more, and neither is an unusable one.
+    """
+    if result.status in ("verified", "not_applicable", "databricks"):
+        return False
+    could_prove = {source for group in result.unmet for source in group}
+    return any(
+        o["item_id"] == result.item.id and o["observation"] == "not_found"
+        and o["source"] in could_prove
+        and _is_current(
+            Observation(o["observation_id"], o["item_id"], o["source"], o["subject"],
+                        o["observation"], o["evidence"]),
+            now.basis,
+        )
+        for o in now.observations
+    )
 
 
 class Store:
@@ -231,8 +328,10 @@ class Store:
         If the handler ever goes on, it finds the connection closed.
         """
         for conn in list(self._open):
-            with contextlib.suppress(Exception):
-                await self._fence.take_back(conn)
+            try:
+                await self._fence.take_back(conn, lambda conn=conn: conn in self._open)
+            except Exception as exc:  # noqa: BLE001 - its locks stay until the database drops it
+                logger.warning("a write that hangs was not ended (%s)", type(exc).__name__)
 
     def has(self, item_id: str, source: str, subject: str) -> bool:
         return (item_id, source, subject) in self._seen
@@ -335,6 +434,7 @@ class ValidationRunner:
         self._timer: asyncio.Task[None] | None = None
         self._date_at = self._clock.now()  # the next date, once a pass has read it
         self._late = False  # this try is itself the late one
+        self._busy = False
         self._stale_dates = 0  # passes in a row that could not handle a date
         self._left: set[asyncio.Task[None]] = set()
 
@@ -358,7 +458,8 @@ class ValidationRunner:
 
     def _begin(self, reason: str, late: bool) -> None:
         logger.info("validation work: %s", reason)
-        self._late = late
+        # A late timer that ends while something newer is being tried must not take its late try
+        self._late = late and not self._busy and not self._wake.is_set()
         self._wake.set()
 
     async def stop(self) -> None:
@@ -378,7 +479,11 @@ class ValidationRunner:
     async def _run(self) -> None:
         while True:
             await self._wake.wait()
-            await self._settle()
+            self._busy = True
+            try:
+                await self._settle()
+            finally:
+                self._busy = False
 
     async def _settle(self) -> None:
         """Make a pass, and again if it could not finish. A kick while it waits starts afresh."""
@@ -461,6 +566,7 @@ class ValidationRunner:
         try:
             await self._reclaim_and_wake(fence)
             await self._run_ready(fence)
+            await self._compare_renewals(fence)
             # After the rows, so that a date that cannot be handled never holds up the work
             if await self._keep_dates(fence):
                 self._stale_dates = 0
@@ -627,10 +733,12 @@ class ValidationRunner:
                 self._left.add(task)  # the loop itself keeps only a weak reference
                 task.add_done_callback(self._forget)
                 task.cancel()
-                await asyncio.wait({task}, timeout=grace)
-                if not task.done():
-                    await store.abort()
-                    logger.error("validation %s did not stop and was left behind", work.kind)
+                try:
+                    await asyncio.wait({task}, timeout=grace)
+                finally:  # the app can stop during the longer grace
+                    if not task.done():
+                        await store.abort()
+                        logger.error("validation %s did not stop and was left behind", work.kind)
         raise TimeoutError
 
     def _forget(self, task: asyncio.Task[None]) -> None:
@@ -680,7 +788,28 @@ class ValidationRunner:
                     (fence.epoch,),
                 )
 
-    # --- Dates ----------------------------------------------------------------------------------
+    # --- Renewals and dates ---------------------------------------------------------------------
+
+    async def _compare_renewals(self, fence: _Fence) -> None:
+        """Tell the owner what a renewal found to be different from the last package sent."""
+        async with fence.tx() as tx:
+            renewals = await _rows(
+                tx,
+                "SELECT v.validation_id, v.launched_by FROM codaf.validations v"
+                " JOIN codaf.validation_cycles c USING (validation_id)"
+                " WHERE c.origin = 'renewal' AND c.sent_at IS NULL AND c.closed_at IS NULL",
+            )
+        for row in renewals:
+            try:
+                async with fence.tx() as tx:
+                    raised = await _alert_on_changes(tx, row["validation_id"], row["launched_by"])
+            except (FencingLostError, psycopg.OperationalError, psycopg.InterfaceError):
+                raise
+            except Exception as exc:  # noqa: BLE001 - the other renewals still count
+                logger.error("validation renewal not compared (%s)", type(exc).__name__)
+            else:
+                if raised:
+                    self._changed(row["validation_id"])
 
     async def _keep_dates(self, fence: _Fence) -> bool:
         """Open the renewals that are due, and mark what lapsed. Each happens once.
