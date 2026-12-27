@@ -19,11 +19,11 @@ export default defineConfig({
     globals: true,
     setupFiles: ["./src/testSetup.ts"],
     // Vitest blanks stylesheets by default; the style guards read the real source via ?raw
-    // (styles.css, *.styles.css, the Floor's floor.css and the self-hosted @font-face files).
+    // (every sheet in src/ and the self-hosted @font-face files).
     // Only the ?raw reads: a sheet a component imports stays blank in jsdom (#316). Injected,
     // the Floor's ~1,000 selectors overran nwsapi's 1,000-entry compiled-selector LRU, and every
     // getComputedStyle (each getByRole) recompiled them all: the Floor tests ran 3-4x slower
     // and timed out under load. No test asserts a computed style; the CUJs check the real layout.
-    css: { include: [/styles\.css\?raw$/, /floor\.css\?raw$/, /@fontsource\/dm-(sans|mono)\//] },
+    css: { include: [/\.css\?raw$/, /@fontsource\/dm-(sans|mono)\//] },
   },
 });
