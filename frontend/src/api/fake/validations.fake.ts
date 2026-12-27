@@ -195,7 +195,7 @@ function manifestOf(v: FakeValidation, view: ValidationView): Manifest {
       })),
     })),
     commit_sha: v.commit, app_version: "0.1.0", format_version: "partyfact-package@1", validation_id: v.id, cycle_id: `${v.id}-c${v.cycle}`,
-    origin: v.cycle > 1 ? "resubmit" : "first",
+    origin: v.cycle > 1 ? "repeated" : "first",
   };
 }
 

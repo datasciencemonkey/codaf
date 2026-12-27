@@ -41,7 +41,8 @@ describe("what the package shows", () => {
   });
 
   it("never says why a check is repeated", () => {
-    for (const origin of ["resubmit", "renewal"] as const) {
+    // Also not if a server ever says more than it should
+    for (const origin of ["repeated", "resubmit", "renewal"] as "repeated"[]) {
       const shown = textOf({ ...manifest, origin });
       expect(shown).toContain("Repeated check");
       expect(shown).not.toMatch(/renew|resubmit|year/i);

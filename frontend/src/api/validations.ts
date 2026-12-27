@@ -30,7 +30,7 @@ export type Manifest = Omit<Schemas["PackageManifestView"], "files" | "items"> &
   format_version?: string | null;
   validation_id?: string | null;
   cycle_id?: string | null;
-  origin?: "first" | "resubmit" | "renewal" | null;
+  origin?: "first" | "repeated" | null;
 };
 export type PackageView = Omit<Schemas["PackageView"], "manifest"> & { manifest: Manifest };
 export type Stop = ValidationView["stops"][number];
