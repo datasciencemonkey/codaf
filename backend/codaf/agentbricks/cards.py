@@ -2,7 +2,7 @@
 
 Every card is a custom-catalog A2UI v1.0 surface built through ``A2UIEngine`` (AGENTS.md
 invariant 8): the outcome alert with its retry button, and the final card that appends the
-server-built plan hand-off (``codaf.llm.plan_handoff``) when a draft validated.
+blocks a part adds (the developer app's plan hand-off, ``codaf.llm.plan_handoff``).
 """
 
 from __future__ import annotations
@@ -10,9 +10,9 @@ from __future__ import annotations
 from typing import Any
 
 from codaf.a2ui.engine import A2UIEngine, A2UIValidationError
-from codaf.db.pool import DbTarget, acquire_connection
-from codaf.db.repos import FactoryRepo
-from codaf.llm.plan_handoff import build_plan_handoff_blocks
+
+# Reserved for server-built blocks: a model block with such an id is dropped from the final card
+HANDOFF_ID_PREFIX = "handoff-"
 
 
 def alert_envelope(
@@ -78,25 +78,4 @@ def final_surface(
             pass
     return a2ui.create_structured_surface(
         title=title, mode=mode, blocks=blocks, data_model=data_model
-    )
-
-
-async def plan_handoff_blocks(
-    conn: DbTarget, a2ui: A2UIEngine, *, github_host: str, batch: dict[str, Any] | None
-) -> list[dict[str, Any]]:
-    """The server-built ``Next step`` section for a turn whose last draft validated (#106).
-
-    Reads the factory repo from Postgres only; never calls GitHub.
-    """
-    if not batch or not batch.get("drafts"):
-        return []
-    fid = str(batch["factory_id"])
-    async with acquire_connection(conn) as db:
-        factory = await FactoryRepo(db).get_factory(fid)
-    repo = (factory or {}).get("config", {}).get("repo")
-    return build_plan_handoff_blocks(
-        repo=str(repo) if repo else None,
-        drafts=list(batch["drafts"]),
-        github_host=github_host,
-        workspace_host=a2ui.workspace_host,
     )
