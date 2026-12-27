@@ -104,10 +104,10 @@ export function PackageDesk({ onSent }: { onSent(): void }) {
       try {
         latest.put(await validations.sendPackage(id, shown.manifest_sha256));
       } catch (err) {
-        // With no clear answer it may have gone out: ask, instead of guessing
+        // With no clear answer it may have gone out: ask, instead of guessing. If it did, that is
+        // what the page says from here on, whatever is thrown below
         const after = await validations.getPackage(id).catch(() => null);
         if (after) latest.put(after);
-        if (after?.state === "written") return;
         const { status, code } = err as { status?: number; code?: string };
         if (status === 0 || (status !== undefined && status >= 500 && code !== NOT_READY)) setUnsure(true);
         throw err;
