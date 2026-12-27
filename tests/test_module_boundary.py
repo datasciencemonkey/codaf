@@ -80,6 +80,7 @@ ALLOWED = frozenset(
         ("agentbricks.tools", "evidence"),
         ("agentbricks.tools", "evidence.store"),
         ("agentbricks.tools", "github.parser"),
+        ("agentbricks.guidance", "validation.gateway"),
         ("api.floorplan", "api.attention"),
         ("api.floorplan", "api.sandboxes"),
         ("api.floorplan", "auth.secure_code"),
@@ -99,6 +100,7 @@ ALLOWED = frozenset(
         ("runtime", "worker.loop"),
         ("server", "api.path_a_app"),
         ("skills.service", "auth.secure_code"),
+        ("validation.file_checks", "evidence"),
         ("validation.findings", "evidence"),
         ("validation.findings", "publisher.bundle_checker"),
         ("validation.repo_source", "evidence"),
@@ -109,8 +111,6 @@ ALLOWED = frozenset(
 # Exceptions an open pull request brings, with its number. Each may be present or absent, so the
 # order they land in does not matter; move a landed one to ALLOWED.
 PENDING = {
-    ("agentbricks.guidance", "validation.gateway"): 399,
-    ("validation.file_checks", "evidence"): 392,
     ("validation.runner", "terminal.bearer_sidecar"): 395,
 }
 # Developer modules the validation app still loads at boot. This list only shrinks too.
