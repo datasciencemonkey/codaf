@@ -143,6 +143,31 @@ describe("one validation", () => {
   const groupOf = (n: number) => within(screen.getByRole("region", { name: "Make your list shorter" })).getAllByRole("radiogroup").filter((g) => !g.closest("details"))[n];
   const answer = (n: number, value: "Yes" | "No") => fireEvent.click(within(groupOf(n)).getByRole("radio", { name: value }));
 
+  it("lets nothing change while answers are being saved, so no answer is lost", async () => {
+    const api = createFakeApi("validations");
+    app(api, "/prove");
+    await next(/^Show more for this item/);
+    let letGo = () => {};
+    const held = new Promise<void>((resolve) => (letGo = resolve));
+    const setFact = api.validations.setFact.bind(api.validations);
+    vi.spyOn(api.validations, "setFact").mockImplementation(async (...args) => {
+      await held;
+      return setFact(...args);
+    });
+    answer(0, "Yes");
+    answer(1, "No");
+    await press(/^Use “Our product/);
+    const panel = screen.getByRole("region", { name: "Make your list shorter" });
+    fireEvent.click(within(panel).getAllByRole("button", { name: "Save answers" })[0]);
+    const inputs = [0, 1, 2].flatMap((n) => [...groupOf(n).querySelectorAll("input")]);
+    expect(inputs.map((i) => i.disabled)).toEqual(inputs.map(() => true));
+    expect((within(panel).getByLabelText(/^Why not/) as HTMLInputElement).disabled).toBe(true);
+    await act(async () => letGo());
+    await within(panel).findByText(/^Saved\./);
+    expect(Object.values(world(api, "prove").facts).map((f) => f.value).sort()).toEqual([false, true]);
+    expect([...groupOf(0).querySelectorAll("input")].some((i) => i.disabled)).toBe(false);
+  });
+
   it("keeps a group of answers through a refused write: says what was saved, and tries the rest again", async () => {
     const api = createFakeApi("validations");
     app(api, "/prove");

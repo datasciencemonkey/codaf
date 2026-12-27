@@ -8,7 +8,7 @@ import { clock } from "./words";
 
 type Answers = Record<string, boolean>;
 
-function YesNo({ fact, value, because, saved, onChange }: { fact: Fact; value: boolean | undefined; because?: string; saved: boolean; onChange(value: boolean): void }) {
+function YesNo({ fact, value, because, saved, busy, onChange }: { fact: Fact; value: boolean | undefined; because?: string; saved: boolean; busy: boolean; onChange(value: boolean): void }) {
   // Taken from what they showed us, and not answered by them: chosen, but said to be ours
   const assumed = because !== undefined && value === undefined;
   const id = useId();
@@ -19,7 +19,7 @@ function YesNo({ fact, value, because, saved, onChange }: { fact: Fact; value: b
       <div className="fp-val-yesno">
         {([true, false] as const).map((v) => (
           <label key={String(v)} data-on={value === v || undefined} data-assumed={(assumed && v) || undefined}>
-            <input type="radio" name={id} checked={value === v || (assumed && v)} onChange={() => onChange(v)} />
+            <input type="radio" name={id} disabled={busy} checked={value === v || (assumed && v)} onChange={() => onChange(v)} onClick={() => { if (assumed && v) onChange(v); }} />
             {v ? (assumed ? "Yes, assumed" : "Yes") : "No"}
           </label>
         ))}
@@ -42,7 +42,8 @@ function useHeld(next: readonly Fact[]) {
 
 /**
  * Saves the answers of one group. A no needs a reason, asked once for all of them. They are saved
- * one by one, so some can be saved and the next refused: then it says so, and saves the rest.
+ * one by one, so some can be saved and the next refused: then it says so, and saves the rest. Nothing
+ * can be changed while they are being saved, or the change would be lost.
  */
 function Group({ facts, because, onTouch, onSaved }: { facts: readonly Fact[]; because?: Readonly<Record<string, string>>; onTouch?(): void; onSaved?(tookOff: number): void }) {
   const { view, write } = usePage();
@@ -82,7 +83,7 @@ function Group({ facts, because, onTouch, onSaved }: { facts: readonly Fact[]; b
     >
       <div className="fp-val-questions">
         {facts.map((f) => (
-          <YesNo key={f.fact_id} fact={f} value={answers[f.fact_id]} because={because?.[f.fact_id]} saved={partly && !changed.includes(f) && answers[f.fact_id] !== undefined} onChange={(v) => {
+          <YesNo key={f.fact_id} fact={f} value={answers[f.fact_id]} because={because?.[f.fact_id]} saved={partly && !changed.includes(f) && answers[f.fact_id] !== undefined} busy={busy} onChange={(v) => {
             onTouch?.();
             setAnswers((a) => ({ ...a, [f.fact_id]: v }));
           }} />
@@ -91,8 +92,8 @@ function Group({ facts, because, onTouch, onSaved }: { facts: readonly Fact[]; b
       {no && (
         <div className="fp-val-field">
           <label htmlFor={id}>Why not? One line, for the partner engineer</label>
-          <input id={id} className="fp-val-input" value={reason} maxLength={1000} onChange={(e) => setReason(e.target.value)} />
-          {reason === "" && (
+          <input id={id} className="fp-val-input" value={reason} maxLength={1000} disabled={busy} onChange={(e) => setReason(e.target.value)} />
+          {reason === "" && !busy && (
             <button type="button" className="fp-val-quiet fp-val-start" onClick={() => setReason("Our product does not do this.")}>Use “Our product does not do this.”</button>
           )}
         </div>

@@ -983,7 +983,11 @@ span.fp-val-time {
   cursor: pointer;
 }
 
-.fp-val-yesno > label:hover {
+.fp-val-page .fp-val-yesno input:disabled {
+  cursor: default;
+}
+
+.fp-val-yesno > label:not(:has(:disabled)):hover {
   background: var(--surface-subtle);
 }
 

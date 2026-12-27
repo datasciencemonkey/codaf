@@ -1,63 +1,151 @@
 # Installing PartyFact
 
-PartyFact is a single-user Databricks App. Each engineer installs their own copy, and the
-person who installs it is its owner.
+PartyFact helps a partner engineer prepare for Databricks partner validation: showing that a
+product works with Databricks. A Databricks partner engineer makes the final decision.
 
-## Before you install (workspace admin)
+It is a Databricks App for one person. If you install it from Marketplace, you need only
+[part 1](#part-1-install-from-marketplace). [Part 2](#part-2-developer-mode) is for developers who
+deploy from this repository and also want the coding features.
 
-1. **Device code sign-in.** Turn on *Workspace settings → Previews → Device code
-   authorization*. "Sign in with secure code" needs it.
-2. **Databricks Sandboxes** (Beta) are enabled on the workspace (AWS or Azure).
-3. **Models.** The owner can use the Unity Gateway `system.ai` models.
-4. **A serverless PRO SQL warehouse** the owner can use. The prompt-injection judge runs on it.
-5. **Lakebase.** A Lakebase database bound to the app as a resource. You may need to create it
-   first.
-6. **Only if needed: the encryption key.** On first start the app's service principal creates
-   its own secret scope, `partyfact-<app name>`, and generates a key there. If your workspace
-   does not let it create secret scopes, create a secret yourself holding a random key (for
-   example 32 random bytes, base64-encoded) and bind it to the app as a **secret resource named
-   `codaf-cred-key`** with *Can read*. A bound secret always wins over the app's own scope.
-7. **Optional: tracing.** Turn on the Enhanced Unity Gateway preview and set up the unified
-   trace table. PartyFact runs without it, with a weaker audit trail.
+## Part 1: Install from Marketplace
 
-## Install
+> **Not in this version yet:** creating a validation on screen, uploading files, sending a package
+> and the background checks. They arrive in the next releases, and this guide will describe them
+> then. Today you get the start page and the PartyFact agent, which answers questions with
+> Genie One and reference skills.
 
-- **Marketplace or Labs:** install the listing. It runs from `app.yaml` and needs no
-  variables.
-- **From the repo:** `databricks bundle deploy` with the root `databricks.yml`. A bundle
-  deploy sets the owner and binds the `codaf-cred-key` secret from the scope you name.
+### Who should install it
 
-## First visit: claim your install
+**The person who will use it.** Only the person who created the app can claim it, and after that
+only they can open it. There is no transfer. If an admin installs it for you, the admin becomes the
+only one who can claim it. A service principal cannot claim it at all.
 
-Open the app. You see the claim screen.
+If several people need PartyFact, each installs their own copy.
 
-- **Claim this install** appears only for the person who created the app. One click binds
-  the install to you. There is no transfer, so anyone else sees "Not your install".
-- **Locked** means something the app needs is missing. The box "For your workspace admin"
-  says what, for example that the app could not create its secret scope and no
-  `codaf-cred-key` secret is bound. Fix it and restart the app. Nothing opens while it is
-  locked.
-- **Locked because the key changed** means the app found a different encryption key from the
-  one that sealed its data (a secret was replaced, or the `codaf-cred-key` binding changed).
-  Put the original key back and restart. The screen says how to accept the loss instead.
+### What to have ready
 
-## Sign in with secure code
+For your validation:
 
-Runs start in Databricks Sandboxes under your own sign-in, not the app's browser session.
-Press **Sign in with secure code** in the header:
+- **A demo recording:** a screen recording of your product working with Databricks, from sign-in
+  to result.
+- **An architecture diagram:** one picture of how your product connects to Databricks, with each
+  service, how it signs in and where data goes.
+
+You can't upload them in this version, but they take the longest to make.
+
+For the install (ask your workspace admin if you can't do these yourself):
+
+1. **A Lakebase database** added to the app as a resource, with permission to connect and create.
+   The app keeps its records there. Without it the app stays locked.
+2. **Access to models.** You can use the `system.ai` models through Unity Gateway.
+3. **Only if needed: an encryption key.** On first start the app creates a secret scope named
+   `partyfact-<app name>` and puts a key in it. If your workspace does not let the app create secret
+   scopes, store 32 random bytes, base64-encoded, as a secret and add it to the app as a **secret
+   resource named `codaf-cred-key`** with *Can read*. A key you add this way is used first.
+
+### What it asks permission for, and why
+
+The app acts as you when it answers you. It requests these permissions, listed under
+`user_api_scopes` in `databricks.yml`:
+
+| Permission | Why |
+| --- | --- |
+| `ai-gateway` | Runs the agent's models and reaches Genie One through Unity Gateway |
+| `genie` | Asks Genie One your questions |
+| `files` | Not used in this version. Reserved for your files |
+| `sql` | Not used in this version. Reserved for checks that read logs |
+| `sandbox` | Not used by the validation app. There for developer mode |
+| `workspace.workspace` | Not used by the validation app. There for developer mode |
+
+The list covers both parts of this guide because they are one package. A permission never gives the
+app more access than you have.
+
+The app also has its own identity, a service principal. It uses that to keep its records in
+Lakebase, to look up who created the app, and to create and read its encryption key.
+
+### Install and claim it
+
+1. Install the listing. There are no settings to fill in.
+2. Add the Lakebase database to the app, then restart the app.
+3. Open the app and press **Claim this install**. You are now its only owner.
+4. Press **Open PartyFact**.
+
+If you see something else:
+
+- **Not your install:** you did not create this app, or someone already claimed it. Install your
+  own copy.
+- **This install can't be claimed yet:** something the app needs is missing. The box "For your
+  workspace admin" says what, for example the database or the encryption key. Fix it and restart the
+  app. Nobody can open it until then.
+- **The same screen, saying the encryption key is missing or changed:** put the original key back and
+  restart. The box also says how to accept the loss if the key is gone for good.
+
+### Where your files and messages stay
+
+- **Your recording and diagram** stay where you keep them. This version takes no files.
+- **Your conversation with the agent** is stored in the app's Lakebase database, in your workspace.
+- **Your questions** go to models and Genie One through your workspace's Unity Gateway, with your own
+  access.
+- **Your Databricks sign-in** is never stored. The app uses the one that comes with
+  each request and keeps it in memory only.
+
+## Part 2: Developer mode
+
+Developer mode adds the coding features: runs in Databricks Sandboxes, GitHub pull requests and
+background sign-in. It is off in every Marketplace install and can't be turned on there: the app
+refuses to start with developer mode on in a Marketplace build. To use it, deploy from this
+repository to the `dev` target.
+
+### Before you deploy
+
+You need the models from part 1, and also:
+
+1. **Databricks Sandboxes** (Beta) turned on in the workspace (AWS or Azure). Every run uses one.
+2. **Device code sign-in** turned on under *Workspace settings → Previews → Device code
+   authorization*. Runs need it.
+3. **A serverless PRO SQL warehouse** you can use. The prompt-injection check runs on it.
+4. **A Lakebase project.** The bundle connects the app to the database named by
+   `lakebase_project_id`, `lakebase_branch_id` and `lakebase_database_id`.
+5. **An encryption key secret.** The bundle connects the secret named by `cred_key_secret_scope` and
+   `cred_key_secret_key`, so create it first: 32 random bytes, base64-encoded.
+6. **A GitHub OAuth app** with Device Flow turned on. Pass its client ID as `github_client_id`. Runs
+   wait until GitHub is connected.
+7. **Optional: tracing.** Turn on the Enhanced Unity Gateway preview and set up the unified trace
+   table. Runs work without it, with a weaker audit trail.
+
+### Deploy
+
+Build the screens first, because `frontend/dist/` is not in the repository:
+
+```bash
+(cd frontend && npm ci && npm run build)
+databricks bundle deploy -t dev --var github_client_id=<client ID>
+databricks bundle run codaf_app -t dev
+```
+
+The `dev` target in `databricks.yml` is the one place developer mode is on (`developer_mode: "true"`,
+together with `build_variant: dev`). Without `-t dev` you deploy the validation app.
+
+A bundle deploy makes you the owner, so there is nothing to claim. The top bar gains a
+**Validation / Developer** switch. The steps below are in the Developer view.
+
+### Sign in with a code
+
+Runs keep going in the background under your own sign-in, which is separate from your browser
+session. Press **Databricks / GitHub** in the top bar to open Connections, then **Sign in with a
+code**:
 
 1. Open the link the app shows and enter the code.
 2. Approve, then paste the confirmation code Databricks shows you back into the app.
 
-The sign-in lasts 24 hours. After that the header says **Sign in again**. If the button says
-device code sign-in isn't enabled, ask your admin for step 1 above.
+It lasts 24 hours. After that the button says **Sign in again**. The app stores this sign-in
+encrypted in its Lakebase database.
 
-## Connect GitHub
+### Connect GitHub
 
-Press **Connect GitHub** in Settings and approve the code on GitHub. The token stays in the
-app's memory only, so you connect again after the app restarts. This needs a GitHub OAuth app
-with Device Flow turned on; a bundle deploy passes its client ID in the `github_client_id`
-variable. Without one the button says GitHub isn't configured.
+In **Connections**, press **Connect GitHub** and approve the code on GitHub. The token stays in the
+app's memory only, so connect again after the app restarts. If it says GitHub isn't set up on this
+install, the deploy had no `github_client_id`.
 
 ## Cutting a release (repo owner)
 
