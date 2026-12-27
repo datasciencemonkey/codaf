@@ -80,14 +80,16 @@ def _holds(files: dict[str, Path], cite: Citation) -> bool:
 
 
 def check_finding(
-    tree: HeadTree, finding: Finding, *, searched: list[str]
+    tree: HeadTree, finding: Finding | None, *, searched: list[str]
 ) -> tuple[str, dict[str, Any]]:
-    """``(observation, evidence)`` to store. ``searched`` is what the tools really looked at."""
+    """``(observation, evidence)`` to store. ``searched`` is what the tools really looked at;
+    no finding is ``unusable``."""
     files = tree_files(tree.root)
     unread = unread_source(tree, files)
-    good = [c for c in finding.citations if _holds(files, c)]
-    observation: str = finding.observation
-    if len(good) < len(finding.citations):
+    cited = finding.citations if finding else []
+    good = [c for c in cited if _holds(files, c)]
+    observation: str = finding.observation if finding else "unusable"
+    if len(good) < len(cited):
         observation = "unusable"
     elif observation == "not_found":
         observation = "not_found" if searched else "unusable"
@@ -96,7 +98,7 @@ def check_finding(
     elif observation == "supports" and unread:
         observation = "not_found"  # code nobody read could say otherwise: a person looks
     return observation, {
-        "reasoning": storable(finding.reasoning),
+        "reasoning": storable(finding.reasoning) if finding else "The reviewer gave no answer.",
         "citations": [
             {"path": storable(c.path), "line": c.line, "text": storable(c.text)} for c in good
         ],
