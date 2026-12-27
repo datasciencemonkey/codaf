@@ -13,6 +13,7 @@ import json
 import re
 import subprocess
 import sys
+import warnings
 from collections.abc import Mapping, Set
 from functools import cache
 from pathlib import Path
@@ -120,22 +121,47 @@ PENDING = {
     ("validation.file_checks", "evidence"): 392,
     ("validation.runner", "terminal.bearer_sidecar"): 395,
 }
-# Developer modules the validation app still loads at boot. Lower it when it drops; never raise it.
-LOADED_WITH_DEVELOPER_MODE_OFF = 87
+# Developer modules the validation app still loads at boot. This list only shrinks too.
+LOADED_WITH_DEVELOPER_MODE_OFF = frozenset(
+    """
+    api.attention api.auth_secure_code api.factories api.floor_stream api.floor_views api.github
+    api.mcp api.omnigent api.path_a_app api.run_archive api.run_chat api.run_terminal
+    api.run_terminal_control api.runs api.sandboxes api.skills_write api.terminal
+    auth.secure_code db.repos evidence evidence.pack evidence.pwaf evidence.pwaf.validator
+    evidence.runner evidence.store evidence.templates evidence.url_scan evidence.user_agent
+    evidence.validate execution execution.approvals execution.artifacts execution.base
+    execution.codaf_wrapper execution.compiler execution.omni execution.reusable
+    execution.run_results execution.sandbox execution.sandbox_sdk execution.worker_bootstrap
+    execution.worker_bootstrap.files execution.worker_bootstrap.preflight
+    execution.worker_bootstrap.preparer execution.worker_bootstrap.script
+    execution.worker_bootstrap.settings gate gate.evaluator gate.holds github github.client
+    github.errors github.links github.parser github.service github.vault llm.client
+    llm.ticket_drafter omnigent omnigent.supervisor publisher publisher.bundle_checker
+    publisher.github_publisher publisher.matters publisher.run_publisher skills.publish
+    skills.sources terminal terminal.backends terminal.bearer_sidecar terminal.bearer_source
+    terminal.capacity terminal.control terminal.env terminal.manager terminal.metadata_service
+    terminal.run_relay terminal.sandbox_bridge terminal.setup_errors terminal.tool_install
+    terminal.ug_wiring worker worker.boxes worker.chats worker.launch worker.loop
+    worker.messaging
+    """.split()
+)
 
 
-def _read_modules() -> dict[str, str]:
-    """Source text by dotted name without the ``codaf.`` prefix; a package is its ``__init__``."""
+def _read_modules() -> tuple[dict[str, str], frozenset[str]]:
+    """Source text by dotted name without the ``codaf.`` prefix, and which names are packages
+    (read from an ``__init__.py``)."""
     found = {}
+    packages = set()
     for path in (BACKEND / "codaf").rglob("*.py"):
         parts = path.relative_to(BACKEND).with_suffix("").parts
         if parts[-1] == "__init__":
             parts = parts[:-1]
+            packages.add(".".join(parts[1:]))
         found[".".join(parts[1:])] = path.read_text(encoding="utf-8")
-    return found
+    return found, frozenset(packages)
 
 
-MODULES = _read_modules()
+MODULES, PACKAGES = _read_modules()
 
 
 def _part(module: str) -> str:
@@ -152,7 +178,7 @@ def _part(module: str) -> str:
 
 
 # The whole string is a module (or ``module:attribute``), or a command runs one with ``-m``
-MODULE_STRING = re.compile(r"^codaf(?:\.\w+)+(?=(?::\w+)?$)|(?<=-m )codaf(?:\.\w+)+")
+MODULE_STRING = re.compile(r"^(codaf(?:\.\w+)+)(?::\w+)?$|-m\s*(codaf(?:\.\w+)+)")
 
 
 def _is_docstring(node: ast.AST) -> bool:
@@ -177,7 +203,7 @@ def _named_in_code(module: str, source: str, is_package: bool) -> frozenset[str]
             names.update(f"{origin}.{alias.name}" for alias in node.names)
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             if id(node) not in docstrings:
-                names.update(MODULE_STRING.findall(node.value))
+                names.update(m[1] or m[2] for m in MODULE_STRING.finditer(node.value))
     return frozenset(names)
 
 
@@ -186,12 +212,10 @@ def _runs_code(source: str) -> bool:
     return any(not _is_docstring(node) for node in ast.parse(source).body)
 
 
-def _imports(module: str, sources: Mapping[str, str]) -> set[str]:
+def _imports(module: str, sources: Mapping[str, str], packages: Set[str]) -> set[str]:
     """The ``codaf`` modules that loading or running ``module`` can load directly."""
-    # A module that is also the prefix of another is a package
-    is_package = any(name.startswith(f"{module}.") for name in sources) or not module
     found: set[str] = set()
-    for name in _named_in_code(module, sources[module], is_package):
+    for name in _named_in_code(module, sources[module], module in packages):
         if not name.startswith("codaf."):
             continue
         target = name.removeprefix("codaf.")
@@ -206,11 +230,11 @@ def _imports(module: str, sources: Mapping[str, str]) -> set[str]:
     return found - {module}
 
 
-def _crossings(sources: Mapping[str, str]) -> set[tuple[str, str]]:
+def _crossings(sources: Mapping[str, str], packages: Set[str]) -> set[tuple[str, str]]:
     return {
         (module, target)
         for module in sources
-        for target in _imports(module, sources)
+        for target in _imports(module, sources, packages)
         if _part(target) not in ("core", _part(module))
     }
 
@@ -225,7 +249,33 @@ def _complaints(
 
 
 def test_no_part_imports_across_the_boundary() -> None:
-    assert _complaints(_crossings(MODULES), ALLOWED, PENDING.keys()) == []
+    complaints = _complaints(_crossings(MODULES, PACKAGES), ALLOWED, PENDING.keys())
+    help_text = (
+        "To fix a new import, move the shared piece to core, or list the new file in DEVELOPER or "
+        "VALIDATION if it belongs to that part. Never add to ALLOWED."
+    )
+    assert not complaints, "\n".join([*complaints, help_text])
+
+
+def test_every_developer_only_route_is_listed_as_developer() -> None:
+    """A new developer route would otherwise count as core."""
+    flag = re.compile(r'^MOUNTED_WHEN\b.*=\s*"developer_mode"', re.MULTILINE)
+    core = sorted(m for m, text in MODULES.items() if flag.search(text) and _part(m) != "developer")
+    assert not core, f"list these in DEVELOPER: {core}"
+
+
+def test_a_landed_pending_exception_gets_a_reminder() -> None:
+    """Only a warning, so merge order stays free. Silent without history (CI's shallow clone)."""
+    log = subprocess.run(
+        ["git", "log", "--format=%s"],  # noqa: S607 - git from PATH, as in CI
+        cwd=BACKEND,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    ).stdout
+    for pair, number in PENDING.items():
+        if re.search(rf"\(#{number}\)$", log, re.MULTILINE):
+            warnings.warn(f"#{number} landed: move {pair} to ALLOWED or delete it", stacklevel=1)
 
 
 def test_every_listed_part_still_exists() -> None:
@@ -241,8 +291,10 @@ def test_every_listed_part_still_exists() -> None:
         ("app", "def f():\n    import codaf.worker.loop", "worker.loop"),
         ("app", "if TYPE_CHECKING:\n    from codaf.worker import loop", "worker.loop"),
         ("genie.client", "from ..worker import loop", "worker.loop"),
+        ("claim_page", "from ..worker import loop", "worker.loop"),  # only an __init__.py
         ("app", 'PROVIDERS = ("codaf.worker.loop",)', "worker.loop"),
-        ("app", 'CMD = "python -m codaf.worker.loop --once"', "worker.loop"),
+        ("app", 'CMD = "python -m  codaf.worker.loop --once"', "worker.loop"),
+        ("app", 'CMD = "python -mcodaf.worker.loop"', "worker.loop"),
         ("app", "from codaf.evidence.tree import HeadTree", "evidence"),  # the package's own code
         ("app", "from codaf.validation import status", "validation.status"),
         ("validation.status", "import codaf.worker.loop", "worker.loop"),
@@ -254,7 +306,8 @@ def test_a_crossing_is_found_however_it_is_written(
 ) -> None:
     empty = ("app", "genie", "genie.client", "worker", "worker.loop", "validation.status")
     tree = {**dict.fromkeys(empty, ""), "evidence": "LIMIT = 1", "evidence.tree": ""}
-    assert _crossings({**tree, importer: code}) == {(importer, imported)}
+    packages = {"claim_page", "evidence", "genie", "worker"}
+    assert _crossings({**tree, importer: code}, packages) == {(importer, imported)}
 
 
 def test_new_and_stale_pairs_are_reported_and_pending_ones_may_come_and_go() -> None:
@@ -282,5 +335,8 @@ print(json.dumps([m for m in sys.modules if m.startswith("codaf.")]))
     )
     assert done.returncode == 0, done.stderr
     loaded = {m.removeprefix("codaf.") for m in json.loads(done.stdout.splitlines()[-1])}
-    developer = sorted(m for m in loaded if _part(m) == "developer")
-    assert len(developer) == LOADED_WITH_DEVELOPER_MODE_OFF, developer
+    developer = {m for m in loaded if _part(m) == "developer"}
+    new = sorted(developer - LOADED_WITH_DEVELOPER_MODE_OFF)
+    gone = sorted(LOADED_WITH_DEVELOPER_MODE_OFF - developer)
+    assert not new, f"load these only with developer mode on: {new}"
+    assert not gone, f"no longer loaded, so delete them from the list: {gone}"
