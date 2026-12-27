@@ -1331,8 +1331,9 @@ class ValidationWorkView(View):
         description="What to ask an admin for, when access is missing: a sentence, or the exact"
         " SQL to run. It can name the owner, so show it only to them"
     )
-    failed_items: list[WorkItemErrorView] = Field(
-        description="log_check: items that could not be checked, also while it waits for others"
+    failed_items: list[WorkItemErrorView] | None = Field(
+        description="log_check: items that could not be checked, also while it waits for others."
+        " Null when there are none"
     )
     updated_at: str
 

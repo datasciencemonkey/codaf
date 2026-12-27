@@ -462,7 +462,7 @@ def validation_view(
                 failed_items=[
                     WorkItemErrorView(item_id=i, error_code=code)
                     for i, code in (w["input"].get("failed_items") or {}).items()
-                ],
+                ] or None,
             )
             for w in now.work
         ],

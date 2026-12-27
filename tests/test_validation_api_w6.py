@@ -485,7 +485,7 @@ async def test_a_change_wakes_the_runner_after_its_commit_and_check_starts_what_
     )
     await _upload(db_conn, vid, "demo1")
     async with _client(app) as client:
-        await _ok(client, "PUT", f"/{vid}/track", {"track": "connected_isv"})
+        view = await _ok(client, "PUT", f"/{vid}/track", {"track": "connected_isv"})
         assert runner.found == [{"match_evidence"}]
         for method, path, body in (
             ("POST", "items/connected.docs/claim", {"words": "We do"}),
@@ -497,11 +497,16 @@ async def test_a_change_wakes_the_runner_after_its_commit_and_check_starts_what_
 
         await db_conn.execute(
             "UPDATE codaf.validation_work SET state = 'failed', error_code = 'needs_grant',"
-            """ input = input || '{"needs": {"code": "needs_grant", "statement": "GRANT x;"}}'"""
+            """ input = input || '{"needs": {"code": "needs_grant", "statement": "GRANT x;"},"""
+            """ "failed_items": {"connected.docs": "statement_failed"}}'"""
             " WHERE kind = 'match_evidence'")
+        assert all(w["failed_items"] is None for w in view["work"])
         view = await _ok(client, "GET", f"/{vid}")
         (work,) = [w for w in view["work"] if w["kind"] == "match_evidence"]
-        assert (work["needs"], work["failed_items"]) == ("GRANT x;", [])
+        assert work["needs"] == "GRANT x;"
+        assert work["failed_items"] == [
+            {"item_id": "connected.docs", "error_code": "statement_failed"}
+        ]
         view = await _ok(client, "POST", f"/{vid}/check")
         assert runner.found[-1] == {"match_evidence"}
         assert [w["needs"] for w in view["work"] if w["kind"] == "match_evidence"] == [
