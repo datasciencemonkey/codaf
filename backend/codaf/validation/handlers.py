@@ -299,6 +299,8 @@ class _Handlers:
                     return
             raise
         await keep(found)
+        if work.input.get("failed_items"):  # what failed the time before has its answer now
+            await store(_note, work.work_id, {"failed_items": {}})
 
     # --- What they share --------------------------------------------------------------------------
 
