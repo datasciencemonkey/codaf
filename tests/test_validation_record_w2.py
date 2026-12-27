@@ -854,7 +854,7 @@ async def test_every_request_is_scoped_to_its_owner(db_conn: psycopg.AsyncConnec
         "alert_id": alert, "track": "mcpm", "text": "t", "product": "p", "fact_id": "uses_sql",
         "value": True, "item_id": "connected.docs", "words": "w", "title": "t", "kind": "demo",
         "name": "n", "media_type": None, "size_bytes": 1, "sha256": SHA, "state": "confirmed",
-        "volume_path": f"{PRIVATE}/x", "repo": "a/b", "package_id": "p1",
+        "volume_path": f"{PRIVATE}/x", "repo": "a/b", "package_id": "p1", "began": None,
     }
     ids = {"validation_id", "cycle_id", "file_id", "work_id", "package_id"}
     now = await record.get_validation(db_conn, vid, owner=OWNER)

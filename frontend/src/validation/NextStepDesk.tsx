@@ -1,12 +1,18 @@
-import { useEffect, useRef } from "react";
-import type { NextStep } from "../api/validations";
+import { useEffect, useRef, useState } from "react";
+import type { NextStep, PackageView } from "../api/validations";
+import type { ApiError } from "../api/views";
 import { DescribeForm } from "./Describe";
 import { CheckAgain, EvidenceList, ItemStatusLine, needs, Ways } from "./Item";
 import { usePage } from "./page";
-import { Go, Mark } from "./parts";
+import { Go, Mark, Outcome } from "./parts";
+import { PackageDesk } from "./PackageDesk";
 import { PartnerTypeForm } from "./PartnerType";
 import { PointReview } from "./Points";
 import { UploadBox } from "./UploadBox";
+import { SENT } from "./words";
+
+/** The steps that are about one package. */
+const PACKAGE: readonly NextStep["code"][] = ["review_package", "send_package"];
 
 /**
  * The one thing to do now, done right here (#379). The server says what it is, in its own words;
@@ -30,18 +36,28 @@ export function NextStepDesk({ onShowAnswers }: { onShowAnswers(): void }) {
     }
     acted.current = false;
   }, [key]);
-  const mine = step.who === "you";
+  // A package that went out is out, even if the validation could not be read again since. It says
+  // so for its own check only: a new check on this page has a package that did not go anywhere
+  const [out, setOut] = useState<PackageView | null>(null);
+  // Another package of this check went out first: said here, because the desk below is gone by then
+  const [late, setLate] = useState<{ check: number; error: ApiError } | null>(null);
+  const packing = PACKAGE.includes(step.code);
+  const sent = packing && out?.manifest.cycle_number === view.cycle_number ? out : null;
+  const [who, text] = sent ? (["databricks", SENT] as const) : [step.who, step.text];
+  const mine = who === "you";
   return (
-    <section className="fp-val-desk" ref={desk} aria-labelledby="val-next" data-who={step.who} onClickCapture={() => (acted.current = true)} onKeyDownCapture={() => (acted.current = true)}>
+    <section className="fp-val-desk" ref={desk} aria-labelledby="val-next" data-who={who} onClickCapture={() => (acted.current = true)} onKeyDownCapture={() => (acted.current = true)}>
       <p className="fp-val-desk-who">
-        <Mark kind={mine ? "waiting" : step.who === "app" ? "working" : "shipped"} />
-        {mine ? "Your next step" : step.who === "app" ? "PartyFact is working" : "With Databricks now"}
+        <Mark kind={mine ? "waiting" : who === "app" ? "working" : "shipped"} />
+        {mine ? "Your next step" : who === "app" ? "PartyFact is working" : "With Databricks now"}
       </p>
       <h3 className="fp-val-desk-title" id="val-next" tabIndex={-1} ref={title}>
-        {step.text}
+        {text}
       </h3>
-      <p className="fp-visually-hidden" role="status">{step.text}</p>
-      <Task key={key} step={step} onShowAnswers={onShowAnswers} />
+      <p className="fp-visually-hidden" role="status">{text}</p>
+      {/* Approving and sending are about one package: what was on screen stays there between them */}
+      <Task key={packing ? `package:${view.cycle_number}` : key} step={step} onShowAnswers={onShowAnswers} sent={sent} onSent={setOut} onLate={(error) => setLate({ check: view.cycle_number, error })} />
+      {late?.check === view.cycle_number && <Outcome error={late.error} />}
     </section>
   );
 }
@@ -60,7 +76,15 @@ function Shots() {
   );
 }
 
-function Task({ step, onShowAnswers }: { step: NextStep; onShowAnswers(): void }) {
+interface TaskProps {
+  step: NextStep;
+  onShowAnswers(): void;
+  sent: PackageView | null;
+  onSent(sent: PackageView): void;
+  onLate(error: ApiError): void;
+}
+
+function Task({ step, onShowAnswers, sent, onSent, onLate }: TaskProps) {
   const { view, settings } = usePage();
   const item = view.items.find((i) => i.item_id === step.item_id);
   switch (step.code) {
@@ -112,13 +136,8 @@ function Task({ step, onShowAnswers }: { step: NextStep; onShowAnswers(): void }
       );
     case "review_package":
     case "send_package":
-      return (
-        <p className="fp-val-lede">
-          You will read everything here before it goes anywhere. This part of the app is not ready yet. Your work is saved, and nothing
-          has been sent.
-        </p>
-      );
+      return <PackageDesk sent={sent} onSent={onSent} onLate={onLate} />;
     case "wait_for_databricks":
-      return <p className="fp-val-lede">Nothing more to do for now. Everything you sent stays here to read.</p>;
+      return <p className="fp-val-lede">Nothing more to do for now. What you sent stays here to read.</p>;
   }
 }

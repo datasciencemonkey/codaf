@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 
 import httpx
+import pytest
 from fastapi import FastAPI, Request
 
 from codaf.auth.middleware import (
@@ -15,6 +16,7 @@ from codaf.auth.middleware import (
 )
 from codaf.auth.peer import PeerPolicyMiddleware, is_rejected_local, normalize_ip
 from codaf.config import load_settings
+from codaf.terminal.bearer_sidecar import OboTokenCache
 
 
 def _prod_settings(**overrides: str):
@@ -233,3 +235,45 @@ async def test_jwks_verifier_hook_rejects_invalid_access_token() -> None:
             headers={"X-Forwarded-User": "owner-uid-42", "X-Forwarded-Access-Token": "valid-jwt"},
         )
         assert r2.status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("user", "sub"),
+    [("attacker", None), ("attacker", "attacker"), ("owner-uid-42", "attacker"),
+     ("owner-uid-42", "unverified")],
+)
+async def test_only_the_owners_token_reaches_the_token_cache(user: str, sub: str | None) -> None:
+    """Whoever's token is cached is the one background work runs as."""
+
+    async def claims(token: str) -> dict[str, str] | None:
+        if token == "owner-token":
+            return {"sub": "owner-uid-42"}
+        return None if sub == "unverified" else {"sub": str(sub)}
+
+    app = _build_test_app(
+        _prod_settings(CODAF_PEER_POLICY="off"), local_ips=frozenset(),
+        jwks_verifier=claims if sub else None,
+    )
+    app.state.obo_token_cache = cache = OboTokenCache()
+
+    async def get(user: str, token: str) -> int:
+        headers = {"X-Forwarded-User": user, "X-Forwarded-Access-Token": token}
+        return (await client.get("/api/me", headers=headers)).status_code
+
+    transport = httpx.ASGITransport(app=app, client=("203.0.113.10", 50000))
+    async with httpx.AsyncClient(
+        transport=transport, base_url="https://codaf.cloud.databricksapps.com"
+    ) as client:
+        assert (await get(user, "other-token"), cache.get()) == (403, None)
+        assert (await get("owner-uid-42", "owner-token"), cache.get()) == (200, "owner-token")
+        assert (await get(user, "other-token"), cache.get()) == (403, "owner-token")
+
+
+def test_a_cached_token_lives_55_minutes_unless_told_otherwise() -> None:
+    now = 0.0
+    cache = OboTokenCache(clock=lambda: now)
+    cache.update("owner-token")
+    now = 3299.0
+    assert cache.get() == "owner-token"
+    now = 3300.0
+    assert cache.get() is None

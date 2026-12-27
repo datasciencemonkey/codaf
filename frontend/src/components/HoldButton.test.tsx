@@ -46,6 +46,27 @@ describe("HoldButton", () => {
     expect(button().textContent).toContain("Hold to allow");
   });
 
+  it("does not arm itself when the decision fails before the pointer is up (#379)", () => {
+    const at = (busy: boolean) => <HoldButton label="Hold to send" stepLabel="Send" confirmLabel="Confirm send" onConfirm={() => {}} busy={busy} />;
+    const view = render(at(false));
+    const held = within(view.container).getByRole("button");
+    fireEvent.pointerDown(held, { button: 0, pointerType: "mouse" });
+    act(() => vi.advanceTimersByTime(600));
+    // Sent and refused at once: off, which takes the pointer and the focus away, and on again
+    view.rerender(at(true));
+    fireEvent.pointerLeave(held);
+    fireEvent.blur(held);
+    act(() => vi.advanceTimersByTime(100));
+    view.rerender(at(false));
+    fireEvent.pointerUp(held);
+    fireEvent.click(held, { detail: 1 });
+    expect(held.textContent).toBe("Hold to send");
+    // The next press is its own
+    act(() => vi.advanceTimersByTime(1));
+    fireEvent.click(held, { detail: 1 });
+    expect(held.textContent).toBe("Confirm send");
+  });
+
   it("lets go without allowing when the pointer is released early, or the button turns off mid-hold", () => {
     const { onConfirm, button } = renderHold();
     fireEvent.pointerDown(button(), { button: 0, pointerType: "touch" });

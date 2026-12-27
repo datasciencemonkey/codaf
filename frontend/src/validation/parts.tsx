@@ -8,11 +8,11 @@ import { STAGES } from "./words";
  * Text someone else wrote: a model that watched the demo, or the partner. Always text nodes behind
  * the quotation rule, under a tag that says whose words they are (AGENTS.md invariant 9).
  */
-export function Said({ by, children }: { by: "agent" | "partner"; children: ReactNode }) {
+export function Said({ by, children }: { by: "agent" | "partner" | "either"; children: ReactNode }) {
   return (
     <div className="fp-val-said">
       <div className="fp-val-said-text">{children}</div>
-      <p className="fp-val-said-by">{by === "agent" ? "Agent-written text" : "Your words"}</p>
+      <p className="fp-val-said-by">{by === "agent" ? "Agent-written text" : by === "partner" ? "Your words" : "Written by the agent or by you"}</p>
     </div>
   );
 }
