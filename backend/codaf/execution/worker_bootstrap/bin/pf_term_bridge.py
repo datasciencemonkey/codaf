@@ -345,11 +345,21 @@ class Bridge:
         if len(self.cmds.buf) > CMD_BUFFER_MAX:
             self.end("tmux_stuck", EXIT_FAILED)
 
-    def client_ended(self):
-        """The tmux client went: Claude's pane ended, or something detached a live pane."""
+    def pane_lives(self):
         dead = tmux(self.cfg, self.sock, "display-message", "-p", "-t", self.pane,
                     "#{pane_dead}")
-        self.end("detached" if dead is not None and dead.strip() == "0" else "pane_exited")
+        return dead is not None and dead.strip() == "0"
+
+    def client_ended(self):
+        """The tmux client went: Claude's pane ended, or something detached a live pane."""
+        self.end("detached" if self.pane_lives() else "pane_exited")
+
+    def seed_failed(self):
+        """tmux refused a seed command: Claude's pane ended first, or tmux itself failed."""
+        if self.pane_lives():
+            self.end("tmux_error", EXIT_FAILED)
+        else:
+            self.end("pane_exited")
 
     def recheck(self):
         """Control only: the Sandbox still holds just this run (a reusable one can take more)."""
@@ -373,7 +383,7 @@ class Bridge:
             return
         kind = self.want.pop(0)
         if not ok:
-            self.end("tmux_error", EXIT_FAILED)
+            self.seed_failed()
         elif kind == "size":
             parts = lines[0].split(" ")
             if parts[0] == SIZE_MARK and len(parts) == 6 and all(p.isdigit() for p in parts[1:]):
