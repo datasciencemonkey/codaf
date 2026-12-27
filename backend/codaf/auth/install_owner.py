@@ -31,6 +31,8 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from codaf.auth import setup_help
+from codaf.auth.setup_help import SetupHelp
 from codaf.config import Settings
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.observability import emit_security_audit
@@ -44,10 +46,6 @@ _USER_NAME_RE = re.compile(r"^[^\s@]{1,256}(@[^\s@]{1,256})?$")
 # A service principal's application id: such a creator can never sign in to claim.
 _SP_APPLICATION_ID_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE
-)
-_FIX_HINT = (
-    "Until this is fixed nobody can claim this install. Fix it and restart the app, or have the "
-    "deployer set CODAF_OWNER_USER."
 )
 _BOOT_LOOKUP_DELAYS_S = (0.5, 1.5)  # two retries for a transient failure at boot
 
@@ -72,11 +70,15 @@ def identities_equal(a: object, b: object) -> bool:
 
 
 class CreatorLookupError(RuntimeError):
-    """The Apps API could not say who created this app. ``reason`` is shown to an admin."""
+    """The Apps API could not say who created this app.
 
-    def __init__(self, reason: str) -> None:
+    ``reason`` is the technical detail; ``help`` is what the claim screen says.
+    """
+
+    def __init__(self, reason: str, help: SetupHelp = setup_help.CREATOR_UNKNOWN) -> None:
         super().__init__(reason)
         self.reason = reason
+        self.help = help
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +115,7 @@ class InstallOwnerBinding:
         claimed: BoundOwner | None = None,
         claimed_creator: str | None = None,
         unavailable_reason: str | None = None,
+        unavailable_help: SetupHelp = setup_help.UNKNOWN,
         workspace_id: str | None = None,
         refresh_interval_s: float = 1.0,
         clock: Callable[[], float] = time.monotonic,
@@ -124,6 +127,7 @@ class InstallOwnerBinding:
         self._claimed = claimed
         self._claimed_creator = claimed_creator
         self._unavailable_reason = unavailable_reason
+        self._unavailable_help = unavailable_help
         self._workspace_id = normalize_identity(workspace_id) or None
         self._refresh_interval_s = refresh_interval_s
         self._clock = clock
@@ -153,19 +157,24 @@ class InstallOwnerBinding:
             )
         return cls(
             unavailable_reason=(
-                "CoDAF has no database, so it cannot record who claimed this install. Bind a "
-                "Lakebase database to the app. " + _FIX_HINT
+                "No database connection is set (no PGHOST from a Lakebase database resource), so "
+                "PartyFact cannot record who claimed this install."
             ),
+            unavailable_help=setup_help.NO_DATABASE,
             workspace_id=settings.workspace_id,
         )
 
     @classmethod
-    def locked(cls, reason: str, settings: Settings) -> InstallOwnerBinding:
-        """Closed to everyone, a configured owner included, showing ``reason`` to an admin.
+    def locked(
+        cls, reason: str, settings: Settings, help: SetupHelp = setup_help.UNKNOWN
+    ) -> InstallOwnerBinding:
+        """Closed to everyone, a configured owner included, showing ``help`` and ``reason``.
 
         For a boot that cannot run safely at all (#195: no credential-encryption key).
         """
-        return cls(unavailable_reason=reason, workspace_id=settings.workspace_id)
+        return cls(
+            unavailable_reason=reason, unavailable_help=help, workspace_id=settings.workspace_id
+        )
 
     @classmethod
     async def boot(
@@ -190,10 +199,11 @@ class InstallOwnerBinding:
         except CreatorLookupError as exc:
             # The reason carries an exception type and a checked error code, never a body
             logger.warning("Install owner: creator lookup failed, install locked: %s", exc.reason)
-            return cls(unavailable_reason=f"{exc.reason} {_FIX_HINT}", **common)
+            return cls(unavailable_reason=exc.reason, unavailable_help=exc.help, **common)
         problem = _unclaimable_creator(creator)
         if problem is not None:
-            return cls(unavailable_reason=f"{problem} {_FIX_HINT}", **common)
+            reason, help_ = problem
+            return cls(unavailable_reason=reason, unavailable_help=help_, **common)
         return cls(creator=creator.strip(), **common)
 
     # --- state ---------------------------------------------------------------------------------
@@ -216,6 +226,10 @@ class InstallOwnerBinding:
     @property
     def unavailable_reason(self) -> str | None:
         return self._unavailable_reason if self.state == "unavailable" else None
+
+    @property
+    def unavailable_help(self) -> SetupHelp | None:
+        return self._unavailable_help if self.state == "unavailable" else None
 
     @property
     def workspace_user(self) -> str:
@@ -345,17 +359,22 @@ async def _lookup_with_retries(
     raise AssertionError("unreachable")  # pragma: no cover
 
 
-def _unclaimable_creator(creator: object) -> str | None:
+def _unclaimable_creator(creator: object) -> tuple[str, SetupHelp] | None:
+    """Why this creator can never claim: the technical reason and the words, or None."""
     value = creator.strip() if isinstance(creator, str) else ""
     if not value:
-        return "The Apps API reported no creator for this app."
+        return "The Apps API reported no creator for this app.", setup_help.CREATOR_MISSING
     if _SP_APPLICATION_ID_RE.match(value):
         return (
-            f"This app was created by the service principal {value}, and a service principal "
-            "cannot sign in to claim it."
+            "The Apps API reported a service principal as this app's creator, and a service "
+            "principal cannot sign in to claim it.",
+            setup_help.CREATOR_NOT_A_PERSON,
         )
     if not _USER_NAME_RE.match(normalize_identity(value)):
-        return "The Apps API reported a creator that is not a workspace user name."
+        return (
+            "The Apps API reported a creator that is not a workspace user name.",
+            setup_help.CREATOR_MISSING,
+        )
     return None
 
 
@@ -417,13 +436,15 @@ def apps_api_creator_lookup(
     async def lookup() -> str:
         if not app_name:
             raise CreatorLookupError(
-                "DATABRICKS_APP_NAME is not set, so CoDAF cannot ask the Apps API who created "
-                "this app (is it running as a Databricks App?)."
+                "DATABRICKS_APP_NAME is not set, so PartyFact cannot ask the Apps API who "
+                "created this app (is it running as a Databricks App?).",
+                setup_help.NOT_IDENTIFIED,
             )
         if factory is None:
             raise CreatorLookupError(
                 "The app service principal's credentials (DATABRICKS_HOST, DATABRICKS_CLIENT_ID, "
-                "DATABRICKS_CLIENT_SECRET) are not set, so CoDAF cannot call the Apps API."
+                "DATABRICKS_CLIENT_SECRET) are not set, so PartyFact cannot call the Apps API.",
+                setup_help.NOT_IDENTIFIED,
             )
 
         make_client = factory
@@ -435,11 +456,17 @@ def apps_api_creator_lookup(
             creator = await asyncio.wait_for(asyncio.to_thread(_get), _LOOKUP_TIMEOUT_S)
         except TimeoutError as exc:
             raise CreatorLookupError(
-                f"The Apps API did not answer within {_LOOKUP_TIMEOUT_S:.0f} s when CoDAF asked "
-                f"who created app '{app_name}'."
+                f"The Apps API did not answer within {_LOOKUP_TIMEOUT_S:.0f} s when PartyFact "
+                f"asked who created app '{app_name}'."
             ) from exc
         except Exception as exc:
-            raise CreatorLookupError(_describe_apps_api_error(exc, app_name)) from exc
+            from databricks.sdk.errors import PermissionDenied
+
+            denied = isinstance(exc, PermissionDenied)
+            raise CreatorLookupError(
+                _describe_apps_api_error(exc, app_name),
+                setup_help.CREATOR_FORBIDDEN if denied else setup_help.CREATOR_UNKNOWN,
+            ) from exc
         return creator if isinstance(creator, str) else ""
 
     return lookup
