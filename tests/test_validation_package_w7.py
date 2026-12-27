@@ -270,8 +270,12 @@ class Volumes:
             await self.on_write()
 
     async def send(self, db: AsyncConnectionPool, vid: str, **given: Any) -> str:
+        """Names the package that was approved last, unless told to name another."""
+        rows = await _run(db, "SELECT manifest_sha256 FROM codaf.validation_packages"
+                              " ORDER BY created_at DESC LIMIT 1")
         return await package.send(
-            db, vid, read_private=self.read, write_outbox=self.write, **{"owner": OWNER, **given}
+            db, vid, read_private=self.read, write_outbox=self.write,
+            **{"owner": OWNER, "manifest_sha256": rows[0][0] if rows else "0" * 64, **given},
         )
 
 
@@ -474,6 +478,42 @@ async def test_a_change_while_sending_stops_it(
     # The second check stops it before the outbox is even recorded; only the third comes after
     paths = await _run(pool, "SELECT outbox_path FROM codaf.validation_packages")
     assert any(path for (path,) in paths) == (number == 3)
+
+
+async def test_only_the_package_that_was_named_is_sent(pool: AsyncConnectionPool) -> None:
+    """A page that still shows the first package must not send the second."""
+    vid, volumes = await _ready(pool), Volumes()
+    first = (await _manifest(pool, vid))[1]
+    await _approve(pool, vid)
+    await record.add_claim(pool, vid, "connected.docs", "One more thing", owner=OWNER)
+    second = (await _manifest(pool, vid))[1]
+    package_id = await _approve(pool, vid)
+    await _refused("package_changed", volumes.send(pool, vid, manifest_sha256=first))
+    assert volumes.writes == [] and (await _package(pool, vid))["outbox_path"] is None
+    assert await volumes.send(pool, vid, manifest_sha256=second) == package_id
+    # Sent now: the same answer again for that one, and still none for the other
+    assert await volumes.send(pool, vid, manifest_sha256=second) == package_id
+    await _refused("package_changed", volumes.send(pool, vid, manifest_sha256=first))
+    assert len(volumes.writes) == 1
+
+
+@pytest.mark.parametrize("number", [2, 3], ids=["zip being built", "about to write"])
+async def test_the_named_package_is_checked_again_under_the_lock(
+    pool: AsyncConnectionPool, monkeypatch: pytest.MonkeyPatch, number: int
+) -> None:
+    """Even if the approved row itself came to stand for something else that may be sent."""
+    vid, volumes = await _ready(pool), Volumes()
+    await _approve(pool, vid)
+
+    async def replace() -> None:
+        await record.add_claim(pool, vid, "connected.docs", "One more thing", owner=OWNER)
+        await _run(pool, "UPDATE codaf.validation_packages SET manifest_sha256 = %s",
+                   (await _manifest(pool, vid))[1])
+
+    _before_check(monkeypatch, number, replace)
+    await _refused("package_changed", volumes.send(pool, vid))
+    assert volumes.writes == []
+    assert ((await _package(pool, vid))["outbox_path"] is not None) == (number == 3)
 
 
 async def _prove_twice(db: AsyncConnectionPool, vid: str) -> None:

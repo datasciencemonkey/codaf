@@ -309,6 +309,7 @@ async def approve(
 async def send(
     db: AsyncConnectionPool,
     validation_id: str,
+    manifest_sha256: str,
     *,
     read_private: PrivateReader,
     write_outbox: OutboxWriter,
@@ -318,6 +319,8 @@ async def send(
 ) -> str:
     """Write the approved package to the outbox and record that it was sent. Returns its id.
 
+    ``manifest_sha256`` names the package the owner is looking at. Another tab may have approved
+    another one since, so only that one is sent (``package_changed``).
     Everything is checked three times: before any file is read, again once the zip is built, and
     again with the validation locked while the zip is written. So a change by the owner is either
     seen by the last check or waits until this ends. A reader's answer stored during the write
@@ -340,9 +343,11 @@ async def send(
         if package is None:
             raise RecordError("not_approved")
         package_id = str(package["package_id"])
+        if package["manifest_sha256"] != manifest_sha256:
+            raise RecordError("package_changed")
         if package["state"] == "written":
             return package_id
-        manifest = _ready_to_send(held, package_id)
+        manifest = _ready_to_send(held, package_id, manifest_sha256)
         files = shareable_files(held.now)
 
     # Has no name on disk, so it is gone when it is closed, even if the app is killed
@@ -355,7 +360,7 @@ async def send(
         async with hold() as held:
             if _was_sent(held, package_id):
                 return package_id
-            _ready_to_send(held, package_id)
+            _ready_to_send(held, package_id, manifest_sha256)
             path = _outbox_path(held)
             await record.set_package_path(held, path, zip_sha256)
 
@@ -367,7 +372,7 @@ async def send(
             ):
                 if _was_sent(held, package_id):
                     return package_id
-                _ready_to_send(held, package_id)
+                _ready_to_send(held, package_id, manifest_sha256)
                 check_outbox_path(path, held.outbox)
                 content.seek(0)
                 writing = True
@@ -396,9 +401,15 @@ def _was_sent(held: HeldForPackage, package_id: str) -> bool:
     )
 
 
-def _ready_to_send(held: HeldForPackage, package_id: str) -> dict[str, Any]:
+def _ready_to_send(
+    held: HeldForPackage, package_id: str, manifest_sha256: str
+) -> dict[str, Any]:
     package = held.now.package
-    if package is None or package["package_id"] != package_id:
+    if (
+        package is None
+        or package["package_id"] != package_id
+        or package["manifest_sha256"] != manifest_sha256
+    ):
         raise RecordError("package_changed")
     manifest = _check(held.now, package["manifest_sha256"])
     if package["outbox_path"] not in (None, _outbox_path(held)):

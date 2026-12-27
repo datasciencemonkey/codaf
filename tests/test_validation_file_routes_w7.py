@@ -122,13 +122,19 @@ class Owner:
 
     def __init__(self, app: Any, pool: AsyncConnectionPool, files_api: FilesApi) -> None:
         self.app, self.pool, self.files_api, self.vid = app, pool, files_api, ""
+        self.approved = "0" * 64  # what the page last approved; it names that when it sends
         self.client = httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
             base_url=BASE_URL, headers=_headers(app),
         )
 
     async def call(self, method: str, path: str, **given: Any) -> httpx.Response:
-        return await self.client.request(method, f"{ROOT}/{self.vid}{path}", **given)
+        if path == "/package/send" and given.get("json") is None:
+            given["json"] = {"manifest_sha256": self.approved}
+        reply = await self.client.request(method, f"{ROOT}/{self.vid}{path}", **given)
+        if path == "/package/approve" and reply.is_success:
+            self.approved = given["json"]["manifest_sha256"]
+        return reply
 
     async def ok(self, method: str, path: str, body: Any = None) -> Any:
         reply = await self.call(method, path, json=body)
@@ -409,6 +415,34 @@ async def test_an_approval_ends_when_anything_changes(owner: Owner) -> None:
         detail = (await owner.call("POST", path, **given)).json()["detail"]
         assert detail["code"] == "cannot_send" and "no_demo" in detail["stops"]
     assert owner.files_api.within(OUTBOX) == {}
+
+
+async def test_a_page_that_is_behind_cannot_send_what_it_does_not_show(owner: Owner) -> None:
+    await owner.ready()
+    first = (await owner.ok("GET", "/package"))["manifest_sha256"]
+    await owner.ok("POST", "/package/approve", {"manifest_sha256": first})
+    # In another tab
+    await owner.ok("POST", "/items/connected.docs/claim", {"words": "One more thing"})
+    second = (await owner.ok("GET", "/package"))["manifest_sha256"]
+    await owner.ok("POST", "/package/approve", {"manifest_sha256": second})
+
+    at = f"{ROOT}/{owner.vid}/package/send"
+    for given, answer in (
+        ({"json": {"manifest_sha256": first}}, (409, "package_changed")),
+        ({}, (422, "package_not_named")),
+        ({"json": {}}, (422, "package_not_named")),
+        ({"json": {"manifest_sha256": None}}, (422, "package_not_named")),
+        ({"json": {"manifest_sha256": second.upper()}}, (422, "invalid_request")),
+        ({"json": {"manifest_sha256": second, "force": True}}, (422, "invalid_request")),
+    ):
+        assert await _code(owner.client.post(at, **given)) == answer, given
+        assert owner.files_api.within(OUTBOX) == {}
+    named = {"json": {"manifest_sha256": second}}
+    written = await owner.client.post(at, **named)
+    assert written.json()["state"] == "written"
+    assert (await owner.client.post(at, **named)).json() == written.json()
+    old = {"json": {"manifest_sha256": first}}
+    assert await _code(owner.client.post(at, **old)) == (409, "package_changed")
 
 
 async def test_an_approval_for_another_outbox_does_not_read_as_approved(owner: Owner) -> None:

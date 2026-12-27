@@ -213,7 +213,7 @@ OF_ONE: list[tuple[str, str, Any]] = [
     ("POST", "/check", None),
     ("GET", "/package", None),
     ("POST", "/package/approve", {"manifest_sha256": "a" * 64}),
-    ("POST", "/package/send", None),
+    ("POST", "/package/send", {"manifest_sha256": "a" * 64}),
 ]
 LATER = {"/check"}
 # They need a volume: tests/test_validation_file_routes_w7.py

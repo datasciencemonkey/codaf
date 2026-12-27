@@ -552,6 +552,10 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
     "package_changed": (
         409, "Something changed since the package was approved. Review it and approve it again."
     ),
+    "package_not_named": (
+        422, "Nothing was sent, because this page is out of date. Reload it, read the package and"
+        " send it again."
+    ),
     "outbox_changed": (
         409, "The outbox volume changed since the package was approved. Approve it again."
     ),
@@ -736,6 +740,14 @@ class ClaimBody(_Body):
 
 class ApprovePackageBody(_Body):
     manifest_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class SendPackageBody(_Body):
+    manifest_sha256: str | None = Field(
+        default=None, pattern=r"^[0-9a-f]{64}$",
+        description="Always send it: the hash of the package on the screen. Another approval may"
+        " have replaced that one, and without it the send is refused",
+    )
 
 
 def _owner(request: Request) -> str:
@@ -1195,8 +1207,12 @@ async def approve_package(
 @router.post(
     "/{validation_id}/package/send", response_model=PackageView, dependencies=[Depends(_owned)]
 )
-async def send_package(validation_id: Id, request: Request) -> PackageView:
-    """Write the approved package to the outbox."""
+async def send_package(
+    validation_id: Id, request: Request, body: SendPackageBody | None = None
+) -> PackageView:
+    """Write the approved package to the outbox, if it is the one the caller names."""
+    if body is None or body.manifest_sha256 is None:
+        raise RecordError("package_not_named")
     pool, deploy, access = request.app.state.db_pool, _deploy(request), _access(request)
     await _changed(request, validation_id)  # what an earlier try left, before the new one goes out
     # The writer is bound to the outbox in use now; ``send`` holds and checks its own reading of it
@@ -1204,7 +1220,7 @@ async def send_package(validation_id: Id, request: Request) -> PackageView:
     if outbox is None:
         raise RecordError("volumes_not_set")
     await package.send(
-        pool, validation_id, owner=_owner(request), **deploy,
+        pool, validation_id, body.manifest_sha256, owner=_owner(request), **deploy,
         read_private=partial(volumes.download, **access),
         write_outbox=partial(package.write_outbox, outbox=outbox, **access),
     )
