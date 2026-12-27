@@ -9,14 +9,17 @@ Source code never leaves.
 * Nothing the caller says about the contents is believed. ``approve`` and ``send`` each work out
   the files, ``can_send`` and the manifest again from the record.
 
-**A crash can neither lose a package nor send it twice.** A cycle has one path in the outbox, and
-the same approval always gives the same bytes. The path is committed before the write; "written"
-and "sent" are recorded together, after it. So if the app dies in between, the cycle is still
-open, and sending again puts the same zip in the same place and records it. If the evidence changed
-meanwhile, the owner approves again and the new zip replaces the old one.
+**A crash can neither lose a package nor send it twice.** Each approval has its own path in the
+outbox and always gives the same bytes. The path is committed before the write; "written" and
+"sent" are recorded together, after it. So if the app dies in between, the cycle is still open, and
+sending again puts the same zip in the same place and records it.
 
-**A failed send may still have put its zip in the outbox.** Once the owner changes anything, that
-zip is not what they approved any more, so ``take_back`` removes it.
+**A write can outlive its send.** The lock can be lost while the zip is on its way, and the volume
+can finish a request whose client is gone. So a write can only ever land at its own approval's path,
+never on a newer package. The package that was sent is the one at the recorded ``outbox_path`` of
+the ``written`` row; any other zip in the outbox is a leftover. Once the owner changes anything,
+``take_back`` removes what a failed send left, and the record keeps the note until no write can
+bring it back.
 """
 
 from __future__ import annotations
@@ -39,7 +42,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from codaf import __version__
 from codaf.validation import record, volumes
-from codaf.validation.gateway import GatewayError
+from codaf.validation.gateway import AuthExpired, GatewayError, PermanentFailure
 from codaf.validation.record import HeldForPackage, RecordError, Row, Snapshot, parse_volume
 from codaf.validation.status import FILE_SOURCES, Observation, _is_current
 
@@ -51,6 +54,7 @@ MAX_NAME = 80
 MAX_FILE_BYTES = 24_000_000  # the largest upload of a shareable kind
 MAX_PACKAGE_BYTES = 250_000_000  # of files; the zip is built on the app's disk
 WRITE_SECONDS = 300.0  # the write to the outbox holds the validation's row
+ARRIVAL_SECONDS = 60.0  # a volume may still finish a write after its client is gone
 REMOVE_SECONDS = 20.0  # for one zip, with the validation's row held
 WRITE_CHUNK_BYTES = 1024 * 1024
 _T = TypeVar("_T")
@@ -277,7 +281,7 @@ def is_approved(now: Snapshot, outbox: str | None) -> bool:
         and package["state"] == "approved"
         and now.is_open
         and now.can_send
-        and package["outbox_path"] in (None, _path_in(outbox, now))
+        and package["outbox_path"] in (None, _path_in(outbox, package))
         and package["manifest_sha256"] == build_manifest(now)[1]
     )
 
@@ -301,7 +305,7 @@ async def approve(
         if (
             last is not None
             and last["manifest_sha256"] == manifest_sha256
-            and last["outbox_path"] in (None, _outbox_path(held))
+            and last["outbox_path"] in (None, _path_in(held.outbox, last))
         ):
             return str(last["package_id"])
         return await record.approve_package(held, manifest, manifest_sha256)
@@ -342,13 +346,14 @@ async def send(
 
     async with hold() as held:
         package = held.now.package
-        if package is None:
-            raise RecordError("not_approved")
+        if package is None or package["manifest_sha256"] != manifest_sha256:
+            if (package is not None and package["state"] == "written") or (
+                await record.was_sent(held, manifest_sha256)  # in an earlier check
+            ):
+                raise RecordError("no_open_cycle")
+            raise RecordError("not_approved" if package is None else "package_changed")
         package_id = str(package["package_id"])
-        sent = package["state"] == "written"
-        if package["manifest_sha256"] != manifest_sha256:
-            raise RecordError("no_open_cycle" if sent else "package_changed")
-        if sent:
+        if package["state"] == "written":
             return package_id
         manifest = _ready_to_send(held, package_id, manifest_sha256)
         files = shareable_files(held.now)
@@ -365,9 +370,10 @@ async def send(
                 return package_id
             _ready_to_send(held, package_id, manifest_sha256)
             path = _outbox_path(held)
-            await record.set_package_path(held, path, zip_sha256)
+            give_up_at = asyncio.get_running_loop().time() + WRITE_SECONDS
+            began, alone = await record.begin_package_write(held, path, zip_sha256)
 
-        writing = False
+        ended = True  # no write is on its way
         try:
             # The settings may change from here on: this volume is an outbox for good
             async with (
@@ -378,18 +384,22 @@ async def send(
                 _ready_to_send(held, package_id, manifest_sha256)
                 check_outbox_path(path, held.outbox)
                 content.seek(0)
-                writing = True
+                ended = False
                 try:
-                    async with asyncio.timeout(WRITE_SECONDS):
+                    async with asyncio.timeout_at(give_up_at):
                         await write_outbox(path, content, size=size)
                 except TimeoutError:
                     raise RecordError("outbox_timeout") from None
+                except (AuthExpired, PermanentFailure, RecordError):
+                    ended = True  # refused, by the volume or before it was asked
+                    raise
+                ended = True
                 await record.mark_package_written(held)
         except BaseException:
-            if writing:
-                # Not found: it was sent after all, and only the answer was lost
+            if ended and alone:
+                # If this fails too, the note stays, and only time ends it
                 with contextlib.suppress(psycopg.Error, RecordError):
-                    await record.package_may_be_there(db, package_id, owner=owner)
+                    await record.end_package_write(db, package_id, began, owner=owner)
             raise
     return package_id
 
@@ -422,12 +432,14 @@ def _ready_to_send(
 
 
 def _outbox_path(held: HeldForPackage) -> str:
-    """One path per cycle, so a cycle can never have two packages in the outbox."""
-    return _path_in(held.outbox, held.now)
+    if held.now.package is None:
+        raise RecordError("not_approved")
+    return _path_in(held.outbox, held.now.package)
 
 
-def _path_in(outbox: str | None, now: Snapshot) -> str:
-    return f"{outbox}/{now.cycle['cycle_id']}.zip"
+def _path_in(outbox: str | None, package: Row) -> str:
+    """One path per approval, so an old write that lands late can never replace a newer package."""
+    return f"{outbox}/{package['cycle_id']}-{package['package_id']}.zip"
 
 
 def check_outbox_path(path: str, outbox: str) -> None:
@@ -487,16 +499,19 @@ async def take_back(
     outbox: str | None,
 ) -> int:
     """Remove what failed sends may have left in an outbox, and record it. Returns how many paths
-    were cleared. One that cannot be removed now stays listed, and is tried again next time.
+    were cleared for good. The others stay listed, and are tried again next time: one that could
+    not be removed, and one whose write may not have ended, so the zip could still land.
 
-    ``outbox`` is the volume in use. The validation is locked meanwhile, so no send is writing.
+    ``outbox`` is the volume in use. The validation is locked meanwhile, but a send that lost its
+    lock can still be writing.
     """
     cleared = 0
     async with (
         record.own_connection(db) as conn,
         record.hold_unsent(conn, validation_id, owner=owner) as (held, now, unsent),
     ):
-        for path in {p["outbox_path"] for p in leftover_packages(now, unsent, outbox)}:
+        for left in leftover_packages(now, unsent, outbox):
+            path, began_ago = left["outbox_path"], left["write_began_ago"]
             try:
                 async with asyncio.timeout(REMOVE_SECONDS):
                     await remove(path)
@@ -505,8 +520,10 @@ async def take_back(
                     "An unsent package was not removed: %s", getattr(error, "code", "timeout")
                 )
                 continue
-            await record.mark_package_removed(held, path)
-            cleared += 1
+            # As it was before the removal, so nothing could land after that
+            if began_ago is None or began_ago > WRITE_SECONDS + ARRIVAL_SECONDS:
+                await record.mark_package_removed(held, path)
+                cleared += 1
     return cleared
 
 

@@ -364,7 +364,7 @@ async def test_an_approved_package_is_sent_once(pool: AsyncConnectionPool) -> No
     assert (row["state"], row["outbox_path"], row["zip_sha256"], row["manifest_sha256"]) == (
         "written", path, hashlib.sha256(body).hexdigest(), sha256,
     )
-    assert path == f"{OUTBOX}/{snap.cycle['cycle_id']}.zip"
+    assert path == f"{OUTBOX}/{snap.cycle['cycle_id']}-{package_id}.zip"
     assert snap.cycle["sent_at"] is not None and snap.validation["next_check_at"] is not None
     with zipfile.ZipFile(io.BytesIO(body)) as sent:
         assert sent.testzip() is None
@@ -643,7 +643,7 @@ async def test_files_that_could_collide_in_the_zip_are_refused(
 async def test_a_crash_after_the_write_neither_loses_nor_doubles_the_package(
     pool: AsyncConnectionPool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """One path per cycle and the same bytes every time, so sending again replaces the zip."""
+    """One path per approval and the same bytes every time, so sending again replaces the zip."""
     vid, volumes = await _ready(pool), Volumes()
     package_id = await _approve(pool, vid)
 
@@ -691,6 +691,33 @@ async def test_a_crash_after_the_write_neither_loses_nor_doubles_the_package(
     await volumes.send(pool, other, **elsewhere)
     assert volumes.writes[-1][0].startswith("/Volumes/main/pf/elsewhere/")
     await _refused("volume_role_conflict", record.check_volume_roles(pool, OUTBOX, None))
+
+
+@pytest.mark.parametrize(("error", "over"), [
+    (PermanentFailure("http_403"), True), (AuthExpired("http_401"), True),
+    (TemporaryFailure("connection"), False), (TemporaryFailure("http_504"), False),
+    (TimeoutError(), False),
+], ids=str)
+async def test_a_write_stays_noted_unless_the_volume_refused_it(
+    pool: AsyncConnectionPool, error: Exception, over: bool
+) -> None:
+    """Without an answer, or with one from a proxy, the zip may still land."""
+    vid, volumes = await _ready(pool), Volumes()
+    await _approve(pool, vid)
+
+    async def fail() -> None:
+        assert (await _package(pool, vid))["written_at"] is not None  # committed before the write
+        raise error
+
+    volumes.on_write = fail
+    with contextlib.suppress(Exception):
+        await volumes.send(pool, vid)
+    assert ((await _package(pool, vid))["written_at"] is None) == over
+    # A refusal says how that try ended, not how the one before it did
+    error = PermanentFailure("http_403")
+    with pytest.raises(PermanentFailure):
+        await volumes.send(pool, vid)
+    assert ((await _package(pool, vid))["written_at"] is None) == over
 
 
 async def _raise() -> None:
