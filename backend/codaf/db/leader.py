@@ -115,7 +115,7 @@ class PostgresLeaderLease:
             self._conn = conn
             self._lock_key = lock_key
             return self._epoch
-        except Exception:
+        except BaseException:  # a cancelled acquire too: the connection may hold the lock
             if not conn.closed:
                 with contextlib.suppress(Exception):
                     await conn.close()
@@ -141,8 +141,10 @@ class PostgresLeaderLease:
         self._conn = None
         self._lock_key = None
         if conn is not None and not conn.closed:
-            with contextlib.suppress(Exception):
-                if lock_key is not None:
-                    await conn.execute("SELECT pg_advisory_unlock(%s)", (lock_key,))
-            with contextlib.suppress(Exception):
-                await conn.close()
+            try:
+                with contextlib.suppress(Exception):
+                    if lock_key is not None:
+                        await conn.execute("SELECT pg_advisory_unlock(%s)", (lock_key,))
+            finally:  # cancelled while unlocking: closing frees the lock too
+                with contextlib.suppress(Exception):
+                    await conn.close()

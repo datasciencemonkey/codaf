@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
@@ -22,12 +24,13 @@ from codaf.db.leader import (
 from codaf.terminal.bearer_sidecar import OboTokenCache
 from codaf.validation import record, runner
 from codaf.validation.gateway import (
+    AccessDenied,
     AuthExpired,
     PermanentFailure,
     TemporaryFailure,
     UnusableAnswer,
 )
-from codaf.validation.runner import NotYet, Store, ValidationRunner, Work
+from codaf.validation.runner import NotYet, Store, ValidationRunner, Work, WorkEnded
 
 OWNER = "owner@example.com"
 DAY = 86400.0
@@ -38,23 +41,26 @@ class FakeClock:
     """Time moves only when a test says so."""
 
     def __init__(self) -> None:
-        self.now = 0.0
+        self.at = 0.0
         self.sleeps: list[tuple[float, asyncio.Future[None]]] = []
+
+    def now(self) -> float:
+        return self.at
 
     async def sleep(self, seconds: float) -> None:
         wait = asyncio.get_running_loop().create_future()
-        self.sleeps.append((self.now + seconds, wait))
+        self.sleeps.append((self.at + seconds, wait))
         await wait
 
     @property
     def pending(self) -> list[float]:
         """Seconds until each sleep that is still wanted ends."""
-        return sorted(round(at - self.now) for at, wait in self.sleeps if not wait.done())
+        return sorted(round(at - self.at) for at, wait in self.sleeps if not wait.done())
 
     def advance(self, seconds: float) -> None:
-        self.now += seconds
+        self.at += seconds
         for at, wait in self.sleeps:
-            if at <= self.now and not wait.done():
+            if at <= self.at and not wait.done():
                 wait.set_result(None)
 
 
@@ -283,14 +289,15 @@ async def test_another_process_with_the_lease_is_waited_for_ten_times(rig: Rig) 
         rig.clock.advance(30)
         await asyncio.sleep(0)
     await rig.settled(1)
-    assert rig.clock.pending == [] and rig.runs == []
+    pending, runs = rig.clock.pending, rig.runs
     await other.release()
+    assert pending == [900] and runs == []  # no date was ever read, so one late try
     made.kick("owner")
     await rig.settled(2)
     assert (await rig.row())["state"] == "done"
 
 
-async def test_a_failed_pass_is_tried_three_more_times_and_keeps_the_timer(
+async def test_a_failed_pass_is_tried_three_more_times_and_a_kick_does_not_wait(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await rig.validation()
@@ -298,7 +305,6 @@ async def test_a_failed_pass_is_tried_three_more_times_and_keeps_the_timer(
     made = rig.make()
     await made.start()
     await rig.settled(1)
-    (known,) = rig.clock.pending
     good = made._lease_dsn
     made._lease_dsn = "host=/nonexistent connect_timeout=2"
     made.kick("test")
@@ -306,13 +312,123 @@ async def test_a_failed_pass_is_tried_three_more_times_and_keeps_the_timer(
         await rig.until(lambda delay=delay: delay in rig.clock.pending)
         rig.clock.advance(delay)
     await rig.settled(2)
-    assert rig.clock.pending == [known - 155]
     # A kick while it waits does not wait
     made.kick("test")
     await rig.until(lambda: 5 in rig.clock.pending)
     made._lease_dsn = good
     made.kick("owner")
     await rig.settled(4)
+
+
+@pytest.mark.parametrize("when", ["ahead", "passed", "no date", "never read"])
+async def test_what_a_pass_that_gave_up_waits_for(rig: Rig, when: str) -> None:
+    await rig.validation()
+    if when in ("ahead", "passed"):
+        await rig.work(state="waiting", waiting_for="time", due_at="2100-01-01")
+    made = rig.make()
+    good, bad = made._lease_dsn, "host=/nonexistent connect_timeout=2"
+
+    async def fail(settled: int) -> None:
+        for delay in (5, 30, 120):
+            await rig.until(lambda delay=delay: delay in rig.clock.pending)
+            rig.clock.advance(delay)
+        await rig.settled(settled)
+
+    if when == "never read":
+        made._lease_dsn = bad
+        await made.start()
+        await fail(1)
+    else:
+        await made.start()
+        await rig.settled(1)
+        made._lease_dsn = bad
+        known = rig.clock.pending
+        if when == "passed":
+            rig.clock.advance(known[0] + 1)
+        else:
+            made.kick("test")
+        await fail(2)
+    if when == "ahead":
+        assert rig.clock.pending == [known[0] - 155]
+        return
+    if when == "no date":
+        assert rig.clock.pending == []
+        return
+    assert rig.clock.pending == [900]
+    passes = rig.passes
+    rig.clock.advance(900)
+    await fail(passes + 1)
+    assert rig.clock.pending == []  # one late try, not a poll
+    made.kick("owner")
+    await fail(passes + 2)
+    assert rig.clock.pending == [900]
+    made._lease_dsn = good
+    await rig.make_due()
+    rig.clock.advance(900)
+    await rig.settled(passes + 3)
+    assert rig.clock.pending == []
+
+
+async def test_a_new_date_replaces_the_timer(rig: Rig) -> None:
+    await rig.validation()
+    await rig.work(state="waiting", waiting_for="time", due_at="2100-01-01")
+    made = rig.make()
+    await made.start()
+    await rig.settled(1)
+    await rig.conn.execute(
+        "UPDATE codaf.validation_work SET due_at = NOW() + INTERVAL '1 day'")
+    made.kick("test")
+    await rig.settled(2)
+    assert rig.clock.pending == [DAY]
+
+
+async def test_a_date_that_comes_during_a_pass_is_asked_about_a_second_later(rig: Rig) -> None:
+    await rig.validation()
+    await rig.work()
+    await rig.work("w2", state="waiting", waiting_for="time", due_at="2100-01-01")
+
+    async def do(work: Work, token: str, store: Store) -> None:
+        await rig.conn.execute(
+            "UPDATE codaf.validation_work SET due_at = NOW() - INTERVAL '1 hour'"
+            " WHERE work_id = 'w2'")
+
+    await rig.make(do).start()
+    await rig.settled(1)
+    assert rig.clock.pending == [1]
+
+
+async def test_one_bad_renewal_stops_no_other_date(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for vid in ("v1", "v2", "v3"):
+        await rig.validation(vid, track="connected_isv", track_confirmed_at="2026-01-01")
+    await rig.conn.execute("UPDATE codaf.validation_cycles SET sent_at = NOW()")
+    await rig.conn.execute(
+        "UPDATE codaf.validations SET next_check_at = NOW(), valid_until ="
+        " NOW() + CASE validation_id WHEN 'v3' THEN INTERVAL '0' ELSE INTERVAL '30 days' END")
+    renew = record.open_renewal
+
+    async def sometimes(db: Any, vid: str) -> Any:
+        if vid == "v1":
+            await db.execute("SELECT 1 / 0")
+        return await renew(db, vid)
+
+    monkeypatch.setattr(record, "open_renewal", sometimes)
+    made = rig.make()
+    await made.start()
+    for n, wait in enumerate((900, 1800), start=1):
+        await rig.settled(n)
+        cur = await rig.conn.execute(
+            "SELECT validation_id, kind FROM codaf.validation_alerts ORDER BY 1, 2")
+        assert await cur.fetchall() == [
+            ("v2", "renewal_started"), ("v3", "lapsed"), ("v3", "renewal_started")]
+        assert rig.clock.pending == [wait]  # later each time
+        rig.clock.advance(wait)
+    monkeypatch.setattr(record, "open_renewal", renew)
+    await rig.settled(3)
+    made.kick("test")
+    await rig.settled(4)
+    assert rig.clock.pending == [30 * DAY]
 
 
 # --- What a row can end in -------------------------------------------------------------------
@@ -343,7 +459,8 @@ async def test_at_most_two_rows_run_at_a_time_and_new_ones_join(rig: Rig) -> Non
 @pytest.mark.parametrize(
     ("error", "state", "code"),
     [
-        (PermanentFailure("needs_grant"), "failed", "needs_grant"),
+        (PermanentFailure("http_400"), "failed", "http_400"),
+        (AccessDenied("http_403"), "failed", "needs_grant"),
         (UnusableAnswer("invalid_reply"), "failed", "invalid_reply"),
         (record.RecordError("not_found"), "failed", "not_found"),
         (KeyError("secret file text"), "failed", "reader_error"),
@@ -360,6 +477,7 @@ async def test_how_a_row_ends_when_its_handler_raises(
     await rig.settled(1)
     row = await rig.row()
     assert (row["state"], row["error_code"]) == (state, code)
+    assert rig.bearer.get() == "token-1"  # only a 401 is about the sign-in
     assert "secret" not in caplog.text and "token-1" not in caplog.text
 
 
@@ -369,6 +487,146 @@ async def test_a_row_nobody_can_read_fails_instead_of_staying_ready(rig: Rig) ->
     await rig.make().start()
     await rig.settled(1)
     assert (await rig.row())["error_code"] == "no_reader"
+
+
+async def test_a_database_error_in_a_handler_ends_only_its_own_row(rig: Rig) -> None:
+    await rig.validation()
+    for name in ("w1", "w2", "w3"):
+        await rig.work(name)
+    failed = asyncio.Event()
+
+    async def do(work: Work, token: str, store: Store) -> None:
+        if work.work_id == "w1":  # a real one, from a write
+            await store(lambda tx: tx.execute("SELECT 1 / 0"))
+        if work.work_id == "w2":
+            failed.set()
+            raise psycopg.OperationalError("the server closed the connection")
+        await failed.wait()
+        await answer(store, "a")
+
+    await rig.make(do).start()
+    await rig.settled(1)
+    rows = [await rig.row(name) for name in ("w1", "w2", "w3")]
+    assert [(r["state"], r["error_code"], r["attempt"]) for r in rows] == [
+        ("failed", "reader_error", 0), ("waiting", "database", 0), ("done", None, 0)]
+
+
+class Stubborn:
+    """A handler that will not stop when told to, then tries to store what it has."""
+
+    def __init__(self, how: str) -> None:
+        self.how = how
+        self.inside, self.let_go, self.over = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        self.stored: list[str] = []
+
+    async def __call__(self, work: Work, token: str, store: Store) -> None:
+        if self.inside.is_set():
+            return  # a later try works
+        try:
+            if self.how == "finally hangs":
+                try:
+                    self.inside.set()
+                    await asyncio.Event().wait()
+                finally:
+                    await self.let_go.wait()
+                    await self.save(store)
+            else:
+                self.inside.set()
+                while not self.let_go.is_set():
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await self.let_go.wait()
+                await self.save(store)
+        finally:
+            self.over.set()
+
+    async def save(self, store: Store) -> None:
+        for write in (
+            lambda: answer(store, "a"), lambda: store(record.raise_alert, "v1-c1", "lapsed")
+        ):
+            try:
+                await write()
+            except WorkEnded:
+                continue
+            self.stored.append("stored")
+
+
+HOWS = ["finally hangs", "swallows the cancellation"]
+
+
+async def left_nothing(rig: Rig, handler: Stubborn) -> None:
+    before = await rig.row()
+    handler.let_go.set()
+    async with asyncio.timeout(5):
+        await handler.over.wait()
+    assert handler.stored == [] and await rig.row() == before
+    assert await rig.scalar(
+        "SELECT (SELECT count(*) FROM codaf.validation_observations)"
+        " + (SELECT count(*) FROM codaf.validation_alerts)") == 0
+
+
+@pytest.mark.parametrize("how", HOWS)
+async def test_a_handler_that_will_not_stop_does_not_hold_up_shutdown(
+    rig: Rig, how: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    await rig.validation()
+    await rig.work()
+    handler = Stubborn(how)
+    made = rig.make(handler)
+    await made.start()
+    await handler.inside.wait()
+    began = time.monotonic()
+    await made.stop()
+    assert time.monotonic() - began < runner.STOP_SECONDS < 5  # what runtime gives a stop
+    row = await rig.row()
+    assert (row["state"], row["attempt"]) == ("ready", 0)
+    assert caplog.text.count("was left behind") == 1 and "did not stop in time" not in caplog.text
+    # The lease is free, and its next holder may run the same row while the old handler lives
+    lease = PostgresLeaderLease(rig.dsn, table="validation_leader")
+    await lease.acquire(VALIDATION_ADVISORY_LOCK_KEY, "test")
+    await lease.release()
+    await left_nothing(rig, handler)
+
+
+@pytest.mark.parametrize("how", HOWS)
+@pytest.mark.parametrize("during", ["the same pass", "a later pass"])
+async def test_a_handler_that_will_not_stop_at_the_time_limit_is_left_behind(
+    rig: Rig, how: str, during: str, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(runner, "HANDLER_SECONDS", 0.05)
+    monkeypatch.setattr(runner, "LIMIT_GRACE_SECONDS", 0.05)
+    await rig.validation()
+    await rig.work()
+    handler = Stubborn(how)
+    # Even with the flag gone, the row and the epoch refuse it
+    monkeypatch.setattr(Store, "close", lambda self: None)
+    await rig.make(handler).start()
+    await rig.settled(1)
+    row = await rig.row()
+    assert (row["state"], row["error_code"]) == ("waiting", "timeout")
+    assert caplog.text.count("was left behind") == 1
+    if during == "a later pass":
+        await rig.make_due()
+        rig.clock.advance(60)
+        await rig.settled(2)
+        assert (await rig.row())["state"] == "done"
+    await left_nothing(rig, handler)
+
+
+async def test_a_store_that_was_closed_midway_rolls_back(rig: Rig) -> None:
+    await rig.validation()
+    await rig.work()
+
+    async def do(work: Work, token: str, store: Store) -> None:
+        async def write(tx: Any) -> None:
+            await record.raise_alert(tx, work.cycle_id, "lapsed")
+            store.close()
+
+        await store(write)
+
+    await rig.make(do).start()
+    await rig.settled(1)
+    assert await rig.scalar("SELECT count(*) FROM codaf.validation_alerts") == 0
 
 
 async def test_a_handler_that_hangs_is_stopped(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -731,6 +989,38 @@ async def test_the_runner_and_the_worker_never_fence_each_other_out(
     with pytest.raises(ValueError, match="Unknown leader table"):
         PostgresLeaderLease(pg_dsn, table="runs; DROP TABLE x")  # type: ignore[arg-type]
     await mine.release()
+
+
+@pytest.mark.parametrize("during", ["acquire", "release"])
+async def test_a_lease_cancelled_midway_leaves_no_connection_with_the_lock(
+    pg_dsn: str, db_conn: psycopg.AsyncConnection, during: str
+) -> None:
+    lease = PostgresLeaderLease(pg_dsn)
+    key = WORKER_ADVISORY_LOCK_KEY
+    made: list[psycopg.AsyncConnection] = []
+    connect = psycopg.AsyncConnection.connect
+
+    async def kept(*args: Any, **kwargs: Any) -> psycopg.AsyncConnection:
+        made.append(await connect(*args, **kwargs))
+        return made[-1]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(psycopg.AsyncConnection, "connect", kept)
+        if during == "acquire":  # it has the lock and waits for the epoch row
+            async with db_conn.transaction():
+                await db_conn.execute("SELECT 1 FROM codaf.leader FOR UPDATE")
+                with pytest.raises(TimeoutError):
+                    async with asyncio.timeout(0.3):
+                        await lease.acquire(key, "cancelled")
+        else:
+            await lease.acquire(key, "cancelled")
+            async with made[0].lock:  # another statement is still using it
+                with pytest.raises(TimeoutError):
+                    async with asyncio.timeout(0.1):
+                        await lease.release()
+    assert [conn.closed for conn in made] == [True]
+    await lease.acquire(key, "next")
+    await lease.release()
 
 
 def test_clearing_a_refused_token_keeps_a_newer_one() -> None:

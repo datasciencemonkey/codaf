@@ -23,7 +23,8 @@ import contextlib
 import logging
 import os
 import socket
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass
 from typing import Any, Concatenate, Final, ParamSpec, Protocol, TypeVar
 
@@ -42,7 +43,7 @@ from codaf.db.leader import (
 )
 from codaf.terminal.bearer_sidecar import OboTokenCache
 from codaf.validation import record
-from codaf.validation.gateway import AuthExpired, GatewayError, TemporaryFailure
+from codaf.validation.gateway import AccessDenied, AuthExpired, GatewayError, TemporaryFailure
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +62,13 @@ LEASE_RETRY_SECONDS = 30.0  # another process holds the lease, as in a redeploy
 LEASE_RETRIES = 10
 # A handler that hangs would hold up every other row. What it stored so far is kept.
 HANDLER_SECONDS = 1800.0
+# How long a handler told to stop may take. After that it is left behind, and cannot store anything.
+LIMIT_GRACE_SECONDS = 10.0
+STOP_GRACE_SECONDS = 2.0
+# ``stop`` as a whole: the app gives its background work 5 s of the 10 s it has to shut down
+STOP_SECONDS = 4.5
+# When a pass gave up, or a date could not be handled, and no later date would bring a new try
+LATE_RETRY_SECONDS = 900.0
 # A date the database says is not quite due yet must not be asked about in a tight loop
 MIN_TIMER_SECONDS = 1.0
 
@@ -108,10 +116,15 @@ class Work:
 
 
 class Clock(Protocol):
+    def now(self) -> float: ...
+
     async def sleep(self, seconds: float) -> None: ...
 
 
 class _RealClock:
+    def now(self) -> float:
+        return time.monotonic()
+
     async def sleep(self, seconds: float) -> None:
         await asyncio.sleep(seconds)
 
@@ -141,6 +154,17 @@ async def _rows(conn: psycopg.AsyncConnection, query: str, *args: Any) -> list[R
         return await cur.fetchall() if cur.description else []
 
 
+async def _lapse(tx: psycopg.AsyncConnection, validation_id: str) -> None:
+    # Locked, so a package sent at this moment moves the date first
+    for row in await _rows(
+        tx,
+        f"SELECT c.cycle_id FROM {_SENT}"  # noqa: S608 - a constant
+        " AND v.validation_id = %s AND v.valid_until <= NOW() FOR NO KEY UPDATE OF v",
+        validation_id,
+    ):
+        await record.raise_alert(tx, row["cycle_id"], "lapsed")
+
+
 class Store:
     """How a handler writes. Each call is one fenced transaction, and only while the work counts.
 
@@ -157,7 +181,12 @@ class Store:
         self._work = work
         self._seen = seen
         self._changed = changed
+        self._closed = False
         self.retries = work.retries
+
+    def close(self) -> None:
+        """Nothing may be stored from here on: the handler was told to stop."""
+        self._closed = True
 
     def has(self, item_id: str, source: str, subject: str) -> bool:
         return (item_id, source, subject) in self._seen
@@ -197,6 +226,8 @@ class Store:
 
     @contextlib.asynccontextmanager
     async def _tx(self) -> AsyncIterator[psycopg.AsyncConnection]:
+        if self._closed:
+            raise WorkEnded
         async with self._fence.tx() as tx:
             # Locked before it is read, so it cannot be sent or closed until this commits
             await tx.execute(
@@ -208,17 +239,20 @@ class Store:
                 "SELECT 1 FROM codaf.validation_work w"  # noqa: S608 - a constant
                 " JOIN codaf.validation_cycles c USING (cycle_id)"
                 " WHERE w.work_id = %s AND w.state = 'running' AND w.leader_epoch = %s"
-                f" AND {_LIVE}",
+                # Locked, so the row moves on either before this or after its commit
+                f" AND {_LIVE} FOR NO KEY UPDATE OF w",
                 self._work.work_id, self._fence.epoch,
             )
             if not live:
                 raise WorkEnded
             yield tx
+            if self._closed:
+                raise WorkEnded
 
 
 # ``str`` is the owner's token: held in memory for this call only, never stored or logged.
 # Raise the classes of ``validation.gateway`` for a failed call: they decide what happens next.
-Handler = Callable[[Work, str, Store], Awaitable[None]]
+Handler = Callable[[Work, str, Store], Coroutine[Any, Any, None]]
 
 
 class ValidationRunner:
@@ -249,6 +283,10 @@ class ValidationRunner:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._main: asyncio.Task[None] | None = None
         self._timer: asyncio.Task[None] | None = None
+        self._date_at = self._clock.now()  # the next date, once a pass has read it
+        self._late = False  # this try is itself the late one
+        self._stale_dates = 0  # passes in a row that could not handle a date
+        self._left: set[asyncio.Task[None]] = set()
 
     # --- When a pass starts ---------------------------------------------------------------------
 
@@ -265,17 +303,27 @@ class ValidationRunner:
         """Ask for a pass, from any thread. During a pass, any number of these is one more pass."""
         if self._loop is None:
             return  # not started, or stopped: the pass at boot finds everything
-        logger.info("validation work: %s", reason)
         with contextlib.suppress(RuntimeError):  # the loop closed first
-            self._loop.call_soon_threadsafe(self._wake.set)
+            self._loop.call_soon_threadsafe(self._begin, reason, False)
+
+    def _begin(self, reason: str, late: bool) -> None:
+        logger.info("validation work: %s", reason)
+        self._late = late
+        self._wake.set()
 
     async def stop(self) -> None:
-        """Stop now. Work in progress goes back to ``ready`` for the next start."""
+        """Stop now. Work in progress goes back to ``ready`` for the next start.
+
+        Returns within ``STOP_SECONDS`` even if a handler or the database does not answer.
+        """
         self._loop = None
         tasks = [t for t in (self._timer, self._main) if t is not None]
         for task in tasks:
             task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        if tasks:
+            _, pending = await asyncio.wait(tasks, timeout=STOP_SECONDS)
+            if pending:
+                logger.warning("validation work: did not stop in time")
 
     async def _run(self) -> None:
         while True:
@@ -293,12 +341,14 @@ class ValidationRunner:
                 held += 1
                 if held > LEASE_RETRIES:
                     logger.warning("validation work: another process kept the lease")
+                    self._give_up()
                     return
                 delay = LEASE_RETRY_SECONDS
-            except Exception as exc:  # noqa: BLE001 - the timer keeps its last date
+            except Exception as exc:  # noqa: BLE001 - tried again below
                 # The type only: a database error can quote a row
                 logger.warning("validation work: a pass failed (%s)", type(exc).__name__)
                 if errors == len(PASS_RETRY_SECONDS):
+                    self._give_up()
                     return
                 delay = PASS_RETRY_SECONDS[errors]
                 errors += 1
@@ -321,15 +371,35 @@ class ValidationRunner:
         return self._wake.is_set()
 
     def _arm(self, seconds: float | None) -> None:
+        """Set the one timer for the next date, or for none."""
+        wait = None if seconds is None else max(seconds, MIN_TIMER_SECONDS)
+        self._date_at = float("inf") if wait is None else self._clock.now() + wait
+        self._set_timer(wait, "a date came")
+
+    def _give_up(self) -> None:
+        """Wait for the date the last good pass read, if it is still ahead.
+
+        A date that came meanwhile, or one never read, gets one late try, so a short outage does
+        not leave it until the owner is back.
+        """
+        ahead = self._date_at - self._clock.now()
+        if ahead == float("inf"):
+            self._set_timer(None, "")
+        elif ahead > 0:
+            self._set_timer(ahead, "a date came")
+        elif not self._late:
+            self._set_timer(LATE_RETRY_SECONDS, "one late try", late=True)
+
+    def _set_timer(self, seconds: float | None, reason: str, *, late: bool = False) -> None:
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
         if seconds is not None:
-            self._timer = asyncio.create_task(self._fire(max(seconds, MIN_TIMER_SECONDS)))
+            self._timer = asyncio.create_task(self._fire(seconds, reason, late))
 
-    async def _fire(self, seconds: float) -> None:
+    async def _fire(self, seconds: float, reason: str, late: bool) -> None:
         await self._clock.sleep(seconds)
-        self.kick("a date came")
+        self._begin(reason, late)
 
     # --- A pass ---------------------------------------------------------------------------------
 
@@ -342,8 +412,13 @@ class ValidationRunner:
             await self._reclaim_and_wake(fence)
             await self._run_ready(fence)
             # After the rows, so that a date that cannot be handled never holds up the work
-            await self._keep_dates(fence)
-            return await self._next_date(fence)
+            if await self._keep_dates(fence):
+                self._stale_dates = 0
+                return await self._next_date(fence)
+            # Later and later, down to once a day: such a date may never work
+            again = min(LATE_RETRY_SECONDS * 2**min(self._stale_dates, 7), 86400.0)
+            self._stale_dates += 1
+            return min(await self._next_date(fence, ahead_only=True) or again, again)
         except asyncio.CancelledError:
             await self._hand_back(fence)
             raise
@@ -440,8 +515,7 @@ class ValidationRunner:
             fence, work, {(o["item_id"], o["source"], o["subject"]) for o in seen}, self._changed
         )
         try:
-            async with asyncio.timeout(HANDLER_SECONDS):
-                await handler(work, token, store)
+            await self._call(handler, work, token, store)
         except NotYet:
             if work.last_poll:
                 await self._move(fence, work, "failed", error="no_rows")
@@ -468,8 +542,14 @@ class ValidationRunner:
             await self._try_later(fence, work, store.retries, "interrupted")
         except WorkEnded:
             await self._move(fence, work, "cancelled")
-        except (FencingLostError, psycopg.OperationalError, psycopg.InterfaceError):
+        except FencingLostError:
             raise  # nothing to do with the row: the next pass takes it back
+        except (psycopg.OperationalError, psycopg.InterfaceError):
+            # This row's own. If the database is really gone, moving the row ends the pass.
+            await self._try_later(fence, work, store.retries, "database")
+        except AccessDenied:
+            # Not a sign-in problem, so the token stays
+            await self._move(fence, work, "failed", error="needs_grant")
         except (GatewayError, record.RecordError) as exc:
             await self._move(fence, work, "failed", error=exc.code)
         except Exception as exc:  # noqa: BLE001 - a bug in one reader ends one row
@@ -478,6 +558,34 @@ class ValidationRunner:
             await self._move(fence, work, "failed", error="reader_error")
         else:
             await self._move(fence, work, "done")
+
+    async def _call(self, handler: Handler, work: Work, token: str, store: Store) -> None:
+        """Run a handler for at most ``HANDLER_SECONDS``, and never wait for one that will not stop.
+
+        It is a task of its own, because a cancelled ``await`` lasts as long as what it awaits.
+        """
+        task = asyncio.create_task(handler(work, token, store))
+        grace = STOP_GRACE_SECONDS  # when it is this pass that is cancelled
+        try:
+            done, _ = await asyncio.wait({task}, timeout=HANDLER_SECONDS)
+            if done:
+                return task.result()
+            grace = LIMIT_GRACE_SECONDS
+        finally:
+            if not task.done():
+                store.close()
+                self._left.add(task)  # the loop itself keeps only a weak reference
+                task.add_done_callback(self._forget)
+                task.cancel()
+                await asyncio.wait({task}, timeout=grace)
+                if not task.done():
+                    logger.error("validation %s did not stop and was left behind", work.kind)
+        raise TimeoutError
+
+    def _forget(self, task: asyncio.Task[None]) -> None:
+        self._left.discard(task)
+        if not task.cancelled():
+            task.exception()  # read, or asyncio logs it with its message
 
     async def _try_later(self, fence: _Fence, work: Work, retries: int, code: str) -> None:
         if retries >= len(RETRY_SECONDS):
@@ -523,27 +631,40 @@ class ValidationRunner:
 
     # --- Dates ----------------------------------------------------------------------------------
 
-    async def _keep_dates(self, fence: _Fence) -> None:
-        """Open the renewals that are due, and mark what lapsed. Each happens once."""
+    async def _keep_dates(self, fence: _Fence) -> bool:
+        """Open the renewals that are due, and mark what lapsed. Each happens once.
+
+        False when one of them failed; the others are done all the same.
+        """
         async with fence.tx() as tx:
             due = await _rows(
                 tx, "SELECT validation_id FROM codaf.validations WHERE next_check_at <= NOW()"
             )
-            for row in due:
-                await record.open_renewal(tx, row["validation_id"])
-            # Locked, so a package sent at this moment moves the date first
             lapsed = await _rows(
                 tx,
-                f"SELECT v.validation_id, c.cycle_id FROM {_SENT}"  # noqa: S608 - a constant
-                " AND v.valid_until <= NOW() FOR NO KEY UPDATE OF v",
+                f"SELECT v.validation_id FROM {_SENT}"  # noqa: S608 - a constant
+                " AND v.valid_until <= NOW()",
             )
-            for row in lapsed:
-                await record.raise_alert(tx, row["cycle_id"], "lapsed")
-        for row in (*due, *lapsed):
-            self._changed(row["validation_id"])
+        good = True
+        for keep, rows in ((record.open_renewal, due), (_lapse, lapsed)):
+            for row in rows:
+                try:
+                    async with fence.tx() as tx:
+                        await keep(tx, row["validation_id"])
+                except FencingLostError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - the other dates still count
+                    logger.error("validation date failed (%s)", type(exc).__name__)
+                    good = False
+                else:
+                    self._changed(row["validation_id"])
+        return good
 
-    async def _next_date(self, fence: _Fence) -> float | None:
-        """Seconds until the earliest date, by the database's clock: it also decides what is due."""
+    async def _next_date(self, fence: _Fence, *, ahead_only: bool = False) -> float | None:
+        """Seconds until the earliest date, by the database's clock: it also decides what is due.
+
+        ``ahead_only`` leaves out the dates that have passed, which this pass could not handle.
+        """
         async with fence.tx() as tx:
             rows = await _rows(
                 tx,
@@ -551,9 +672,12 @@ class ValidationRunner:
                 SELECT EXTRACT(EPOCH FROM LEAST(
                   (SELECT min(due_at) FROM codaf.validation_work
                    WHERE state = 'waiting' AND waiting_for = 'time'),
-                  (SELECT min(next_check_at) FROM codaf.validations),
-                  (SELECT min(v.valid_until) FROM {_SENT})) - NOW()) AS seconds
+                  (SELECT min(next_check_at) FROM codaf.validations
+                   WHERE NOT %s OR next_check_at > NOW()),
+                  (SELECT min(v.valid_until) FROM {_SENT}
+                   AND (NOT %s OR v.valid_until > NOW()))) - NOW()) AS seconds
                 """,  # noqa: S608 - a constant
+                ahead_only, ahead_only,
             )
         seconds = rows[0]["seconds"]
         return None if seconds is None else float(seconds)
