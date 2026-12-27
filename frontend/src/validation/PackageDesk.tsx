@@ -24,8 +24,9 @@ function usePackage() {
  * announced, and only its button puts it there, with the changed parts marked. Approving and sending
  * both name the hash of what is on screen, so nobody can send something they were not shown: another
  * tab may have changed and approved the package since, and this tab may not have heard of it.
+ * `sent` is the package of this check once it went out: that stays true, whatever is read later.
  */
-export function PackageDesk({ onSent }: { onSent(): void }) {
+export function PackageDesk({ sent, onSent }: { sent: PackageView | null; onSent(sent: PackageView): void }) {
   const { id, view, read } = usePage();
   const { validations } = useApi();
   const latest = usePackage();
@@ -41,16 +42,16 @@ export function PackageDesk({ onSent }: { onSent(): void }) {
     if (now && !shown) setShown(now);
   }, [now, shown]);
 
-  const written = now?.state === "written";
+  const written = sent ?? (now?.state === "written" ? now : null);
   useEffect(() => {
-    if (written) onSent();
+    if (written) onSent(written);
   }, [written, onSent]);
 
   if (written) {
     return (
       <div className="fp-val-review">
         <p className="fp-val-lede">It was sent. This is what went out.</p>
-        <PackageContents manifest={now.manifest} facts={view.facts} />
+        <PackageContents manifest={written.manifest} facts={view.facts} />
       </div>
     );
   }

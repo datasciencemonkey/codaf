@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { NextStep } from "../api/validations";
+import { useEffect, useRef, useState } from "react";
+import type { NextStep, PackageView } from "../api/validations";
 import { DescribeForm } from "./Describe";
 import { CheckAgain, EvidenceList, ItemStatusLine, needs, Ways } from "./Item";
 import { usePage } from "./page";
@@ -35,10 +35,11 @@ export function NextStepDesk({ onShowAnswers }: { onShowAnswers(): void }) {
     }
     acted.current = false;
   }, [key]);
-  // A package that went out is out, even if the validation could not be read again since
-  const [out, setOut] = useState(false);
-  const onSent = useCallback(() => setOut(true), []);
-  const sent = out && PACKAGE.includes(step.code);
+  // A package that went out is out, even if the validation could not be read again since. It says
+  // so for its own check only: a new check on this page has a package that did not go anywhere
+  const [out, setOut] = useState<PackageView | null>(null);
+  const packing = PACKAGE.includes(step.code);
+  const sent = packing && out?.manifest.cycle_number === view.cycle_number ? out : null;
   const [who, text] = sent ? (["databricks", SENT] as const) : [step.who, step.text];
   const mine = who === "you";
   return (
@@ -52,7 +53,7 @@ export function NextStepDesk({ onShowAnswers }: { onShowAnswers(): void }) {
       </h3>
       <p className="fp-visually-hidden" role="status">{text}</p>
       {/* Approving and sending are about one package: what was on screen stays there between them */}
-      <Task key={PACKAGE.includes(step.code) ? "package" : key} step={step} onShowAnswers={onShowAnswers} onSent={onSent} />
+      <Task key={packing ? `package:${view.cycle_number}` : key} step={step} onShowAnswers={onShowAnswers} sent={sent} onSent={setOut} />
     </section>
   );
 }
@@ -71,7 +72,7 @@ function Shots() {
   );
 }
 
-function Task({ step, onShowAnswers, onSent }: { step: NextStep; onShowAnswers(): void; onSent(): void }) {
+function Task({ step, onShowAnswers, sent, onSent }: { step: NextStep; onShowAnswers(): void; sent: PackageView | null; onSent(sent: PackageView): void }) {
   const { view, settings } = usePage();
   const item = view.items.find((i) => i.item_id === step.item_id);
   switch (step.code) {
@@ -123,7 +124,7 @@ function Task({ step, onShowAnswers, onSent }: { step: NextStep; onShowAnswers()
       );
     case "review_package":
     case "send_package":
-      return <PackageDesk onSent={onSent} />;
+      return <PackageDesk sent={sent} onSent={onSent} />;
     case "wait_for_databricks":
       return <p className="fp-val-lede">Nothing more to do for now. What you sent stays here to read.</p>;
   }
