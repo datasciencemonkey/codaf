@@ -406,8 +406,6 @@ class _Route(APIRoute):
                 # An id no route could have given out is not found, like any other wrong id
                 in_path = any(e["loc"][0] == "path" for e in exc.errors())
                 return _refusal("not_found" if in_path else "invalid_request")
-            except psycopg.DataError:  # a value the column cannot hold
-                return _refusal("invalid_request")
             except psycopg.Error as exc:
                 logger.error("Validation request failed in the database (%s)", type(exc).__name__)
                 down = isinstance(exc, psycopg.OperationalError)
