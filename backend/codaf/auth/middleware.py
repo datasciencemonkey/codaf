@@ -4,6 +4,10 @@
 not browsers: it keeps the owner and JWKS checks, gets its own principal (``owner_mcp``), never
 refreshes the browser's OBO token, and swaps the CSRF token for checks a cross-site browser
 request cannot pass (``mcp_refusal``).
+
+``POST /api/validations/{id}/files`` (#375) is the only route whose body is not buffered, hashed
+and held to ``max_body_bytes``: every check still runs first, then the body streams to the route,
+up to ``UPLOAD_CEILING_BYTES``.
 """
 
 from __future__ import annotations
@@ -11,9 +15,11 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
+import re
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
+from fastapi import HTTPException
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -39,6 +45,10 @@ CLAIM_API_ROUTES = frozenset({("GET", "/api/install/status"), ("POST", "/api/ins
 MCP_PATH = "/mcp"
 _MCP_FETCH_SITES = frozenset({"none", "same-origin"})
 _MCP_CHARSETS = frozenset({"", "charset=utf-8"})
+# #375: the one upload route, with the id pattern of ``api/validations.py`` (a test compares them)
+UPLOAD_PATH = re.compile(r"/api/validations/[A-Za-z0-9._-]{1,128}/files")
+# The largest kind of file (100,000,000 bytes) and 1 MiB. The route has its own, lower caps.
+UPLOAD_CEILING_BYTES = 100_000_000 + 1_048_576
 
 
 def issue_csrf_token(secret: str, owner_user: str) -> str:
@@ -76,7 +86,7 @@ def build_csp_header(app_host: str, *, dev_mode: bool = False) -> str:
         "script-src 'self'; "
         "style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data:; "
-        "media-src 'none'; "
+        "media-src 'self'; "
         f"connect-src {connect_src}; "
         "object-src 'none'; "
         "base-uri 'none'; "
@@ -111,6 +121,35 @@ def mcp_refusal(headers: Mapping[str, str], allowed_origins: tuple[str, ...]) ->
     if "cookie" in headers:
         return "Cookies are not accepted on /mcp"
     return None
+
+
+def _is_upload(scope: Scope) -> bool:
+    """Exactly ``POST /api/validations/{id}/files``. The path as sent must equal the decoded one,
+    so nothing percent-encoded (such as a slash) passes; without a ``raw_path`` nothing does."""
+    path = scope["path"]
+    return (
+        scope["type"] == "http"
+        and scope["method"] == "POST"
+        and UPLOAD_PATH.fullmatch(path) is not None
+        and scope.get("raw_path") == path.encode("ascii")
+    )
+
+
+def _with_ceiling(receive: Receive) -> Receive:
+    """Pass the body through, counting the bytes that arrive (Content-Length is only a claim).
+    Past the ceiling every read raises, so a cut-off body never looks like a finished one."""
+    total = 0
+
+    async def counted() -> Message:
+        nonlocal total
+        if total <= UPLOAD_CEILING_BYTES:
+            message = await receive()
+            total += len(message.get("body", b""))
+            if total <= UPLOAD_CEILING_BYTES:
+                return message
+        raise HTTPException(413, "Request body exceeds maximum allowed size")
+
+    return counted
 
 
 _SINGLETON_PROXY_HEADERS = frozenset({"x-forwarded-user", "x-forwarded-access-token"})
@@ -277,6 +316,10 @@ class TrustBoundaryMiddleware:
             if not verify_csrf_token(self.settings.csrf_secret, csrf_subject, csrf_token):
                 await deny(403, "Missing or invalid X-CoDAF-CSRF token")
                 return
+
+        if _is_upload(scope):
+            await self.app(scope, _with_ceiling(receive), send_with_security_headers)
+            return
 
         if is_mutating_http:
             # Buffer and hash raw request body with strict size cap (1 MB default)
