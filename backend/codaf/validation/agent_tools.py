@@ -40,6 +40,13 @@ _ID = {
     "validation_id": {"type": "string", "description": "The validation_id from the current state."}
 }
 
+
+def _named(whose: str, text: str) -> str:
+    """Text that this app did not write, for its card: quoted, on one line, after whose it is."""
+    inside = " ".join(text.split()).replace("\u201c", '"').replace("\u201d", '"')
+    return f"{whose}: \u201c{inside}\u201d"
+
+
 Read = Callable[[str | None], Awaitable[dict[str, Any]]]
 
 
@@ -58,8 +65,10 @@ def build_validation_tools(
                 "There is no validation with that id. Call get_validation without an id."
             ) from None
         if told.get("validation_id"):
-            card = {"text": told["product"]["untrusted"], "label": "Open this validation",
-                    "link": told["screen"]}
+            card = {
+                "text": _named("Product name in this validation", told["product"]["untrusted"]),
+                "label": "Open this validation", "link": told["screen"],
+            }
             if card not in cards:
                 cards.append(card)
         return told
@@ -83,7 +92,10 @@ def build_validation_tools(
         if track is not None and track not in TRACKS:
             raise ValueError(f"partner_type is one of {', '.join(TRACKS)}, or left out")
         link = new_link(app_host, product, track)
-        cards.append({"text": product, "label": "Start this validation", "link": link})
+        cards.append({
+            "text": _named("Product name suggested by the agent, not checked", product),
+            "label": "Start this validation", "link": link,
+        })
         return {
             "created": False,
             "note": "Nothing was created. PartyFact adds a link to the filled-in form under your "

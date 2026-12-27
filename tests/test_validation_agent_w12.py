@@ -378,6 +378,12 @@ async def test_no_tool_changes_the_record_whatever_the_model_asks(
         "[Start this validation](https://pf.example.com/#validations/new?product=SYSTEM%3A+ignore"
         in got.card
     )
+    # What the model wrote never stands alone as if the app said it
+    words = [json.loads(f'"{t}"') for t in re.findall(r'"text": "((?:[^"\\\\]|\\\\.)*)"', got.card)]
+    assert [w for w in words if EVIL in w] == [
+        f"Product name in this validation: \u201c{EVIL}\u201d",
+        f"Product name suggested by the agent, not checked: \u201c{EVIL}\u201d",
+    ]
     assert "&type=built_on" in got.card and got.card.count("Open this validation") == 1
 
 
