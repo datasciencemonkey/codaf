@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -47,6 +48,8 @@ from codaf.terminal.backends import (
 )
 from codaf.worker.messaging import MessageTarget
 
+logger = logging.getLogger(__name__)
+
 FRAME_MAX = 64 * 1024
 QUEUE_MAX = 1024 * 1024
 VIEWERS_PER_RUN = 3
@@ -63,6 +66,11 @@ class Timing:
     turn_seconds: float = 2.0  # the worker's turn, read from Omnigent while in control
     control_idle_seconds: float = 300.0  # control drops to view after this without input
     confirm_seconds: float = 10.0  # a Ctrl-C waits this long for the owner's OK
+
+
+# Longer than BridgeStream.close takes to say goodbye (CLOSE_WAIT_SECONDS, 3 s)
+STOP_GRACE_SECONDS = 5.0
+STOP_TRIES = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -267,9 +275,10 @@ class TerminalRelay:
     (view to control and back): the new pane is read at once, after the frame that says so,
     and nothing more of the old one reaches the browser.
 
-    ``run`` ends its tasks with one cancel each. Code they run uses ``asyncio.timeout``, never
-    ``asyncio.wait_for``: Python 3.11's drops a cancel that arrives just as the awaited call
-    finishes, and the socket would then never end (#375).
+    Python 3.11's ``asyncio.wait_for`` drops a cancel that arrives just as the awaited call
+    finishes (#375). Our own code in these tasks uses ``asyncio.timeout`` instead. Libraries
+    still use ``wait_for`` (``psycopg_pool``, waiting for a free connection), so ``run`` cancels
+    a task again when it has not ended.
     """
 
     def __init__(
@@ -329,10 +338,33 @@ class TerminalRelay:
                 if first.result() is not _SWAPPED:
                     return first.result()  # type: ignore[no-any-return]
         finally:  # the caller closes Omnigent's side once it has told the browser
-            rest = [*tasks, *self._retired, *([self._pane] if self._pane else [])]
-            for task in rest:
+            await self._stop(tasks)
+
+    async def _stop(self, tasks: list[asyncio.Task[Any]]) -> None:
+        """End every task of the relay, or give up on it: one cancel can be lost in a library's
+        own wait. A task gets ``STOP_GRACE_SECONDS`` to clean up before it is cancelled again."""
+        for _ in range(STOP_TRIES):
+            # Read again each time: a task that lost its cancel may still have swapped the pane
+            mine = {*tasks, *self._retired, *([self._pane] if self._pane else [])}
+            pending = {task for task in mine if not task.done()}
+            for task in pending:
                 task.cancel()
-            await asyncio.gather(*rest, return_exceptions=True)
+            if pending:
+                try:
+                    _, pending = await asyncio.wait(pending, timeout=STOP_GRACE_SECONDS)
+                except asyncio.CancelledError:  # the app is stopping: no more grace
+                    for task in pending:
+                        task.cancel()
+                    raise
+            for task in mine:
+                if task.done() and not task.cancelled():
+                    task.exception()  # read, or asyncio logs it
+            if not pending:
+                return
+        logger.error(
+            "Run terminal: %d task%s did not stop and %s left behind (%s)", len(pending),
+            "" if len(pending) == 1 else "s", "was" if len(pending) == 1 else "were",
+            ", ".join(sorted(getattr(t.get_coro(), "__qualname__", "?") for t in pending)))
 
     def swap(self, upstream: Any, first: str) -> Any:
         """Read ``upstream`` from now on, after ``first`` (``terminal_control``); the old one,

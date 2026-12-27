@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -16,7 +17,7 @@ import psycopg
 import pytest
 
 from codaf.execution import omni as omni_module
-from codaf.terminal import control, sandbox_bridge
+from codaf.terminal import control, run_relay, sandbox_bridge
 from codaf.terminal.backends import TerminalTarget
 from codaf.terminal.run_relay import CLOSES, QUEUE_MAX, TerminalRelay, Timing
 from test_message_worker_314 import HOST_A, SESSION_A
@@ -139,7 +140,7 @@ async def test_a_cancel_is_never_lost_as_the_wait_ends(
     for step in range(8):
         running, answer = wait(monkeypatch)
         task = asyncio.create_task(running)
-        await asyncio.sleep(0.15)  # it is waiting now (the re-check starts at 0.1 s)
+        await asyncio.sleep(0.12 if wait is _recheck else 0.01)  # it is waiting now
         answer()
         for _ in range(step):
             await asyncio.sleep(0)
@@ -150,6 +151,100 @@ async def test_a_cancel_is_never_lost_as_the_wait_ends(
             lost.append(step)
             task.cancel()
     assert lost == []
+
+
+class _Tab:
+    """A tab that leaves when told to."""
+
+    def __init__(self) -> None:
+        self.left = asyncio.Event()
+
+    async def receive(self) -> dict[str, Any]:
+        await self.left.wait()
+        return {"type": "websocket.disconnect"}
+
+    async def send_text(self, _text: str) -> None: ...
+
+
+class _QuietPane:
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        await asyncio.Event().wait()
+        yield b""
+
+
+async def _close_during(recheck: Callable[[], Any], within: float = 3) -> bool:
+    """Close the tab during a re-check; whether the relay ended in time."""
+    tab, asked = _Tab(), asyncio.Event()
+
+    async def ask() -> Any:
+        asked.set()
+        return await recheck()
+    relay = TerminalRelay(tab, _QuietPane(), first="", deadline=float("inf"), recheck=ask,
+                          diagnose=None, timing=replace(TIMING, recheck_seconds=0.5))  # type: ignore[arg-type]
+    running = asyncio.create_task(relay.run())
+    await asyncio.wait_for(asked.wait(), 5)
+    tab.left.set()
+    await asyncio.wait([running], timeout=within)
+    ended = running.done()
+    running.cancel()
+    await asyncio.wait([running], timeout=within)
+    assert not ended or running.result() == CLOSES["closed"]
+    return ended
+
+
+async def test_the_relay_ends_though_a_library_drops_its_cancel(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """``psycopg_pool`` waits for a free connection with ``wait_for``: a re-check queued there
+    can lose the relay's first cancel, so it is cancelled again."""
+    monkeypatch.setattr(run_relay, "STOP_GRACE_SECONDS", 0.05)
+    cancels = 0
+
+    async def recheck() -> None:
+        nonlocal cancels
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancels += 1  # dropped: the re-check returns as if nothing had happened
+    assert await _close_during(recheck)
+    assert cancels == 1
+    assert "left behind" not in caplog.text  # the second cancel ended it
+
+
+async def test_the_relay_gives_up_on_a_task_that_never_stops_and_says_so_once(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(run_relay, "STOP_GRACE_SECONDS", 0.05)
+    release = asyncio.Event()
+
+    async def recheck() -> Any:
+        while not release.is_set():
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                continue
+        return CLOSES["gone"]
+    try:
+        assert await _close_during(recheck)
+    finally:
+        release.set()
+    assert [r.getMessage() for r in caplog.records if r.name == run_relay.__name__] == [
+        "Run terminal: 1 task did not stop and was left behind (TerminalRelay._watch)"]
+
+
+async def test_the_relay_lets_a_cancelled_task_clean_up_before_it_cancels_again() -> None:
+    """``BridgeStream.close`` tells the Sandbox goodbye for up to 3 s after a cancel."""
+    cleaned = False
+
+    async def recheck() -> None:
+        nonlocal cleaned
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0.2)
+            cleaned = True
+    assert await _close_during(recheck)
+    assert cleaned and run_relay.STOP_GRACE_SECONDS > sandbox_bridge.CLOSE_WAIT_SECONDS
 
 
 async def test_a_slow_recheck_and_a_browser_that_never_reads_still_time_out() -> None:
