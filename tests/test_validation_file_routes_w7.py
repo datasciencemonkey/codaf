@@ -362,7 +362,7 @@ async def test_the_package_shown_is_the_one_that_is_sent(owner: Owner) -> None:
     )
     # The rule itself: the owner approves the exact contents. A field that is sent and not shown,
     # or shown and not sent, fails here. The parts below only make sure that none of it is empty.
-    # One value reads differently on purpose: the partner is told that a check was repeated, never why
+    # One value reads differently on purpose: the partner learns that a check was repeated, not why
     assert _sent_from(shown) == {**manifest, "origin": "first"}
     for origin, words in (("first", "first"), ("resubmit", "repeated"), ("renewal", "repeated")):
         again = validations._manifest_view({**manifest, "origin": origin}).model_dump_json()
