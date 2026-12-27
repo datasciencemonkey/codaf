@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import os
 import re
 import uuid
@@ -52,6 +53,7 @@ from codaf.api.views import (
     AlertView,
     ChecklistItemView,
     CitationView,
+    ComparisonView,
     EvidenceView,
     FactView,
     FileView,
@@ -126,9 +128,6 @@ _STEPS: Final[dict[str, tuple[Literal["you", "app", "databricks"], str]]] = {
 _SIGN_IN_AGAIN = (
     "you", "Your sign-in to Databricks has expired, so this is paused. Reload the page to go on."
 )
-_TRYING_AGAIN = (
-    "app", "A file could not be read just now. The app tries it again by itself in a few minutes."
-)
 _SUGGESTION_COMES = (
     "you", "Confirm the partner type. A suggestion will be here in a few seconds, or choose now."
 )
@@ -145,6 +144,19 @@ _WHY_FAILED: Final = {
 }
 
 
+def _trying_again(what: str, rows: list[Row]) -> tuple[Any, str]:
+    """Words for rows that a temporary problem paused. The time is how long the pause is in all,
+    so that it stays true for as long as the words are on a page."""
+    pauses = [(due - w["updated_at"]).total_seconds() for w in rows
+              if (due := record.tries_again_at(w)) is not None]
+    minutes = math.ceil(min(pauses) / 60) if pauses else 0
+    soon = "a minute" if minutes <= 1 else f"{minutes} minutes"
+    return "app", (
+        f"{what} hit a temporary problem. The app tries it again by itself within {soon}."
+        " You don't need to do anything."
+    )
+
+
 def _step(code: Any, item: Any = None, words: tuple[Any, str] | None = None) -> NextStepView:
     who, text = words or _STEPS[code]
     return NextStepView(
@@ -153,8 +165,16 @@ def _step(code: Any, item: Any = None, words: tuple[Any, str] | None = None) -> 
     )
 
 
-def _failed_readers(now: Snapshot) -> list[Row]:
-    """The reader rows that failed, were not tried again, and read what counts now."""
+def _comparing(now: Snapshot) -> tuple[Any, str] | None:
+    if now.comparison is None:
+        return None
+    done, total = now.comparison
+    who, text = _STEPS["wait_for_checks"]
+    return who, f"{text} {done} of {total} item{'s' if total != 1 else ''} done."
+
+
+def _readers(now: Snapshot, state: str) -> list[Row]:
+    """The reader rows in this state that have no newer row, and read what counts now."""
     cycle = now.cycle
     checked = {f["file_id"] for f in now.files if f["state"] == "checked"}
     latest: dict[tuple[str, str | None], Row] = {}
@@ -178,11 +198,11 @@ def _failed_readers(now: Snapshot) -> list[Row]:
             current = w["kind"] == "read_demo" and given.get("file_id") in checked
         if current:
             latest[w["kind"], given.get("file_id")] = w
-    return [w for w in latest.values() if w["state"] == "failed"]
+    return [w for w in latest.values() if w["state"] == state]
 
 
 def _missed_items(now: Snapshot, failed: list[Row]) -> set[str]:
-    """Items a failed reader was to look at and could still prove, so that Check tries it again."""
+    """Items a failed or paused reader was to look at and could still prove."""
     kinds = {f["file_id"]: f["kind"] for f in now.files}
     # Any clip is watched like a demo, whatever it was uploaded as
     sources = {"repo_review": "repo", "log_check": "log", "match_evidence": "demo"}
@@ -241,13 +261,19 @@ def stage_and_next_step(
         if "check_file" in signed_out:
             return "show", _step("wait_for_files", words=_SIGN_IN_AGAIN)
         paused = all(w["state"] == "waiting" for w in being_checked.values())
-        return "show", _step("wait_for_files", words=_TRYING_AGAIN if paused else None)
+        return "show", _step("wait_for_files", words=_trying_again(
+            "Checking your file", list(being_checked.values())) if paused else None)
     if "read_demo" in signed_out:
         return "show", _step("wait_for_demo", words=_SIGN_IN_AGAIN)
     if "read_demo" in busy:
         return "show", _step("wait_for_demo")
-    failed = _failed_readers(now)
+    failed = _readers(now, "failed")
+    # A row that waits without an error found no logs yet: that can take a day
+    paused = [w for w in _readers(now, "waiting") if w["error_code"]]
     # Points added by hand do as well, so an unreadable demo never holds the owner up for good
+    unread = [w for w in paused if w["kind"] == "read_demo"]
+    if not now.points and not now.can_send and unread:
+        return "show", _step("wait_for_demo", words=_trying_again("Reading your demo", unread))
     if not now.points and not now.can_send and any(w["kind"] == "read_demo" for w in failed):
         return "show", _check_again([w for w in failed if w["kind"] == "read_demo"])
     if any(p["state"] == "proposed" for p in now.points):
@@ -266,7 +292,12 @@ def stage_and_next_step(
         if signed_out:
             return "prove", _step("wait_for_checks", words=_SIGN_IN_AGAIN)
         if busy:
-            return "prove", _step("wait_for_checks")
+            return "prove", _step("wait_for_checks", words=_comparing(now))
+        if _missed_items(now, paused):
+            if any(w["error_code"] in _WHY_FAILED for w in paused):
+                return "prove", _check_again(paused)  # it would go on by itself, but not for long
+            return "prove", _step(
+                "wait_for_checks", words=_trying_again("Comparing your evidence", paused))
         if _missed_items(now, failed):
             return "prove", _check_again(failed)
         unproven = [r for r in must + rest if r.status in _UNPROVEN]
@@ -278,7 +309,7 @@ def stage_and_next_step(
         bad = next((r.item for r in rest if r.status in _BAD), None)
         return "prove", _step("fix_item" if bad else "review_facts", bad)
     if busy:
-        return "review", _step("wait_for_checks")
+        return "review", _step("wait_for_checks", words=_comparing(now))
     if package_approved:
         return "send", _step("send_package")
     return "review", _step("review_package")
@@ -415,6 +446,9 @@ def validation_view(
         expectations_confirmed_at=_at(said["expectations_confirmed_at"]),
         user_agent_product=said["user_agent_product"],
         stops=_stops(now),
+        comparison=ComparisonView(
+            items_compared=now.comparison[0], items_to_compare=now.comparison[1]
+        ) if now.comparison else None,
         outbox_leftover=leftover,
         cycle=ValidationCycleView(
             cycle_id=cycle["cycle_id"],
@@ -463,6 +497,7 @@ def validation_view(
                     WorkItemErrorView(item_id=i, error_code=code)
                     for i, code in (w["input"].get("failed_items") or {}).items()
                 ] or None,
+                tries_again_at=_at(record.tries_again_at(w)),
             )
             for w in now.work
         ],
@@ -856,7 +891,7 @@ async def _view(db: DbTarget, validation_id: str, request: Request) -> Validatio
 
 
 # Changes that neither create work nor set a date, so they give the runner no reason to look
-_NO_WORK = frozenset({record.mark_alert_seen, record.add_claim, record.set_fact})
+_NO_WORK = frozenset({record.mark_alert_seen, record.add_claim})
 
 
 def _wake_runner(request: Request, reason: str) -> None:

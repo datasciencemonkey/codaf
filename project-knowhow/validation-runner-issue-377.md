@@ -8,7 +8,7 @@ Code: `backend/codaf/validation/runner.py`. Tests: `tests/test_validation_runner
 
 ## Writing a handler
 - Signature: `async handler(work, token, store)`. Return means `done`. `token` is the owner's; never store or log it.
-- **Raise the classes of `validation/gateway.py`.** `AuthExpired` waits for the owner, `TemporaryFailure` (or `TimeoutError`) waits 1, 5, then 15 minutes, `AccessDenied` ends the row `failed` with `needs_grant` and keeps the token, any other `GatewayError` or `RecordError` ends the row `failed` with its code. An unknown exception ends it with `reader_error`, so translate the errors of other libraries. A database error (`OperationalError`) counts as temporary.
+- **Raise the classes of `validation/gateway.py`.** `AuthExpired` waits for the owner, `TemporaryFailure` (or `TimeoutError`) waits 10 seconds, then 1, 5 and 15 minutes, `AccessDenied` ends the row `failed` with `needs_grant` and keeps the token, any other `GatewayError` or `RecordError` ends the row `failed` with its code. An unknown exception ends it with `reader_error`, so translate the errors of other libraries. A database error (`OperationalError`) counts as temporary.
 - **`raise NotYet`** when there is nothing to read yet (logs). At `work.last_poll`, store `not_found` instead.
 - **Write only through `store`.** `await store(record.<function>, ...)` for anything in the record, `await store.observe(...)` for one item's answer. Observe each item as soon as it is answered and skip what `store.has(...)`: a crash then repeats at most one item.
 - A handler is stopped after 30 minutes and tried again later. What it observed is kept. One that does not stop within 10 s (2 s at shutdown) is left behind: every `store` call then raises `WorkEnded`. It still uses memory, so do not swallow `CancelledError` or wait without a limit in a `finally`.
@@ -41,7 +41,11 @@ Code: `backend/codaf/validation/runner.py`. Tests: `tests/test_validation_runner
 - **A route wakes the runner after its commit** (`_wake_runner` in `api/validations.py`). `_NO_WORK` lists the changes that give it nothing to do.
 - **A kick during a pass fills a free place at once, and is still one more pass.** Without that, a picture uploaded while a demo was read stayed unchecked until the demo was done. The Chrome test found it: unit tests had uploaded one file at a time.
 - **Check ends a pause after an error, not the hourly wait for logs.** The first has an `error_code`, the second has none.
-- **A step's words say why it waits** (`_SIGN_IN_AGAIN`, `_TRYING_AGAIN`, `_WHY_FAILED`). A new way to wait or fail needs its words there, or the partner reads "being checked" for hours.
+- **Progress is worked out, never written** (`Snapshot.comparison`): every answer is a write with a signal already, so counting them costs nothing.
+- **A retry that is due during a pass needs its own timer.** `_arm` sets one only when the pass ends, and a long video would hold a 10-second retry up for minutes.
+- **An answer to a question can rule items out while they are compared,** so a handler asks for its next item each time (`_each`), and never loops over a list it read once. Taking the answer back creates work for the items that were skipped, or nothing would ever read them.
+- **Words about a pause name its whole length** ("within 5 minutes"), not what is left: the page is not told again until it is over.
+- **A step's words say why it waits** (`_SIGN_IN_AGAIN`, `_trying_again`, `_WHY_FAILED`). A new way to wait or fail needs its words there, or the partner reads "being checked" for hours.
 - A file check runs in a daemon thread: a pool's threads are joined at exit, and would hold the process.
 
 ## Seen live (2026-12-27, the app's own boot on a local server, made-up 36 s demo and diagram, OpenSharing checklist)

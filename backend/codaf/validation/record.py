@@ -20,6 +20,7 @@ import re
 import uuid
 from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Final, Literal
 
 import psycopg
@@ -38,6 +39,7 @@ Row = dict[str, Any]
 Event = Literal[
     "file_received", "file_checked", "file_removed", "points_confirmed", "expectations_confirmed",
     "track_confirmed", "source_set", "user_agent_set", "cycle_copied", "cycle_ended", "check",
+    "items_count_again",
 ]
 AlertKind = Literal["renewal_started", "no_longer_compliant", "needs_new_evidence", "lapsed"]
 # The proof source each kind of file is evidence for (a repo bundle is read as `repo`)
@@ -97,6 +99,37 @@ class Snapshot:
             if r.item.proof and r.status not in ("not_applicable", "databricks")
         ]
         return counted.count("verified"), len(counted)
+
+    @property
+    def comparison(self) -> tuple[int, int] | None:
+        """Checklist items that were compared with the evidence, of those that are to be. None when
+        nothing is being compared. Worked out from the answers, so nobody has to write it."""
+        items = {r.item.id for r in self.results if r.status != "not_applicable"}
+        answered = {(o.get("work_id"), o["item_id"]) for o in self.observations}
+        planned, owed = set(), set()
+        for w in self.work:
+            given = w["input"]
+            if w["kind"] not in EVIDENCE_KINDS or w["state"] in ("failed", "cancelled"):
+                continue
+            if given.get("file_id") not in (None, *self.basis.checked_files):
+                continue
+            # Logs that have no rows yet can take a day, and hold nothing up
+            if tries_again_at(w) is not None and not w["error_code"]:
+                continue
+            asked = items.intersection(given.get("item_ids") or ())
+            planned |= asked
+            if w["state"] != "done":
+                owed |= {i for i in asked if (w.get("work_id"), i) not in answered}
+        return (len(planned) - len(owed), len(planned)) if owed else None
+
+
+def tries_again_at(work: Row) -> datetime | None:
+    """When a paused row goes on by itself. With an ``error_code`` it hit a temporary problem;
+    without one there was nothing to read yet. None when it is not paused, or waits for its owner.
+    """
+    if work["state"] == "waiting" and work.get("waiting_for") == "time":
+        return work.get("due_at")
+    return None
 
 
 # --- Plumbing ---------------------------------------------------------------------------------
@@ -587,16 +620,25 @@ async def set_fact(
         validation, cycle = await _lock_open(conn, validation_id, owner)
         if cycle["checklist"] is None:
             raise RecordError("track_not_confirmed")
-        if fact_id not in {f.id for f in load_ref(cycle["checklist"])[0].facts}:
+        checklist = load_ref(cycle["checklist"])[0]
+        if fact_id not in {f.id for f in checklist.facts}:
             raise RecordError("fact_not_found")
-        await conn.execute(
-            "DELETE FROM codaf.validation_facts WHERE cycle_id = %s AND fact_id = %s",
-            (cycle["cycle_id"], fact_id),
+        before = await _one(
+            conn,
+            "DELETE FROM codaf.validation_facts WHERE cycle_id = %s AND fact_id = %s"
+            " RETURNING value",
+            cycle["cycle_id"], fact_id,
         )
         await _insert(
             conn, "validation_facts", validation, cycle_id=cycle["cycle_id"], fact_id=fact_id,
             value=value, reason=reason,
         )
+        if value and before is not None and not before["value"]:
+            # What this ruled out was skipped, or never asked for
+            await create_work_for(
+                conn, "items_count_again", cycle_id=cycle["cycle_id"],
+                only={i.id for i in checklist.items if fact_id in i.applies_when},
+            )
 
 
 async def set_source(
@@ -1231,11 +1273,17 @@ def _source_input(cycle: Row) -> dict[str, Any]:
     }
 
 
-def _items_to_check(now: Snapshot, source: str, *, everything: bool) -> list[str]:
-    """Items ``source`` can prove: all that apply, or only those not settled yet."""
+def _items_to_check(
+    now: Snapshot, source: str, *, everything: bool, only: Collection[str] | None = None
+) -> list[str]:
+    """Items ``source`` can prove: all that apply, or only those not settled yet. With ``only``,
+    those of them that this source has not answered yet."""
+    answered = {o["item_id"] for o in now.observations if o["source"] == source}
     wanted = []
     for r in now.results:
         if r.status == "not_applicable":
+            continue
+        if only is not None and (r.item.id not in only or r.item.id in answered):
             continue
         item: Item = r.item
         again = everything or r.status in ("failed", "conflict")
@@ -1244,7 +1292,9 @@ def _items_to_check(now: Snapshot, source: str, *, everything: bool) -> list[str
     return wanted
 
 
-def _plan(event: Event, now: Snapshot, file_id: str | None) -> list[tuple[str, dict[str, Any]]]:
+def _plan(
+    event: Event, now: Snapshot, file_id: str | None, only: Collection[str] | None
+) -> list[tuple[str, dict[str, Any]]]:
     """Which rows an event calls for, and what each one reads."""
     cycle, ref = now.cycle, now.cycle["checklist"]
     checked = {f["file_id"]: f for f in now.files if f["state"] == "checked"}
@@ -1260,21 +1310,21 @@ def _plan(event: Event, now: Snapshot, file_id: str | None) -> list[tuple[str, d
         source = "demo" if is_clip else FILE_SOURCE.get(file["kind"])
         if source is None:
             return []
-        items = _items_to_check(now, source, everything=everything)
+        items = _items_to_check(now, source, everything=everything, only=only)
         kind = "match_evidence" if source == "demo" else "read_diagram"
         given = {"file_id": fid, "checklist": ref, "target": f"{ref}|{fid}", "item_ids": items}
         return [(kind, given)] if items else []
 
     def review(everything: bool) -> list[tuple[str, dict[str, Any]]]:
         ready = cycle["repo"] is not None or cycle["source_file_id"] in checked
-        items = _items_to_check(now, "repo", everything=everything) if ready else []
+        items = _items_to_check(now, "repo", everything=everything, only=only) if ready else []
         return [("repo_review", {**_source_input(cycle), "item_ids": items})] if items else []
 
     def search_logs(everything: bool) -> list[tuple[str, dict[str, Any]]]:
         product = now.validation["user_agent_product"]
         # Only what a query can decide; without a User-Agent, only what is not found by it
         items = [
-            i for i in _items_to_check(now, "log", everything=everything)
+            i for i in _items_to_check(now, "log", everything=everything, only=only)
             if i in CHECKS and (product or not CHECKS[i].tables)
         ]
         given = {"user_agent": product, "checklist": ref, "target": f"{ref}|{product or ''}",
@@ -1310,7 +1360,7 @@ def _plan(event: Event, now: Snapshot, file_id: str | None) -> list[tuple[str, d
         if "proposed" in states or "confirmed" not in states:
             return []
         return propose() + (read_file(file_id, True) if file_id in checked else [])
-    if event not in ("track_confirmed", "cycle_copied", "check"):
+    if event not in ("track_confirmed", "cycle_copied", "check", "items_count_again"):
         return []
 
     plan = [row for fid in checked for row in read_file(fid, False)]
@@ -1542,7 +1592,8 @@ async def raise_alert(
 
 
 async def create_work_for(
-    db: DbTarget, event: Event, *, cycle_id: str, file_id: str | None = None
+    db: DbTarget, event: Event, *, cycle_id: str, file_id: str | None = None,
+    only: Collection[str] | None = None,
 ) -> list[str]:
     """Create, or end, the background work an event calls for; returns the new rows' ids.
 
@@ -1559,7 +1610,7 @@ async def create_work_for(
         if now.cycle["cycle_id"] != cycle_id or not now.is_open:
             return []
         created = []
-        for kind, given in _plan(event, now, file_id):
+        for kind, given in _plan(event, now, file_id, only):
             row = await _one(
                 conn,
                 """

@@ -10,7 +10,7 @@ import inspect
 import json
 import re
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -176,6 +176,10 @@ OWNER_WAITS = {"waiting_for": "owner", "error_code": "http_401"}
 TIME_WAITS = {"waiting_for": "time", "error_code": "http_503"}
 
 
+def _paused(seconds: int) -> dict[str, Any]:
+    return {**TIME_WAITS, "updated_at": NOW, "due_at": NOW + timedelta(seconds=seconds)}
+
+
 @pytest.mark.parametrize(
     ("given", "code", "who", "words"),
     [
@@ -185,6 +189,28 @@ TIME_WAITS = {"waiting_for": "time", "error_code": "http_503"}
          "wait_for_files", "app", "tries it again by itself"),
         ({"files": UNCHECKED, "work": (("check_file", "running", DIAGRAM),)},
          "wait_for_files", "app", "being checked"),
+        ({"track": False, "work": (("read_demo", "waiting", DEMO, _paused(10)),)},
+         "wait_for_demo", "app",
+         "Reading your demo hit a temporary problem. The app tries it again by itself within a"
+         " minute."),
+        ({"track": False, "work": (("read_demo", "waiting", DEMO, _paused(900)),)},
+         "wait_for_demo", "app", "within 15 minutes"),
+        # Added by hand, the points do as well, so the owner goes on meanwhile
+        ({"track": False, "points": ("confirmed",),
+          "work": (("read_demo", "waiting", DEMO, _paused(900)),)},
+         "confirm_track", "you", "Confirm the partner type"),
+        ({"work": (("match_evidence", "waiting", MATCH, _paused(300)),)},
+         "wait_for_checks", "app", "within 5 minutes"),
+        ({"answers": {"connected.demo": "supports"},
+          "work": (("match_evidence", "waiting", MATCH, _paused(300)),)},
+         "prove_item", "you", "Show more"),  # it can no longer change what is missing
+        ({"work": (("log_check", "waiting", LOGS,
+                    {**_paused(60), "error_code": "no_running_warehouse"}),)},
+         "check_again", "you", "Start one"),
+        ({"work": (("log_check", "waiting", LOGS, {**_paused(3600), "error_code": None}),)},
+         "prove_item", "you", "Show more"),
+        ({"work": (("match_evidence", "running", MATCH),)},
+         "wait_for_checks", "app", "0 of 1 item done."),
         ({"files": UNCHECKED,
           "work": (("check_file", "failed", DIAGRAM, {"error_code": "needs_grant"}),)},
          "check_again", "you", "Ask an admin"),
@@ -489,11 +515,28 @@ async def test_a_change_wakes_the_runner_after_its_commit_and_check_starts_what_
         assert runner.found == [{"match_evidence"}]
         for method, path, body in (
             ("POST", "items/connected.docs/claim", {"words": "We do"}),
-            ("PUT", "facts/uses_jdbc", {"value": True}),
         ):
             await _ok(client, method, f"/{vid}/{path}", body)
         await _refused(client, "PUT", f"/{vid}/source", {"repo": "not a repo"})
         assert len(runner.found) == 1  # none of these gives it anything to do
+
+        total = view["comparison"]["items_to_compare"]
+        assert view["comparison"]["items_compared"] == 0 and view["work"][0]["tries_again_at"] is None
+        fact = f"/{vid}/facts/uses_jdbc"
+        out = await _ok(client, "PUT", fact, {"value": False, "reason": "We use REST"})
+        assert out["comparison"]["items_to_compare"] < total
+        back = await _ok(client, "PUT", fact, {"value": True})
+        assert back["comparison"]["items_to_compare"] == total and len(runner.found) == 3
+
+        await db_conn.execute(
+            "UPDATE codaf.validation_work SET state = 'waiting', waiting_for = 'time',"
+            " error_code = 'http_503', due_at = NOW() + INTERVAL '5 minutes', updated_at = NOW()"
+            " WHERE kind = 'match_evidence'")
+        paused = await _ok(client, "GET", f"/{vid}")
+        (work,) = [w for w in paused["work"] if w["kind"] == "match_evidence"]
+        wait = datetime.fromisoformat(work["tries_again_at"]) - datetime.fromisoformat(
+            work["updated_at"])
+        assert wait == timedelta(minutes=5) and "within 5 minutes" in paused["next_step"]["text"]
 
         await db_conn.execute(
             "UPDATE codaf.validation_work SET state = 'failed', error_code = 'needs_grant',"
@@ -517,7 +560,7 @@ async def test_no_change_that_leaves_the_runner_asleep_creates_work(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
     source = {f.__name__: inspect.getsource(f) for f in validations._NO_WORK}
-    assert set(source) == {"mark_alert_seen", "add_claim", "set_fact"}
+    assert set(source) == {"mark_alert_seen", "add_claim"}
     assert not any("create_work_for" in text for text in source.values())
 
 
