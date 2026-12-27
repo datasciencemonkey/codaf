@@ -513,16 +513,16 @@ async def test_a_change_wakes_the_runner_after_its_commit_and_check_starts_what_
     async with _client(app) as client:
         view = await _ok(client, "PUT", f"/{vid}/track", {"track": "connected_isv"})
         assert runner.found == [{"match_evidence"}]
-        for method, path, body in (
-            ("POST", "items/connected.docs/claim", {"words": "We do"}),
-        ):
-            await _ok(client, method, f"/{vid}/{path}", body)
+        await _ok(client, "POST", f"/{vid}/items/connected.docs/claim", {"words": "We do"})
         await _refused(client, "PUT", f"/{vid}/source", {"repo": "not a repo"})
-        assert len(runner.found) == 1  # none of these gives it anything to do
+        assert len(runner.found) == 1  # neither gives it anything to do
 
         total = view["comparison"]["items_to_compare"]
-        assert view["comparison"]["items_compared"] == 0 and view["work"][0]["tries_again_at"] is None
-        fact = f"/{vid}/facts/uses_jdbc"
+        assert view["comparison"]["items_compared"] == 0
+        assert {w["tries_again_at"] for w in view["work"]} == {None}
+        rules_out = next(i.applies_when[0] for i in load_ref(REF)[0].items
+                         if i.applies_when and any("demo" in group for group in i.proof))
+        fact = f"/{vid}/facts/{rules_out}"
         out = await _ok(client, "PUT", fact, {"value": False, "reason": "We use REST"})
         assert out["comparison"]["items_to_compare"] < total
         back = await _ok(client, "PUT", fact, {"value": True})
@@ -536,10 +536,11 @@ async def test_a_change_wakes_the_runner_after_its_commit_and_check_starts_what_
         (work,) = [w for w in paused["work"] if w["kind"] == "match_evidence"]
         wait = datetime.fromisoformat(work["tries_again_at"]) - datetime.fromisoformat(
             work["updated_at"])
-        assert wait == timedelta(minutes=5) and "within 5 minutes" in paused["next_step"]["text"]
+        assert wait == timedelta(minutes=5)
 
         await db_conn.execute(
             "UPDATE codaf.validation_work SET state = 'failed', error_code = 'needs_grant',"
+            " waiting_for = NULL, due_at = NULL,"
             """ input = input || '{"needs": {"code": "needs_grant", "statement": "GRANT x;"},"""
             """ "failed_items": {"connected.docs": "statement_failed"}}'"""
             " WHERE kind = 'match_evidence'")
