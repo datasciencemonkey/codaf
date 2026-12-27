@@ -105,7 +105,7 @@ add-skill UI are A2. Code: `backend/codaf/skills/` (mapping, archive), `executio
   commit. Trees over 50k entries are refused before
   parsing (1M entries used 685 MB RSS). An upstream crash (a directory named `run_tests.sh`
   raises `IsADirectoryError`) becomes a `validate-pwaf-error` FAIL check.
-- **Head tree (`evidence/tree.py`), hostile input:**
+- **Head tree (`source_tree/tree.py`), hostile input:**
   1. Re-check the bundle sha256.
   2. `clone --bare` the origin mirror (`GitHubPublisher.origin_for`, the publisher's cached
      mirror), then `fetch` the bundle branch with BundleChecker's hardened git.

@@ -19,9 +19,9 @@ import pytest
 import codaf.worker.loop as loop_mod
 from codaf.auth.middleware import issue_csrf_token
 from codaf.db.leader import WORKER_ADVISORY_LOCK_KEY, PostgresLeaderLease
-from codaf.evidence.tree import EvidenceTreeError
 from codaf.execution.sandbox import SandboxTarget
 from codaf.protocols import FakeCredentialBroker
+from codaf.source_tree.tree import EvidenceTreeError
 from codaf.worker.loop import FactoryWorker, _done_tickets, _todays_run_spend
 from test_floorplan_views_198 import (
     BASE_URL,

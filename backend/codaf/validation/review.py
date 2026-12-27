@@ -35,8 +35,8 @@ from agents.exceptions import AgentsException
 from pydantic import ValidationError
 
 from codaf.agentbricks.gateway import GatewayChatCompletionsModel
-from codaf.evidence.tree import HeadTree
 from codaf.interfaces.main_agent import DEFAULT_MAIN_AGENT_MODEL
+from codaf.source_tree.tree import HeadTree
 from codaf.validation.findings import (
     MAX_CITED_LINE_CHARS,
     Finding,

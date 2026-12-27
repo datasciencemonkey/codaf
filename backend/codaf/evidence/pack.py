@@ -22,11 +22,11 @@ from codaf.evidence.templates import (
     EvidenceTemplate,
     evidence_file_names,
 )
-from codaf.evidence.tree import HeadTree
 from codaf.evidence.url_scan import scan_workspace_urls, url_scan_check
 from codaf.evidence.user_agent import clean_text, user_agent_proof
 from codaf.evidence.validate import PWAF_SOURCE, run_validate_pwaf
 from codaf.skills.partner import Track
+from codaf.source_tree.tree import HeadTree
 
 MAX_BUILD_REPORT_BYTES = 256 * 1024
 EVENT_VERSION = 1
