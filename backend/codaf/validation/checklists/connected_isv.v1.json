@@ -1,0 +1,955 @@
+{
+ "id": "connected_isv",
+ "version": 1,
+ "status": "draft",
+ "source_checked_on": "2026-12-27",
+ "items": [
+  {
+   "id": "connected.demo",
+   "title": "A recorded demo",
+   "why": "The demo is the main source of truth for what the integration does.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "demo"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Upload a recording that connects the product to Databricks, then uses it.",
+   "question": "Does the recording show the product working with Databricks from start to finish?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/integration-requirements",
+   "note": "The public page does not list this as a required asset. The app asks for a demo and a diagram for every partner type."
+  },
+  {
+   "id": "connected.diagram",
+   "title": "An architecture diagram",
+   "why": "The diagram shows how the product, its users and Databricks fit together.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "diagram"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Upload a diagram of the product, Databricks and what passes between them.",
+   "question": "Does the diagram show the product, Databricks, how they connect and how each side signs in?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/integration-requirements",
+   "note": "The public page does not list this as a required asset. The app asks for a demo and a diagram for every partner type."
+  },
+  {
+   "id": "connected.telemetry.sql",
+   "title": "SQL connections carry your User-Agent",
+   "why": "Databricks uses the User-Agent to see which partner product made a request.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "log"
+    ]
+   ],
+   "applies_when": [
+    "uses_sql"
+   ],
+   "ask": "Tell us your User-Agent, then run the product so its queries appear in the logs, or point us at the code that sets it.",
+   "question": "Does every SQL connection the product opens to Databricks set a User-Agent that names the partner and the product?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/integration-requirements#telemetry"
+  },
+  {
+   "id": "connected.telemetry.api",
+   "title": "API, SDK, job and CLI calls carry your User-Agent",
+   "why": "Requests without a User-Agent cannot be credited to your product.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "log"
+    ]
+   ],
+   "applies_when": [
+    "uses_api"
+   ],
+   "ask": "Tell us your User-Agent, then run the product so its calls appear in the logs, or point us at the code that sets it.",
+   "question": "Does every Databricks API, SDK, job and CLI call the product makes set a User-Agent that names the partner and the product?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/integration-requirements#telemetry"
+  },
+  {
+   "id": "connected.telemetry.lakebase",
+   "title": "Lakebase connections carry your name",
+   "why": "Lakebase uses the application name, or the User-Agent, to credit your product.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "log",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "uses_lakebase"
+   ],
+   "ask": "Run the product against Lakebase, or show where the connection sets its application name.",
+   "question": "Does every Lakebase connection set an application name or User-Agent that names the partner and the product?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/lakehouse-patterns/oltp#integration-requirements"
+  },
+  {
+   "id": "connected.telemetry.format",
+   "title": "The User-Agent is yours, in the required form, set by the product",
+   "why": "One fixed form, partner_product/version, lets every connector be counted the same way.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "log"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Show that the product sets partner_product/version itself, with a different value for each product, and never asks the customer to.",
+   "question": "Is the User-Agent in the form partner_product/version, with an underscore, and set by the product rather than by the customer?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/telemetry-attribution#user-agent-format",
+   "note": "The format table calls the version optional, while the SDK pages need one. The app accepts a value without a version."
+  },
+  {
+   "id": "connected.telemetry.embedded",
+   "title": "An embedded product keeps its own User-Agent",
+   "why": "Without it, a request made through another partner's platform is credited to the wrong partner.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "log",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "is_embedded"
+   ],
+   "ask": "Show a request made through the host platform that still names the embedded product.",
+   "question": "Do requests made through the host platform keep or add the embedded partner's User-Agent?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/telemetry-attribution/embedded-oem#requirements"
+  },
+  {
+   "id": "connected.oauth.u2m",
+   "title": "People sign in with OAuth",
+   "why": "Each person acts as themselves, so their own permissions apply.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "has_users"
+   ],
+   "ask": "Show a person signing in to Databricks from the product with OAuth, using PKCE or token federation.",
+   "question": "When a person connects, does the product use OAuth, with the authorization code flow and PKCE or with token federation?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/integration-requirements#oauth",
+   "note": "The access page allows a personal access token as an extra option. It is never enough alone, because the requirements page makes OAuth mandatory."
+  },
+  {
+   "id": "connected.oauth.m2m",
+   "title": "Unattended work signs in with OAuth",
+   "why": "A service principal with OAuth replaces a person's long-lived token.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "runs_unattended"
+   ],
+   "ask": "Show how the product connects as a service principal, with workload identity federation or OAuth client credentials.",
+   "question": "When no person is signed in, does the product use OAuth for a service principal?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/integration-requirements#client-credentials-flow",
+   "note": "The summary table names Databricks M2M. The detail prefers workload identity federation and keeps long-lived secrets for customers who cannot use it. Either is accepted."
+  },
+  {
+   "id": "connected.oauth.token_care",
+   "title": "Tokens are kept safe",
+   "why": "A leaked token gives away the customer's access.",
+   "must_pass": false,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Tell us how tokens are stored, refreshed, kept out of logs and revoked, and show how a customer disconnects.",
+   "question": "Are tokens stored securely, refreshed, kept out of logs and revocable, with a clear way to disconnect?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/integration-requirements#security-recommendations"
+  },
+  {
+   "id": "connected.uc.namespace",
+   "title": "Works through Unity Catalog names and permissions",
+   "why": "The customer's permissions, audit log and metadata only apply when requests go through Unity Catalog.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "log",
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "touches_data"
+   ],
+   "ask": "Show the product using catalog.schema.table names, and a user who lacks access being refused.",
+   "question": "Does the product address data as catalog.schema.table through Unity Catalog interfaces, so the customer's permissions apply?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/integration-requirements#mandatory-practices"
+  },
+  {
+   "id": "connected.uc.least_privilege",
+   "title": "Works without admin rights",
+   "why": "Customers should grant only what the product needs.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "touches_data"
+   ],
+   "ask": "Share the list of permissions a customer grants, and show the product working for a user who is not an admin.",
+   "question": "Do the documents list the minimum permissions to grant, and does the product work for a user who is not an admin?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/integration-requirements#mandatory-practices"
+  },
+  {
+   "id": "connected.uc.staging",
+   "title": "Stages files in Unity Catalog volumes",
+   "why": "A volume keeps staged files under the customer's governance.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "stages_files"
+   ],
+   "ask": "Show where the product puts files on their way in or out.",
+   "question": "Does the product stage files in a Unity Catalog volume by default?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/integration-requirements#mandatory-practices"
+  },
+  {
+   "id": "connected.uc.managed_tables",
+   "title": "Writes to managed tables by default",
+   "why": "A product that supports only external tables cannot be validated.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "log",
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "writes_data"
+   ],
+   "ask": "Show the table the product creates, and that it is a managed table unless the customer chooses otherwise.",
+   "question": "Does the product write to Unity Catalog managed tables by default?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/integration-requirements#mandatory-practices"
+  },
+  {
+   "id": "connected.uc.metadata",
+   "title": "Reads and publishes metadata in Unity Catalog",
+   "why": "The customer keeps one source of truth for schemas, tags and lineage.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "touches_data"
+   ],
+   "ask": "Show what the product reads from Unity Catalog and what it writes back, such as tags or lineage.",
+   "question": "Does the product read schemas, tags and lineage from Unity Catalog and publish its own there?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/integration-requirements#mandatory-practices"
+  },
+  {
+   "id": "connected.uc.acceptable_use",
+   "title": "Metadata use follows the Acceptable Use Policy",
+   "why": "Metadata read from a customer's workspace may only be used as the policy allows.",
+   "must_pass": false,
+   "who": "partner_confirms",
+   "proof": [],
+   "applies_when": [
+    "touches_data"
+   ],
+   "ask": "Confirm that what you read and keep about a customer's workspace follows the Databricks Acceptable Use Policy.",
+   "question": "Does the partner confirm that its use of metadata follows the Acceptable Use Policy?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/integration-requirements#mandatory-practices"
+  },
+  {
+   "id": "connected.ingest.bulk",
+   "title": "Loads data in files or streams, not row by row",
+   "why": "One INSERT for each row is slow and cannot be validated.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "log",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "writes_data"
+   ],
+   "ask": "Show how data is loaded, for example with COPY INTO, Auto Loader or a stream.",
+   "question": "Does the product load data from files or streams by default, and never with one INSERT for each row?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/lakehouse-patterns/data-ingest#not-eligible-for-validation"
+  },
+  {
+   "id": "connected.named_connector",
+   "title": "A connector named Databricks",
+   "why": "A generic ODBC, JDBC or API connector does not count.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "has_connector_list"
+   ],
+   "ask": "Show Databricks as its own choice in the connector list, and setting it up from there.",
+   "question": "Is Databricks a separate, named choice in the product's connector or data source list?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/integration-requirements#named-connector"
+  },
+  {
+   "id": "connected.named_connector.lakebase",
+   "title": "A separate connector named Lakebase",
+   "why": "Lakebase signs in differently from PostgreSQL, so it needs its own connector.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "uses_lakebase"
+   ],
+   "ask": "Show Lakebase as its own choice in the connector list, apart from PostgreSQL and Databricks.",
+   "question": "Is Lakebase a separate, named choice in the product's connector list?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/lakehouse-patterns/oltp#named-connector"
+  },
+  {
+   "id": "connected.lakebase.access",
+   "title": "Uses Lakebase the supported way",
+   "why": "Lakebase needs OAuth credentials and its own management APIs.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "uses_lakebase"
+   ],
+   "ask": "Show the product connecting to Lakebase with OAuth and no manual step, and creating projects only through the management APIs.",
+   "question": "Does the product sign in to Lakebase with OAuth without a manual step, and use only the supported APIs and connectors?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/lakehouse-patterns/oltp#integration-requirements"
+  },
+  {
+   "id": "connected.genie.attribution",
+   "title": "Genie answers show where they came from",
+   "why": "People need to know an answer came from Genie and be able to open it there.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "demo"
+    ]
+   ],
+   "applies_when": [
+    "uses_genie"
+   ],
+   "ask": "Show a Genie answer in your product with its Explore in Genie link, or with \"Powered by Genie\" and a link to the source.",
+   "question": "Does every Genie answer keep the Explore in Genie footer and link, or else show \"Powered by Genie\" and link to the source Genie Space?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/integration-requirements#genie-attribution",
+   "note": "The BI page lists this as a best practice, and other pages say Genie Agent where this one says Genie Space. The requirements page is followed: it is mandatory."
+  },
+  {
+   "id": "connected.genie.links",
+   "title": "Links in Genie answers still work",
+   "why": "Genie answers can link to dashboards that people need to open.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "demo"
+    ]
+   ],
+   "applies_when": [
+    "uses_genie"
+   ],
+   "ask": "Show a Genie answer that contains a link, and open it.",
+   "question": "Are links returned in a Genie answer shown to the user and can they be opened?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/integration-requirements#genie-attribution"
+  },
+  {
+   "id": "connected.genie.branding",
+   "title": "Named Databricks Genie, with the logo",
+   "why": "One name and logo everywhere tells customers what they are using.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "uses_genie"
+   ],
+   "ask": "Show the name \"Databricks Genie\", its logo and \"Powered by Genie\" in settings, connection screens, listings and documents.",
+   "question": "Do the product and its documents call the integration \"Databricks Genie\", show the Genie logo and say \"Powered by Genie\"?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/integration-requirements#genie-attribution"
+  },
+  {
+   "id": "connected.genie_mcp",
+   "title": "Agents use the Genie MCP",
+   "why": "An agent that reaches Databricks without the Genie MCP will not be validated.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "log",
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "is_agent"
+   ],
+   "ask": "Show the agent answering a question through the Genie MCP.",
+   "question": "Does the agent use Databricks through the Genie MCP?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/integration-requirements#mcp-integration"
+  },
+  {
+   "id": "connected.genie_mcp.per_user",
+   "title": "Genie One runs as the signed-in person",
+   "why": "Genie One answers from what that person may see, so a shared account cannot be validated.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "uses_genie_one"
+   ],
+   "ask": "Show two people with different access getting different answers, or how each request uses the person's own token.",
+   "question": "Does each Genie One request use an OAuth token of the signed-in user, not a service principal?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/integration-requirements#mcp-integration"
+  },
+  {
+   "id": "connected.guided_setup",
+   "title": "A guided setup",
+   "why": "Customers should be able to connect without help.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "demo"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Show the whole setup from the first screen to a working connection.",
+   "question": "Does the product guide the customer step by step from start to a working Databricks connection?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/integration-requirements"
+  },
+  {
+   "id": "connected.public_apis",
+   "title": "Only public Databricks APIs",
+   "why": "An API that is not documented can change without warning, and is not allowed.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "log",
+     "document"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "List the Databricks APIs the product calls, or point us at the code that calls them.",
+   "question": "Does the product call only Databricks APIs that are publicly documented?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/integration-requirements"
+  },
+  {
+   "id": "connected.docs",
+   "title": "Written setup documents",
+   "why": "A customer needs them to connect the product alone.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "document"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Upload the setup guide: what is needed first, which permissions, which sign-in types, and the steps for each. A PDF is fine.",
+   "question": "Do the documents cover prerequisites, Databricks permissions, supported sign-in types and the setup steps for each type?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/integration-requirements#documentation"
+  },
+  {
+   "id": "connected.docs.lakebase",
+   "title": "Lakebase setup documents",
+   "why": "Customers need to know if a Lakebase project must exist first and how the product reads it.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "uses_lakebase"
+   ],
+   "ask": "Upload the part of the guide that covers Lakebase: whether it must be created first, and which access method is used.",
+   "question": "Do the documents say how to set up Lakebase, whether it must be created first and which access method is used?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/lakehouse-patterns/oltp#integration-requirements"
+  },
+  {
+   "id": "connected.jdbc.driver",
+   "title": "The current Databricks JDBC driver",
+   "why": "New partners must use the open-source driver, version 3 or later, in its default API mode.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "uses_jdbc"
+   ],
+   "ask": "Tell us the driver version, and show that the product sets UseThriftClient=0 itself.",
+   "question": "Does the product ship the open-source Databricks JDBC driver version 3 or later and set UseThriftClient=0 by default?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/integration-patterns#jdbc"
+  },
+  {
+   "id": "connected.iceberg.catalog",
+   "title": "Iceberg access through Unity Catalog",
+   "why": "Managed Iceberg tables stay governed when they are reached through the REST catalog.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "log",
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "uses_iceberg"
+   ],
+   "ask": "Show the product using the Iceberg REST Catalog on a managed Iceberg table, with OAuth and vended credentials.",
+   "question": "Does the product use the Iceberg REST Catalog with OAuth on managed Iceberg tables, with credential vending where its client supports it?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/lakehouse-patterns/iceberg#integration-requirements"
+  },
+  {
+   "id": "connected.guardrail.contract",
+   "title": "The guardrail answers in time, over OAuth",
+   "why": "Databricks waits about five seconds for an answer, then treats the guardrail as failed.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "is_guardrail"
+   ],
+   "ask": "Show sample requests that are allowed and denied, with their timing, and the OAuth client the connection uses.",
+   "question": "Does the endpoint accept OAuth client credentials and answer ALLOW, DENY or ASK in under five seconds?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/product-categories/ai/external-guardrail-validation#step-3-test-the-endpoint-directly"
+  },
+  {
+   "id": "connected.guardrail.workspace",
+   "title": "The guardrail works in a workspace",
+   "why": "The customer path runs from the connection to a blocked request.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "demo"
+    ]
+   ],
+   "applies_when": [
+    "is_guardrail"
+   ],
+   "ask": "Show the connection, the external policy in Enforce mode and a blocked request in AI Playground.",
+   "question": "Does the recording show the policy attached in a workspace and a request blocked with a reason?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/product-categories/ai/external-guardrail-validation#step-4-test-end-to-end-in-a-workspace"
+  },
+  {
+   "id": "connected.bi.warehouse",
+   "title": "BI queries run on SQL warehouses",
+   "why": "SQL warehouses are built for many quick queries at once.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "is_bi"
+   ],
+   "ask": "Show the product querying a SQL warehouse, waiting for one that is starting, and the page that recommends serverless.",
+   "question": "Does the product query SQL warehouses, push filters down, wait while one starts and recommend serverless in its documents?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/product-categories/bi#requirements-sql"
+  },
+  {
+   "id": "connected.bi.python",
+   "title": "Python runs on serverless compute",
+   "why": "The Command Execution API starts slowly and cannot be validated.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "log",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "runs_python"
+   ],
+   "ask": "Show how user Python is run: Databricks Connect while people wait, or the Jobs API in the background.",
+   "question": "Does user Python run through Databricks Connect or the Jobs API on serverless, and never the Command Execution API?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/product-categories/bi#python-code-execution"
+  },
+  {
+   "id": "connected.bi.metric_views",
+   "title": "Metric views keep their meaning",
+   "why": "Rebuilding a measure outside Databricks lets its definition drift.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "uses_metric_views"
+   ],
+   "ask": "Show a metric view in the product, with its measures and their types.",
+   "question": "Does the product read metric view metadata, keep native types and query measures with the MEASURE function?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/product-categories/bi#requirements-semantics"
+  },
+  {
+   "id": "connected.transform.in_place",
+   "title": "Transforms data inside Databricks",
+   "why": "Moving data out to transform it loses speed and governance.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "log",
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "is_transform"
+   ],
+   "ask": "Show a transformation running in Databricks.",
+   "question": "Do all transformations run inside Databricks?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/product-categories/data-engineering#requirements-transform"
+  },
+  {
+   "id": "connected.reverse_etl.warehouse",
+   "title": "Reads from SQL warehouses to deliver data",
+   "why": "A SQL warehouse is the supported way to read data for delivery.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "log",
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "is_reverse_etl"
+   ],
+   "ask": "Show the query that reads the data, and the page that recommends a serverless warehouse.",
+   "question": "Does the product read through a SQL warehouse, or governed open APIs, and recommend serverless?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/product-categories/data-engineering#requirements-retl"
+  },
+  {
+   "id": "connected.orchestrate.api",
+   "title": "Runs jobs through the public API",
+   "why": "Jobs started through the API or SDK can be tracked by both sides.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "log",
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "is_orchestrator"
+   ],
+   "ask": "Show the product starting a Databricks job and reading its result.",
+   "question": "Does the product start and track Databricks work through the REST API, an SDK or the CLI?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/product-categories/data-engineering#requirements-orch"
+  },
+  {
+   "id": "connected.catalog.metadata",
+   "title": "Reads metadata the supported way",
+   "why": "Drivers, SHOW commands and the information schema are quicker than many API calls.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "log",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "is_catalog"
+   ],
+   "ask": "Show how the product lists catalogs, schemas and tables, and how it reads their details.",
+   "question": "Does the product read metadata with driver calls, SHOW, DESCRIBE or the information schema before the REST API?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/product-categories/governance#requirements-catalog"
+  },
+  {
+   "id": "connected.observability.system_tables",
+   "title": "Uses system tables and checks quality in Databricks",
+   "why": "System tables hold cost and job history, and checks run there avoid copying data out.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "log",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "is_observability"
+   ],
+   "ask": "Show where cost and job data comes from, and where data quality checks run.",
+   "question": "Does the product read cost and job data from system tables and run data quality checks inside Databricks?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/product-categories/governance#requirements-obs"
+  },
+  {
+   "id": "connected.security.policies",
+   "title": "Security policies live in Unity Catalog",
+   "why": "Unity Catalog enforces a policy for every tool, not only yours.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "is_data_security"
+   ],
+   "ask": "Show a policy made in the product and the same policy in Unity Catalog, using governed tags.",
+   "question": "Does the product write its policies to Unity Catalog, with governed tags, and leave enforcement there?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/product-categories/governance#requirements-security"
+  },
+  {
+   "id": "connected.privacy.in_place",
+   "title": "Encrypts and tokenizes inside Databricks",
+   "why": "Data does not have to leave Databricks to be protected.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [
+    "is_data_privacy"
+   ],
+   "ask": "Show data being protected in Databricks, on a serverless SQL warehouse.",
+   "question": "Does encryption or tokenization run inside Databricks, work on serverless SQL warehouses and use governed tags?",
+   "source_url": "https://isvpartners.databricks.com/docs/isv-partners/product-categories/governance#requirements-privacy"
+  },
+  {
+   "id": "connected.review",
+   "title": "The Databricks review",
+   "why": "A partner engineer makes the final decision.",
+   "must_pass": false,
+   "who": "databricks",
+   "proof": [],
+   "applies_when": [],
+   "ask": "Nothing to do now. This happens after you send the package.",
+   "question": "Has Databricks reviewed the integration?",
+   "source_url": "https://isvpartners.databricks.com/docs/intro/partner-well-architected-reviews"
+  }
+ ],
+ "facts": [
+  {
+   "id": "uses_sql",
+   "question": "Does the product run SQL on Databricks, through a driver or connector?"
+  },
+  {
+   "id": "uses_api",
+   "question": "Does the product call Databricks APIs, SDKs, jobs or the CLI?"
+  },
+  {
+   "id": "uses_jdbc",
+   "question": "Does the product connect with JDBC?"
+  },
+  {
+   "id": "uses_lakebase",
+   "question": "Does the product read, write or manage Lakebase?"
+  },
+  {
+   "id": "uses_iceberg",
+   "question": "Does the product read or write tables through the Iceberg REST Catalog?"
+  },
+  {
+   "id": "is_embedded",
+   "question": "Does the product run inside another partner's platform, or host another partner's product?"
+  },
+  {
+   "id": "has_users",
+   "question": "Do people sign in to Databricks through the product?"
+  },
+  {
+   "id": "runs_unattended",
+   "question": "Does the product connect to Databricks on its own, with no person signed in?"
+  },
+  {
+   "id": "touches_data",
+   "question": "Does the product read, write, stage or manage data in Databricks?"
+  },
+  {
+   "id": "writes_data",
+   "question": "Does the product load data into Databricks?"
+  },
+  {
+   "id": "stages_files",
+   "question": "Does the product stage files on the way into or out of Databricks?"
+  },
+  {
+   "id": "has_connector_list",
+   "question": "Does the product have a screen where people pick a connector or data source?"
+  },
+  {
+   "id": "uses_genie",
+   "question": "Does the product show answers from Genie?"
+  },
+  {
+   "id": "is_agent",
+   "question": "Is the product an AI agent, or a chat that acts for its users?"
+  },
+  {
+   "id": "uses_genie_one",
+   "question": "Does the product use Genie One, rather than one Genie Agent?"
+  },
+  {
+   "id": "is_guardrail",
+   "question": "Is the product a guardrail that Databricks calls to allow or deny a request?"
+  },
+  {
+   "id": "is_bi",
+   "question": "Is it a BI, analytics or visualization product?"
+  },
+  {
+   "id": "runs_python",
+   "question": "Does the product run its users' Python on Databricks?"
+  },
+  {
+   "id": "uses_metric_views",
+   "question": "Does the product read Unity Catalog metric views?"
+  },
+  {
+   "id": "is_transform",
+   "question": "Does the product transform data in Databricks?"
+  },
+  {
+   "id": "is_reverse_etl",
+   "question": "Does the product move data from Databricks to other systems?"
+  },
+  {
+   "id": "is_orchestrator",
+   "question": "Does the product schedule or run Databricks jobs?"
+  },
+  {
+   "id": "is_catalog",
+   "question": "Is it a catalog or lineage product?"
+  },
+  {
+   "id": "is_observability",
+   "question": "Is it a cost, job or data quality monitoring product?"
+  },
+  {
+   "id": "is_data_security",
+   "question": "Does the product manage who may see which data?"
+  },
+  {
+   "id": "is_data_privacy",
+   "question": "Does the product encrypt or tokenize data?"
+  }
+ ]
+}

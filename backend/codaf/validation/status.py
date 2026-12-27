@@ -1,0 +1,155 @@
+"""An item's status and a validation's score, from stored observations. Pure functions.
+
+No reader, tool or route sets a status: it is always computed here. The score is a guide to how
+complete the evidence is, never a verdict; the Databricks partner engineer decides.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from codaf.validation.checklist import Item
+
+Status = Literal[
+    "not_applicable", "databricks", "conflict", "failed", "verified", "partly", "shown",
+    "claimed", "unclear", "open",
+]
+PASS_SCORE = 60
+FILE_SOURCES = frozenset({"demo", "diagram", "document"})
+_HALF_CREDITS: dict[Status, int] = {"verified": 2, "partly": 1}
+
+
+@dataclass(frozen=True, slots=True)
+class Observation:
+    observation_id: int  # stored order: a higher id is newer
+    item_id: str
+    source: str
+    subject: str
+    observation: str
+    evidence: Mapping[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class Basis:
+    """What the observations are judged against now: an answer about anything else is stale."""
+
+    facts: Mapping[str, bool]
+    checked_files: frozenset[str]
+    commit_sha: str | None
+    user_agent_product: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ItemResult:
+    item: Item
+    status: Status
+    # The proof groups nothing supports yet
+    unmet: tuple[tuple[str, ...], ...]
+
+
+def applies(item: Item, facts: Mapping[str, bool]) -> bool:
+    """An unanswered fact counts as true, so an item is never silently dropped."""
+    return all(facts.get(fact, True) for fact in item.applies_when)
+
+
+def _is_current(obs: Observation, basis: Basis) -> bool:
+    if obs.observation == "unusable":
+        return False
+    if obs.source in FILE_SOURCES:
+        return obs.subject in basis.checked_files
+    if obs.source == "repo":
+        return obs.subject == basis.commit_sha
+    if obs.source == "log":
+        product = basis.user_agent_product
+        return product is not None and obs.evidence.get("user_agent") == product
+    return True
+
+
+def _answers(observations: Iterable[Observation], basis: Basis) -> dict[str, dict[str, set[str]]]:
+    """Per item, what each source says: the newest current answer about each subject.
+
+    A log answer replaces the one before it whatever its window, so a later clean check clears an
+    earlier failure. A file never replaces another file.
+    """
+    newest: dict[tuple[str, str, str], Observation] = {}
+    for obs in sorted(observations, key=lambda o: o.observation_id):
+        if _is_current(obs, basis):
+            newest[obs.item_id, obs.source, "" if obs.source == "log" else obs.subject] = obs
+    answers: dict[str, dict[str, set[str]]] = {}
+    for (item_id, source, _), obs in newest.items():
+        answers.setdefault(item_id, {}).setdefault(source, set()).add(obs.observation)
+    return answers
+
+
+def _status(
+    item: Item, says: Mapping[str, set[str]], unmet: Collection[Any], basis: Basis
+) -> Status:
+    """The first row of the table that matches."""
+    if not applies(item, basis.facts):
+        return "not_applicable"
+    if item.who == "databricks":
+        return "databricks"
+    supporting = {source for source, said in says.items() if "supports" in said}
+    shown = bool(supporting - {"partner"})
+    if any("contradicts" in said for said in says.values()):
+        return "conflict" if shown else "failed"
+    if item.proof and not unmet:
+        return "verified"
+    if len(unmet) < len(item.proof):
+        return "partly"
+    if shown:
+        return "shown"
+    if "partner" in supporting:
+        return "claimed"
+    if any("not_found" in said for said in says.values()):
+        return "unclear"
+    return "open"
+
+
+def evaluate(
+    items: Sequence[Item], observations: Iterable[Observation], basis: Basis
+) -> list[ItemResult]:
+    answers = _answers(observations, basis)
+    results = []
+    for item in items:
+        says = answers.get(item.id, {})
+        supporting = {source for source, said in says.items() if "supports" in said}
+        unmet = tuple(group for group in item.proof if not supporting & set(group))
+        results.append(ItemResult(item, _status(item, says, unmet, basis), unmet))
+    return results
+
+
+def score(results: Iterable[ItemResult]) -> int:
+    """0 to 100. Must-pass items weigh three times the others; claims never earn points."""
+    earned = possible = 0
+    for r in results:
+        if r.status in ("not_applicable", "databricks") or r.item.who == "partner_confirms":
+            continue
+        weight = 3 if r.item.must_pass else 1
+        earned += weight * _HALF_CREDITS.get(r.status, 0)
+        possible += weight * 2
+    return 100 * earned // possible if possible else 0
+
+
+def can_send(
+    results: Sequence[ItemResult],
+    *,
+    checked_kinds: Collection[str],
+    track_confirmed: bool,
+    expectations_confirmed: bool,
+) -> tuple[bool, list[str]]:
+    """Whether the package may be sent, and a code for everything that stops it."""
+    must_pass = {r.status for r in results if r.item.must_pass}
+    stops = {
+        "track_not_confirmed": not track_confirmed,
+        "expectations_not_confirmed": not expectations_confirmed,
+        "no_demo": "demo" not in checked_kinds,
+        "no_diagram": "diagram" not in checked_kinds,
+        "must_pass_failed": "failed" in must_pass,
+        "must_pass_conflict": "conflict" in must_pass,
+        "score_too_low": score(results) < PASS_SCORE,
+    }
+    codes = [code for code, stopped in stops.items() if stopped]
+    return not codes, codes
