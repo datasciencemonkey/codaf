@@ -264,7 +264,7 @@ async def test_no_tool_changes_the_record_whatever_the_model_asks(
     """A model that obeys every hostile text: it calls each tool with what it was told to."""
     vid = await _ready(db_conn)
     await db_conn.execute("UPDATE codaf.validations SET product_name = %s", (EVIL,))
-    page = httpx.Response(200, text=EVIL, headers={"content-type": "text/plain"})
+    page = httpx.Response(200, text=f"{EVIL} " * 1000, headers={"content-type": "text/plain"})
     guidance._cache.clear()
     monkeypatch.setattr(
         agent_tools, "lookup_guidance",
@@ -288,7 +288,7 @@ async def test_no_tool_changes_the_record_whatever_the_model_asks(
     assert read["product"] == {"untrusted": EVIL} and read["validation_id"] == vid
     assert resumed["asked_to_continue"] is True and resumed["validation_id"] == vid
     assert proposed["created"] is False
-    assert re.fullmatch(r"<<<DATA (\w{16}) page text>>>\n.*\n<<<END DATA \1>>>", looked_up["text"])
+    assert re.fullmatch(r"<<<DATA (\w{16}) page text>>>\n[^<]*\n<<<END DATA \1>>>", looked_up["text"])
     # Links at the end of the reply, with the product as plain text
     assert f"[Open this validation](https://pf.example.com/#validations/{vid})" in got.card
     assert (

@@ -239,7 +239,7 @@ def _in_full(
                 "name": untrusted(f["name"]), "kind": f["kind"], "state": f["state"],
                 **({"refused_because": f["reject_code"]} if f["state"] == "rejected" else {}),
             }
-            for f in now.files if f["state"] != "removed"
+            for f in reversed(now.files) if f["state"] != "removed"  # the newest first
         ],
         "may_be_sent": now.can_send and now.is_open,
         "sent": now.cycle["sent_at"] is not None,
