@@ -325,6 +325,7 @@ async def test_bundle_checker_async_offloads_to_thread(tmp_path: Path) -> None:
         ("private_key_pem", "-----BEGIN " + "RSA PRIVATE KEY-----"),
         ("openai_or_anthropic_key", "sk-" + "ant-" + "a1B2" * 7),
     ],
+    ids=["github", "aws", "pem", "model_key"],  # keep the made-up secrets out of the log
 )
 def test_each_secret_shape_is_known(name: str, secret: str) -> None:
     assert [n for n, pattern in SECRET_PATTERNS if pattern.search(f"key = {secret}")] == [name]
