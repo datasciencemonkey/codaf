@@ -21,15 +21,19 @@ PATH = f"{PRIVATE}/validations/v1/f1"
 URL = f"{HOST}/api/2.0/fs/files{PATH}"
 
 
-class FakeVolume:
-    """Keeps files by path. ``answer`` replaces the reply to every request except a DELETE."""
+class FakeVolume(httpx.AsyncBaseTransport):
+    """Keeps files by path. ``answer`` replaces the reply to every request except a DELETE.
+
+    Not a ``MockTransport``: that one reads the whole body first, so an upload that stops half way
+    would never be seen.
+    """
 
     def __init__(self, answer: Callable[[httpx.Request], httpx.Response] | None = None) -> None:
         self.files: dict[str, bytes] = {}
         self.answer = answer
         self.requests: list[httpx.Request] = []
 
-    async def __call__(self, request: httpx.Request) -> httpx.Response:
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         path = request.url.path
         if request.method == "DELETE":
@@ -54,7 +58,7 @@ class FakeVolume:
 
     @property
     def access(self) -> dict[str, Any]:
-        return {"host": HOST, "token": TOKEN, "transport": httpx.MockTransport(self)}
+        return {"host": HOST, "token": TOKEN, "transport": self}
 
     @property
     def methods(self) -> list[str]:
@@ -142,6 +146,7 @@ async def test_the_cap_stops_the_stream_and_removes_the_partial_file() -> None:
 
     with pytest.raises(PermanentFailure) as refused:
         await upload(fake, endless())
+    assert fake.methods == ["PUT", "DELETE"]
     assert refused.value.code == "too_large"
     assert len(taken) == 3
     assert fake.files == {}
@@ -158,6 +163,7 @@ async def test_a_browser_that_goes_away_leaves_no_partial_file() -> None:
 
     task = asyncio.create_task(upload(fake, stalls()))
     await waiting.wait()
+    assert list(fake.files.values()) == [b"12345"]
     while not task.done():  # the server cancels again at every await, also during the clean-up
         task.cancel()
         await asyncio.sleep(0)

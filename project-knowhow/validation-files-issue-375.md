@@ -29,3 +29,4 @@ Code: `backend/codaf/validation/{volumes,file_checks}.py`. Tests: `tests/test_va
 - **`zipfile.is_zipfile` looks only at the last 64 KB**, and older Python 3.11 releases can raise `BadZipFile` from it.
 - **`git bundle verify` reads only the header.** A cut-off bundle passes, so the pack's own SHA-1 is compared too.
 - **Give byte parameters short pytest ids.** The default id prints the bytes, which was 10 MB of output for one run.
+- **`httpx.MockTransport` reads the whole request body before it calls the handler**, so it cannot show an upload that stops half way. The tests use a small `AsyncBaseTransport` instead.
