@@ -12,7 +12,7 @@ the workspace's message, which can name a person.
 Logs show what the product did, not what it never does. So an item is only checked when its rows
 can show what the checklist asks to see; ``NOT_DECIDED`` lists the others with the reason.
 
-The error names and codes match ``validation/gateway.py`` (#383), so a caller can treat both alike.
+The errors are the classes of ``validation/gateway.py``, so a caller treats both alike.
 """
 
 from __future__ import annotations
@@ -28,6 +28,15 @@ from typing import Any
 
 import httpx
 
+from codaf.validation.gateway import (
+    AccessDenied,
+    AuthExpired,
+    GatewayError,
+    PermanentFailure,
+    TemporaryFailure,
+    _check_access,
+)
+
 logger = logging.getLogger(__name__)
 
 WINDOW = timedelta(days=14)
@@ -42,34 +51,7 @@ Evidence = dict[str, Any]
 Found = dict[str, tuple[str, Evidence]]
 
 
-class LogCheckError(RuntimeError):
-    """A check that did not finish. ``code`` is safe to store and show.
-
-    ``found`` holds the answers of the items that did finish, ``waiting`` the evidence of those
-    with no rows yet, and ``failed`` the code of each one that could not be checked.
-    """
-
-    def __init__(self, code: str) -> None:
-        super().__init__(code)
-        self.code = code
-        self.found: Found = {}
-        self.waiting: dict[str, Evidence] = {}
-        self.failed: dict[str, str] = {}
-
-
-class AuthExpired(LogCheckError):
-    """The owner's token was refused (401)."""
-
-
-class TemporaryFailure(LogCheckError):
-    """Rate limit, server error, timeout or no running warehouse: it may work later."""
-
-
-class PermanentFailure(LogCheckError):
-    """The same call will fail again."""
-
-
-class NeedsGrant(LogCheckError):
+class NeedsGrant(AccessDenied):
     """The owner lacks a permission. ``statement`` is what to ask an admin for.
 
     ``needs_grant``: the exact GRANT statements for the system tables. It names the owner, so show
@@ -78,11 +60,10 @@ class NeedsGrant(LogCheckError):
     """
 
     def __init__(self, statement: str, code: str = "needs_grant") -> None:
-        super().__init__(code)
-        self.statement = statement
+        super().__init__(code, statement)
 
 
-class NoRowsYet(LogCheckError):
+class NoRowsYet(GatewayError):
     """The items in ``waiting`` have no rows yet. Logs arrive late, so check again later.
 
     Store their evidence with ``not_found`` if you stop waiting.
@@ -382,7 +363,7 @@ async def run_log_check(
     """``{item id: (observation, evidence)}`` for every item in ``items`` that logs can decide.
 
     Every item is tried, and only a refused token stops the rest. If any item could not be answered
-    one ``LogCheckError`` is raised at the end, carrying what every item came to. When several
+    one ``GatewayError`` is raised at the end, carrying what every item came to. When several
     things went wrong the first of these wins: ``NeedsGrant`` (a person has to act),
     ``TemporaryFailure`` (a retry may settle more), ``PermanentFailure``, ``NoRowsYet``.
 
@@ -397,8 +378,15 @@ async def run_log_check(
 
     found: Found = {}
     waiting: dict[str, Evidence] = {}
-    errors: dict[str, LogCheckError] = {}
+    errors: dict[str, GatewayError] = {}
     denied: set[str] = set()
+    product, parameters, refused = "", [], None
+    if any(check.tables for check in checks.values()):
+        try:
+            product, _ = parse_user_agent(user_agent)
+            parameters = _parameters(product, since, until)
+        except PermanentFailure as error:
+            refused = error  # only for the items that look for it
     async with httpx.AsyncClient(
         transport=transport,
         timeout=HTTP_TIMEOUT_SECONDS,
@@ -409,11 +397,11 @@ async def run_log_check(
             warehouse = await _warehouse(client, warehouse_id)
             for item_id, check in checks.items():
                 try:
-                    product, parameters = "", []
-                    if check.tables:
-                        product, _ = parse_user_agent(user_agent)
-                        parameters = _parameters(product, since, until)
-                    query_id, row = await _run(client, warehouse, check.sql, parameters)
+                    if check.tables and refused:
+                        raise refused
+                    query_id, row = await _run(
+                        client, warehouse, check.sql, parameters if check.tables else []
+                    )
                     rows, supports, contradicts = _counts(row)
                 except _Denied:
                     # No GRANT covers information_schema, which everyone may read
@@ -424,7 +412,7 @@ async def run_log_check(
                     continue
                 except AuthExpired:
                     raise
-                except LogCheckError as error:
+                except GatewayError as error:
                     errors[item_id] = error
                     continue
                 evidence: Evidence = {"query_id": query_id, "row_count": rows}
@@ -445,22 +433,11 @@ async def run_log_check(
                         raise error
             if waiting:
                 raise NoRowsYet("no_rows_yet")
-        except LogCheckError as error:
+        except GatewayError as error:
             error.found, error.waiting = found, waiting
             error.failed = {item_id: e.code for item_id, e in errors.items()}
             raise
     return found
-
-
-def _check_access(host: str, token: str) -> None:
-    try:
-        url = httpx.URL(host)
-    except (httpx.InvalidURL, TypeError):
-        raise PermanentFailure("invalid_host") from None
-    if url.scheme != "https" or not url.host:
-        raise PermanentFailure("invalid_host")
-    if not token or not token.isascii() or not token.isprintable() or " " in token:
-        raise AuthExpired("invalid_token")
 
 
 def _parameters(product: str, since: datetime, until: datetime) -> list[dict[str, str]]:
