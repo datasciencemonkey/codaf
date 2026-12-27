@@ -311,7 +311,11 @@ _GENERIC_USER_AGENT = re.compile(
     r"dotnet|postman|postmanruntime|simba|spark|pyspark|dbt|terraform|mlflow)([^a-z0-9_][^_]*)?|"
     r"(py)?databricks.*|python_(requests|httpx|urllib3?)|(local_)?spark_connect|"
     r"x86_64(-.*)?|[a-z0-9_]+_(x86_64|amd64|arm64|aarch64)|bundle_[a-z_]+|"
-    r"sql_(endpoint|warehouse|connector|editor|query)|instance_pool|service_principal"
+    r"sql_(endpoint|warehouse|connector|editor|query)|instance_pool|service_principal|"
+    r"openjdk_.*|java_hotspot.*|.*windows_nt.*|"
+    # A locale, such as en_US. By language, because a partner's two names can be this short too
+    r"(ar|cs|da|de|el|en|es|fi|fr|he|hi|hu|id|it|ja|ko|nb|nl|no|pl|pt|ro|ru|sv|th|tr|uk|vi|zh)"
+    r"_[a-z]{2}([.@].*)?"
 )
 _RETRY_CODES = {
     "ABORTED",
