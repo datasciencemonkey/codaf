@@ -1,0 +1,31 @@
+---
+description: Validation uploads (#375) - how the Files API behaves for streamed uploads, partial files and ranges, what callers of volumes.py and file_checks.py must do, and which good-looking files the checks refuse
+---
+# Private volume and file checks (#375)
+
+Code: `backend/codaf/validation/{volumes,file_checks}.py`. Tests: `tests/test_validation_volumes_w7.py`, `tests/test_validation_file_checks_w7.py`. The Files API facts were seen live on 2026-12-27 through `volumes.py`, as a user with a CLI token, on a new managed volume.
+
+## Files API (`/api/2.0/fs/files/Volumes/...`)
+- **A chunked `PUT` with no `Content-Length` works** (20 MB, 204), and parent folders are created. `overwrite=false` on a path in use is 409 and keeps the file.
+- **A `PUT` cut off mid-body leaves no file** (404 right after). `upload` still sends a `DELETE`, because that is not a documented promise.
+- **`GET` takes one `Range`:** 206 with `Content-Range`; an end past the file is shortened; a start past it is 416.
+- An unknown volume is 404, the same as a missing file.
+
+## What a caller must do
+- **Run `record.check_volume_roles` before every upload.** `upload` refuses paths outside the volume it is given, but only the record knows which volume is the private one.
+- **Give every upload a new file id.** After any failure except 409, the path is deleted.
+- **State the range `read_range` really returned.** It stops at 2 MiB, so `Content-Range` comes from the length of the answer. A player asks for the rest by itself. Turn a suffix range (`bytes=-500`) into numbers with the recorded size.
+- **Call `check_file` in a thread.** The slowest 19 MB file tried took about 1.2 s of CPU.
+- **`has_sound` has no column yet.** `mark_file_checked` does not take it.
+
+## Files that look fine and are refused
+- **Screen recordings made in a browser** (`MediaRecorder`) and fragmented mp4 carry no length: `no_duration`.
+- **An mp4 box of size 0** ("to the end of the file"): anything added to the file would count as part of it.
+- **Phone photos with a second picture or maker data after the JPEG end marker:** `trailing_data`.
+- **A pdf whose packed objects (`/ObjStm`) are not plain deflate, or an encrypted one:** an attachment could hide there.
+
+## Traps
+- **`/Type /EmbeddedFile` is optional in a pdf**, names can be written with `#` escapes, and the list of attachments can sit inside a compressed object stream. A search of the raw bytes misses all three.
+- **`zipfile.is_zipfile` looks only at the last 64 KB**, and older Python 3.11 releases can raise `BadZipFile` from it.
+- **`git bundle verify` reads only the header.** A cut-off bundle passes, so the pack's own SHA-1 is compared too.
+- **Give byte parameters short pytest ids.** The default id prints the bytes, which was 10 MB of output for one run.

@@ -33,6 +33,7 @@ class FakeVolume:
         self.requests.append(request)
         path = request.url.path
         if request.method == "DELETE":
+            await asyncio.sleep(0)
             return httpx.Response(204 if self.files.pop(path, None) is not None else 404)
         if request.method == "PUT":
             self.files[path] = b""  # an object that exists before its body is complete
@@ -157,7 +158,9 @@ async def test_a_browser_that_goes_away_leaves_no_partial_file() -> None:
 
     task = asyncio.create_task(upload(fake, stalls()))
     await waiting.wait()
-    task.cancel()
+    while not task.done():  # the server cancels again at every await, also during the clean-up
+        task.cancel()
+        await asyncio.sleep(0)
     with pytest.raises(asyncio.CancelledError):
         await task
     await asyncio.gather(*volumes._cleanups)
