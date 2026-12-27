@@ -466,21 +466,25 @@ async def open_resubmit(db: DbTarget, validation_id: str, *, owner: str) -> str:
 
 
 async def mark_sent(db: DbTarget, cycle_id: str, *, owner: str) -> bool:
-    """Record that the open cycle's package was sent, and set the dates that follow from it."""
+    """Record that the open cycle's package was sent, and set the dates that follow from it.
+
+    Not ``NOW()``: that is when the transaction began, before a write that can take minutes.
+    """
     async with _tx(db) as conn:
         validation, _ = await _lock_cycle(conn, cycle_id, owner)
-        sent = await conn.execute(
-            "UPDATE codaf.validation_cycles SET sent_at = NOW()"
-            " WHERE cycle_id = %s AND sent_at IS NULL AND closed_at IS NULL",
-            (cycle_id,),
+        sent = await _one(
+            conn,
+            "UPDATE codaf.validation_cycles SET sent_at = clock_timestamp()"
+            " WHERE cycle_id = %s AND sent_at IS NULL AND closed_at IS NULL RETURNING sent_at",
+            cycle_id,
         )
-        if sent.rowcount == 0:
+        if sent is None:
             return False
         await conn.execute(
-            "UPDATE codaf.validations SET valid_until = NOW() + INTERVAL '1 year',"
-            " next_check_at = NOW() + INTERVAL '1 year' - INTERVAL '30 days'"
+            "UPDATE codaf.validations SET valid_until = %s + INTERVAL '1 year',"
+            " next_check_at = %s + INTERVAL '1 year' - INTERVAL '30 days'"
             " WHERE validation_id = %s",
-            (validation["validation_id"],),
+            (sent["sent_at"], sent["sent_at"], validation["validation_id"]),
         )
         await create_work_for(conn, "cycle_ended", cycle_id=cycle_id)
         return True
@@ -1195,7 +1199,7 @@ async def mark_package_removed(conn: psycopg.AsyncConnection, outbox_path: str) 
 
 async def mark_package_written(held: HeldForPackage) -> None:
     """The package is in the outbox: record that, and that its cycle was sent, as one change."""
-    await _change_approved(held, "state = 'written', written_at = NOW()")
+    await _change_approved(held, "state = 'written', written_at = clock_timestamp()")
     if not await mark_sent(
         held.conn, held.now.cycle["cycle_id"], owner=held.now.validation["launched_by"]
     ):
