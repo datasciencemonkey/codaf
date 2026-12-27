@@ -198,6 +198,8 @@ export interface GitHubDeviceFlowState {
 export interface Me {
   csrfToken: string;
   devMode: boolean;
+  /** The edition (#373): false is the validation app, which has no developer route. */
+  developerMode: boolean;
   ownerUser: string | null;
   appHost: string | null;
 }

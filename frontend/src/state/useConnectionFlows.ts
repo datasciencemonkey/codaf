@@ -28,6 +28,7 @@ import type { ViewState } from "./useView";
  *   every view), so nothing slower holds up the reveal. A start or a poll that finds GitHub
  *   already connected (409 "already connected", 400 "already authenticated") is success too.
  * - **Expiry** ends a flow at its `expires_at` with "That sign-in expired. Start again."
+ * - **Paused** (the validation view, #378), a flow keeps its place and nothing is asked or timed.
  */
 
 type Background = ConnectionsView["databricks"]["background"];
@@ -88,7 +89,7 @@ const expired = (flow: DeviceFlowView) => Date.parse(flow.expires_at) <= Date.no
 /** A poll that failed on the way (network, rate limit, upstream): try again on the next beat. */
 const transient = (status: number) => status === 0 || status === 429 || status >= 500;
 
-export function useConnectionFlows(session: Session, connections: ViewState<ConnectionsView>): ConnectionFlows {
+export function useConnectionFlows(session: Session, connections: ViewState<ConnectionsView>, { paused = false }: { paused?: boolean } = {}): ConnectionFlows {
   const { api, csrfToken } = session;
   const view = connections.view;
   const [db, setDb] = useState<DatabricksLocal>(IDLE);
@@ -153,7 +154,7 @@ export function useConnectionFlows(session: Session, connections: ViewState<Conn
   // Any step the contract allows: a GitHub flow only ever waits on the owner approving
   const pollingId = ghFlow?.flow_id ?? null;
   useEffect(() => {
-    if (!pollingId || !csrfToken) return;
+    if (!pollingId || !csrfToken || paused) return;
     let stopped = false;
     let inFlight = false;
     let timer: number | undefined;
@@ -195,7 +196,7 @@ export function useConnectionFlows(session: Session, connections: ViewState<Conn
       document.removeEventListener("visibilitychange", onReturn);
       window.removeEventListener("focus", onReturn);
     };
-  }, [pollingId, csrfToken, api, connectedGitHub, endFlow]);
+  }, [pollingId, csrfToken, paused, api, connectedGitHub, endFlow]);
 
   const startGitHub = useCallback(() => {
     if (!csrfToken || gh.busy || ghFlow) return;
@@ -341,17 +342,17 @@ export function useConnectionFlows(session: Session, connections: ViewState<Conn
   const dbExpiry = dbFlow ? `${dbFlow.flow_id}@${dbFlow.expires_at}` : null;
   const ghExpiry = ghFlow ? `${ghFlow.flow_id}@${ghFlow.expires_at}` : null;
   useEffect(() => {
-    if (!dbExpiry) return;
+    if (!dbExpiry || paused) return;
     const [flowId, at] = dbExpiry.split("@");
     const timer = window.setTimeout(() => endFlow("databricks", flowId, EXPIRED_NOTE), Date.parse(at) - Date.now());
     return () => window.clearTimeout(timer);
-  }, [dbExpiry, endFlow]);
+  }, [dbExpiry, paused, endFlow]);
   useEffect(() => {
-    if (!ghExpiry) return;
+    if (!ghExpiry || paused) return;
     const [flowId, at] = ghExpiry.split("@");
     const timer = window.setTimeout(() => endFlow("github", flowId, EXPIRED_NOTE), Date.parse(at) - Date.now());
     return () => window.clearTimeout(timer);
-  }, [ghExpiry, endFlow]);
+  }, [ghExpiry, paused, endFlow]);
 
   // --- What the owner sees ------------------------------------------------------------------
 
