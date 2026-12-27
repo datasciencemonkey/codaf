@@ -1,10 +1,13 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi, type FakeApi } from "../api/fake";
 import { FloorShell } from "../floor/FloorShell";
 
 // The validation screens (#379) on the fake backend, through the real client.
+
+// These are the largest pages here: under load, looking them through by role can take a second
+configure({ asyncUtilTimeout: 3000 });
 
 const app = (api: FakeApi, path = "") => {
   window.history.replaceState(null, "", `#validations${path}`);

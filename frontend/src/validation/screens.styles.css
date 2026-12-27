@@ -179,6 +179,8 @@
   border: 1px solid var(--rule);
   background: var(--surface);
   scroll-margin-top: calc(var(--bar-h) + var(--space-4));
+  /* Names have no length to rely on, and nothing in the step may widen it */
+  overflow-wrap: anywhere;
 }
 
 /* The approval card's two crop corners: this is the sheet's callout */
@@ -315,7 +317,7 @@
   display: inline-flex;
   align-items: center;
   min-height: 40px;
-  padding: 0 var(--space-4);
+  padding: var(--space-2) var(--space-4);
   border-radius: var(--radius);
   background: var(--accent);
   color: var(--on-accent);
@@ -847,6 +849,8 @@ span.fp-val-time {
   grid-template-columns: 112px minmax(0, 1fr);
   gap: var(--space-2) var(--space-4);
   margin: var(--space-2) 0 0;
+  /* File names, ids and hashes often have nowhere to break */
+  overflow-wrap: anywhere;
 }
 
 .fp-val-facts > dt {
