@@ -617,6 +617,33 @@ async def test_a_volume_that_may_hold_an_unchecked_file_never_becomes_the_outbox
     assert await _settings(owner, "/Volumes/main/pf/new", OUTBOX) == (200, None)
 
 
+async def test_a_role_alone_is_enough_and_a_package_gives_one_too(owner: Owner) -> None:
+    await _failed_send(owner)
+    async with owner.pool.connection() as conn:
+        cur = await conn.execute("SELECT volume, role FROM codaf.validation_volume_roles")
+        assert set(await cur.fetchall()) == {(PRIVATE, "private"), (OUTBOX, "outbox")}
+        # Two volumes with no file and no package in the record
+        await conn.execute("INSERT INTO codaf.validation_volume_roles (volume, role) VALUES"
+                           " ('/Volumes/a/b/p', 'private'), ('/Volumes/a/b/o', 'outbox')")
+    assert await _settings(owner, "/Volumes/a/b/new", "/Volumes/a/b/p") == CONFLICT
+    assert await _settings(owner, "/Volumes/a/b/o", "/Volumes/a/b/new") == CONFLICT
+    assert await _settings(owner, "/Volumes/a/b/p", "/Volumes/a/b/o") == (200, None)
+
+
+async def test_an_upload_waits_for_settings_that_are_being_saved(owner: Owner) -> None:
+    async with owner.pool.connection() as conn:
+        async with conn.transaction():
+            await record.put_settings(
+                conn, private_volume=OUTBOX, outbox_volume=PRIVATE, warehouse_id=None,
+                updated_by=OWNER,
+            )
+            upload = asyncio.create_task(owner.upload("diagram", "a.png", png()))
+            await asyncio.sleep(0.3)
+            assert not upload.done()
+    assert (await upload).status_code == 201
+    assert len(owner.files_api.within(OUTBOX)) == 1 and owner.files_api.within(PRIVATE) == {}
+
+
 async def test_volumes_set_the_wrong_way_round_can_be_corrected_before_an_upload(
     owner: Owner,
 ) -> None:
@@ -724,6 +751,8 @@ async def test_a_sent_package_is_never_taken_back(owner: Owner) -> None:
     await owner.ok("POST", "/package/send")
     owner.files_api.can_delete = True
     assert await _packages(owner) == [("approved", True), ("written", False)]
+    # Even if the record had not noticed that the failed one was replaced
+    await owner.pool_run("UPDATE codaf.validation_packages SET outbox_removed_at = NULL")
     view = await owner.ok("POST", "/cycles")
     await _withdraw(owner)
     assert view["outbox_leftover"] is None and list(owner.files_api.within(OUTBOX)) == [path]
