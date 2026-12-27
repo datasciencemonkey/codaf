@@ -2,12 +2,27 @@
 
 from __future__ import annotations
 
+import ast
+import asyncio
+import contextlib
+import inspect
+import json
+import re
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any
 
+import httpx
+import psycopg
 import pytest
 
+from codaf.api import _validation_signals as signals
+from codaf.api import validations
 from codaf.api.validations import stage_and_next_step
+from codaf.app import create_main_app
+from codaf.auth.middleware import issue_csrf_token
+from codaf.config import load_settings
+from codaf.protocols import FakeCredentialBroker
 from codaf.validation import record
 from codaf.validation.checklist import load_ref
 
@@ -107,3 +122,447 @@ def test_an_approved_package_is_ready_to_send() -> None:
     # Something changed after the approval: back to what stops it, never on to Send
     stage, _ = stage_and_next_step(_snapshot(), package_approved=True)
     assert stage == "prove"
+
+
+# --- The routes, on real Postgres -------------------------------------------------------------
+
+BASE_URL = "http://localhost:8000"
+OWNER, OTHER = "dev-owner", "someone-else"
+PRIVATE, OUTBOX = "/Volumes/main/pf/private", "/Volumes/main/pf/outbox"
+ROOT = "/api/validations"
+NOT_FOUND = "Nothing here has that id. Go back to your validations and open it again."
+# Every route that names a validation, with a body it accepts
+OF_ONE: list[tuple[str, str, Any]] = [
+    ("GET", "", None),
+    ("GET", "/stream", None),
+    ("POST", "/cycles", None),
+    ("POST", "/alerts/{alert_id}/seen", None),
+    ("PUT", "/expectations", {"text": "Reads tables"}),
+    ("PUT", "/track", {"track": "connected_isv"}),
+    ("PUT", "/user-agent", {"product": "Acme_Sync"}),
+    ("PUT", "/facts/{fact_id}", {"value": True}),
+    ("POST", "/files?kind=demo&name=demo.mp4", None),
+    ("DELETE", "/files/{file_id}", None),
+    ("GET", "/files/{file_id}/content", None),
+    ("POST", "/points", {"title": "Reads a table"}),
+    ("PUT", "/points/{point_id}", {"state": "confirmed"}),
+    ("PUT", "/source", {"repo": "acme/sync"}),
+    ("POST", "/items/{item_id}/claim", {"words": "We do"}),
+    ("POST", "/check", None),
+    ("GET", "/package", None),
+    ("POST", "/package/approve", {"manifest_sha256": "a" * 64}),
+    ("POST", "/package/send", None),
+]
+LATER = {"/files", "/files/{file_id}/content", "/check", "/package", "/package/approve",
+         "/package/send"}
+
+
+def _app(db: psycopg.AsyncConnection) -> Any:
+    settings = load_settings({"CODAF_DEV_MODE": "true"})  # the validation edition
+    app = create_main_app(settings=settings, broker=FakeCredentialBroker())
+    app.state.db_conn = db
+    return app
+
+
+def _client(app: Any) -> httpx.AsyncClient:
+    csrf = issue_csrf_token(app.state.settings.csrf_secret, OWNER)
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url=BASE_URL,
+        headers={"X-Forwarded-User": OWNER, "Origin": BASE_URL, "X-CoDAF-CSRF": csrf},
+    )
+
+
+async def _ok(
+    client: httpx.AsyncClient, method: str, path: str, body: Any = None, status: int = 200
+) -> Any:
+    reply = await client.request(method, ROOT + path, json=body)
+    assert reply.status_code == status, (method, path, reply.text)
+    return reply.json()
+
+
+async def _refused(
+    client: httpx.AsyncClient, method: str, path: str, body: Any = None
+) -> tuple[int, str, str]:
+    """Status, code and message, from a body that holds nothing else."""
+    reply = await client.request(method, ROOT + path, json=body)
+    assert set(reply.json()) == {"detail"}, reply.text
+    assert set(reply.json()["detail"]) == {"code", "message"}
+    return reply.status_code, reply.json()["detail"]["code"], reply.json()["detail"]["message"]
+
+
+async def _upload(
+    db: psycopg.AsyncConnection, vid: str, file_id: str, kind: str = "demo", owner: str = OWNER
+) -> None:
+    """What W7's upload and W9's file check will do."""
+    await db.execute(
+        "UPDATE codaf.validation_settings SET private_volume = %s, outbox_volume = %s",
+        (PRIVATE, OUTBOX),
+    )
+    await record.receive_file(
+        db, vid, file_id=file_id, kind=kind, name=f"{file_id}.bin", media_type=None, size_bytes=1,
+        sha256=(file_id.encode().hex() * 64)[:64], volume_path=f"{PRIVATE}/{vid}/{file_id}",
+        owner=owner,
+    )
+    assert await record.mark_file_checked(db, file_id, media_type="video/mp4", duration_s=9.5)
+    await db.execute("UPDATE codaf.validation_work SET state = 'done' WHERE state = 'ready'")
+
+
+def _item(view: Any, item_id: str) -> Any:
+    return next(i for i in view["items"] if i["item_id"] == item_id)
+
+
+async def test_the_owner_takes_a_validation_through_every_working_route(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    async with _client(_app(db_conn)) as client:
+        empty = await _ok(client, "GET", "/settings")
+        assert (empty["ready"], empty["private_volume"]) == (False, None)
+        saved = await _ok(client, "PUT", "/settings", {
+            "private_volume": PRIVATE.replace("main", "Main"), "outbox_volume": OUTBOX,
+            "warehouse_id": "abc123",
+        })
+        assert saved == {"private_volume": PRIVATE, "outbox_volume": OUTBOX,
+                         "warehouse_id": "abc123", "set_by_deploy": [], "ready": True}
+        assert await _ok(client, "GET", "/settings") == saved
+
+        new = await _ok(client, "POST", "", {"partner_name": "Acme", "product_name": "Sync"}, 201)
+        at = "/" + new["validation_id"]
+        assert (new["stage"], new["items"], new["cycle"]["number"]) == ("describe", [], 1)
+        view = await _ok(client, "PUT", f"{at}/expectations", {"text": "Reads tables"})
+        assert (view["expectations"], view["stage"]) == ("Reads tables", "show")
+        view = await _ok(client, "PUT", f"{at}/user-agent", {"product": "Acme_Sync"})
+        assert view["user_agent_product"] == "Acme_Sync"
+        assert view["work"] == []  # no checklist yet, so nothing to search the logs for
+        view = await _ok(client, "PUT", f"{at}/track", {"track": "connected_isv"})
+        assert (view["track"], view["cycle"]["checklist"]) == ("connected_isv", "connected_isv@1")
+        assert [w["kind"] for w in view["work"]] == ["log_check"]
+
+        view = await _ok(client, "PUT", f"{at}/facts/uses_jdbc",
+                         {"value": False, "reason": "Python only"})
+        fact = next(f for f in view["facts"] if f["fact_id"] == "uses_jdbc")
+        assert (fact["value"], fact["reason"]) == (False, "Python only")
+        assert _item(view, "connected.jdbc.driver")["status"] == "not_applicable"
+        view = await _ok(client, "POST", f"{at}/items/connected.docs/claim", {"words": "We do"})
+        docs = _item(view, "connected.docs")
+        assert (docs["status"], docs["evidence"][0]["words"]) == ("claimed", "We do")
+        view = await _ok(client, "PUT", f"{at}/source", {"repo": "https://github.com/acme/sync"})
+        assert (view["cycle"]["repo"], view["cycle"]["commit_sha"]) == ("acme/sync", None)
+
+        await _upload(db_conn, new["validation_id"], "demo1")
+        view = await _ok(client, "POST", f"{at}/points",
+                         {"title": "Reads a table", "file_id": "demo1", "start_s": 2.5}, 201)
+        point = view["points"][0]
+        assert (point["title"], point["start_s"], point["state"]) == (
+            "Reads a table", 2.5, "confirmed",
+        )
+        view = await _ok(client, "PUT", f"{at}/points/{point['point_id']}",
+                         {"state": "dismissed", "title": "Writes a table"})
+        assert (view["points"][0]["title"], view["points"][0]["state"]) == (
+            "Writes a table", "dismissed",
+        )
+        view = await _ok(client, "DELETE", f"{at}/files/demo1")
+        assert view["files"][0]["state"] == "removed"
+
+        await record.raise_alert(db_conn, view["cycle"]["cycle_id"], "lapsed")
+        (card,) = (await _ok(client, "GET", ""))["validations"]
+        assert (card["open_alerts"], card["stage"], card["items_verified"]) == (1, "show", 0)
+        alert = (await _ok(client, "GET", at))["alerts"][0]
+        view = await _ok(client, "POST", f"{at}/alerts/{alert['alert_id']}/seen")
+        assert view["alerts"] == []
+
+        view = await _ok(client, "POST", f"{at}/cycles", status=201)
+        assert (view["cycle"]["number"], view["cycle"]["origin"]) == (2, "resubmit")
+        # The claim is not carried over; the no, and its reason, are
+        assert _item(view, "connected.docs")["status"] == "open"
+        assert _item(view, "connected.jdbc.driver")["status"] == "not_applicable"
+        assert await _ok(client, "GET", at) == view
+
+
+async def test_someone_elses_validation_is_not_found_on_every_route(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """The same answer as for an id that does not exist, and nothing changes."""
+    theirs = await record.create_validation(
+        db_conn, partner_name="Acme", product_name="Theirs", launched_by=OTHER
+    )
+    mine = await record.create_validation(
+        db_conn, partner_name="Acme", product_name="Mine", launched_by=OWNER
+    )
+    for vid, owner in ((theirs, OTHER), (mine, OWNER)):
+        await record.confirm_track(db_conn, vid, "connected_isv", owner=owner)
+    await _upload(db_conn, theirs, "demo1", owner=OTHER)
+    await record.add_point(db_conn, theirs, title="Theirs", owner=OTHER)
+    snap = await record.get_validation(db_conn, theirs, owner=OTHER)
+    await record.raise_alert(db_conn, snap.cycle["cycle_id"], "lapsed")
+    before = await record.get_validation(db_conn, theirs, owner=OTHER)
+    ids = {
+        "file_id": "demo1", "point_id": before.points[0]["point_id"],
+        "alert_id": str(before.alerts[0]["alert_id"]), "item_id": "connected.docs",
+        "fact_id": "uses_jdbc",
+    }
+    app = _app(db_conn)
+    listed = {
+        (m, r.path.removeprefix(ROOT + "/{validation_id}"))
+        for r in validations.router.routes for m in r.methods if "{validation_id}" in r.path
+    }
+    assert listed == {(method, path.partition("?")[0]) for method, path, _ in OF_ONE}
+    async with _client(app) as client:
+        for method, path, body in OF_ONE:
+            for vid in (theirs, "missing"):
+                answer = await _refused(client, method, f"/{vid}{path.format(**ids)}", body)
+                assert answer == (404, "not_found", NOT_FOUND), (method, path, vid)
+        # Their ids inside a validation of mine
+        for method, path, body in (
+            ("DELETE", "/files/demo1", None),
+            ("PUT", f"/points/{ids['point_id']}", {"state": "dismissed"}),
+            ("POST", f"/alerts/{ids['alert_id']}/seen", None),
+            ("PUT", "/source", {"file_id": "demo1"}),
+            ("POST", "/points", {"title": "x", "file_id": "demo1"}),
+            # Ids no route could have given out
+            ("POST", "/alerts/first/seen", None),
+            ("POST", f"/alerts/{2**70}/seen", None),
+            ("DELETE", "/files/a%00b", None),
+        ):
+            assert await _refused(client, method, f"/{mine}{path}", body) == (
+                404, "not_found", NOT_FOUND
+            ), path
+        cards = (await _ok(client, "GET", ""))["validations"]
+        assert [c["validation_id"] for c in cards] == [mine]
+    assert await record.get_validation(db_conn, theirs, owner=OTHER) == before
+
+
+async def test_what_is_not_built_yet_says_so(db_conn: psycopg.AsyncConnection) -> None:
+    vid = await record.create_validation(
+        db_conn, partner_name="Acme", product_name="Sync", launched_by=OWNER
+    )
+    async with _client(_app(db_conn)) as client:
+        for method, path, body in OF_ONE:
+            if path.partition("?")[0] in LATER and method != "DELETE":
+                status, code, _ = await _refused(
+                    client, method, f"/{vid}{path.format(file_id='f')}", body
+                )
+                assert (status, code) == (503, "not_available_yet"), path
+
+
+async def test_a_refused_request_gets_its_code_and_never_a_raw_error(
+    db_conn: psycopg.AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vid = await record.create_validation(
+        db_conn, partner_name="Acme", product_name="Sync", launched_by=OWNER
+    )
+    async with _client(_app(db_conn)) as client:
+        for method, path, body, expected in (
+            ("POST", "", {"partner_name": "Acme", "product_name": "Sync"},
+             (409, "validation_exists")),
+            ("POST", "", {"partner_name": " ", "product_name": "x"}, (422, "partner_name_empty")),
+            ("POST", "", {"partner_name": "a"}, (422, "invalid_request")),
+            ("POST", f"/{vid}/cycles", None, (409, "track_not_confirmed")),
+            ("PUT", f"/{vid}/track", {"track": "other"}, (422, "invalid_request")),
+            ("PUT", f"/{vid}/track", {"track": "mcpm", "status": "verified"},
+             (422, "invalid_request")),
+            ("PUT", f"/{vid}/expectations", {"text": "a\x00b"}, (422, "expectations_invalid")),
+            ("PUT", f"/{vid}/source", {"repo": "not a repo"}, (422, "bad_repo")),
+            ("PUT", "/settings", {"private_volume": PRIVATE, "outbox_volume": PRIVATE},
+             (422, "same_volume")),
+        ):
+            answer = await _refused(client, method, path, body)
+            assert answer[:2] == expected, (path, answer)
+        # A lone surrogate cannot be written back out, so it must not be echoed
+        bad = await client.put(f"{ROOT}/{vid}/expectations", content=b'{"text": "\\ud800"}',
+                               headers={"Content-Type": "application/json"})
+        assert (bad.status_code, bad.json()["detail"]["code"]) == (422, "expectations_invalid")
+
+        for error, expected in (
+            (psycopg.OperationalError("host db.example refused"), (503, "database_unavailable")),
+            (psycopg.errors.CheckViolation("row (secret)"), (500, "internal_error")),
+        ):
+            async def broken(*_a: Any, _error: Exception = error, **_k: Any) -> None:
+                raise _error
+
+            monkeypatch.setattr(record, "get_validation", broken)
+            status, code, message = await _refused(client, "GET", f"/{vid}")
+            assert (status, code) == expected
+            assert "secret" not in message and "db.example" not in message
+
+
+def test_every_code_the_record_can_refuse_with_has_an_answer() -> None:
+    source = inspect.getsource(record)
+    codes = set(re.findall(r'RecordError\("([a-z_]+)"\)', source))
+    for field in re.findall(r'_text\("([a-z_]+)"', source):
+        codes |= {f"{field}_{end}" for end in ("empty", "too_long", "invalid")}
+    assert len(codes) > 40
+    assert codes <= set(validations.ANSWERS)
+    for code, (status, message) in validations.ANSWERS.items():
+        assert status in (404, 409, 422, 500, 503) and message.endswith("."), code
+
+
+def test_no_route_calls_a_function_that_checks_no_owner() -> None:
+    used = {
+        node.attr for node in ast.walk(ast.parse(inspect.getsource(validations)))
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+        and node.value.id == "record"
+    }
+    assert "get_validation" in used and not used & record.RUNNER_ONLY
+
+
+async def test_an_item_lists_only_the_evidence_its_status_rests_on(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    vid = await record.create_validation(
+        db_conn, partner_name="Acme", product_name="Sync", launched_by=OWNER
+    )
+    await record.confirm_track(db_conn, vid, "connected_isv", owner=OWNER)
+    await record.set_user_agent(db_conn, vid, "Acme_Sync", owner=OWNER)
+    await record.set_source(db_conn, vid, repo="acme/sync", commit_sha=COMMIT, owner=OWNER)
+    await _upload(db_conn, vid, "demo1")
+    await _upload(db_conn, vid, "demo2")
+    cycle = (await record.get_validation(db_conn, vid, owner=OWNER)).cycle["cycle_id"]
+
+    async def observe(source: str, subject: str, evidence: dict[str, Any],
+                      answer: str = "supports", item: str = "connected.uc.namespace") -> None:
+        assert await record.add_observation(
+            db_conn, cycle_id=cycle, work_id=f"w{subject}{answer}", item_id=item, source=source,
+            subject=subject, observation=answer, evidence=evidence,
+        )
+
+    await observe("repo", "d" * 40, {"reasoning": "an older commit"}, "contradicts")
+    await observe("repo", COMMIT, {
+        "reasoning": "Uses three-part names", "not_read": ["big.bin"],
+        "citations": [{"path": "a.py", "line": 3, "text": "x"}, {"path": "no line"}, "junk"],
+    })
+    await observe("log", "2026-12-01/2026-12-02", {"user_agent": "Acme_Sync"}, "contradicts")
+    await observe("log", "2026-12-03/2026-12-04", {"user_agent": "Acme_Sync", "row_count": 7})
+    await observe("log", "2026-12-05/2026-12-06", {"user_agent": "Other"}, "contradicts")
+    await observe("demo", "demo1", {"moments": [{"start_s": 4, "end_s": 6, "what": "A table"}]})
+    await observe("demo", "demo2", {"moments": "junk"}, "contradicts")
+    await observe("demo", "demo1", {}, "unusable")
+    await record.remove_file(db_conn, vid, "demo2", owner=OWNER)
+
+    async with _client(_app(db_conn)) as client:
+        item = _item(await _ok(client, "GET", f"/{vid}"), "connected.uc.namespace")
+    assert (item["status"], item["unmet"]) == ("verified", [])
+    evidence = {e["source"]: e for e in item["evidence"]}
+    assert len(item["evidence"]) == 3 and set(evidence) == {"repo", "log", "demo"}
+    assert evidence["repo"]["commit_sha"] == COMMIT
+    assert evidence["repo"]["citations"] == [{"path": "a.py", "line": 3, "text": "x"}]
+    assert evidence["repo"]["not_read"] == ["big.bin"]
+    assert (evidence["log"]["log_window"], evidence["log"]["log_rows"]) == (
+        "2026-12-03/2026-12-04", 7,
+    )
+    assert (evidence["demo"]["file_id"], evidence["demo"]["moments"]) == (
+        "demo1", [{"start_s": 4.0, "end_s": 6.0, "what": "A table", "on_screen": None}],
+    )
+
+
+# --- The live signal --------------------------------------------------------------------------
+
+
+class _Page:
+    """An open page: drives the stream through the whole ASGI app, as uvicorn does."""
+
+    def __init__(self) -> None:
+        self.chunks: asyncio.Queue[bytes] = asyncio.Queue()
+        self.gone = asyncio.Event()
+
+    async def frame(self) -> tuple[str, Any]:
+        """The next event, past any keepalive."""
+        while (chunk := await asyncio.wait_for(self.chunks.get(), 5)).startswith(b":"):
+            pass
+        fields = dict(line.split(": ", 1) for line in chunk.decode().strip().split("\n"))
+        return fields["event"], json.loads(fields["data"])
+
+
+@contextlib.asynccontextmanager
+async def _open_page(app: Any, vid: str) -> AsyncIterator[_Page]:
+    page = _Page()
+
+    async def receive() -> Any:
+        await page.gone.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: Any) -> None:
+        if message["type"] == "http.response.start":
+            assert message["status"] == 200
+            assert dict(message["headers"])[b"content-type"].startswith(b"text/event-stream")
+        elif message.get("body"):
+            page.chunks.put_nowait(message["body"])
+
+    path = f"{ROOT}/{vid}/stream"
+    served = asyncio.create_task(app({
+        "type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"}, "http_version": "1.1",
+        "method": "GET", "scheme": "http", "path": path, "raw_path": path.encode(),
+        "query_string": b"", "headers": [(b"host", b"localhost:8000"),
+                                         (b"x-forwarded-user", OWNER.encode())],
+        "client": ("127.0.0.1", 44444), "server": ("localhost", 8000),
+    }, receive, send))
+    try:
+        yield page
+    finally:
+        page.gone.set()
+        await asyncio.wait_for(served, 5)
+
+
+async def test_an_open_page_gets_a_frame_after_every_write_and_no_other(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    app = _app(db_conn)
+    vid, other = [
+        await record.create_validation(
+            db_conn, partner_name="Acme", product_name=name, launched_by=OWNER
+        ) for name in ("Sync", "Other")
+    ]
+    await record.confirm_track(db_conn, vid, "connected_isv", owner=OWNER)
+    await _upload(db_conn, vid, "demo1")
+    point = await record.add_point(db_conn, vid, title="Reads", owner=OWNER)
+    snap = await record.get_validation(db_conn, vid, owner=OWNER)
+    await record.raise_alert(db_conn, snap.cycle["cycle_id"], "lapsed")
+    alert = (await record.get_validation(db_conn, vid, owner=OWNER)).alerts[0]["alert_id"]
+    ids = {"file_id": "demo1", "point_id": point, "alert_id": alert,
+           "item_id": "connected.docs", "fact_id": "uses_jdbc"}
+    changed = ("changed", {"validation_id": vid})
+    writes = [w for w in OF_ONE if w[0] != "GET" and w[1].partition("?")[0] not in LATER]
+    writes.sort(key=lambda w: w[1] == "/cycles")  # last: the ids are of the first cycle
+    async with _client(app) as client, _open_page(app, vid) as page, _open_page(app, other) as idle:
+        assert await page.frame() == changed  # connecting counts as a change
+        await idle.frame()
+        for method, path, body in writes:
+            reply = await client.request(method, f"{ROOT}/{vid}{path.format(**ids)}", json=body)
+            assert reply.is_success, reply.text
+            assert await page.frame() == changed, path
+            assert page.chunks.empty()
+        # A refused write is no change; one from another thread, as a runner's may be, is
+        await _refused(client, "PUT", f"/{vid}/source", {"repo": "not a repo"})
+        await asyncio.sleep(0.05)
+        assert page.chunks.empty() and idle.chunks.empty()
+        await asyncio.to_thread(signals.changed, vid)
+        assert await page.frame() == changed
+    assert signals._listening == {}
+
+
+async def test_an_idle_page_runs_no_query_in_an_hour_and_leaves_nothing_when_closed(
+    db_conn: psycopg.AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vid = await record.create_validation(
+        db_conn, partner_name="Acme", product_name="Sync", launched_by=OWNER
+    )
+    ran: list[Any] = []
+    execute = psycopg.AsyncCursor.execute
+
+    async def counted(self: Any, query: Any, *args: Any, **given: Any) -> Any:
+        ran.append(query)
+        return await execute(self, query, *args, **given)
+
+    monkeypatch.setattr(psycopg.AsyncCursor, "execute", counted)
+    # A keepalive goes out every 15 seconds: 240 of them are an hour
+    monkeypatch.setattr("fastapi.routing._PING_INTERVAL", 0.002)
+    tasks = asyncio.all_tasks()
+    async with _open_page(_app(db_conn), vid) as page:
+        assert (await page.frame())[0] == "changed"
+        assert ran  # the owner check, so the counter counts
+        ran.clear()
+        for _ in range(240):
+            assert (await asyncio.wait_for(page.chunks.get(), 5)).startswith(b":")
+        assert ran == []
+        assert list(signals._listening) == [vid]
+    assert signals._listening == {} and asyncio.all_tasks() == tasks
+    signals.changed(vid)  # nobody is listening
