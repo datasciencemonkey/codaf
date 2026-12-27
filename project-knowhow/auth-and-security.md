@@ -10,7 +10,7 @@ Verified lessons captured while building and testing CoDAF Issue #1 (FastAPI `0.
 - `app.add_middleware(...)` wraps **outside-in** (last added runs first).
 - CoDAF's mandatory layering in `backend/codaf/app.py`:
   1. `PeerPolicyMiddleware` (added last → runs 1st, rejecting container-local peers before headers/body are touched)
-  2. `TrustBoundaryMiddleware` (added first → runs 2nd and innermost: closed until claimed, validates `X-Forwarded-User`, the JWKS-verified `sub`, `Origin`, HMAC `X-CoDAF-CSRF`, hashes raw body with 1 MB `413` cap, injects strict CSP). The WebAuthn step-up layer was removed in #193 (`remove-passkeys-193.md`).
+  2. `TrustBoundaryMiddleware` (added first → runs 2nd and innermost: closed until claimed, validates `X-Forwarded-User`, the JWKS-verified `sub`, `Origin`, HMAC `X-CoDAF-CSRF`, hashes raw body with 1 MB `413` cap (but for `POST /api/validations/{id}/files`, which streams after the same checks, #375), injects strict CSP). The WebAuthn step-up layer was removed in #193 (`remove-passkeys-193.md`).
 - To test what a middleware stack lets through without running route handlers, append a sentinel to `app.user_middleware` before the first request (appended last = innermost); `tests/test_app_and_route_audit.py` does this.
 
 ## Dual-Listener Uvicorn (`backend/codaf/server.py`)
