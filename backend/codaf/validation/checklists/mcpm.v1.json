@@ -1,0 +1,251 @@
+{
+ "id": "mcpm",
+ "version": 1,
+ "status": "draft",
+ "source_checked_on": "2026-12-27",
+ "items": [
+  {
+   "id": "mcpm.demo",
+   "title": "A recorded demo",
+   "why": "The demo is the main source of truth for what the integration does.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "demo"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Upload a recording that connects the server in Databricks and calls its tools.",
+   "question": "Does the recording show the product working with Databricks from start to finish?",
+   "source_url": "https://isvpartners.databricks.com/docs/data-collaboration/mcp-marketplace-validation",
+   "note": "The public page does not list this as a required asset. The app asks for a demo and a diagram for every partner type."
+  },
+  {
+   "id": "mcpm.diagram",
+   "title": "An architecture diagram",
+   "why": "The diagram shows how the product, its users and Databricks fit together.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "diagram"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Upload a diagram of the server, how it signs in and what it reaches.",
+   "question": "Does the diagram show the product, Databricks, how they connect and how each side signs in?",
+   "source_url": "https://isvpartners.databricks.com/docs/data-collaboration/mcp-marketplace-validation",
+   "note": "The public page does not list this as a required asset. The app asks for a demo and a diagram for every partner type."
+  },
+  {
+   "id": "mcpm.server_auth",
+   "title": "An MCP server over HTTP with OAuth",
+   "why": "Databricks connects to it over HTTP and signs in with OAuth.",
+   "must_pass": true,
+   "who": "app",
+   "proof": [
+    [
+     "repo",
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Show the server's address and the OAuth settings used to connect to it.",
+   "question": "Is the MCP server reached over HTTP, with OAuth sign-in?",
+   "source_url": "https://isvpartners.databricks.com/docs/data-collaboration/mcp-marketplace-validation#prerequisites"
+  },
+  {
+   "id": "mcpm.connection",
+   "title": "Connected in a workspace",
+   "why": "The connection has to work before the review.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "log",
+     "demo",
+     "document"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Show the server registered in Unity Gateway as an existing MCP server.",
+   "question": "Does the recording or document show the server registered as an MCP connection in Databricks?",
+   "source_url": "https://isvpartners.databricks.com/docs/data-collaboration/mcp-marketplace-validation#step-1-test-the-mcp-connection"
+  },
+  {
+   "id": "mcpm.playground",
+   "title": "Tools work in AI Playground",
+   "why": "This is the first thing the reviewer tries.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "demo"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Show each tool being called in AI Playground, with its result.",
+   "question": "Are the server's tools called in AI Playground, with results returned?",
+   "source_url": "https://isvpartners.databricks.com/docs/data-collaboration/mcp-marketplace-validation#step-1-test-the-mcp-connection"
+  },
+  {
+   "id": "mcpm.hosted_model",
+   "title": "Works with a model hosted by Databricks",
+   "why": "Customers will use the tools through these models.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "demo"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Show a model hosted by Databricks choosing and calling your tools from start to finish.",
+   "question": "Does a model hosted by Databricks call the server's tools and use the results?",
+   "source_url": "https://isvpartners.databricks.com/docs/data-collaboration/mcp-marketplace-validation#what-happens-during-the-review"
+  },
+  {
+   "id": "mcpm.short_description",
+   "title": "A short description",
+   "why": "It appears in search results.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "document"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Write what the server does and which problem it solves, in at most 160 characters.",
+   "question": "Is there a description of the server in at most 160 characters?",
+   "source_url": "https://isvpartners.databricks.com/docs/data-collaboration/mcp-marketplace-validation#information-to-prepare"
+  },
+  {
+   "id": "mcpm.tools_list",
+   "title": "A list of the tools, with the planned ones",
+   "why": "Customers and the reviewer need to know what the server can do, and what comes next.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "document"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "List each tool with a description, and the tools you plan to add. If none are planned, say so.",
+   "question": "Is there a list of every tool with a description of each, which also names the planned tools or says there are none?",
+   "source_url": "https://isvpartners.databricks.com/docs/data-collaboration/mcp-marketplace-validation#information-to-prepare"
+  },
+  {
+   "id": "mcpm.value",
+   "title": "Why customers will use it",
+   "why": "It explains what the two products do better together.",
+   "must_pass": true,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "document"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Describe how shared customers will use the server with Databricks, with the main use cases.",
+   "question": "Does the document explain the joint value and the main use cases?",
+   "source_url": "https://isvpartners.databricks.com/docs/data-collaboration/mcp-marketplace-validation#information-to-prepare"
+  },
+  {
+   "id": "mcpm.listing.basics",
+   "title": "The listing's name and description",
+   "why": "Customers find the listing by them.",
+   "must_pass": false,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "document"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Draft a name of under 100 characters in title case, a full description, and up to five categories.",
+   "question": "Is the listing name under 100 characters, with a detailed description and at most five categories?",
+   "source_url": "https://isvpartners.databricks.com/docs/data-collaboration/mcp-marketplace-validation#mcp-listing-configuration-guidance"
+  },
+  {
+   "id": "mcpm.listing.documentation",
+   "title": "A link to the documentation",
+   "why": "Customers need it to use the server.",
+   "must_pass": false,
+   "who": "partner_proof",
+   "proof": [
+    [
+     "document"
+    ]
+   ],
+   "applies_when": [],
+   "ask": "Share the documentation the listing will link to.",
+   "question": "Is there documentation that explains how to use the MCP server?",
+   "source_url": "https://isvpartners.databricks.com/docs/data-collaboration/mcp-marketplace-validation#mcp-listing-configuration-guidance"
+  },
+  {
+   "id": "mcpm.listing.privacy",
+   "title": "A public privacy policy",
+   "why": "It has to open without signing in.",
+   "must_pass": false,
+   "who": "partner_confirms",
+   "proof": [],
+   "applies_when": [],
+   "ask": "Confirm the address of your privacy policy, and that anyone can open it.",
+   "question": "Has the partner confirmed a privacy policy that opens without signing in?",
+   "source_url": "https://isvpartners.databricks.com/docs/data-collaboration/mcp-marketplace-validation#mcp-listing-configuration-guidance"
+  },
+  {
+   "id": "mcpm.partner",
+   "title": "Registered as a Databricks Data Partner",
+   "why": "Only registered partners can publish.",
+   "must_pass": false,
+   "who": "partner_confirms",
+   "proof": [],
+   "applies_when": [],
+   "ask": "Confirm that your company is registered in the Partner Portal.",
+   "question": "Has the partner confirmed its registration as a Data Partner?",
+   "source_url": "https://isvpartners.databricks.com/docs/data-collaboration/mcp-marketplace-validation#prerequisites"
+  },
+  {
+   "id": "mcpm.review",
+   "title": "The live review with Databricks",
+   "why": "A partner engineer makes the final decision.",
+   "must_pass": false,
+   "who": "databricks",
+   "proof": [],
+   "applies_when": [],
+   "ask": "Ask for the MCP Integration Review in the Partner Portal. It is a 30 minute live session.",
+   "question": "Has Databricks completed the live review?",
+   "source_url": "https://isvpartners.databricks.com/docs/data-collaboration/mcp-marketplace-validation#step-2-integration-review"
+  },
+  {
+   "id": "mcpm.allowlist",
+   "title": "Databricks allows your workspace to publish",
+   "why": "The listing can only be made after this.",
+   "must_pass": false,
+   "who": "databricks",
+   "proof": [],
+   "applies_when": [],
+   "ask": "Nothing to do now. Databricks does this after the review.",
+   "question": "Has Databricks allowed the workspace to publish?",
+   "source_url": "https://isvpartners.databricks.com/docs/data-collaboration/mcp-marketplace-validation#after-validation"
+  },
+  {
+   "id": "mcpm.listing.install",
+   "title": "Test the live listing",
+   "why": "It shows what a customer will see.",
+   "must_pass": false,
+   "who": "partner_confirms",
+   "proof": [],
+   "applies_when": [],
+   "ask": "After you publish, install the listing from the Marketplace and call its tools.",
+   "question": "Has the partner confirmed that the published listing installs and its tools work?",
+   "source_url": "https://isvpartners.databricks.com/docs/data-collaboration/mcp-marketplace-validation#step-4-test-the-published-listing"
+  }
+ ],
+ "facts": []
+}
