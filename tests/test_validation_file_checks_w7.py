@@ -195,6 +195,7 @@ def case_id(value: object) -> str | None:
         ("other", "a.md", "# Title\n--- \nnaïve".encode(), CheckedFile("text/markdown")),
         ("diagram", "a.pdf", pdf(
             object_stream(b"1 0 <<>>", b"/Type /Obj#53tm /Filter [ /FlateDecode ] /N 1 /First 4"),
+            object_stream(b"1 0 <<>>", PLAIN + b"/K<41>"),  # the ">" is not the end of it
             stream(b"/Type/ObjStm/N 1/First 4", b"1 0 <<>>"),  # qpdf can write one with no filter
             # Any other stream may have any filter, and its text may look like a dictionary
             stream(b"/Filter [/ASCII85Decode /FlateDecode] /DecodeParms [null null]", b"Gb~>"),
