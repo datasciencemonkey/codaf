@@ -62,7 +62,7 @@ export function ValidationHome(props: ValidationHomeProps) {
       />
     );
   }
-  if (route.validation) return <ValidationPage key={route.validation} id={route.validation} listHref={hrefOf()} onCard={props.onCard} />;
+  if (route.validation) return <ValidationPage key={route.validation} id={route.validation} href={hrefOf(route.validation)} listHref={hrefOf()} onCard={props.onCard} />;
   return <List {...props} hrefOf={hrefOf} />;
 }
 

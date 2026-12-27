@@ -32,24 +32,27 @@ function goToStep() {
  * the step itself is done on the page, so this never has a button of its own. The link is not part
  * of the A2UI card: the catalog opens only other sites, and this is a place in the app.
  */
-export function StepCard({ product, stage, step }: { product: string; stage: string; step: string }) {
+export function StepCard({ product, stage, step, href }: { product: string; stage: string; step: string; href: string }) {
   return (
     <section className="fp-val-stepcard fp-turn-surface" aria-label={`Where ${product} stands`}>
       <A2UISurface envelope={envelopeOf(product, stage, step)} workspaceHost="" />
-      <a className="fp-link" href={window.location.hash} onClick={goToStep}>
+      <a className="fp-link" href={href} onClick={goToStep}>
         Go to this step
       </a>
     </section>
   );
 }
 
-/** Puts the card in the chat for as long as `view` is on screen, and only when it says something new. */
-export function useStepCard(view: ValidationView | null, onCard: (card: ReactNode) => void) {
+/**
+ * Puts the card in the chat for as long as `view` is on screen, and only when it says something new.
+ * `href` is the page's own address with nothing open over it, whatever was open when the card was made.
+ */
+export function useStepCard(view: ValidationView | null, href: string, onCard: (card: ReactNode) => void) {
   const product = view?.product_name ?? null;
   const stage = view ? (view.sent_at ? "Sent" : (STAGES.find((s) => s.id === view.stage)?.name ?? "")) : "";
   const step = view?.next_step.text ?? "";
   useEffect(() => {
-    onCard(product === null ? null : <StepCard product={product} stage={stage} step={step} />);
-  }, [product, stage, step, onCard]);
+    onCard(product === null ? null : <StepCard product={product} stage={stage} step={step} href={href} />);
+  }, [product, stage, step, href, onCard]);
   useEffect(() => () => onCard(null), [onCard]);
 }

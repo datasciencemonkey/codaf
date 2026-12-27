@@ -1453,6 +1453,8 @@ span.fp-val-time {
 /* The chat's own card, quieter than a reply: the page has the button */
 .fp-val-stepcard {
   display: grid;
+  /* A long product name ends in an ellipsis, and never widens the card */
+  grid-template-columns: minmax(0, 1fr);
   justify-items: start;
   gap: var(--space-1);
 }

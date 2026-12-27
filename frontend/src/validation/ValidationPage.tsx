@@ -17,9 +17,9 @@ import { useDoing, useSettings, useValidation } from "./useValidation";
 import { ALERT, typeName } from "./words";
 
 /** One validation, `#validations/<id>` (#379): where it stands, the one next step, and its stage. */
-export function ValidationPage({ id, listHref, onCard }: { id: string; listHref: string; onCard(card: ReactNode): void }) {
+export function ValidationPage({ id, href, listHref, onCard }: { id: string; href: string; listHref: string; onCard(card: ReactNode): void }) {
   const { view, error, read, write, live } = useValidation(id);
-  useStepCard(view, onCard);
+  useStepCard(view, href, onCard);
   const settings = useSettings();
   const page = useMemo<Page | null>(
     () => view && { id, view, write, read, editable: view.cycle.is_open, settings: settings.view, settingsError: settings.error, readSettings: settings.read, onSettings: settings.put },
