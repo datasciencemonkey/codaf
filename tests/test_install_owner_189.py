@@ -34,6 +34,7 @@ from codaf.config import Settings, load_settings
 from codaf.db.migrations import VERSIONED_MIGRATIONS, migration_block_owner
 from codaf.protocols import FakeCredentialBroker
 from codaf.server import DualListenerServer
+from codaf.terminal.bearer_sidecar import OboTokenCache
 
 
 async def test_install_owner_table_holds_at_most_one_normalised_row(
@@ -380,7 +381,8 @@ async def test_the_creator_claims_over_http_and_only_the_owner_gets_in_afterward
 ) -> None:
     binding = await _boot(db_conn)
     mallory = f"999@{WS_ID}"
-    async with _apps(binding) as (_main, client, local):
+    async with _apps(binding) as (main, client, local):
+        main.state.obo_token_cache = cache = OboTokenCache()  # what background work runs as
         # A visitor who is not the creator sees who is, and gets no claim token
         status = (await client.get("/api/install/status", headers=_as(mallory, "m@x.com"))).json()
         assert status["state"] == "not_your_install" and status["csrf_token"] is None
@@ -410,6 +412,7 @@ async def test_the_creator_claims_over_http_and_only_the_owner_gets_in_afterward
         spoofed = await client.post(claim, headers=_as(CREATOR_PROXY, "m@x.com", **csrf))
         assert spoofed.status_code == 403
         assert await binding.owner() is None
+        assert cache.get() is None  # these routes let visitors in, so they keep nobody's token
 
         won = await client.post(claim, headers=_as(CREATOR_PROXY, CREATOR, **csrf))
         assert won.status_code == 200 and won.json()["state"] == "yours"
@@ -427,6 +430,7 @@ async def test_the_creator_claims_over_http_and_only_the_owner_gets_in_afterward
         assert after.json()["state"] == "not_your_install"
         assert after.json()["owner"] == CREATOR.lower()
         assert (await client.get("/", headers=_as(mallory, "m@x.com"))).status_code == 403
+        assert cache.get() == f"tok:{CREATOR}"
 
         # Path A now acts for the bound owner
         factories = await local.get("/path-a/factories")
