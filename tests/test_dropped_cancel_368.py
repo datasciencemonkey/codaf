@@ -1,26 +1,34 @@
 """TDD (#368): a cancelled task stops, even when what it waited for ends at that very moment.
 
 Python 3.11's ``asyncio.wait_for`` drops a cancel that arrives just as the awaited call finishes,
-and the task runs on. ``asyncio.timeout`` does not. The first two tests cancel at every step of the
-event loop around that moment; the last one keeps new ``asyncio.wait_for`` calls out of the backend.
+and the task runs on. ``asyncio.timeout`` does not. Libraries use ``wait_for`` too, so whoever stops
+a task cancels it again if it has not ended (``codaf.tasks.stop_tasks``). Tests of a real wait
+cancel at every step of the event loop around its end. The last ones keep new ``wait_for`` out.
 """
 
 from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import dataclasses
 import json
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from psycopg_pool import AsyncConnectionPool
 
+from codaf import tasks
+from codaf.db.leader import PostgresLeaderLease
 from codaf.evidence.tree import HeadTree
+from codaf.protocols import FakeCredentialBroker
 from codaf.terminal.ug_wiring import UgTerminalProvisioner, _default_runner
 from codaf.validation import repo_source
+from codaf.worker.loop import FactoryWorker
 
 BACKEND = Path(__file__).resolve().parents[1] / "backend" / "codaf"
 STEPS = range(8)
@@ -126,6 +134,166 @@ async def test_a_review_cancelled_as_its_download_ends_does_not_go_on(
     await asyncio.wait([task])
 
 
+async def _drops_one_cancel() -> None:
+    """Runs on after its first cancel, as a task waiting in a library's ``wait_for`` can."""
+    try:
+        await asyncio.Event().wait()
+    except asyncio.CancelledError:
+        await asyncio.Event().wait()
+
+
+def _worker(pg_dsn: str, conn: Any) -> FactoryWorker:
+    return FactoryWorker(conn=conn, lease=PostgresLeaderLease(pg_dsn),
+                         broker=FakeCredentialBroker())
+
+
+async def test_stopping_a_run_deletes_its_sandbox_though_the_pool_drops_the_cancel(
+    pg_dsn: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``psycopg_pool`` waits with ``wait_for`` for a free connection. The owner's Stop comes as
+    the run's own task gets one there: it must not wait for the run to end by itself."""
+    monkeypatch.setattr(tasks, "GRACE_SECONDS", 0.05)
+    not_stopped = []
+    async with AsyncConnectionPool(pg_dsn, min_size=1, max_size=1, open=False) as pool:
+        for step in range(12):
+            worker, ended = _worker(pg_dsn, pool), []
+
+            class Target:
+                def __init__(self, log: list[str]) -> None:
+                    self.log = log
+
+                async def cancel(self, _handle: object) -> None:
+                    self.log.append("sandbox deleted")
+
+            async def record(*_: object, **__: object) -> None: ...
+
+            async def run() -> None:
+                async with pool.connection():
+                    pass
+                await asyncio.Event().wait()  # polls the Sandbox until the worker is done
+
+            held = await pool.getconn()
+            task = asyncio.create_task(run())
+            await asyncio.sleep(0.02)  # queued for the pool's only connection
+            worker._active["run-1"] = SimpleNamespace(  # type: ignore[assignment]
+                task=task, target=Target(ended), handle=None)
+            worker._record_attempt = record  # type: ignore[method-assign, assignment]
+            await pool.putconn(held)
+            for _ in range(step):
+                await asyncio.sleep(0)
+            stop = asyncio.create_task(worker.cancel_active_run("run-1"))
+            await asyncio.wait([stop], timeout=0.5)
+            if not ended:
+                not_stopped.append(step)
+            task.cancel()
+            await asyncio.wait([stop, task], timeout=5)
+    assert not_stopped == []
+
+
+async def test_a_stop_request_that_is_cut_off_still_deletes_the_sandbox(pg_dsn: str) -> None:
+    worker, deleted = _worker(pg_dsn, None), []
+
+    class Target:
+        async def cancel(self, _handle: object) -> None:
+            deleted.append(True)
+
+    async def record(*_: object, **__: object) -> None: ...
+
+    task = asyncio.create_task(_drops_one_cancel())
+    worker._active["run-1"] = SimpleNamespace(  # type: ignore[assignment]
+        task=task, target=Target(), handle=None)
+    worker._record_attempt = record  # type: ignore[method-assign, assignment]
+    stop = asyncio.create_task(worker.cancel_active_run("run-1"))
+    await asyncio.sleep(0.02)
+    stop.cancel()
+    await asyncio.wait([stop, task], timeout=1)
+    assert deleted == [True] and task.cancelled()
+
+
+@pytest.mark.parametrize("where", ["runs", "evidence", "boxes", "chats", "chat closes",
+                                   "messages"])
+async def test_the_worker_gives_its_lease_back_though_a_task_drops_its_cancel(
+    pg_dsn: str, monkeypatch: pytest.MonkeyPatch, where: str,
+) -> None:
+    monkeypatch.setattr(tasks, "GRACE_SECONDS", 0.05)
+    worker = _worker(pg_dsn, None)
+    released = asyncio.Event()
+
+    async def release() -> None:
+        released.set()
+
+    async def nothing(*_: object, **__: object) -> None: ...
+
+    monkeypatch.setattr(worker._lease, "release", release)
+    monkeypatch.setattr(worker, "_record_attempt", nothing)
+    task = asyncio.create_task(_drops_one_cancel())
+    await asyncio.sleep(0)
+    {
+        "runs": lambda: worker._active.update(r=SimpleNamespace(  # type: ignore[call-overload]
+            task=task, target=SimpleNamespace(cleanup=nothing), handle=None)),
+        "evidence": lambda: worker._evidence_tasks.add(task),
+        "boxes": lambda: worker._box_tasks.update(r=task),
+        "chats": lambda: worker._chats._polls.update(r=task),
+        "chat closes": lambda: worker._chats._closing.update(r=task),
+        "messages": lambda: worker._messages._polls.update(r=task),
+    }[where]()
+    stopping = asyncio.create_task(worker.stop())
+    await asyncio.wait([stopping], timeout=2)
+    ended = released.is_set() and task.cancelled()
+    task.cancel()
+    await asyncio.wait([stopping, task], timeout=2)
+    assert ended
+
+
+async def test_stop_tasks_gives_up_on_one_that_never_stops_and_says_so_once(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(tasks, "GRACE_SECONDS", 0.05)
+    let_go = asyncio.Event()
+
+    async def stubborn() -> None:
+        while not let_go.is_set():
+            with contextlib.suppress(asyncio.CancelledError):
+                await let_go.wait()
+
+    task = asyncio.create_task(stubborn(), name="codaf-stubborn")
+    await asyncio.sleep(0)
+    try:
+        await asyncio.wait_for(tasks.stop_tasks([task]), 5)
+    finally:
+        let_go.set()
+    assert [r.getMessage() for r in caplog.records] == [
+        "Did not stop after 3 cancels, left behind: codaf-stubborn"]
+
+
+async def test_stop_tasks_lets_a_task_clean_up_before_it_cancels_again() -> None:
+    cleaned = False
+
+    async def tidy() -> None:
+        nonlocal cleaned
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0.2)
+            cleaned = True
+
+    task = asyncio.create_task(tidy())
+    await asyncio.sleep(0)
+    await tasks.stop_tasks([task])
+    assert cleaned
+
+
+async def test_stop_tasks_cut_short_cancels_what_is_left_again() -> None:
+    """The app's own stop limits the worker's: what has not ended yet gets its second cancel."""
+    task = asyncio.create_task(_drops_one_cancel())
+    await asyncio.sleep(0)
+    stopping = asyncio.create_task(tasks.stop_tasks([task]))
+    await asyncio.sleep(0.02)
+    stopping.cancel()
+    await asyncio.wait([stopping, task], timeout=1)
+    assert stopping.cancelled() and task.cancelled()
+
+
 # Today's calls, by the function they are in (so a file can be split or moved). Each was read for
 # #368: a cancel dropped there only lets a short call finish. Never raise a number or add a name.
 ALLOWED = Counter({
@@ -158,7 +326,8 @@ def _calls(tree: ast.AST, inside: str = "<module>") -> Counter[str]:
 def test_the_backend_gets_no_new_wait_for() -> None:
     now: Counter[str] = Counter()
     for path in BACKEND.rglob("*.py"):
-        now.update(_calls(ast.parse(path.read_text())))
+        if "wait_for" in (source := path.read_text()):
+            now.update(_calls(ast.parse(source)))
     new = now - ALLOWED - UNTIL_409
     assert not new, (
         f"New asyncio.wait_for in {dict(new)}. It can drop a cancel on Python 3.11: write "
