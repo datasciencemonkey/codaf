@@ -18,9 +18,9 @@ The error names and codes match ``validation/gateway.py`` (#383), so a caller ca
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import re
+import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -32,11 +32,8 @@ logger = logging.getLogger(__name__)
 
 WINDOW = timedelta(days=14)
 MAX_ROWS = 1000
-# A query gets 60 seconds: the longest wait one request allows, then polls.
-WAIT_SECONDS = 50
-POLL_SECONDS = 2.0
-POLLS = 5
-STATEMENT_TIMEOUT_SECONDS = WAIT_SECONDS + 15.0
+QUERY_SECONDS = 60.0  # then the statement is cancelled
+POLL_SECONDS = 1.0
 HTTP_TIMEOUT_SECONDS = 15.0
 
 Evidence = dict[str, Any]
@@ -157,7 +154,7 @@ _MANAGED_TABLES = (
     "WHERE t.table_type IN ('MANAGED', 'EXTERNAL')"
 )
 
-# The full string: query history drops the version. An unversioned value is not in the right form.
+# The full string: query history drops the version. A value without one is not in the required form.
 _USER_AGENT_FORM = (
     "SELECT count(*), count_if(formed), 0 FROM (SELECT "  # noqa: S608
     f"lower(user_agent) RLIKE :ua_form AS formed {_EVENTS} ORDER BY formed DESC LIMIT {MAX_ROWS})"
@@ -291,16 +288,19 @@ WHO_AM_I = "SELECT current_user()"
 # --- Running it ----------------------------------------------------------------------------------
 
 _WAREHOUSE_ID = re.compile(r"[A-Za-z0-9]{1,64}")
-# What browsers, languages, drivers and Databricks tools send on their own. Matching one would
-# credit the product with everybody's traffic. A name with an underscore is a product's.
+# partner_product: a letter on each side of an underscore. Anything else can be a word that other
+# traffic carries too, such as "Editor" or "10_15_7", and would credit the product with it.
+_PRODUCT = r"[A-Za-z0-9.-]*[A-Za-z][A-Za-z0-9.-]*_[A-Za-z0-9._-]*[A-Za-z][A-Za-z0-9._-]*"
+_USER_AGENT = re.compile(rf"({_PRODUCT})(?:/([A-Za-z0-9][A-Za-z0-9.+_-]*))?")
+MAX_PRODUCT_CHARS = 128
+# Second layer: what browsers, languages, drivers and Databricks tools send on their own.
 _GENERIC_USER_AGENT = re.compile(
-    r"(databricks|pydatabricks|mozilla|applewebkit|khtml|gecko|chrome|chromium|safari|firefox|edg|"
-    r"opera|python|pip|urllib3?|aiohttp|httpx|requests|curl|wget|java|jdbc|odbc|okhttp|"
-    r"apache-httpclient|armeria|go|go-http-client|node|node-fetch|nodejs|axios|undici|got|ruby|php|"
-    r"dotnet|postman|postmanruntime|insomnia|simba|spark|pyspark|spark_connect|dbt|terraform|"
-    r"mlflow|jobrun|unknown|os|linux|windows|win64|macos|darwin|macintosh|x64|x86_64|amd64|arm64|"
-    r"aarch64|auth|runtime|cli|sdk|client|version)([^a-z0-9_][^_]*)?|pydatabrickssqlconnector|"
-    r"databricks[a-z0-9]*"
+    r"(databricks|pydatabricks|mozilla|applewebkit|khtml|gecko|chrome|chromium|safari|firefox|"
+    r"python|pip|urllib3?|aiohttp|httpx|requests|curl|wget|java|jdbc|odbc|okhttp|"
+    r"apache-httpclient|armeria|go|go-http-client|node|node-fetch|nodejs|axios|undici|ruby|php|"
+    r"dotnet|postman|postmanruntime|simba|spark|pyspark|dbt|terraform|mlflow)([^a-z0-9_][^_]*)?|"
+    r"(py)?databricks.*|python_(requests|httpx|urllib3?)|(local_)?spark_connect|x86_64|"
+    r"sql_(endpoint|warehouse|connector|editor)|bundle_[a-z_]+"
 )
 _RETRY_CODES = {
     "ABORTED",
@@ -312,6 +312,26 @@ _RETRY_CODES = {
     "TEMPORARILY_UNAVAILABLE",
     "WORKSPACE_TEMPORARILY_UNAVAILABLE",
 }
+
+
+def parse_user_agent(text: str | None) -> tuple[str, str | None]:
+    """``Acme_Sync/1.2``, as the partner pastes it, is ``("Acme_Sync", "1.2")``.
+
+    Store the product only: query history drops the version, and a new release changes it. Raises
+    ``PermanentFailure``: ``needs_user_agent`` when there is none, ``generic_user_agent`` for one
+    that other software sends, and ``user_agent_not_partner_product`` when it is not
+    ``partner_product`` or ``partner_product/version``.
+    """
+    text = (text or "").strip()
+    if not text:
+        raise PermanentFailure("needs_user_agent")
+    if len(text) <= 2 * MAX_PRODUCT_CHARS:
+        if _GENERIC_USER_AGENT.fullmatch(text.lower()):
+            raise PermanentFailure("generic_user_agent")
+        match = _USER_AGENT.fullmatch(text)
+        if match and len(match[1]) <= MAX_PRODUCT_CHARS:
+            return match[1], match[2]
+    raise PermanentFailure("user_agent_not_partner_product")
 
 
 async def run_log_check(
@@ -354,12 +374,18 @@ async def run_log_check(
             warehouse = await _warehouse(client, warehouse_id)
             for item_id, check in checks.items():
                 try:
-                    parameters = _parameters(user_agent, since, until) if check.tables else []
+                    product, parameters = "", []
+                    if check.tables:
+                        product, _ = parse_user_agent(user_agent)
+                        parameters = _parameters(product, since, until)
                     query_id, row = await _run(client, warehouse, check.sql, parameters)
                     rows, supports, contradicts = _counts(row)
                 except _Denied:
+                    # No GRANT covers information_schema, which everyone may read
                     denied.update(check.tables)
-                    errors[item_id] = NeedsGrant("")
+                    errors[item_id] = (
+                        NeedsGrant("") if check.tables else PermanentFailure("permission_denied")
+                    )
                     continue
                 except AuthExpired:
                     raise
@@ -369,7 +395,7 @@ async def run_log_check(
                 evidence: Evidence = {"query_id": query_id, "row_count": rows}
                 if check.tables:
                     evidence["window"] = f"{since.date()}/{until.date()}"
-                    evidence["user_agent"] = user_agent
+                    evidence["user_agent"] = product
                 if not rows:
                     waiting[item_id] = evidence
                 elif contradicts:
@@ -402,18 +428,14 @@ def _check_access(host: str, token: str) -> None:
         raise AuthExpired("invalid_token")
 
 
-def _parameters(user_agent: str | None, since: datetime, until: datetime) -> list[dict[str, str]]:
-    name = (user_agent or "").strip().lower()
-    if not name:
-        raise PermanentFailure("needs_user_agent")
-    if _GENERIC_USER_AGENT.fullmatch(name):
-        raise PermanentFailure("generic_user_agent")
+def _parameters(product: str, since: datetime, until: datetime) -> list[dict[str, str]]:
+    name = product.lower()
     like = re.sub(r"([!%_])", r"!\1", name)
-    # Whole word, so Acme_Sync does not take credit for Acme_SyncPro. A version follows a "/".
-    start = "(^|[^a-z0-9._-])"
-    word = f"{start}{re.escape(name)}($|[^a-z0-9._-])"
-    # partner_product/version: an underscore between two parts, then a version
-    form = f"{start}(?=[a-z0-9.-]+_[a-z0-9]){re.escape(name)}/v?[0-9]"
+    # Whole word, so Acme_Sync does not take credit for Acme_SyncPro. A version follows a "/", but
+    # a word after one is a value, as in "cmd/bundle_deploy".
+    start = f"(^|[^a-z0-9._/-]){re.escape(name)}"
+    word = f"{start}($|[^a-z0-9._-])"
+    form = f"{start}/v?[0-9]"
     return [
         {"name": "ua_like", "value": f"%{like}%", "type": "STRING"},
         {"name": "ua_word", "value": word, "type": "STRING"},
@@ -455,12 +477,10 @@ async def _run(
                 "statement": sql,
                 "parameters": parameters,
                 "row_limit": MAX_ROWS,
-                "wait_timeout": f"{WAIT_SECONDS}s",
-                "on_wait_timeout": "CONTINUE",
+                "wait_timeout": "0s",  # answers with the id at once, so it can be cancelled
                 "format": "JSON_ARRAY",
                 "disposition": "INLINE",
             },
-            timeout=STATEMENT_TIMEOUT_SECONDS,
         )
     except PermanentFailure as error:
         if error.code != "http_403":
@@ -472,16 +492,14 @@ async def _run(
     query_id = str(reply.get("statement_id"))
     path = f"/api/2.0/sql/statements/{query_id}"
     try:
-        for _ in range(POLLS):
-            if _state(reply) not in ("PENDING", "RUNNING"):
-                break
+        deadline = time.monotonic() + QUERY_SECONDS
+        while _state(reply) in ("PENDING", "RUNNING"):
             await asyncio.sleep(POLL_SECONDS)
             reply = await _request(client, "GET", path)
-        if _state(reply) in ("PENDING", "RUNNING"):
-            raise TemporaryFailure("statement_timeout")
+            if time.monotonic() >= deadline and _state(reply) in ("PENDING", "RUNNING"):
+                raise TemporaryFailure("statement_timeout")
     except BaseException:  # the task being cancelled included: nobody will read the answer
-        with contextlib.suppress(LogCheckError):
-            await _request(client, "POST", f"{path}/cancel")
+        await _cancel(client, path)
         raise
     state = _state(reply)
     logger.info("log check statement: state=%s", state)
@@ -493,6 +511,23 @@ async def _run(
         return query_id, reply["result"]["data_array"][0]
     except (LookupError, TypeError):
         raise TemporaryFailure("unreadable_reply") from None
+
+
+async def _cancel(client: httpx.AsyncClient, path: str) -> None:
+    """Stop the statement, best effort, even while this task is itself being cancelled.
+
+    The request runs in its own task, which neither ``Task.cancel`` nor an anyio scope reaches.
+    """
+    request = asyncio.create_task(_request(client, "POST", f"{path}/cancel"))
+    cancelled: asyncio.CancelledError | None = None
+    while not request.done():
+        try:
+            await asyncio.wait({request})
+        except asyncio.CancelledError as error:
+            cancelled = error
+    request.exception()  # read it, so asyncio does not report it
+    if cancelled:
+        raise cancelled
 
 
 def _state(reply: dict[str, Any]) -> str:
@@ -523,8 +558,6 @@ def _counts(row: list[Any]) -> tuple[int, int, int]:
 async def _grant(client: httpx.AsyncClient, warehouse: str, denied: set[str]) -> str:
     """Everything the refused queries need, so the owner has to ask an admin only once."""
     tables = sorted(denied)
-    if not tables:
-        raise PermanentFailure("permission_denied")
     try:
         _, row = await _run(client, warehouse, WHO_AM_I, [])
     except _Denied:
@@ -545,11 +578,10 @@ async def _request(
     method: str,
     path: str,
     body: dict[str, Any] | None = None,
-    timeout: float = HTTP_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """The JSON object a call returns. Raised ``from None``: httpx errors can quote a header."""
     try:
-        response = await client.request(method, path, json=body, timeout=timeout)
+        response = await client.request(method, path, json=body)
     except httpx.TimeoutException:
         raise TemporaryFailure("timeout") from None
     except httpx.TransportError:

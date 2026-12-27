@@ -7,6 +7,7 @@ import json
 import re
 from datetime import UTC, datetime
 
+import anyio
 import httpx
 import pytest
 
@@ -20,6 +21,7 @@ from codaf.validation.log_checks import (
     NoRowsYet,
     PermanentFailure,
     TemporaryFailure,
+    parse_user_agent,
     run_log_check,
 )
 
@@ -171,6 +173,8 @@ async def test_the_query_is_bound_bounded_and_sent_with_the_owners_token():
     (body,) = workspace.statements()
     assert body["statement"] == CHECKS[SQL_ITEM].sql
     assert (body["warehouse_id"], body["row_limit"]) == (WAREHOUSE, 1000)
+    # The id comes back at once, so a statement can be cancelled as soon as it runs
+    assert body["wait_timeout"] == "0s"
     values = {p["name"]: p["value"] for p in body["parameters"]}
     assert values["since"] == "2026-12-13T12:00:00+00:00"
     assert values["until"] == "2026-12-27T12:00:00+00:00"
@@ -180,14 +184,19 @@ async def test_the_query_is_bound_bounded_and_sent_with_the_owners_token():
 
 async def test_a_user_agent_is_matched_literally_as_a_whole_word():
     workspace = Workspace({CHECKS[SQL_ITEM].sql: [1, 1, 0]})
-    await workspace.check(SQL_ITEM, user_agent="Ac%me_O'Sync!")
+    await workspace.check(SQL_ITEM, user_agent="Acme_Sync.io")
     (body,) = workspace.statements()
     values = {p["name"]: p["value"] for p in body["parameters"]}
-    assert values["ua_like"] == "%ac!%me!_o'sync!!%"
+    assert values["ua_like"] == "%acme!_sync.io%"
     assert "sync" not in body["statement"].lower()
-    word = values["ua_word"]
-    assert re.search(word, "python/3 (ac%me_o'sync!/1.2)")
-    assert not re.search(word, "ac%me_o'sync!pro/1.2")
+    for sent, matches in {
+        "acme_sync.io": True,
+        "python/3 (acme_sync.io/1.2)": True,
+        "acme_syncxio/1.2": False,
+        "acme_sync.iot/1.2": False,
+        "databricks-sdk-py/1 cmd/acme_sync.io": False,  # a value, not a product
+    }.items():
+        assert bool(re.search(values["ua_word"], sent)) == matches, sent
 
 
 @pytest.mark.parametrize("user_agent", [None, "  "])
@@ -303,6 +312,7 @@ async def test_a_slow_query_is_polled_then_cancelled(monkeypatch):
     workspace.polls = [{"state": "RUNNING"}, [1, 1, 0]]
     assert (await workspace.check(SQL_ITEM))[SQL_ITEM][0] == "supports"
 
+    monkeypatch.setattr(log_checks, "QUERY_SECONDS", 0)
     workspace.polls = [{"state": "RUNNING"}]
     with pytest.raises(TemporaryFailure) as raised:
         await workspace.check(SQL_ITEM)
@@ -318,6 +328,56 @@ async def test_a_query_nobody_waits_for_is_cancelled(monkeypatch):
         with pytest.raises((TemporaryFailure, AuthExpired, asyncio.CancelledError)):
             await workspace.check(SQL_ITEM)
         assert workspace.requests[-1].url.path == "/api/2.0/sql/statements/q-1/cancel"
+
+
+@pytest.mark.parametrize("how", ["task", "scope"])
+async def test_the_cancel_request_survives_the_cancellation(how, monkeypatch):
+    monkeypatch.setattr(log_checks, "POLL_SECONDS", 0)
+    workspace = Workspace({CHECKS[SQL_ITEM].sql: {"state": "RUNNING"}})
+    workspace.polls = [{"state": "RUNNING"}]
+    polling, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def answer(request):
+        if request.url.path.endswith("/cancel"):
+            await asyncio.sleep(0.02)  # a cancellation that got through would end it here
+            cancelled.set()
+        elif request.method == "GET" and "/statements/" in request.url.path:
+            polling.set()
+        return workspace(request)
+
+    async def check():
+        await run_log_check(
+            [{"id": SQL_ITEM}], user_agent="Acme_Sync", warehouse_id=WAREHOUSE, host=HOST,
+            token="owner-token", transport=httpx.MockTransport(answer),  # noqa: S106
+        )
+
+    if how == "task":
+        task = asyncio.create_task(check())
+        await polling.wait()
+        task.cancel()
+        await asyncio.sleep(0.005)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        async with anyio.create_task_group() as group:
+            group.start_soon(check)
+            await polling.wait()
+            group.cancel_scope.cancel()
+    assert cancelled.is_set()
+
+
+async def test_a_refused_sharing_view_offers_no_grant():
+    item = "delta_sharing.recipient"
+    workspace = Workspace({CHECKS[item].sql: DENIED})
+    with pytest.raises(PermanentFailure) as raised:
+        await workspace.check(item)
+    assert raised.value.code == "permission_denied"
+    workspace.answers[CHECKS[SQL_ITEM].sql] = DENIED
+    with pytest.raises(NeedsGrant) as raised:
+        await workspace.check(item, SQL_ITEM)
+    assert raised.value.failed == {item: "permission_denied", SQL_ITEM: "needs_grant"}
+    assert "information_schema" not in raised.value.statement
 
 
 async def test_a_warehouse_that_stops_midway_is_not_started_again():
@@ -337,35 +397,49 @@ async def test_no_access_to_the_warehouse_says_what_to_ask_for():
     assert "CAN USE" in raised.value.statement and WAREHOUSE in raised.value.statement
 
 
-async def test_a_generic_user_agent_is_refused():
-    generic = [
-        "Mozilla", "python-requests", "python-httpx", "databricks-sdk-py", "Databricks Dbt",
-        "PyDatabricksSqlConnector", "curl", "node", "java", "x86_64",
-    ]
-    for user_agent in generic:
-        workspace = Workspace()
+def test_only_a_partner_product_name_is_credited():
+    generic, form = "generic_user_agent", "user_agent_not_partner_product"
+    for text, code in {
+        "": "needs_user_agent", "python-requests/2.32": generic, "Mozilla/5.0": generic,
+        "Databricks Dbt": generic, "databricks_sql": generic, "x86_64": generic,
+        "sql_endpoint": generic, "bundle_deploy": generic, "SPARK_CONNECT": generic,
+        "Editor": form, "SQL": form, "537.36": form, "10_15_7": form, "pat": form,
+        "AcmeSync/1.2": form, "Acme_/1": form, "_Sync": form, "Acme_Sync/": form,
+        "Acme_Sync/1.2 extra": form, "Ac%me_O'Sync": form, "Acme_" + "x" * 124: form,
+    }.items():
         with pytest.raises(PermanentFailure) as raised:
-            await workspace.check(SQL_ITEM, user_agent=user_agent)
-        assert raised.value.code == "generic_user_agent" and not workspace.statements()
-    workspace = Workspace({CHECKS[SQL_ITEM].sql: [1, 1, 0]})
-    assert await workspace.check(SQL_ITEM, user_agent="Go-Data_Metrics")
+            parse_user_agent(text)
+        assert raised.value.code == code, text
+    for text, parsed in {
+        " Acme_Sync/1.2 ": ("Acme_Sync", "1.2"), "Acme_Sync": ("Acme_Sync", None),
+        "Go_Daddy/v3": ("Go_Daddy", "v3"), "Python_Tools": ("Python_Tools", None),
+        "Acme-Data_Sync_Pro/1.0.0-rc1": ("Acme-Data_Sync_Pro", "1.0.0-rc1"),
+        "1Password_Connect": ("1Password_Connect", None),
+    }.items():
+        assert parse_user_agent(text) == parsed
 
 
-async def test_the_form_needs_an_underscore_and_a_version_in_the_full_string():
-    assert "RLIKE :ua_form" in CHECKS["connected.telemetry.format"].sql
-    for product, sent, right in (
-        ("Acme_Sync", "python/3 (acme_sync/1.2)", True),
-        ("Acme_Sync", "acme_sync/v2", True),
-        ("Acme_Sync", "acme_sync", False),
-        ("Acme_Sync", "acme_sync/", False),
-        ("Acme_Sync", "acme_syncpro/1.2", False),
-        ("AcmeSync", "acmesync/1.2", False),
-        ("Acme_", "acme_/1.2", False),
-    ):
-        workspace = Workspace({CHECKS[SQL_ITEM].sql: [1, 1, 0]})
-        await workspace.check(SQL_ITEM, user_agent=product)
-        values = {p["name"]: p["value"] for p in workspace.statements()[0]["parameters"]}
-        assert bool(re.search(values["ua_form"], sent)) == right, (product, sent)
+async def test_a_refused_user_agent_runs_no_query():
+    workspace = Workspace()
+    with pytest.raises(PermanentFailure) as raised:
+        await workspace.check(SQL_ITEM, user_agent="Editor")
+    assert raised.value.failed == {SQL_ITEM: "user_agent_not_partner_product"}
+    assert not workspace.statements()
+
+
+async def test_a_pasted_version_finds_the_product_and_only_the_product_is_stored():
+    item = "connected.telemetry.format"
+    workspace = Workspace({CHECKS[item].sql: [1, 1, 0]})
+    found = await workspace.check(item, user_agent=" Acme_Sync/1.2 ")
+    assert (found[item][0], found[item][1]["user_agent"]) == ("supports", "Acme_Sync")
+    values = {p["name"]: p["value"] for p in workspace.statements()[0]["parameters"]}
+    assert values["ua_like"] == "%acme!_sync%"
+    assert "RLIKE :ua_form" in CHECKS[item].sql
+    for sent, right in {
+        "python/3 (acme_sync/1.3)": True, "acme_sync/v2": True, "acme_sync": False,
+        "acme_sync/": False, "acme_syncpro/1.2": False,
+    }.items():
+        assert bool(re.search(values["ua_form"], sent)) == right, sent
 
 
 async def test_sharing_evidence_claims_no_window_or_user_agent_and_needs_none():

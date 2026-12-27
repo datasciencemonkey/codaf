@@ -18,10 +18,13 @@ Observed live on 2026-12-27.
 - **The four OpenSharing answers carry no `window` or `user_agent`**, because those checks use
   neither. `status.py` counts a log answer only when its `user_agent` is the current one, and the
   record creates a `log_check` only when a User-Agent is set. Both must change before these count.
-- The User-Agent is stored without its version. `connected.telemetry.format` looks for the version
-  in the full audit string.
-- Generic values (browsers, languages, drivers, Databricks tools) are refused with
-  `generic_user_agent`: they would credit the product with the owner's own traffic.
+- **Store what `parse_user_agent` returns.** It takes the pasted `Acme_Sync/1.2` and gives the
+  product without its version; `run_log_check` calls it too. `connected.telemetry.format` looks for
+  the version in the full audit string.
+- **Only a `partner_product` name is credited:** a letter on each side of an underscore. `Editor`,
+  `SQL` or `10_15_7` also sit in everybody's traffic. Known generic names are refused as well
+  (`generic_user_agent`). A partner with an agreed exception to the underscore cannot use the logs
+  and proves its User-Agent through code.
 
 ## How a User-Agent appears
 - `system.query.history` has no User-Agent column. `client_application` holds the product part
@@ -30,6 +33,7 @@ Observed live on 2026-12-27.
 - `system.access.audit.user_agent` holds the whole string. The `databrickssql` events do not help:
   `commandSubmit` always carries the platform's own value.
 - `uniformIcebergRestCatalog` events carry one fixed value, not the caller's.
+- A word right after a `/` is a value, not a product: SDKs send `cmd/bundle_deploy` and `auth/pat`.
 - Match a whole word. A plain `LIKE '%Acme_Sync%'` also credits `Acme_SyncPro`.
 
 ## Traps
@@ -37,6 +41,9 @@ Observed live on 2026-12-27.
   statement: it can stop between two.
 - **`information_schema` hides what the owner cannot see**, without an error. The managed-table check
   finds nothing until the owner can see the table the product wrote.
+- **`wait_timeout: 0s` returns the statement id at once**, so a cancelled task can stop its query.
+  Awaiting that cancel request in the cancelled task is not enough: under an anyio scope every
+  await is cancelled again. It runs in its own task.
 - **A missing privilege comes back as HTTP 200** with state `FAILED` and `sql_state` `42501`.
 - **`accounts.tokenLogin` is not proof of a personal access token.** Most rows are internal
   (`API_INT_PAT_TOKEN`), and the values of `authenticationMethod` are not documented.
