@@ -1,0 +1,277 @@
+"""The private volume's Files API client (#375), over a fake HTTP transport."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+from collections.abc import AsyncIterator, Callable
+from typing import Any
+
+import httpx
+import pytest
+
+from codaf.validation import volumes
+from codaf.validation.gateway import AuthExpired, GatewayError, PermanentFailure, TemporaryFailure
+from codaf.validation.record import RecordError
+
+HOST = "https://workspace.example.com"
+TOKEN = "owner-token-value"
+PRIVATE = "/Volumes/main/partner/private"
+PATH = f"{PRIVATE}/validations/v1/f1"
+URL = f"{HOST}/api/2.0/fs/files{PATH}"
+
+
+class FakeVolume:
+    """Keeps files by path. ``answer`` replaces the reply to every request except a DELETE."""
+
+    def __init__(self, answer: Callable[[httpx.Request], httpx.Response] | None = None) -> None:
+        self.files: dict[str, bytes] = {}
+        self.answer = answer
+        self.requests: list[httpx.Request] = []
+
+    async def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        path = request.url.path
+        if request.method == "DELETE":
+            return httpx.Response(204 if self.files.pop(path, None) is not None else 404)
+        if request.method == "PUT":
+            self.files[path] = b""  # an object that exists before its body is complete
+            assert isinstance(request.stream, httpx.AsyncByteStream)
+            async for chunk in request.stream:
+                self.files[path] += chunk
+        if self.answer is not None:
+            return self.answer(request)
+        if request.method == "PUT":
+            return httpx.Response(204)
+        content = self.files[path]
+        if "range" in request.headers:
+            start, end = map(int, request.headers["range"].removeprefix("bytes=").split("-"))
+            part = content[start : end + 1]
+            span = f"bytes {start}-{start + len(part) - 1}/{len(content)}"
+            return httpx.Response(206, content=part, headers={"Content-Range": span})
+        return httpx.Response(200, content=content)
+
+    @property
+    def access(self) -> dict[str, Any]:
+        return {"host": HOST, "token": TOKEN, "transport": httpx.MockTransport(self)}
+
+    @property
+    def methods(self) -> list[str]:
+        return [request.method for request in self.requests]
+
+
+async def chunks(*parts: bytes) -> AsyncIterator[bytes]:
+    for part in parts:
+        yield part
+
+
+async def upload(fake: FakeVolume, body: AsyncIterator[bytes], **changes: Any) -> tuple[int, str]:
+    options = {"private_volume": PRIVATE, "path": PATH, "cap": 10, **fake.access, **changes}
+    return await volumes.upload(body, **options)
+
+
+async def download(fake: FakeVolume, path: str = PATH, cap: int = 10) -> bytes:
+    return b"".join([part async for part in volumes.download(path, cap=cap, **fake.access)])
+
+
+# --- paths -----------------------------------------------------------------------------------
+
+
+def test_a_path_is_built_from_ids_under_the_lowercased_volume() -> None:
+    assert volumes.private_path("/Volumes/Main/Partner/PRIVATE", "v1", "f1") == PATH
+
+
+@pytest.mark.parametrize("bad", ["", "..", "a/b", "demo.mp4", "a?b", "a%2fb", "a\n", "é", "x" * 65])
+def test_an_id_that_is_not_an_id_never_reaches_a_path(bad: str) -> None:
+    for ids in ((bad, "f1"), ("v1", bad)):
+        with pytest.raises(RecordError, match="bad_volume_path"):
+            volumes.private_path(PRIVATE, *ids)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/Volumes/main/partner/outbox/validations/v1/f1",
+        "/Volumes/main/partner/outbox/v1.zip",
+        f"{PRIVATE}/v1.zip",
+        f"{PRIVATE}/validations/v1/../../../outbox/f1",
+        f"{PATH}/more",
+        f"{PATH}?overwrite=true",
+    ],
+)
+async def test_upload_writes_only_a_file_of_the_private_volume(path: str) -> None:
+    fake = FakeVolume()
+    with pytest.raises(RecordError, match="not_private_volume"):
+        await upload(fake, chunks(b"x"), path=path)
+    assert fake.requests == []
+
+
+async def test_a_path_that_is_not_an_uploaded_file_is_never_read() -> None:
+    fake = FakeVolume()
+    for path in ("/Volumes/main/partner/outbox/v1.zip", f"{PRIVATE}/validations/../f1"):
+        with pytest.raises(RecordError, match="bad_volume_path"):
+            await download(fake, path)
+        with pytest.raises(RecordError, match="bad_volume_path"):
+            await volumes.read_range(path, 0, 1, **fake.access)
+    assert fake.requests == []
+
+
+# --- upload ----------------------------------------------------------------------------------
+
+
+async def test_upload_streams_and_returns_the_size_and_hash() -> None:
+    fake = FakeVolume()
+    size, sha256 = await upload(fake, chunks(b"hello", b"", b"world"))
+    assert (size, sha256) == (10, hashlib.sha256(b"helloworld").hexdigest())  # exactly the cap
+    assert fake.files == {httpx.URL(URL).path: b"helloworld"}
+    request = fake.requests[0]
+    assert str(request.url) == f"{URL}?overwrite=false"
+    assert request.headers["authorization"] == f"Bearer {TOKEN}"
+    assert request.headers["transfer-encoding"] == "chunked"
+
+
+async def test_the_cap_stops_the_stream_and_removes_the_partial_file() -> None:
+    fake = FakeVolume()
+    taken = []
+
+    async def endless() -> AsyncIterator[bytes]:
+        for number in range(100):
+            taken.append(number)
+            yield b"12345"
+
+    with pytest.raises(PermanentFailure) as refused:
+        await upload(fake, endless())
+    assert refused.value.code == "too_large"
+    assert len(taken) == 3
+    assert fake.files == {}
+
+
+async def test_a_browser_that_goes_away_leaves_no_partial_file() -> None:
+    fake = FakeVolume()
+    waiting = asyncio.Event()
+
+    async def stalls() -> AsyncIterator[bytes]:
+        yield b"12345"
+        waiting.set()
+        await asyncio.sleep(60)
+
+    task = asyncio.create_task(upload(fake, stalls()))
+    await waiting.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.gather(*volumes._cleanups)
+    assert fake.files == {}
+
+
+async def test_a_failed_removal_does_not_hide_why_the_upload_stopped() -> None:
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("down")
+
+    access = {**FakeVolume().access, "transport": httpx.MockTransport(refuse)}
+    with pytest.raises(TemporaryFailure) as failed:
+        await volumes.upload(chunks(b"x"), private_volume=PRIVATE, path=PATH, cap=10, **access)
+    assert failed.value.code == "connection"
+
+
+async def test_a_file_already_there_is_kept() -> None:
+    fake = FakeVolume(lambda request: httpx.Response(409))
+    with pytest.raises(PermanentFailure) as refused:
+        await upload(fake, chunks(b"x"))
+    assert refused.value.code == "http_409"
+    assert fake.methods == ["PUT"]
+
+
+# --- errors, for every call ------------------------------------------------------------------
+
+
+def _raise(error: Exception) -> Callable[[httpx.Request], httpx.Response]:
+    def answer(request: httpx.Request) -> httpx.Response:
+        raise error
+
+    return answer
+
+
+@pytest.mark.parametrize(
+    ("answer", "error", "code"),
+    [
+        (lambda request: httpx.Response(401), AuthExpired, "http_401"),
+        (lambda request: httpx.Response(429), TemporaryFailure, "http_429"),
+        (lambda request: httpx.Response(503), TemporaryFailure, "http_503"),
+        (lambda request: httpx.Response(403), PermanentFailure, "http_403"),
+        # Not followed: the token would go to wherever the reply points
+        (
+            lambda request: httpx.Response(307, headers={"Location": "https://other.example.com"}),
+            PermanentFailure,
+            "http_307",
+        ),
+        (_raise(httpx.ReadTimeout("slow")), TemporaryFailure, "timeout"),
+        (_raise(httpx.RemoteProtocolError("cut")), TemporaryFailure, "connection"),
+    ],
+)
+async def test_every_call_says_whether_to_sign_in_try_later_or_give_up(
+    answer: Any, error: type[GatewayError], code: str
+) -> None:
+    for call in (
+        lambda fake: upload(fake, chunks(b"x")),
+        download,
+        lambda fake: volumes.read_range(PATH, 0, 1, **fake.access),
+    ):
+        fake = FakeVolume(answer)
+        with pytest.raises(error) as failed:
+            await call(fake)
+        assert failed.value.code == code
+        assert TOKEN not in str(failed.value)
+        assert {request.url.host for request in fake.requests} == {"workspace.example.com"}
+
+
+async def test_no_request_is_sent_to_a_plain_http_host() -> None:
+    fake = FakeVolume()
+    with pytest.raises(PermanentFailure, match="invalid_host"):
+        await upload(fake, chunks(b"x"), host="http://workspace.example.com")
+    assert fake.requests == []
+
+
+# --- reading back ----------------------------------------------------------------------------
+
+
+async def test_download_returns_the_file_and_stops_at_the_cap() -> None:
+    fake = FakeVolume()
+    await upload(fake, chunks(b"helloworld"))
+    assert await download(fake) == b"helloworld"
+    with pytest.raises(PermanentFailure) as refused:
+        await download(fake, cap=9)
+    assert refused.value.code == "too_large"
+
+
+async def test_a_range_is_inclusive_and_never_longer_than_one_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = FakeVolume()
+    await upload(fake, chunks(b"helloworld"))
+    assert await volumes.read_range(PATH, 2, 4, **fake.access) == b"llo"
+    assert await volumes.read_range(PATH, 8, 99, **fake.access) == b"ld"
+    monkeypatch.setattr(volumes, "MAX_RANGE_BYTES", 4)
+    assert await volumes.read_range(PATH, 0, 9, **fake.access) == b"hell"
+
+
+@pytest.mark.parametrize(("start", "end"), [(-1, 4), (5, 4)])
+async def test_a_range_that_makes_no_sense_is_not_sent(start: int, end: int) -> None:
+    fake = FakeVolume()
+    with pytest.raises(PermanentFailure, match="bad_range"):
+        await volumes.read_range(PATH, start, end, **fake.access)
+    assert fake.requests == []
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        httpx.Response(200, content=b"helloworld"),  # the whole file, from byte 0
+        httpx.Response(206, content=b"he", headers={"Content-Range": "bytes 0-1/10"}),
+        httpx.Response(206, content=b"lloworld", headers={"Content-Range": "bytes 2-9/10"}),
+        httpx.Response(206, content=b"llo"),
+    ],
+)
+async def test_bytes_from_another_place_are_not_served_as_the_range(reply: httpx.Response) -> None:
+    with pytest.raises(PermanentFailure, match="bad_range_reply"):
+        await volumes.read_range(PATH, 2, 4, **FakeVolume(lambda request: reply).access)
