@@ -145,11 +145,11 @@ _WHY_FAILED: Final = {
 
 
 def _trying_again(what: str, rows: list[Row]) -> tuple[Any, str]:
-    """Words for rows that a temporary problem paused. The time is how long the pause is in all,
-    so that it stays true for as long as the words are on a page."""
-    pauses = [(due - w["updated_at"]).total_seconds() for w in rows
-              if (due := record.tries_again_at(w)) is not None]
-    minutes = math.ceil(min(pauses) / 60) if pauses else 0
+    """Words for rows that a temporary problem paused. The time is the stored one of the row that
+    goes on first: how long its pause is in all, so that it stays true while it is on a page."""
+    pauses = [(due, w["updated_at"]) for w in rows if (due := record.tries_again_at(w))]
+    due, since = min(pauses, default=(None, None))
+    minutes = math.ceil((due - since).total_seconds() / 60) if due and since else 0
     soon = "a minute" if minutes <= 1 else f"{minutes} minutes"
     return "app", (
         f"{what} hit a temporary problem. The app tries it again by itself within {soon}."

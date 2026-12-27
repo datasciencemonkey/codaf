@@ -176,8 +176,9 @@ OWNER_WAITS = {"waiting_for": "owner", "error_code": "http_401"}
 TIME_WAITS = {"waiting_for": "time", "error_code": "http_503"}
 
 
-def _paused(seconds: int) -> dict[str, Any]:
-    return {**TIME_WAITS, "updated_at": NOW, "due_at": NOW + timedelta(seconds=seconds)}
+def _paused(seconds: int, *, since: int = 0) -> dict[str, Any]:
+    start = NOW + timedelta(seconds=since)
+    return {**TIME_WAITS, "updated_at": start, "due_at": start + timedelta(seconds=seconds)}
 
 
 @pytest.mark.parametrize(
@@ -195,6 +196,11 @@ def _paused(seconds: int) -> dict[str, Any]:
          " minute."),
         ({"track": False, "work": (("read_demo", "waiting", DEMO, _paused(900)),)},
          "wait_for_demo", "app", "within 15 minutes"),
+        # Two are paused: the one that goes on first counts, although its pause is the longer one
+        ({"files": {"demo": "received", "diagram": "received"},
+          "work": (("check_file", "waiting", DEMO, _paused(60)),
+                   ("check_file", "waiting", DIAGRAM, _paused(300, since=-280)))},
+         "wait_for_files", "app", "within 5 minutes"),
         # Added by hand, the points do as well, so the owner goes on meanwhile
         ({"track": False, "points": ("confirmed",),
           "work": (("read_demo", "waiting", DEMO, _paused(900)),)},

@@ -44,6 +44,7 @@ Code: `backend/codaf/validation/runner.py`. Tests: `tests/test_validation_runner
 - **Progress is worked out, never written** (`Snapshot.comparison`): every answer is a write with a signal already, so counting them costs nothing.
 - **A retry that is due during a pass needs its own timer.** `_arm` sets one only when the pass ends, and a long video would hold a 10-second retry up for minutes.
 - **An answer to a question can rule items out while they are compared,** so a handler asks for its next item each time (`_each`), and never loops over a list it read once. Taking the answer back creates work for the items that were skipped, or nothing would ever read them.
+- **A row counts only for the checklist it was made for** (`_LIVE`). Before the first answer, another partner type keeps the cycle, so a running comparison would go on through the old checklist and store answers that count for nothing.
 - **Words about a pause name its whole length** ("within 5 minutes"), not what is left: the page is not told again until it is over.
 - **A step's words say why it waits** (`_SIGN_IN_AGAIN`, `_trying_again`, `_WHY_FAILED`). A new way to wait or fail needs its words there, or the partner reads "being checked" for hours.
 - A file check runs in a daemon thread: a pool's threads are joined at exit, and would hold the process.

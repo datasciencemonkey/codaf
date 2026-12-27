@@ -747,7 +747,7 @@ async def test_an_item_ruled_out_meanwhile_is_not_compared_until_it_counts_again
     async def model() -> Any:
         if len(case.fake.asked) == 1:
             await say(False)
-        return SUPPORTS
+        return {"answer": "not_found", "moments": []}  # so that every item stays unsettled
 
     case.fake.model = lambda prompt: model()
     await case.run()
@@ -766,6 +766,52 @@ async def test_an_item_ruled_out_meanwhile_is_not_compared_until_it_counts_again
     await say(True)
     await case.run()
     assert len(case.fake.asked) == calls_before  # each has its answer, so none is asked again
+
+
+async def test_another_partner_type_stops_the_comparison_with_the_old_checklist(
+    case: Case,
+) -> None:
+    await case.open(None)
+    fid = await case.upload("demo", "demo.mp4", CLIP, checked=True)
+    await record.confirm_track(case.db, case.vid, "connected_isv", owner=OWNER)
+    totals = []
+
+    async def model() -> Any:
+        if len(case.fake.asked) == 1:  # while the first item is being compared
+            await record.confirm_track(case.db, case.vid, "built_on", owner=OWNER)
+            totals.append((await case.now()).comparison)
+        return SUPPORTS
+
+    case.fake.model = lambda prompt: model()
+    await case.run()
+    now = await case.now()
+    old, new = sorted(now.work, key=lambda w: w["created_at"])
+    assert (old["state"], new["state"]) == ("cancelled", "done")
+    assert len(old["input"]["item_ids"]) == 29
+    wanted = new["input"]["item_ids"]
+    assert totals == [(0, len(wanted))]  # the old one no longer counts
+    # One call was under way. Its answer is about the wrong checklist, so it is not stored
+    assert len(case.fake.asked) == 1 + len(wanted)
+    assert {o["work_id"] for o in now.observations} == {new["work_id"]}
+    assert sorted(await case.answers()) == [(i, "demo", fid, "supports") for i in sorted(wanted)]
+
+
+async def test_an_answer_for_another_checklist_is_refused_when_it_is_stored(case: Case) -> None:
+    await case.open()
+    refused: list[str] = []
+
+    async def do(work: Work, token: str, store: Any) -> None:
+        await record.confirm_track(case.db, case.vid, "built_on", owner=OWNER)
+        try:
+            await store.observe(SQL, "log", "2026-12-01/2026-12-14", "supports", {})
+        except WorkEnded:
+            refused.append(work.work_id)
+            raise
+
+    await case.work("log_check", SQL, checklist=(await case.now()).cycle["checklist"])
+    await case.rig.make(log_check=do).start()
+    await case.rig.settled(1)
+    assert refused == ["w1"] and await case.answers() == []
 
 
 async def test_progress_counts_each_answer_and_costs_no_write_of_its_own(case: Case) -> None:

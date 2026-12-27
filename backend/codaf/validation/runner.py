@@ -80,8 +80,11 @@ LATE_RETRY_SECONDS = 900.0
 # A date the database says is not quite due yet must not be asked about in a tight loop
 MIN_TIMER_SECONDS = 1.0
 
-# Whether a row's work still counts: its cycle is open, and the file it reads was not withdrawn
-_LIVE = """(c.sent_at IS NULL AND c.closed_at IS NULL AND NOT EXISTS (
+# Whether a row's work still counts: its cycle is open and has the checklist the row is about, and
+# the file it reads was not withdrawn
+_LIVE = """(c.sent_at IS NULL AND c.closed_at IS NULL
+  AND COALESCE(w.input ->> 'checklist' = c.checklist, w.input ->> 'checklist' IS NULL)
+  AND NOT EXISTS (
     SELECT 1 FROM codaf.validation_files f
     WHERE f.file_id = w.input ->> 'file_id' AND f.state IN ('removed', 'rejected')))"""
 
