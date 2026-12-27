@@ -1208,7 +1208,9 @@ async def add_claim(
     return await _write(request, record.add_claim, validation_id, item_id, body.words)
 
 
-@router.post("/{validation_id}/check", response_model=ValidationView)
+@router.post(
+    "/{validation_id}/check", response_model=ValidationView, dependencies=[Depends(_owned)]
+)
 async def check(validation_id: Id, request: Request) -> ValidationView:
     """Check everything in the open cycle that is not settled yet. It runs in the background; work
     that paused after an error is tried now."""
