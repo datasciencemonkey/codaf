@@ -303,9 +303,6 @@ ALLOWED = Counter({
     "lookup": 1, "reachability": 1, "respond": 1, "run_worker_loop": 2, "serve": 5, "stop": 1,
     "track_pull_requests": 1,
 })
-# Gone once #409 (the terminal relay) lands; then delete this.
-UNTIL_409 = Counter({"_diagnose": 1, "_from_omnigent": 2, "_read_turn": 1, "_watch": 1, "open": 1,
-                     "run": 1})
 
 
 def _calls(tree: ast.AST, inside: str = "<module>") -> Counter[str]:
@@ -328,7 +325,7 @@ def test_the_backend_gets_no_new_wait_for() -> None:
     for path in BACKEND.rglob("*.py"):
         if "wait_for" in (source := path.read_text()):
             now.update(_calls(ast.parse(source)))
-    new = now - ALLOWED - UNTIL_409
+    new = now - ALLOWED
     assert not new, (
         f"New asyncio.wait_for in {dict(new)}. It can drop a cancel on Python 3.11: write "
         "`async with asyncio.timeout(seconds):` instead (AGENTS.md section 5, rule 13)."
