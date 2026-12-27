@@ -6,6 +6,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -337,6 +339,44 @@ async def test_files_are_opened_one_at_a_time(
     monkeypatch.setattr(handlers, "check_file", slow)
     await case.run()
     assert most == 1 and {f["state"] for f in (await case.now()).files} == {"checked"}
+
+
+async def test_a_check_that_was_given_up_still_keeps_the_next_one_waiting() -> None:
+    free, ran = threading.Event(), []
+
+    def slow() -> Any:
+        ran.append("slow")
+        free.wait(10)
+
+    first = asyncio.create_task(handlers._alone(slow))
+    while not ran:
+        await asyncio.sleep(0.01)
+    skipped = asyncio.create_task(handlers._alone(lambda: ran.append("skipped")))
+    last = asyncio.create_task(handlers._alone(lambda: ran.append("last")))
+    await asyncio.sleep(0.05)
+    first.cancel()
+    skipped.cancel()
+    await asyncio.sleep(0.05)
+    assert ran == ["slow"]  # its thread is still busy
+    free.set()
+    await last
+    assert ran == ["slow", "last"]
+
+
+def test_a_running_check_does_not_hold_up_the_end_of_the_process() -> None:
+    code = (
+        "import asyncio, time\n"
+        "from codaf.validation import handlers\n"
+        "async def main():\n"
+        "    t = asyncio.create_task(handlers._alone(lambda: time.sleep(60)))\n"
+        "    await asyncio.sleep(0.2)\n"
+        "    t.cancel()\n"
+        "asyncio.run(main())\n"
+    )
+    done = subprocess.run(  # noqa: S603 - this test's own code
+        [sys.executable, "-c", code], cwd=Path(handlers.__file__).parents[2], timeout=40,
+        capture_output=True, text=True)
+    assert (done.returncode, done.stderr) == (0, "")
 
 
 # --- When a call fails --------------------------------------------------------------------------

@@ -16,8 +16,8 @@ import contextlib
 import math
 import shutil
 import tempfile
-from collections.abc import AsyncIterator, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
+import threading
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -48,8 +48,8 @@ from codaf.validation.runner import Handler, NotYet, Store, Work, WorkEnded
 from codaf.validation.volumes import download
 
 # One file is opened at a time in the whole process: a hostile pdf can take seconds of CPU and
-# hundreds of MB. A pool of one keeps that true when a check outlives the handler that asked for it.
-_ONE_CHECK = ThreadPoolExecutor(max_workers=1, thread_name_prefix="validation-check")
+# hundreds of MB. The thread holds it, so that stays true when a check outlives its handler.
+_ONE_CHECK = threading.Lock()
 # The code could not be read now, although the source may be fine
 _REPO_MAY_WORK_LATER = frozenset({"timed_out", "unreadable"})
 
@@ -336,8 +336,7 @@ class _Handlers:
             raise
         content = b"".join(parts)
         parts.clear()
-        checked = await asyncio.get_running_loop().run_in_executor(
-            _ONE_CHECK,
+        checked = await _alone(
             partial(check_file, file["kind"], file["name"], content, size=file["size_bytes"],
                     sha256=file["sha256"]),
         )
@@ -360,6 +359,36 @@ class _Handlers:
             yield path
         finally:
             shutil.rmtree(folder, ignore_errors=True)
+
+
+async def _alone(check: Callable[[], CheckedFile]) -> CheckedFile:
+    """Run ``check`` in a thread, after any other. A daemon one: unlike a pool's threads, it
+    cannot hold up the end of the process, which would wait for a check nobody needs any more."""
+    loop = asyncio.get_running_loop()
+    answer: asyncio.Future[CheckedFile] = loop.create_future()
+
+    def settle(checked: CheckedFile | None, error: BaseException | None) -> None:
+        if answer.done():  # the handler was stopped
+            return
+        if error is not None:
+            answer.set_exception(error)
+        else:
+            answer.set_result(checked)  # type: ignore[arg-type]
+
+    def run() -> None:
+        checked, error = None, None
+        with _ONE_CHECK:
+            if answer.cancelled():
+                return
+            try:
+                checked = check()
+            except BaseException as exc:  # noqa: BLE001 - raised in the handler instead
+                error = exc
+        with contextlib.suppress(RuntimeError):  # the loop closed first
+            loop.call_soon_threadsafe(settle, checked, error)
+
+    threading.Thread(target=run, name="validation-check", daemon=True).start()
+    return await answer
 
 
 def _file(now: Snapshot, work: Work, *, state: str | None = "checked") -> Row:
