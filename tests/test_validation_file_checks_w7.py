@@ -69,6 +69,7 @@ def pdf(*objects: bytes, end: bytes = b"%%EOF\r\n") -> bytes:
 
 
 PLAIN = b"/Type/ObjStm/N 1/First 4/Filter/FlateDecode"
+UNLABELLED = b"/N 1/First 4/Filter/LZWDecode"
 NAMES = b"1 0 << /Names << /EmbeddedFiles 5 0 R >> >>"
 
 
@@ -194,6 +195,8 @@ def case_id(value: object) -> str | None:
         ("other", "a.md", "# Title\n--- \nnaïve".encode(), CheckedFile("text/markdown")),
         ("diagram", "a.pdf", pdf(
             object_stream(b"1 0 <<>>", b"/Type /Obj#53tm /Filter [ /FlateDecode ] /N 1 /First 4"),
+            object_stream(b"1 0 <<>>", PLAIN + b"/K<41>"),  # the ">" is not the end of it
+            stream(b"/Type/ObjStm/N 1/First 4", b"1 0 <<>>"),  # qpdf can write one with no filter
             # Any other stream may have any filter, and its text may look like a dictionary
             stream(b"/Filter [/ASCII85Decode /FlateDecode] /DecodeParms [null null]", b"Gb~>"),
             b"4 0 obj << /First 5 0 R /A << /S /Named /N /NextPage >> >> endobj",  # an outline
@@ -349,7 +352,12 @@ def test_a_git_bundle_is_only_ever_a_repo_bundle(
         ("a.pdf", pdf(object_stream(b"1 0 x", PLAIN + b"/Filter/LZWDecode")), "pdf_unreadable"),
         ("a.pdf", pdf(object_stream(b"1 0 x", b"/Type/ObjStm/Filter 5 0 R")), "pdf_unreadable"),
         ("a.pdf", pdf(object_stream(b"1 0 x", b"/Type/ObjStm/Filter/Fl")), "pdf_unreadable"),
-        ("a.pdf", pdf(stream(b"/Type/ObjStm/N 1/First 4", b"1 0 x")), "pdf_unreadable"),
+        ("a.pdf", pdf(stream(b"/Type/ObjStm/N 1/First 4", NAMES)), "attachment"),  # no filter
+        # A hex string does not end the dictionary; without it this one would not be looked at
+        *(("a.pdf", pdf(stream(UNLABELLED + entry, b"1 0 x")), "pdf_unreadable")
+          for entry in (b"/K<41>", b"/K<>", b"/P<</K<41>>>", b"/K<4%1>", b"/K<41", b"/K 1> ")),
+        ("a.pdf", pdf(stream(b"/#4e 1/#46irst 4/#46ilter/LZWDecode", b"1 0 x")), "pdf_unreadable"),
+        ("a.pdf", pdf(b"5 0 obj <</N 1/First 4/Filter/FlateDecode>> endobj"), "pdf_unreadable"),
         ("a.pdf", pdf(object_stream(b"1 0 x", PLAIN + b"/DecodeParms<</Predictor 12>>")),
          "pdf_unreadable"),
         ("a.pdf", pdf(stream(PLAIN, b"not deflate")), "pdf_unreadable"),
@@ -382,6 +390,40 @@ def test_dictionaries_inside_each_other_do_not_take_quadratic_time(
     assert check("diagram", "a.pdf", pdf(nested)).media_type == "application/pdf"
     monkeypatch.setattr(file_checks, "MAX_PDF_WORK", 1_000_000)
     assert refusal("diagram", "a.pdf", pdf(nested)) == "pdf_unreadable"
+
+
+def test_streams_inside_each_other_are_not_read_again_and_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each of 300 streams runs to the end of the file, and unpacks to almost nothing."""
+    fed = 0
+
+    class Counting:
+        def __init__(self) -> None:
+            self.real = REAL_INFLATER()
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self.real, name)
+
+        def decompress(self, data: bytes, limit: int) -> bytes:
+            nonlocal fed
+            out = self.real.decompress(data, limit)
+            fed += len(data) - len(self.real.unconsumed_tail)
+            return out
+
+    REAL_INFLATER = zlib.decompressobj
+    monkeypatch.setattr(zlib, "decompressobj", Counting)
+    start = b"stream\n\x78\x01"
+    stored = b"\0" + struct.pack("<HH", len(start), len(start) ^ 0xFFFF) + start
+    content = pdf(start + stored * 299 + b"\0\0\0\xff\xff" * 100_000)
+    assert refusal("diagram", "a.pdf", content) == "pdf_unreadable"
+    assert fed < 8 * len(content)  # 300 times without the limit
+
+
+def test_one_huge_dictionary_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(file_checks, "MAX_PDF_DICTIONARY_BYTES", 1000)
+    huge = b"1 0 obj<<" + b"/a 1" * 300 + b">>"
+    assert refusal("diagram", "a.pdf", pdf(huge)) == "pdf_unreadable"
 
 
 def test_the_number_of_unpacked_streams_is_limited(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -438,6 +480,10 @@ def test_the_number_of_unpacked_streams_is_limited(monkeypatch: pytest.MonkeyPat
         ("a.webm",
          webm(info(), element("1654ae6b", VIDEO), LIVE_CLUSTER, b"junk", size=UNKNOWN_SIZE),
          "broken_file"),
+        # What a browser records for an hour: more blocks than the limit, and no length
+        ("a.webm",
+         webm(info(None), LIVE_CLUSTER, element("a3") * file_checks.MAX_PARTS, size=UNKNOWN_SIZE),
+         "no_duration"),
         # Only a cluster may leave its size open
         ("a.webm", webm(info(), element("1654ae6b", VIDEO), element("ec", size=UNKNOWN_SIZE)),
          "broken_file"),
