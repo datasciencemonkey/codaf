@@ -239,13 +239,16 @@ async def test_jwks_verifier_hook_rejects_invalid_access_token() -> None:
 
 @pytest.mark.parametrize(
     ("user", "sub"),
-    [("attacker", None), ("attacker", "attacker"), ("owner-uid-42", "attacker")],
+    [("attacker", None), ("attacker", "attacker"), ("owner-uid-42", "attacker"),
+     ("owner-uid-42", "unverified")],
 )
 async def test_only_the_owners_token_reaches_the_token_cache(user: str, sub: str | None) -> None:
     """Whoever's token is cached is the one background work runs as."""
 
-    async def claims(token: str) -> dict[str, str]:
-        return {"sub": "owner-uid-42" if token == "owner-token" else str(sub)}
+    async def claims(token: str) -> dict[str, str] | None:
+        if token == "owner-token":
+            return {"sub": "owner-uid-42"}
+        return None if sub == "unverified" else {"sub": str(sub)}
 
     app = _build_test_app(
         _prod_settings(CODAF_PEER_POLICY="off"), local_ips=frozenset(),

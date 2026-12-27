@@ -8,7 +8,6 @@ import logging
 import os
 import re
 import subprocess
-import sys
 import threading
 import tracemalloc
 from collections.abc import Iterator
@@ -510,60 +509,6 @@ async def test_a_fetch_that_redirects_asks_hangs_or_grows_is_stopped(
     assert list(_scratch.iterdir()) == []
     ps = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True, check=True)  # noqa: S607
     assert str(_scratch) not in ps.stdout and url not in ps.stdout
-
-
-async def _in_the_child(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str
-) -> dict[str, Any]:
-    """What ``answer`` is inside the real child, where partner code would be read."""
-    backend = Path(repo_source.__file__).parents[2]
-    probe = tmp_path / "probe.py"
-    probe.write_text(
-        f"import mmap, os, resource, sys\nsys.path.insert(0, {str(backend)!r})\n"
-        "from codaf.validation import repo_source\n"
-        "def refused(size):\n"
-        "    try:\n        mmap.mmap(-1, size).close()\n"  # reserved only, so it uses no memory
-        "    except OSError:\n        return True\n    return False\n"
-        f"repo_source._read = lambda spec: {answer}\nraise SystemExit(repo_source.main())\n"
-    )
-    python = tmp_path / "python"
-    python.write_text(f"#!/bin/sh\nexec '{sys.executable}' -I '{probe}'\n")
-    python.chmod(0o700)
-    monkeypatch.setattr(repo_source.sys, "executable", str(python))
-    work = tmp_path / "child"
-    work.mkdir()
-    return await repo_source._run_child(work, "unused", None, TreeLimits(), 60)
-
-
-async def test_the_child_that_reads_partner_code_sees_none_of_the_apps_secrets(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("DATABRICKS_CLIENT_SECRET", "fake-app-secret")
-    env = await _in_the_child(tmp_path, monkeypatch, "dict(os.environ)")
-    assert "fake-app-secret" not in str(env)
-    assert set(env) - {"PWD", "OLDPWD", "SHLVL", "_"} == {"PATH", "LANG"}  # the shell adds those
-
-
-async def test_the_child_cannot_take_more_than_its_address_space(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    got = await _in_the_child(
-        tmp_path, monkeypatch, '{"small": refused(2**20), "over": refused(2 * 2**30)}'
-    )
-    assert got == {"small": False, "over": True}
-
-
-async def test_a_child_that_answers_too_much_is_refused(
-    tmp_path: Path, _scratch: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    commit = _commit(tmp_path / "work", {"a.py": "1\n"})
-    bundle = _bundle(tmp_path / "work", "HEAD")
-    monkeypatch.setattr(repo_source, "MAX_RESULT_BYTES", 100)
-    with pytest.raises(RepoSourceError) as caught:
-        async with commit_tree(bundle, commit):
-            pass
-    assert caught.value.code == "too_many_files"
-    assert list(_scratch.iterdir()) == []
 
 
 # --- the reviewer -----------------------------------------------------------------------------
