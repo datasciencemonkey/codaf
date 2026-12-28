@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi } from "../api/fake";
 import type { ItemStatus, Manifest } from "../api/validations";
@@ -56,8 +56,26 @@ it("shows nothing when none is missing", async () => {
   expect(screen.queryByRole("region", { name: NAME })).toBeNull();
 });
 
+it("names the copied questions that have no answer yet, also when nothing else is missing (#451)", async () => {
+  const api = createFakeApi("validations");
+  const v = api.fake.world.validations.list.find((x) => x.id === "review")!;
+  const { get, getPackage } = api.validations;
+  const question = { question_id: "q1", item_id: null, title: null, words: "Which\u202e regions?", answer: null, after_check: 1 };
+  await get("review");
+  // Added by another tab, so this page still has the package in the step
+  vi.spyOn(api.validations, "getPackage").mockImplementation(async (id) => {
+    v.questions = [question];
+    return getPackage(id).finally(() => (v.questions = []));
+  });
+  window.history.replaceState(null, "", "#validations/review");
+  render(<ApiProvider api={api}><FloorShell /></ApiProvider>);
+  const box = await screen.findByRole("region", { name: "Questions without an answer" });
+  expect(box.textContent).toMatch(/^1 question that you copied in has no answer yet\. You can answer under Prove\.Not about one item: WhichU\+202E regions\?/);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Approve this package" }).disabled).toBe(false);
+});
+
 it("takes only must-haves, and none that has some evidence, does not apply, or is for Databricks", () => {
   const statuses: ItemStatus[] = ["open", "unclear", "claimed", "partly", "shown", "verified", "failed", "conflict", "not_applicable", "databricks"];
-  const items = statuses.flatMap((status) => [true, false, null].map((must_pass) => ({ item_id: `${status}${must_pass}`, title: `${status} ${must_pass}`, must_pass, status, claim: null, evidence: [], unanswered: [] })));
+  const items = statuses.flatMap((status) => [true, false, null].map((must_pass) => ({ item_id: `${status}${must_pass}`, title: `${status} ${must_pass}`, must_pass, status, claim: null, claim_from_check: null, evidence: [], unanswered: [] })));
   expect(missingProof(items as Manifest["items"])).toEqual({ none: ["open true", "unclear true"], claimed: ["claimed true"] });
 });

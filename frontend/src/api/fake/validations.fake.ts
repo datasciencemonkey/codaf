@@ -310,7 +310,7 @@ function takeAway(v: FakeValidation, why: string, gone: (e: Evidence) => boolean
     for (const e of evidence.filter((e) => gone(e) && e.answer === "contradicts")) {
       const from = v.files.find((f) => f.file_id === e.file_id);
       const entry = {
-        check_number: v.cycle, source: e.source, file_id: e.file_id, name: from?.name ?? null, sha256: from ? hex(from.file_id) : null, commit_sha: e.source === "repo" ? v.commit : null, why,
+        check_number: e.from_check ?? v.cycle, source: e.source, file_id: e.file_id, name: from?.name ?? null, sha256: from ? hex(from.file_id) : null, commit_sha: e.source === "repo" ? (e.commit_sha ?? v.commit) : null, why,
       };
       const same = v.earlier.find((x) => JSON.stringify({ ...x, items: 0 }) === JSON.stringify({ ...entry, items: 0 }));
       const row = same ?? { ...entry, items: [] };
@@ -342,9 +342,10 @@ function manifestOf(v: FakeValidation, view: ValidationView): Manifest {
     facts: Object.entries(v.facts).map(([fact_id, f]) => ({ fact_id, value: f.value, reason: f.value ? null : f.reason })),
     items: view.items.map((i) => ({
       item_id: i.item_id, title: i.title, must_pass: i.must_pass, status: i.status, claim: i.evidence.find((e) => e.source === "partner")?.words ?? null,
+      claim_from_check: i.evidence.find((e) => e.source === "partner")?.from_check ?? null,
       unanswered: i.status === "not_applicable" ? [] : i.applies_when.filter((f) => !(f in v.facts)),
       evidence: i.evidence.filter((e) => e.source !== "partner").map((e) => ({
-        source: e.source, answer: e.answer, file_id: e.file_id, moments: e.moments.map(({ start_s, end_s }) => ({ start_s, end_s })),
+        source: e.source, answer: e.answer, file_id: e.file_id, from_check: e.from_check, moments: e.moments.map(({ start_s, end_s }) => ({ start_s, end_s })),
       })),
     })),
     not_compared: v.notCompared, earlier_contradictions: structuredClone(v.earlier), commit_sha: v.commit, app_version: "0.1.0", format_version: "partyfact-package@1", validation_id: v.id, cycle_id: `${v.id}-c${v.cycle}`,
@@ -467,6 +468,7 @@ export function validationView(v: FakeValidation): ValidationView {
   if (v.points.some((p) => p.state === "proposed")) stops.push("points_not_confirmed");
   if (score < 60) stops.push("score_too_low");
   if (v.sentAt) stops.push("already_sent");
+  if (v.cycle > 1 && v.work.some((w) => (w.kind === "repo_review" || w.kind === "log_check") && w.state === "running")) stops.push("still_checking");
   const busy = v.work.some((w) => w.state === "ready" || w.state === "running");
   const asked = must.find((i) => isBad(i) && open(i));
   const bad = must.find(isBad);
@@ -483,6 +485,7 @@ export function validationView(v: FakeValidation): ValidationView {
     : v.points.some((p) => p.state === "proposed") ? ["show", "confirm_points"]
     : !v.track ? ["show", "confirm_track"]
     : copied ? ["prove", "answer_databricks", items.find((i) => i.item_id === copied.item_id)]
+    : stops.includes("still_checking") ? [stops.length > 1 ? "prove" : "review", "wait_for_checks"]
     : stops.length ? (asked ? ["prove", "answer_question", asked] : bad ? ["prove", "fix_item", bad] : busy ? ["prove", "wait_for_checks"] : unproven ? ["prove", open(unproven) ? "answer_question" : "prove_item", unproven] : ["prove", "review_facts"])
     : v.approved !== null && isApproved(v, hex(JSON.stringify(manifestOf(v, { items, score } as ValidationView)))) ? ["send", "send_package"]
     : ["review", "review_package"];
@@ -523,12 +526,14 @@ const VOLUME = /^\/Volumes(\/[A-Za-z0-9_-]+){3}$/;
 
 type Route = [method: string, pattern: RegExp, handle: (m: RegExpMatchArray, body: Body, query: URLSearchParams) => Answer];
 
-/** `_start_again` in `record.py`: the answers about files and the partner's words come along, the code's and the logs' do not here. */
-function startAgain(v: FakeValidation) {
-  takeAway(v, v.sentAt ? "The package of that check was written, and a new check was started after this." : "A new check was started after this.", (e) => e.source === "repo" || e.source === "log");
+/** `_start_again` in `record.py`: all that counts comes along, and the code and the logs are looked at again first. */
+function startAgain(v: FakeValidation, everything = false) {
+  if (everything) takeAway(v, v.sentAt ? "The package of that check was written, and a new check was started after this." : "A new check was started after this.", (e) => e.source !== "partner");
+  const has = (source: Evidence["source"]) => Object.values(v.evidence).some((all) => all.some((e) => e.source === source));
+  const again = [...(v.repo ? [work("repo_review", "running", null)] : []), ...(has("log") ? [work("log_check", "running", null)] : [])];
   const evidence = Object.fromEntries(Object.entries(v.evidence).map(([id, all]) => [id, all.map((e) => ({ ...e, from_check: e.from_check ?? v.cycle }))]));
   Object.assign(v, {
-    cycle: v.cycle + 1, questions: v.sentAt ? [] : v.questions, sentAt: null, sent: null, approved: null, commit: null, evidence, work: [],
+    cycle: v.cycle + 1, questions: v.sentAt ? [] : v.questions, sentAt: null, sent: null, approved: null, commit: null, evidence, work: again,
     files: v.files.filter((f) => f.state === "checked"), points: v.points.filter((p) => p.state === "confirmed" || p.source === "demo"),
   });
 }
@@ -634,11 +639,11 @@ export function validationRoutes(world: ValidationsWorld, changed: (id: string) 
       v.files.push(file(id, kind, name, { state: "received", duration_s: null }));
       v.work.push(work("check_file", "running", id));
     }, 201)],
-    ["POST", on("/cycles"), (m) => {
+    ["POST", on("/cycles"), (m, _body, query) => {
       const v = world.list.find((x) => x.id === decodeURIComponent(m[1]));
       if (!v) return GONE;
       if (!v.track) return refuse(409, "track_not_confirmed", "Confirm the partner type first.");
-      startAgain(v);
+      startAgain(v, query.get("everything") === "true");
       changed(v.id);
       return { status: 201, body: validationView(v) };
     }],
@@ -720,6 +725,12 @@ export function stepValidations(world: ValidationsWorld, changed: (id: string) =
           found.duration_s = DEMO_SECONDS;
           v.work.push(work("read_demo", "running", found.file_id));
         }
+      } else if (w.kind === "repo_review" && v.cycle > 1) {
+        // The partner pushed a fix since: there is a newer commit, and nothing in it speaks against anything
+        takeAway(v, "That code is no longer the code under review.", (e) => e.source === "repo");
+        v.commit = hex(`${v.id}-${v.cycle}`).slice(0, 40);
+      } else if (w.kind === "log_check" && v.cycle > 1) {
+        v.evidence = Object.fromEntries(Object.entries(v.evidence).map(([id, all]) => [id, all.map((e) => (e.source === "log" ? { ...e, from_check: null } : e))]));
       } else if (w.kind === "read_demo" && found) {
         v.points.push(...points("proposed").map((p) => ({ ...p, point_id: `${found.file_id}-${p.point_id}`, file_id: found.file_id })));
       }

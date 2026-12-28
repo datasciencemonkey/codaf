@@ -263,9 +263,9 @@ describe("reading and sending the package", () => {
     expect(part("description").textContent).not.toContain("Changed");
     unmount();
 
-    review.ended = { app_version: "0.0.9", changes: [{ field: "expectations", by_update: false }, { field: "track", by_update: false }] };
+    review.ended = { app_version: "0.0.9", changes: [{ field: "expectations", by_update: false }, { field: "track", by_update: false }, { field: "questions_copied_by_partner", by_update: false }] };
     open(api, "review");
-    expect(await said()).toContain("Not as you approved it: Your description. The app was also updated since, from version 0.0.9 to 0.1.0, and that can be a reason too.");
+    expect(await said()).toContain("Not as you approved it: Your description, Questions you copied in. The app was also updated since, from version 0.0.9 to 0.1.0, and that can be a reason too.");
     expect(await said()).not.toContain("You changed nothing");
     await press("Approve this package");
     await screen.findByRole("button", { name: "Hold to send" });
@@ -487,14 +487,28 @@ describe("a new check", () => {
     await press("Check my latest code");
     const box = screen.getByRole("group", { name: "Start a new check" });
     expect(document.activeElement).toBe(within(box).getByRole("button", { name: "Cancel" }));
-    expect(box.textContent).toMatch(/newest commit in acme\/reports.*told us in words stay, and so does what we already compared\. Your code is looked at again if it changed\. What you already sent is not changed/);
+    expect(box.textContent).toMatch(/newest commit in acme\/reports.*told us in words stay, and so does what we already compared\. We look at your newest code again first\. Until that is done, what was found there before still counts, and you cannot approve a package\. What you already sent is not changed/);
     expect(count(api, "POST /api/validations/sent/cycles")).toBe(0);
     await act(async () => fireEvent.click(within(box).getByRole("button", { name: "Start a new check" })));
     await waitFor(() => expect(world(api, "sent")).toMatchObject({ cycle: 2, sentAt: null, commit: null }));
+    await screen.findByRole("heading", { level: 3, name: "Your evidence is being compared with the checklist." });
+    await act(async () => api.fake.advance(1000));
     // Nothing changed, so nothing is asked for again; and the words say which check they are from
     await screen.findByRole("heading", { level: 3, name: "Read exactly what will be sent, then approve it." });
     expect((await api.validations.get("sent")).items.flatMap((i) => i.evidence).filter((e) => e.source === "partner")).toMatchObject([{ from_check: 1 }]);
   });
+});
+
+it("compares everything again only when asked to, and says what that costs", async () => {
+  const api = createFakeApi("validations");
+  open(api, "sent");
+  await sent();
+  await press("Check my latest code");
+  expect(screen.getByRole("group", { name: "Start a new check" }).textContent).toMatch(/also compares again what did not change\. It takes longer, and the score starts over\./);
+  await press("Check everything again");
+  await waitFor(() => expect(world(api, "sent").cycle).toBe(2));
+  const said = Object.values(world(api, "sent").evidence).flat();
+  expect(said.map((e) => e.source)).toEqual(["partner"]); // only the partner's words, which nobody can ask again
 });
 
 describe("a new check on the page that sent the last one", () => {
@@ -528,7 +542,9 @@ describe("a new check on the page that sent the last one", () => {
     await sent();
     await press(/^(Check my latest code|Start a new check)$/);
     await act(async () => fireEvent.click(within(screen.getByRole("group", { name: "Start a new check" })).getByRole("button", { name: "Start a new check" })));
-    // What was compared came along, so there is a package at once, with its own number
+    // What was compared came along, so there is a package as soon as the code was looked at again
+    await screen.findByRole("heading", { level: 3, name: "Your evidence is being compared with the checklist." });
+    await act(async () => api.fake.advance(1000));
     await screen.findByRole("button", { name: "Approve this package" });
     await agrees(api, "review_package");
     await press("Approve this package");
@@ -549,6 +565,7 @@ describe("a new check on the page that sent the last one", () => {
     await sent();
     // Another tab starts the next check, and it is ready for review before this page can read again
     await act(async () => void (await api.validations.startNewCheck(ID)));
+    await act(async () => api.fake.advance(1000));
     await checked(api, { evidence, commit });
     expect(screen.getByText("This is what is in it.")).toBeTruthy();
     delete api.fake.world.failures[`GET /api/validations/${ID}`];

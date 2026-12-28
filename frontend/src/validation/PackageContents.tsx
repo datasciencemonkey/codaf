@@ -1,7 +1,7 @@
 import { Fragment, type ReactNode } from "react";
 import type { Fact, Manifest, Stop } from "../api/validations";
 import { Said } from "./parts";
-import { clock, EVIDENCE_FROM, EVIDENCE_SAYS, FILE_NAME, megabytes, nameText, NOT_A_FILE, STATUS, STOP, titlesOf, typeName } from "./words";
+import { clock, EVIDENCE_FROM, EVIDENCE_SAYS, FILE_NAME, fromCheck, megabytes, nameText, NOT_A_FILE, STATUS, STOP, titlesOf, typeName } from "./words";
 
 /** Every reason nothing can be sent yet, in words. A code this build does not know is left out. */
 export function Stops({ stops }: { stops: readonly string[] }) {
@@ -26,8 +26,8 @@ const partsOf = (m: Manifest): Record<Part, unknown> => ({
   facts: m.facts,
   uncompared: m.not_compared ?? [],
   earlier: m.earlier_contradictions ?? [],
-  items: [m.score, m.items.map(({ claim: _, ...i }) => i)],
-  told: m.items.map((i) => i.claim),
+  items: [m.score, m.items.map(({ claim: _, claim_from_check: _from, ...i }) => i)],
+  told: m.items.map((i) => [i.claim, i.claim_from_check]),
   withdrawn: m.removed_files,
   details: [m.validation_id, m.cycle_id, m.origin, m.format_version, m.cycle_number, m.checklist, m.checklist_sha256, m.commit_sha, m.app_version],
 });
@@ -106,9 +106,11 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
     <span className="fp-val-seen">{whereIs(p.start_s, p.clip_withdrawn ? "a clip that you withdrew" : p.file_id && nameOf(p.file_id))}</span>;
   const told = m.items.filter((i) => i.claim !== null);
   const asking = m.questions ?? [];
+  const found = m.items.flatMap((i) => i.evidence);
   const size = m.files.reduce((sum, f) => sum + f.size_bytes, 0);
   return (
     <div className="fp-val-package">
+      {found.length > 0 && found.every((e) => e.from_check !== null) && <p className="fp-val-note">In this check nothing was compared again: all evidence here was found by an earlier one. The package says so too.</p>}
       <Fold part="description" title="Your description" count={typeName(m.track)} changed={changed} open>
         <p>{nameText(m.product_name)}, by {nameText(m.partner_name)}</p>
         <Said by="partner">{m.expectations}</Said>
@@ -119,8 +121,8 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
           <ul className="fp-val-plain fp-val-copies">
             {asking.map((q, i) => (
               <li key={i}>
-                <p>{q.title ?? (q.item_id === null ? "Not about one item" : "An item that is no longer on the checklist")}<span className="fp-val-seen">Copied in after check {q.after_check} was sent</span></p>
-                <Said by="copied">{q.words}</Said>
+                <p>{q.title ?? (q.item_id === null ? "Not about one item" : "An item that is no longer on the checklist")}<span className="fp-val-seen">Copied in after check {q.after_check}</span></p>
+                <Said by="copied">{nameText(q.words)}</Said>
                 {q.answer === null ? <p className="fp-val-note">You did not answer this in words.</p> : <Said by="partner">{q.answer}</Said>}
               </li>
             ))}
@@ -215,7 +217,7 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
               {(i.unanswered ?? []).map((id) => <span className="fp-val-seen" key={id}>You did not answer: {questionOf(id)}</span>)}
               {i.evidence.map((e, n) => (
                 <span className="fp-val-seen" key={n}>
-                  {EVIDENCE_FROM[e.source]} {EVIDENCE_SAYS[e.answer]}
+                  {EVIDENCE_FROM[e.source]} {EVIDENCE_SAYS[e.answer]}{fromCheck(e.from_check)}
                   {e.file_id && ` (${nameOf(e.file_id)})`}
                   {e.moments.length > 0 && `, at ${timesOf(e.moments)}`}.
                 </span>
@@ -239,7 +241,7 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
       {told.length > 0 || changed.includes("told") ? (
         <Fold part="told" title="What you told us" count={many(told.length, "item")} changed={changed}>
           <p className="fp-val-note">You told us this. Databricks will check it.</p>
-          {told.map((i) => <div key={i.item_id}><p>{i.title}</p><Said by="partner">{i.claim}</Said></div>)}
+          {told.map((i) => <div key={i.item_id}><p>{i.title}{fromCheck(i.claim_from_check)}</p><Said by="partner">{i.claim}</Said></div>)}
         </Fold>
       ) : null}
       {m.removed_files.length > 0 || changed.includes("withdrawn") ? (

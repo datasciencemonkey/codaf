@@ -85,7 +85,7 @@ export function WayOut({ item, primary }: { item: ChecklistItem; primary: boolea
       {code && (
         <>
           <p className="fp-val-note">
-            Your code was read at commit <span className="fp-val-mono">{view.cycle.commit_sha?.slice(0, 12)}</span>. Push your fix first. Then the newest commit is read in a new check.
+            Your code was read at commit <span className="fp-val-mono">{(view.cycle.commit_sha ?? item.evidence.find((e) => e.source === "repo" && e.answer === "contradicts")?.commit_sha)?.slice(0, 12)}</span>. Push your fix first. Then the newest commit is read in a new check.
           </p>
           <NewCheck primary={primary && main === "code"} />
         </>

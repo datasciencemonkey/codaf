@@ -8,8 +8,13 @@ export function Kept() {
   const { view } = usePage();
   const code = view.cycle.repo !== null || view.cycle.source_file_id !== null;
   const logs = view.items.some((i) => i.evidence.some((e) => e.source === "log"));
-  const again = [code && "Your code is looked at again if it changed.", logs && "Your logs are searched again, and only what they show now counts, so the score can change."].filter(Boolean).join(" ");
-  return <>Your description, files, points, answers and what you told us in words stay, and so does what we already compared. {again}</>;
+  const what = [code && "your newest code", logs && "your logs"].filter(Boolean).join(" and ");
+  return (
+    <>
+      Your description, files, points, answers and what you told us in words stay, and so does what we already compared.
+      {what && ` We look at ${what} again first. Until that is done, what was found there before still counts, and you cannot approve a package.`}
+    </>
+  );
 }
 
 /**
@@ -20,6 +25,7 @@ export function NewCheck({ primary = false }: { primary?: boolean }) {
   const { view, write } = usePage();
   const [asking, setAsking] = useState(false);
   const { busy, error, run } = useDoing();
+  const [all, setAll] = useState(false);
   const cancel = useRef<HTMLButtonElement>(null);
   const opener = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -38,6 +44,10 @@ export function NewCheck({ primary = false }: { primary?: boolean }) {
     setAsking(false);
     window.setTimeout(() => opener.current?.querySelector("button")?.focus(), 0);
   };
+  const start = (everything: boolean) => {
+    setAll(everything);
+    void run(() => write((api, id) => api.startNewCheck(id, everything))).then((ok) => ok && setAsking(false));
+  };
   return (
     <div className="fp-val-confirm" role="group" aria-label="Start a new check" onKeyDown={(e) => e.key === "Escape" && !busy && close()}>
       <p className="fp-val-ask-title">Start a new check{repo ? ` of the newest commit in ${repo}` : ""}?</p>
@@ -48,8 +58,10 @@ export function NewCheck({ primary = false }: { primary?: boolean }) {
       </p>
       <div className="fp-val-row fp-val-actions">
         <button ref={cancel} type="button" className="fp-text-btn" disabled={busy} onClick={close}>Cancel</button>
-        <Go type="button" primary={primary} busy={busy} busyLabel="Starting" onClick={() => void run(() => write((api, id) => api.startNewCheck(id))).then((ok) => ok && setAsking(false))}>Start a new check</Go>
+        <Go type="button" primary={primary} busy={busy} busyLabel={all ? "Start a new check" : "Starting"} onClick={() => start(false)}>Start a new check</Go>
+        <button type="button" className="fp-val-quiet" disabled={busy} onClick={() => start(true)}>{busy && all ? "Starting" : "Check everything again"}</button>
       </div>
+      <p className="fp-val-note">“Check everything again” also compares again what did not change. It takes longer, and the score starts over. Your files and words stay.</p>
       <Outcome error={error} />
     </div>
   );

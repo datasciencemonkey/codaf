@@ -2104,11 +2104,25 @@ def _answer_what_databricks_asked(
     desk.get_by_text("Question 2 of 2").wait_for()
     answer.fill("All of them.")
     desk.get_by_role("button", name="Save the answer").click()
+    # The logs are searched again before anything can be approved
     page.get_by_role("button", name="Approve this package").wait_for()
     told = page.locator("[data-part=asked]").inner_text()
-    assert "With OAuth, at 0:06." in told and "Copied in after check 1 was sent" in told
+    assert "With OAuth, at 0:06." in told and "Copied in after check 1" in told
+    # What was brought along says so, and the page for the engineer has the question (#450)
+    page.locator("[data-part=items] > summary").click()
+    page.locator("[data-part=items]").get_by_text(", from check 1").first.wait_for()
+    first_page = page.frame_locator("iframe[title^='To read first']")
+    first_page.get_by_role("heading", name="Questions that this package answers").wait_for()
+    first_page.get_by_text("With OAuth, at 0:06.").wait_for()
+    first_page.get_by_text("(from check 1)").first.wait_for()
+    page.locator("[data-part=items] > summary").click()
     shot("asked-package")
-    page.get_by_role("button", name="Approve this package").click()
+    # The page itself is not drawn as one of the papers in it
+    assert page.locator("main").evaluate("e => getComputedStyle(e).borderTopWidth") == "0px"
+    approve = page.get_by_role("button", name="Approve this package")
+    approve.scroll_into_view_if_needed()
+    page.wait_for_timeout(300)  # as above: a click in the moment of a scroll can land in the frame
+    approve.click()
     hold = page.get_by_role("button", name="Hold to send")
     hold.focus()
     page.keyboard.press("Enter")

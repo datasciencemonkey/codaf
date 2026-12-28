@@ -57,8 +57,8 @@ export interface ValidationsApi {
   claim(id: string, itemId: string, words: string): Promise<ValidationView>;
   check(id: string): Promise<ValidationView>;
   markAlertSeen(id: string, alertId: number): Promise<ValidationView>;
-  /** A new round of checking: all stays, and only what changed is compared again. */
-  startNewCheck(id: string): Promise<ValidationView>;
+  /** A new round of checking: all stays, and only what changed is compared again, unless `everything` is. */
+  startNewCheck(id: string, everything?: boolean): Promise<ValidationView>;
   /** What Databricks asked, as the partner copied it in: opens the next check, or adds to the open one. */
   addQuestions(id: string, questions: { words: string; item_id: string | null }[]): Promise<ValidationView>;
   answerQuestion(id: string, questionId: string, answer: string): Promise<ValidationView>;
@@ -142,7 +142,7 @@ export function createValidationsApi(http: Http, session: SessionApi): Validatio
     claim: (id, itemId, words) => write("POST", at(id, `/items/${enc(itemId)}/claim`), { words }),
     check: (id) => write("POST", at(id, "/check")),
     markAlertSeen: (id, alertId) => write("POST", at(id, `/alerts/${alertId}/seen`)),
-    startNewCheck: (id) => write("POST", at(id, "/cycles")),
+    startNewCheck: (id, everything = false) => write("POST", at(id, `/cycles${everything ? "?everything=true" : ""}`)),
     addQuestions: (id, questions) => write("POST", at(id, "/questions"), { questions }),
     answerQuestion: (id, questionId, answer) => write("PUT", at(id, `/questions/${enc(questionId)}`), { answer }),
     removeQuestion: (id, questionId) => write("DELETE", at(id, `/questions/${enc(questionId)}`)),

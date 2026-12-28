@@ -1517,7 +1517,7 @@ span.fp-val-time {
 }
 
 /* A page of the package. It is a document of its own: always dark on white, as it prints */
-.fp-val-page {
+.fp-val-paper {
   display: block;
   box-sizing: border-box;
   width: 100%;

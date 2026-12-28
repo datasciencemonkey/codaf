@@ -8,6 +8,7 @@ import { Go, Outcome, Panel, Said } from "./parts";
 import { goToStep } from "./StepCard";
 import { UploadBox } from "./UploadBox";
 import { useDoing, useDraft } from "./useValidation";
+import { nameText } from "./words";
 
 /**
  * What Databricks asks after a send (#451). The app has no link to Databricks: all it has is what the
@@ -165,7 +166,7 @@ export function AnswerCopied({ question }: { question: CopiedQuestion }) {
   return (
     <>
       {count > 1 && <p className="fp-val-note">Question {at + 1} of {count}</p>}
-      <Said by="copied">{question.words}</Said>
+      <Said by="copied">{nameText(question.words)}</Said>
       {item && <ItemStatusLine item={item} />}
       {item && <EvidenceList item={item} />}
       <AnswerForm question={question} primary />
@@ -187,7 +188,7 @@ function Row({ question }: { question: CopiedQuestion }) {
   return (
     <li>
       <p className="fp-val-ask-title">{question.title ?? "Not about one item"}</p>
-      <Said by="copied">{question.words}</Said>
+      <Said by="copied">{nameText(question.words)}</Said>
       {question.answer !== null && !changing && <Said by="partner">{question.answer}</Said>}
       {question.answer === null && <p className="fp-val-note">{current ? "The step above is where to answer it." : "Not answered yet."}</p>}
       {changing && <AnswerForm question={question} primary={false} onDone={() => setChanging(false)} />}

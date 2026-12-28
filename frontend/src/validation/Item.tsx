@@ -11,7 +11,7 @@ import { answerFirst } from "./questions";
 import { UploadBox } from "./UploadBox";
 import { useDoing, useDraft } from "./useValidation";
 import { atAbout, waitsOf, whyUnchecked } from "./waits";
-import { clock, either, EVIDENCE_FROM, EVIDENCE_SAYS, MAY_NOT_APPLY, nameText, SOURCE, STATUS, WHO } from "./words";
+import { clock, either, EVIDENCE_FROM, EVIDENCE_SAYS, fromCheck, MAY_NOT_APPLY, nameText, SOURCE, STATUS, WHO } from "./words";
 
 // --- What was found ------------------------------------------------------------------------------
 
@@ -35,7 +35,7 @@ function EvidenceRow({ evidence, file, onPlay }: { evidence: Evidence; file: str
   return (
     <li className="fp-val-evidence">
       <p className="fp-val-evidence-head">
-        {EVIDENCE_FROM[source]} {EVIDENCE_SAYS[answer]}
+        {EVIDENCE_FROM[source]} {EVIDENCE_SAYS[answer]}{fromCheck(evidence.from_check)}
         {source === "log" && log_rows !== null && ` (${log_rows} ${log_rows === 1 ? "row" : "rows"})`}
         {where && ` (${where})`}.
       </p>

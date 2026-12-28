@@ -23,7 +23,7 @@ export function PackagePages({ pages }: { pages: PackageView["pages"] }) {
             <span className="fp-val-part-title">{TITLE[page.entry] ?? page.entry}</span>
             <span className="fp-val-part-count">{page.entry}</span>
           </summary>
-          <iframe className="fp-val-page" title={TITLE[page.entry] ?? page.entry} sandbox="" srcDoc={page.html} />
+          <iframe className="fp-val-paper" title={TITLE[page.entry] ?? page.entry} sandbox="" srcDoc={page.html} />
         </details>
       ))}
     </section>
