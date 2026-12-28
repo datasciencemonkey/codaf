@@ -91,13 +91,15 @@ from codaf.validation.file_checks import MAX_BYTES, secret_in
 from codaf.validation.gateway import AuthExpired, GatewayError, TemporaryFailure
 from codaf.validation.log_checks import USER_AGENT_HELP
 from codaf.validation.record import RecordError, Row, Snapshot
-from codaf.validation.status import FILE_SOURCES, Observation, _is_current
+from codaf.validation.status import FILE_SOURCES, ItemResult, Observation, _is_current
 
 logger = logging.getLogger(__name__)
 
 # --- The stage and the next step --------------------------------------------------------------
 
-_PROVE_STOPS = frozenset({"must_pass_failed", "must_pass_conflict", "score_too_low"})
+_PROVE_STOPS = frozenset(
+    {"must_pass_failed", "must_pass_conflict", "question_unanswered", "score_too_low"}
+)
 _BAD = frozenset({"failed", "conflict"})
 _UNPROVEN = frozenset({"open", "unclear", "claimed", "shown", "partly"})
 _STEPS: Final[dict[str, tuple[Literal["you", "app", "databricks"], str]]] = {
@@ -113,6 +115,10 @@ _STEPS: Final[dict[str, tuple[Literal["you", "app", "databricks"], str]]] = {
         " it."
     ),
     "prove_item": ("you", "Show more for this item: {title}."),
+    # Before either of the two above, while nobody said whether the item applies (#455)
+    "answer_question": (
+        "you", "Answer this first: {question} This item depends on it: {title}."
+    ),
     "wait_for_checks": ("app", "Your evidence is being compared with the checklist."),
     "check_again": (
         "you",
@@ -169,7 +175,19 @@ def _step(code: Any, item: Any = None, words: tuple[Any, str] | None = None) -> 
     who, text = words or _STEPS[code]
     return NextStepView(
         code=code, who=who, text=text.format(title=item.title) if item else text,
-        item_id=item.id if item else None,
+        item_id=item.id if item else None, fact_id=None,
+    )
+
+
+def _ask(now: Snapshot, result: ItemResult) -> NextStepView:
+    """The first open question of an item that applies only if the answer is yes. A no takes the
+    item away, so nothing else about the item is asked for before that."""
+    fact_id = result.unanswered[0]
+    questions = {f.id: f.question for f in now.checklist.facts} if now.checklist else {}
+    who, text = _STEPS["answer_question"]
+    return NextStepView(
+        code="answer_question", who=who, item_id=result.item.id, fact_id=fact_id,
+        text=text.format(question=questions[fact_id], title=result.item.title),
     )
 
 
@@ -211,6 +229,13 @@ def _fix(now: Snapshot, item: Any) -> NextStepView:
         f"{', '.join(first).capitalize()} and {last} speak against this item: {{title}}."
         " Each of them counts until you fix or remove it."
     )))
+
+
+def _about(now: Snapshot, result: ItemResult) -> NextStepView:
+    """What to do about an item: whether it applies comes first."""
+    if result.unanswered:
+        return _ask(now, result)
+    return _fix(now, result.item) if result.status in _BAD else _step("prove_item", result.item)
 
 
 def _comparing(now: Snapshot) -> tuple[Any, str] | None:
@@ -434,6 +459,9 @@ def stage_and_next_step(
     if _PROVE_STOPS & set(now.stops):
         must = [r for r in now.results if r.item.must_pass]
         rest = [r for r in now.results if r.item.proof and not r.item.must_pass]
+        for r in must:
+            if r.status in _BAD and r.unanswered:
+                return "prove", _ask(now, r)
         if step := _asked_otherwise(now):  # it may be how the owner fixed one
             return "prove", step
         for r in must:
@@ -454,10 +482,10 @@ def stage_and_next_step(
         # What the partner has only told us comes last: asking for it again leads nowhere
         if unproven:
             first = min(unproven, key=lambda r: r.status == "claimed")
-            return "prove", _step("prove_item", first.item)
+            return "prove", _about(now, first)
         # Only a failed item that is not must-pass can still hold the score down, or no item at all
-        bad = next((r.item for r in rest if r.status in _BAD), None)
-        return "prove", _fix(now, bad) if bad else _step("review_facts")
+        bad = next((r for r in rest if r.status in _BAD), None)
+        return "prove", _about(now, bad) if bad else _step("review_facts")
     if busy:
         return "review", _also_paused(now, _step("wait_for_checks", words=_comparing(now)))
     if package_approved:

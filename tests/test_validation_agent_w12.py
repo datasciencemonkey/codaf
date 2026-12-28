@@ -17,7 +17,7 @@ import httpx
 import psycopg
 import pytest
 from tests.agentbricks_support import MODEL, FakeGateway, text, tool_call
-from tests.test_validation_package_w7 import OWNER, _add_file, _manifest, _ready
+from tests.test_validation_package_w7 import OWNER, _add_file, _manifest, _observe, _ready
 
 from codaf.a2ui.engine import A2UIEngine
 from codaf.agentbricks import guidance
@@ -303,6 +303,30 @@ async def test_the_newest_change_picks_the_validation_and_the_others_get_one_lin
     for wrong in (stranger, "nope", "x" * 5000, "a\x00b", "../x"):
         with pytest.raises(record.RecordError, match="not_found"):
             await _state(db_conn, validation_id=wrong)
+
+
+async def test_it_asks_the_open_question_and_holds_nothing_against_an_assumed_item(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """#455. The words of the step and of the item are the same story, before and after a yes."""
+    vid, item = await _ready(db_conn), "connected.oauth.u2m"
+    await _observe(db_conn, vid, item, "demo", "demo1", "contradicts")
+    await db_conn.execute("UPDATE codaf.validation_work SET state = 'done'")
+    question = "Do people sign in to Databricks through the product?"
+
+    told = await _state(db_conn)
+    assert told["next_step"]["what"].startswith(f"Answer this first: {question} ")
+    (first,) = [i for i in told["items_to_work_on"] if i["item_id"] == item]
+    assert first["now"] == "may not apply, so nothing counts against it yet"
+    assert first["applies_only_if_the_owner_says_yes_to"] == question
+    assert "against" not in told["next_step"]["what"]
+
+    await record.set_fact(db_conn, vid, "has_users", True, owner=OWNER)
+    told = await _state(db_conn)
+    (first,) = [i for i in told["items_to_work_on"] if i["item_id"] == item]
+    assert first["now"] == "the evidence speaks against it"
+    assert "applies_only_if_the_owner_says_yes_to" not in first
+    assert told["next_step"]["what"].startswith("A file you uploaded speaks against this item")
 
 
 async def test_an_approved_package_is_ready_to_send_as_on_the_screen(

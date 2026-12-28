@@ -103,6 +103,8 @@ const EXPECTATIONS =
 const blank = (id: string, product: string, over: Partial<FakeValidation> = {}): FakeValidation => ({
   id, partner: "Acme", product, createdAt: AT, track: null, proposed: null, expectations: null, userAgent: null, repo: null,
   facts: {}, points: [], files: [], evidence: {}, earlier: [], work: [], alerts: [], sentAt: null, cycle: 1, commit: null, approved: null, sent: null, leftover: null, comparison: null, notCompared: [], checkNote: null, says: null, code: null, ...over,
+  // Its own copy: an answer is written into it
+  ...(over.facts && { facts: { ...over.facts } }),
 });
 
 const moment = (start_s: number, what: string, on_screen: string | null = null) => ({ start_s, end_s: start_s + 5, what, on_screen });
@@ -113,7 +115,10 @@ const PROVED: Record<string, Evidence[]> = {
   "connected.oauth.u2m": shown(8, "A person signs in through the Databricks consent page."),
   "connected.uc.namespace": shown(22, "Tables are listed as catalog.schema.table."),
 };
+/** Answered already, so that the step below is about the item itself (#455). */
+const yes = (...ids: string[]): FakeValidation["facts"] => Object.fromEntries(ids.map((id) => [id, { value: true, reason: null, at: AT }]));
 const base = {
+  facts: yes("uses_sql"),
   track: "connected_isv" as const, expectations: EXPECTATIONS, userAgent: "Acme_Sync", points: points("confirmed"),
   files: [file("demo1", "demo", "acme-sync-demo.mp4"), file("diagram1", "diagram", "architecture.png")],
 };
@@ -129,7 +134,7 @@ export function everyStage(): FakeValidation[] {
     }),
     blank("points", "Acme Desk", { expectations: EXPECTATIONS, files: base.files, points: points("proposed", 1) }),
     blank("type", "Acme Share", {
-      ...base, track: null, proposed: ["connected_isv", "The demo signs in to a customer's workspace and works on its tables from outside Databricks."],
+      ...base, facts: {}, track: null, proposed: ["connected_isv", "The demo signs in to a customer's workspace and works on its tables from outside Databricks."],
     }),
     blank("prove", "Acme Pipeline", {
       ...base,
@@ -141,7 +146,7 @@ export function everyStage(): FakeValidation[] {
       },
     }),
     blank("fix", "Acme Vault", {
-      ...base,
+      ...base, facts: yes("uses_sql", "writes_data"),
       evidence: {
         ...PROVED,
         "connected.uc.managed_tables": [
@@ -176,10 +181,10 @@ function everyWayOut(): FakeValidation[] {
       evidence: { ...PROVED, "connected.diagram": [against({ source: "diagram", file_id: "diagram1", labels: ["Personal access token"] }), noEvidence({ source: "diagram", file_id: "diagram2", labels: ["OAuth"], page: 2 })] },
     }),
     blank("fixCode", "Acme Code", {
-      ...base, repo: "acme/vault", commit,
+      ...base, facts: yes("uses_sql", "writes_data"), repo: "acme/vault", commit,
       evidence: { ...PROVED, "connected.uc.managed_tables": [against({ source: "repo", commit_sha: commit, reasoning: "It creates external tables.", citations: [{ path: "src/save.py", line: 12, text: "USING DELTA LOCATION" }] })] },
     }),
-    blank("fixLogs", "Acme Rows", { ...base, evidence: { ...PROVED, "connected.uc.managed_tables": [against({ source: "log", log_rows: 412 })] } }),
+    blank("fixLogs", "Acme Rows", { ...base, facts: yes("uses_sql", "writes_data"), evidence: { ...PROVED, "connected.uc.managed_tables": [against({ source: "log", log_rows: 412 })] } }),
   ];
 }
 
@@ -191,34 +196,37 @@ export function everyWait(now: number): FakeValidation[] {
   const paused = (kind: Parameters<typeof work>[0], fileId: string | null, over: Partial<ValidationView["work"][number]> = {}) =>
     ({ ...work(kind, "waiting", fileId), waiting_for: "time" as const, error_code: "http_503", tries_again_at: at(5), ...over });
   const against = { "connected.uc.managed_tables": [noEvidence({ answer: "contradicts", file_id: "demo1", moments: [moment(73, "The save screen says External table.")] })] };
+  const stuck = { evidence: { ...PROVED, ...against }, facts: yes("uses_sql", "writes_data") };
   const failed = logs.map((item_id, i) => ({ item_id, error_code: ["permission_denied", "statement_timeout", "http_500"][i % 3] }));
   return [
     ...everyWayOut(),
+    // Nobody said whether the item applies, and a clip speaks against it (#455)
+    one("question", "Acme Asked", { evidence: { ...PROVED, ...against } }),
     one("comparing", "Acme Compare", { work: [work("match_evidence", "running", "demo1")], comparison: { items_compared: 3, items_to_compare: 8 } }),
-    one("behind", "Acme Behind", { work: [work("match_evidence", "running", "demo1")], comparison: { items_compared: 12, items_to_compare: 40 }, evidence: { ...PROVED, ...against } }),
+    one("behind", "Acme Behind", { work: [work("match_evidence", "running", "demo1")], comparison: { items_compared: 12, items_to_compare: 40 }, ...stuck }),
     one("paused", "Acme Pause", {
       work: [paused("match_evidence", "demo1")], comparison: { items_compared: 3, items_to_compare: 8 },
       code: "wait_for_checks", says: ["app", `Comparing your evidence ${PAUSED}`],
     }),
-    one("pausedBehind", "Acme Later", { work: [paused("read_diagram", "diagram1"), paused("log_check", null, { error_code: "no_running_warehouse" })], evidence: { ...PROVED, ...against } }),
+    one("pausedBehind", "Acme Later", { work: [paused("read_diagram", "diagram1"), paused("log_check", null, { error_code: "no_running_warehouse" })], ...stuck }),
     one("noRows", "Acme Quiet", { work: [paused("log_check", null, { error_code: null, tries_again_at: at(24 * 60) })] }),
     one("grant", "Acme Access", {
       work: [{ ...work("log_check", "failed", null), error_code: "needs_grant", needs: GRANTS, failed_items: failed }],
       code: "check_again", says: ["you", "A check needs access that you do not have. Ask an admin for it, then check again."],
     }),
     one("grantBehind", "Acme Ask", {
-      work: [{ ...work("match_evidence", "failed", "demo1"), error_code: "needs_grant", needs: "Ask a workspace admin for access to the model acme-video-reader." }], evidence: { ...PROVED, ...against },
+      work: [{ ...work("match_evidence", "failed", "demo1"), error_code: "needs_grant", needs: "Ask a workspace admin for access to the model acme-video-reader." }], ...stuck,
     }),
     one("unchecked", "Acme Logs", { work: [{ ...work("log_check", "done", null), failed_items: failed }] }),
     // Pending work is listed as well, and is no gap
     one("pending", "Acme Soon", { work: [work("match_evidence", "running", "demo1")], comparison: { items_compared: 3, items_to_compare: 40 }, notCompared: [{ source: "demo", file_id: "demo1", why: "It was not compared yet.", item_ids: logs }] }),
     { ...ready("gap", "Acme Gap"), notCompared: GAPS(logs), code: "check_again", says: ["you", `A recording and your code were not compared with ${logs.length} checklist items. Check again. If that does not help, you can still send, and the package says what was not compared.`] },
-    one("gapBehind", "Acme Other", { notCompared: GAPS(logs), evidence: { ...PROVED, ...against } }),
-    one("gapVain", "Acme Vain", { notCompared: GAPS(logs), evidence: { ...PROVED, ...against }, checkNote: "Nothing changed since the last check, so checking again would give the same answers. Upload another file, correct a moment or change an answer first." }),
+    one("gapBehind", "Acme Other", { notCompared: GAPS(logs), ...stuck }),
+    one("gapVain", "Acme Vain", { notCompared: GAPS(logs), ...stuck, checkNote: "Nothing changed since the last check, so checking again would give the same answers. Upload another file, correct a moment or change an answer first." }),
     { ...ready("gapPackage", "Acme Package"), notCompared: GAPS(logs) },
     // The words the evidence was compared with changed: before the package, and before an item to fix
     { ...ready("changed", "Acme Words"), code: "check_again", says: ["you", CHANGED(12)] },
-    one("changedBehind", "Acme Reword", { evidence: { ...PROVED, ...against }, code: "check_again", says: ["you", CHANGED(1)] }),
+    one("changedBehind", "Acme Reword", { ...stuck, code: "check_again", says: ["you", CHANGED(1)] }),
     one("alsoPaused", "Acme Both", {
       work: [work("check_file", "ready", "guide"), paused("match_evidence", "demo1")], code: "wait_for_checks", comparison: { items_compared: 3, items_to_compare: 8 }, says: ["app", `Your evidence is being compared with the checklist. 3 of 8 items done. Comparing your evidence ${PAUSED}`],
     }),
@@ -378,6 +386,7 @@ const TEXT: Record<NextStep["code"], [NextStep["who"], string]> = {
   confirm_track: ["you", "Confirm the partner type. It decides which checklist applies."],
   fix_item: ["you", "The evidence speaks against this item: {title}. It counts until you fix or remove it."],
   prove_item: ["you", "Show more for this item: {title}."],
+  answer_question: ["you", "Answer this first: {question} This item depends on it: {title}."],
   wait_for_checks: ["app", "Your evidence is being compared with the checklist."],
   check_again: ["you", "A check did not finish. Check again. If that does not help, show it another way."],
   review_facts: ["you", "Your answers rule out every item, so nothing can be checked. Go over them again."],
@@ -412,12 +421,16 @@ export function validationView(v: FakeValidation): ValidationView {
   if (!v.expectations) stops.push("expectations_not_confirmed");
   if (!has("demo", "checked")) stops.push("no_demo");
   if (!has("diagram", "checked")) stops.push("no_diagram");
-  if (must.some((i) => i.status === "failed")) stops.push("must_pass_failed");
-  if (must.some((i) => i.status === "conflict")) stops.push("must_pass_conflict");
+  const open = (i?: ChecklistItem) => (i && i.status !== "not_applicable" ? CONNECTED_FACTS.find((f) => i.applies_when.includes(f.id) && !v.facts[f.id]) : undefined);
+  const isBad = (i: ChecklistItem) => i.status === "failed" || i.status === "conflict";
+  if (must.some((i) => i.status === "failed" && !open(i))) stops.push("must_pass_failed");
+  if (must.some((i) => i.status === "conflict" && !open(i))) stops.push("must_pass_conflict");
+  if (must.some((i) => isBad(i) && open(i))) stops.push("question_unanswered");
   if (score < 60) stops.push("score_too_low");
   if (v.sentAt) stops.push("already_sent");
   const busy = v.work.some((w) => w.state === "ready" || w.state === "running");
-  const bad = must.find((i) => i.status === "failed" || i.status === "conflict");
+  const asked = must.find((i) => isBad(i) && open(i));
+  const bad = must.find(isBad);
   const unproven = [...must, ...items.filter((i) => !i.must_pass && i.who !== "partner_confirms")].find((i) => UNPROVEN.has(i.status));
 
   const [stage, worked, about]: [ValidationView["stage"], NextStep["code"], ChecklistItem?] =
@@ -429,10 +442,11 @@ export function validationView(v: FakeValidation): ValidationView {
     : v.work.some((w) => w.kind === "read_demo" && w.state === "running") ? ["show", "wait_for_demo"]
     : v.points.some((p) => p.state === "proposed") ? ["show", "confirm_points"]
     : !v.track ? ["show", "confirm_track"]
-    : stops.length ? (bad ? ["prove", "fix_item", bad] : busy ? ["prove", "wait_for_checks"] : unproven ? ["prove", "prove_item", unproven] : ["prove", "review_facts"])
+    : stops.length ? (asked ? ["prove", "answer_question", asked] : bad ? ["prove", "fix_item", bad] : busy ? ["prove", "wait_for_checks"] : unproven ? ["prove", open(unproven) ? "answer_question" : "prove_item", unproven] : ["prove", "review_facts"])
     : v.approved !== null && isApproved(v, hex(JSON.stringify(manifestOf(v, { items, score } as ValidationView)))) ? ["send", "send_package"]
     : ["review", "review_package"];
   const code = v.code ?? worked;
+  const question = code === "answer_question" ? open(about) : undefined;
   const done = v.comparison && code === "wait_for_checks" ? ` ${v.comparison.items_compared} of ${v.comparison.items_to_compare} items done.` : "";
   const [who, text] = v.says ?? [TEXT[code][0], (code === "fix_item" && about ? fixWords(about) : TEXT[code][1]) + done];
   const facts: Fact[] = (v.track === "connected_isv" ? CONNECTED_FACTS : []).map((f) => {
@@ -441,7 +455,7 @@ export function validationView(v: FakeValidation): ValidationView {
   });
   return {
     validation_id: v.id, partner_name: v.partner, product_name: v.product, created_at: v.createdAt, track: v.track, stage,
-    next_step: { code, who, text: text.replace("{title}", about?.title ?? ""), item_id: v.code ? null : (about?.item_id ?? null) },
+    next_step: { code, who, text: text.replace("{title}", about?.title ?? "").replace("{question}", question?.question ?? ""), item_id: v.code ? null : (about?.item_id ?? null), fact_id: question?.id ?? null },
     score, can_send: stops.length === 0, items_verified: counted.filter((i) => i.status === "verified").length, items_total: counted.length,
     cycle_number: v.cycle, sent_at: v.sentAt, track_confirmed_at: v.track ? AT : null, proposed_track: v.proposed?.[0] ?? null,
     proposed_track_reason: v.proposed?.[1] ?? null, expectations: v.expectations, expectations_confirmed_at: v.expectations ? AT : null,

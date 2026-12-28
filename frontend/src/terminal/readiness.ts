@@ -2,15 +2,9 @@
  * One truthful Browser Terminal readiness vocabulary (#126) for the terminal bar's pill and the
  * app shell's status polling. No DOM, no xterm.
  */
+import type { UgPhase } from "../api/types";
 
-export type UgPhase =
-  | "idle"
-  | "provisioning"
-  | "awaiting_bearer"
-  | "awaiting_session"
-  | "ready"
-  | "error"
-  | "disabled";
+export type { UgPhase };
 
 export interface PhaseInput {
   phase?: UgPhase;

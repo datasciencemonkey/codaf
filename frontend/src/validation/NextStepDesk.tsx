@@ -9,6 +9,7 @@ import { Go, Mark, Outcome } from "./parts";
 import { PackageDesk } from "./PackageDesk";
 import { PartnerTypeForm } from "./PartnerType";
 import { PointReview } from "./Points";
+import { ItemQuestion } from "./QuestionSet";
 import { UploadBox } from "./UploadBox";
 import { AskAdmin, ComparisonBar } from "./Waits";
 import { asksToCheck, atAbout, comparisonPaused, SIGNED_OUT, stepRetriesAt, waitsOf } from "./waits";
@@ -32,7 +33,7 @@ export function NextStepDesk({ onShowAnswers }: { onShowAnswers(): void }) {
   const title = useRef<HTMLHeadingElement>(null);
   // Finishing a step takes the control that had focus with it: the new step gets it, in view
   const acted = useRef(false);
-  const key = `${step.code}:${step.item_id ?? ""}`;
+  const key = `${step.code}:${step.item_id ?? ""}:${step.fact_id ?? ""}`;
   const last = useRef(key);
   useEffect(() => {
     if (last.current === key) return;
@@ -174,6 +175,16 @@ function Task({ step, onShowAnswers, sent, onSent, onLate }: TaskProps) {
           {needs(item) && <p className="fp-val-note">{needs(item)}</p>}
           <WayOut item={item} primary />
           <Ways key={String(other)} item={item} primary={!other} startOpen={!other} />
+        </>
+      );
+    }
+    case "answer_question": {
+      const fact = view.facts.find((f) => f.fact_id === step.fact_id);
+      if (!item || !fact) return null;
+      return (
+        <>
+          <ItemQuestion fact={fact} item={item} primary />
+          <EvidenceList item={item} />
         </>
       );
     }
