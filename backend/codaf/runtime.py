@@ -263,7 +263,8 @@ async def bootstrap_runtime(
         )
     async with pool:
         # #448: before the key, which cannot help on another install's database (run_migrations
-        # checks again under its lock)
+        # checks again under its lock). With no key and no database either, this ends the start
+        # with the database's message: a locked screen would pass the health check
         async with pool.connection() as conn:
             await refuse_schema_of_another_install(conn)
         # #195 / §6.5: the key lives in a secret scope (or the env), never in Lakebase; the pool

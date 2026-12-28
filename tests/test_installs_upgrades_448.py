@@ -194,6 +194,100 @@ async def test_the_second_install_stays_locked_even_with_access_to_the_schema(
             await migrations.run_migrations(own)
 
 
+def _as_admin(db: Database, *statements: str) -> None:
+    with psycopg.connect(db.dsn(), autocommit=True) as conn:
+        for statement in statements:
+            conn.execute(statement)
+
+
+async def _refused(db: Database, role: str) -> bool:
+    """Whether the migrations stop because the schema belongs to another install."""
+    async with await psycopg.AsyncConnection.connect(db.dsn(role), autocommit=True) as conn:
+        try:
+            await migrations.run_migrations(conn, app_sp_role=role)
+        except SchemaOfAnotherInstallError:
+            return True
+    return False
+
+
+async def test_a_schema_an_admin_made_for_the_app_is_not_another_install(
+    database: Database, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    role = database.roles[0]
+    _as_admin(
+        database, "CREATE SCHEMA codaf", f'GRANT USAGE, CREATE ON SCHEMA codaf TO "{role}"'
+    )
+    async with _running(database, role, monkeypatch, tmp_path) as http:
+        await _claim(http)
+    async with _running(database, role, monkeypatch, tmp_path) as http:
+        assert (await http.get("/api/me", headers=OWNER)).status_code == 200
+    upgrade = (4481, "more", ("ALTER TABLE codaf.runs ADD COLUMN more_448 INT",))
+    monkeypatch.setattr(
+        migrations, "VERSIONED_MIGRATIONS", (*migrations.VERSIONED_MIGRATIONS, upgrade)
+    )
+    async with _running(database, role, monkeypatch, tmp_path) as http:
+        assert (await http.get("/api/me", headers=OWNER)).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("grant", "refused"), [("USAGE, CREATE", False), ("USAGE", True), ("CREATE", True)]
+)
+async def test_an_empty_schema_of_someone_else_is_used_only_if_the_app_may_create_in_it(
+    database: Database, grant: str, refused: bool
+) -> None:
+    role = database.roles[0]
+    _as_admin(database, "CREATE SCHEMA codaf", f'GRANT {grant} ON SCHEMA codaf TO "{role}"')
+    assert await _refused(database, role) is refused
+
+
+@pytest.mark.parametrize(
+    "made",
+    [
+        "CREATE TABLE codaf.x (id INT)",
+        "CREATE SEQUENCE codaf.x",
+        "CREATE VIEW codaf.x AS SELECT 1 AS one",
+        "CREATE FUNCTION codaf.x() RETURNS INT LANGUAGE sql AS 'SELECT 1'",
+        "CREATE TYPE codaf.x AS ENUM ('a')",
+    ],
+)
+async def test_one_thing_of_someone_else_among_ours_locks(database: Database, made: str) -> None:
+    role = database.roles[0]
+    assert not await _refused(database, role)
+    _as_admin(database, made)
+    assert await _refused(database, role)
+
+
+@pytest.mark.parametrize("inherit", [True, False])
+async def test_a_member_of_the_owning_role_counts_as_the_owner_only_if_it_inherits(
+    database: Database, inherit: bool
+) -> None:
+    first, second = database.roles
+    assert not await _refused(database, first)
+    _as_admin(database, f'GRANT "{first}" TO "{second}" WITH INHERIT {inherit}')
+    assert await _refused(database, second) is not inherit
+
+
+async def test_the_way_back_for_the_real_owner_of_an_old_record(
+    database: Database, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """As docs/INSTALL.md says: every object changes owner, and the app can read the old key."""
+    first, second = database.roles
+    async with _running(database, first, monkeypatch, tmp_path) as http:
+        await _claim(http)
+    database.secrets[second] = database.secrets[first]
+
+    # Half done: the schema is ours, the tables are not
+    _as_admin(database, f'ALTER SCHEMA codaf OWNER TO "{second}"')
+    async with _running(database, second, monkeypatch, tmp_path) as http:
+        status = (await http.get("/api/install/status", headers=OWNER)).json()
+        assert status["help"] == setup_help.DATABASE_OF_ANOTHER_INSTALL.view(developer_mode=False)
+        assert "REASSIGN OWNED BY" in status["reason"]
+
+    _as_admin(database, f'REASSIGN OWNED BY "{first}" TO "{second}"')
+    async with _running(database, second, monkeypatch, tmp_path) as http:
+        assert (await http.get("/api/me", headers=OWNER)).status_code == 200
+
+
 async def test_a_database_that_lets_the_app_create_nothing_is_not_another_install(
     database: Database, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: Any
 ) -> None:
@@ -240,7 +334,8 @@ async def test_the_health_check_gets_no_answer_until_the_migrations_are_done(
         async with asyncio.timeout(20):
             while True:  # until the boot waits for its turn to migrate
                 cur = await holder.execute(
-                    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+                    "SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database "
+                    "WHERE locktype = 'advisory' AND NOT granted AND datname = current_database()"
                 )
                 if (await cur.fetchone() or (0,))[0]:
                     break

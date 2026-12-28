@@ -3,10 +3,17 @@ description: Second installs on a used database, and the deploy health check - h
 ---
 # Second installs and failed upgrades (#448)
 
-- **Whose schema is it?** `refuse_schema_of_another_install` asks Postgres if this role owns
-  `codaf` (`pg_has_role(current_user, nspowner, 'USAGE')`). Ownership, not access: each app has its
-  own service principal, so a new app never owns an old app's schema, even with every grant on it.
-  An admin who wants to move a record to a new app has to change the owner, not add grants.
+- **Whose schema is it?** `refuse_schema_of_another_install` looks at who owns what is *in* `codaf`
+  (`pg_has_role(current_user, owner, 'USAGE')`), not only at who made the schema: an admin may have
+  made it by hand for this app, and that install must keep working. A schema of someone else that
+  is empty needs both USAGE and CREATE. Ownership, not access: a new app has its own service
+  principal, so it never owns an old app's tables, even with every grant on them.
+- **Moving a record to a new app** needs `REASSIGN OWNED BY <old role> TO <app role>` and the old
+  encryption key. `ALTER SCHEMA codaf OWNER` alone moves no table; that half-done state is locked
+  too. The old key is raw bytes in `partyfact-<old app name>`, which cannot be bound as
+  `codaf-cred-key` (that must be text), so the new app needs the old name.
+- The `agentbricks` schema is not checked. The main agent opens it at the first chat turn, not at
+  the start, so an old one left behind without `codaf` breaks the chat, not the start.
 - It runs twice: before the encryption key (a reinstall under the old name also cannot read the old
   app's key, and that screen would send the admin the wrong way), and again under the migration lock
   (two new installs can start on one empty database at once).

@@ -1385,27 +1385,48 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
 
 
 class SchemaOfAnotherInstallError(RuntimeError):
-    """The ``codaf`` schema exists, but this app's role does not own it (#448)."""
+    """The ``codaf`` schema holds another role's objects, or lets this one create nothing (#448)."""
 
     def __init__(self) -> None:
         # Shown under "Details for support" to anyone who opens the app: no role or database name
         super().__init__(
-            "The codaf schema in this database is owned by another Postgres role. PartyFact did "
-            "not read it, change it or give itself access."
+            "In this database, another Postgres role owns the codaf schema or something in it. "
+            "PartyFact changed nothing and did not give itself access. To use the old data in "
+            "this app instead, someone allowed to must run REASSIGN OWNED BY <old role> TO <app "
+            "role> in this database (changing the owner of the schema alone is not enough), and "
+            "this app must be able to read the old encryption key."
         )
 
 
-async def refuse_schema_of_another_install(conn: psycopg.AsyncConnection) -> None:
-    """Raise unless the ``codaf`` schema is missing or this role's own.
-
-    Ownership, not access: each app has its own service principal and creates the schema itself,
-    and an app that was merely granted access would share, and overwrite, another app's record.
-    """
-    cur = await conn.execute(
-        "SELECT 1 FROM pg_namespace WHERE nspname = 'codaf' "
-        "AND NOT pg_has_role(current_user, nspowner, 'USAGE')"
+# Every kind of object the migrations could make. A table's row type and a view's rule share its
+# owner. 'USAGE' counts a role this one is a member of only if it inherits from it.
+_NOT_OUR_SCHEMA_SQL = """
+    WITH ns AS (SELECT oid, nspowner FROM pg_namespace WHERE nspname = 'codaf'),
+    owners AS (
+        SELECT relowner AS owner FROM pg_class JOIN ns ON relnamespace = ns.oid
+        UNION SELECT proowner FROM pg_proc JOIN ns ON pronamespace = ns.oid
+        UNION SELECT typowner FROM pg_type JOIN ns ON typnamespace = ns.oid
     )
-    if await cur.fetchone() is not None:
+    SELECT EXISTS (SELECT 1 FROM owners WHERE NOT pg_has_role(current_user, owner, 'USAGE'))
+        OR EXISTS (
+            SELECT 1 FROM ns
+            WHERE NOT pg_has_role(current_user, nspowner, 'USAGE')
+              AND NOT (has_schema_privilege(current_user, oid, 'CREATE')
+                       AND has_schema_privilege(current_user, oid, 'USAGE'))
+        )
+"""
+
+
+async def refuse_schema_of_another_install(conn: psycopg.AsyncConnection) -> None:
+    """Raise when something in the ``codaf`` schema is not this role's, or we may not use it.
+
+    What is in it decides, not who made it: an admin may have made the schema for this app.
+    Ownership, not access: each app has its own service principal and owns what it creates, and
+    an app that was merely granted access would share, and overwrite, another app's record.
+    """
+    cur = await conn.execute(_NOT_OUR_SCHEMA_SQL)
+    row = await cur.fetchone()
+    if row is None or row[0]:
         raise SchemaOfAnotherInstallError
 
 

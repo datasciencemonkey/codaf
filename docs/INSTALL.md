@@ -90,13 +90,23 @@ If you see something else:
 
 - **Upgrade:** the app keeps its records. If the new version can't start, Databricks keeps the old
   one running, as long as **Zero-downtime deployments** is on under *Settings → Compute*. New apps
-  have it on.
+  have it on. A new version that starts but is locked does replace the old one: its screen says
+  what to fix.
 - **Delete:** a new install can't open what this one saved: your validations, their results and
   your conversation. Send what you need first. The database itself stays until someone deletes it,
   and so do the files in your two volumes and any package in your outbox.
 - **Reinstall:** give the new app a new, empty database and a new name. An app with the old name
   looks for the old app's encryption key, which it may not be allowed to read. Then claim it and
   start again: upload your files once more.
+- **Go on with the old records instead:** only if you claimed the old app, and it is deleted. Install
+  the new app under the **old name** and add the old database. It starts locked. Then two things are
+  needed, in any order, and a restart:
+  1. In that database, someone allowed to change both roles runs
+     `REASSIGN OWNED BY "<old role>" TO "<app role>"`. The roles are the service principals of the
+     old and the new app. `ALTER SCHEMA` alone is not enough: the tables need the new owner too.
+  2. A workspace admin gives the new app's service principal *Can read* on the old encryption key,
+     in the secret scope `partyfact-<app name>`. If you had added your own key as `codaf-cred-key`,
+     add the same one again.
 
 ### How a validation goes
 
