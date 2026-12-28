@@ -218,6 +218,8 @@ def _earlier_contradictions(snapshot: Snapshot) -> list[Row]:
             "why": why,
             "items": [],
         })
+        if any(item["id"] == row["item_id"] for item in entry["items"]):
+            continue  # searches for two User-Agents, neither of them the one of now
         entry["items"].append({
             **_item_of(row["checklist"], row["item_id"]),
             "moments": _moments(row["evidence"]) if source == "demo" else [],

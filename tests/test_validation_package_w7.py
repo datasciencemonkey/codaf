@@ -485,14 +485,17 @@ async def test_an_earlier_contradiction_keeps_the_title_of_the_checklist_it_was_
     vid = await _ready(db_conn)
     for item, window in ((BULK_ITEM, "1/2"), (SQL_ITEM, "3/4")):  # two searches, one entry
         await _observe(db_conn, vid, item, "log", window, "contradicts", user_agent=AGENT)
+    await record.set_user_agent(db_conn, vid, "Acme_Two", owner=OWNER)
+    await _observe(db_conn, vid, SQL_ITEM, "log", "5/6", "contradicts", user_agent="Acme_Two")
+    await record.set_user_agent(db_conn, vid, "Acme_Three", owner=OWNER)
     now = await _snap(db_conn, vid)
     assert now.checklist is not None
     titles = {i.id: i.title for i in now.checklist.items}
     await record.confirm_track(db_conn, vid, "mcpm", owner=OWNER)
     (left,) = await _earlier(db_conn, vid)
-    assert left["why"].startswith("The partner type was changed")
-    assert {i["id"]: i["title"] for i in left["items"]} == {
-        i: titles[i] for i in (BULK_ITEM, SQL_ITEM)}
+    assert left["why"] == "The logs are now searched for another User-Agent."
+    assert [(i["id"], i["title"]) for i in left["items"]] == [
+        (i, titles[i]) for i in (BULK_ITEM, SQL_ITEM)]
 
 
 # --- approve and send -------------------------------------------------------------------------

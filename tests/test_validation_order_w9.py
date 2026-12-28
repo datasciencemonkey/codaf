@@ -161,6 +161,7 @@ class World:
         ``some_failed``: only that what is missing for that is what the package says is missing."""
         now = await self.case.now()
         assert now.checklist is not None
+        await self.told(now)
         read: list[tuple[str, str, str, str | None]] = []  # source, subject, what is read, agent
         for f in now.files:
             if f["state"] == "checked":
@@ -212,6 +213,33 @@ class World:
             (r.item.id, r.status) for r in right]
         assert now.score == score(right) and now.comparison is None
         return now
+
+
+    async def told(self, now: record.Snapshot) -> None:
+        """Nothing that ever spoke against an item leaves the package without a word (#439): it is
+        under the item, or among the earlier ones, and never in both."""
+        manifest, _ = build_manifest(now)
+        shas = {f["file_id"]: f["sha256"] for f in manifest["files"]}
+        still = {
+            (i["id"], e["source"], manifest["commit_sha"] if e["source"] == "repo"
+             else shas.get(e.get("file_id"), ""))
+            for i in manifest["items"] for e in i["evidence"] if e["observation"] == "contradicts"
+        }
+        earlier = [
+            (i["id"], e["source"], e["sha256"] or e["commit_sha"] or "")
+            for e in manifest["earlier_contradictions"] for i in e["items"]
+        ]
+        # Each only once. The logs can have one of each: for the User-Agent before, and for this
+        once = [key for key in earlier if key[1] != "log"]
+        assert len(once) == len(set(once)) and not still.intersection(once)
+        assert {
+            (item, source, sha or commit if source in (*FILE_SOURCES, "repo") else "")
+            for item, source, sha, commit in await self.case.sql(
+                "SELECT DISTINCT o.item_id, o.source, f.sha256, o.subject"
+                " FROM codaf.validation_observations o JOIN codaf.validation_cycles c"
+                " USING (cycle_id) LEFT JOIN codaf.validation_files f ON f.file_id = o.subject"
+                " WHERE c.validation_id = %s AND o.observation = 'contradicts'", self.case.vid)
+        } == {*earlier, *still}
 
 
 def _watched(clip: str, moments: list[str]) -> str:
