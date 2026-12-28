@@ -47,6 +47,9 @@ class ItemResult:
     status: Status
     # The proof groups nothing supports yet
     unmet: tuple[tuple[str, ...], ...]
+    # The questions nobody answered that decide whether it applies at all. While there is one, the
+    # item is here by assumption, and what speaks against it is not held against the partner (#455)
+    unanswered: tuple[str, ...] = ()
 
 
 def applies(item: Item, facts: Mapping[str, bool]) -> bool:
@@ -118,7 +121,11 @@ def evaluate(
         says = answers.get(item.id, {})
         supporting = {source for source, said in says.items() if "supports" in said}
         unmet = tuple(group for group in item.proof if not supporting & set(group))
-        results.append(ItemResult(item, _status(item, says, unmet, basis), unmet))
+        status = _status(item, says, unmet, basis)
+        unanswered = () if status == "not_applicable" else tuple(
+            fact for fact in item.applies_when if fact not in basis.facts
+        )
+        results.append(ItemResult(item, status, unmet, unanswered))
     return results
 
 
@@ -141,8 +148,12 @@ def can_send(
     track_confirmed: bool,
     expectations_confirmed: bool,
 ) -> tuple[bool, list[str]]:
-    """Whether the package may be sent, and a code for everything that stops it."""
-    must_pass = {r.status for r in results if r.item.must_pass}
+    """Whether the package may be sent, and a code for everything that stops it.
+
+    Evidence against an item that applies only by assumption is no failure: the answer to its
+    question is what is missing.
+    """
+    must_pass = {r.status for r in results if r.item.must_pass and not r.unanswered}
     stops = {
         "track_not_confirmed": not track_confirmed,
         "expectations_not_confirmed": not expectations_confirmed,
@@ -150,6 +161,10 @@ def can_send(
         "no_diagram": "diagram" not in checked_kinds,
         "must_pass_failed": "failed" in must_pass,
         "must_pass_conflict": "conflict" in must_pass,
+        "question_unanswered": any(
+            r.item.must_pass and r.unanswered and r.status in ("failed", "conflict")
+            for r in results
+        ),
         "score_too_low": score(results) < PASS_SCORE,
     }
     codes = [code for code, stopped in stops.items() if stopped]

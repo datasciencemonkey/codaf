@@ -39,6 +39,9 @@ export const STATUS: Readonly<Record<ItemStatus, { word: string; mark: MarkKind 
   databricks: { word: "Later, with Databricks", mark: "queued" },
 };
 
+/** In place of `failed` and `conflict` while nobody said whether the item applies: nothing counts against it yet (#455). */
+export const MAY_NOT_APPLY: { word: string; mark: MarkKind } = { word: "It may not apply: its question has no answer yet", mark: "waiting" };
+
 export const WHO: Readonly<Record<ChecklistItem["who"], string>> = {
   app: "PartyFact checks this",
   partner_proof: "You show this",
@@ -145,6 +148,7 @@ export const STOP: Readonly<Record<Stop, string>> = {
   no_diagram: "There is no diagram that could be opened yet.",
   must_pass_failed: "Something you showed speaks against a must-have item.",
   must_pass_conflict: "Your evidence disagrees about a must-have item.",
+  question_unanswered: "Something you showed speaks against an item that may not apply. Its question needs your answer first.",
   score_too_low: "The score is under 60.",
   already_sent: "This was already sent.",
 };

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 from codaf.validation.checklist import Item
@@ -151,3 +152,37 @@ def test_missing_groups_say_what_is_still_worth_checking() -> None:
     basis = Basis({}, frozenset({"f1"}), COMMIT, UA)
     met = _obs(("document", "f1", "supports"))
     assert evaluate([_item(AND, must_pass=False)], met, basis)[0].unmet == (("repo",),)
+
+
+def test_an_item_that_applies_only_by_assumption_needs_the_answer_and_never_fails_a_send() -> None:
+    """#455: what the app assumed is no evidence against the partner."""
+    basis = Basis({"yes": True, "no": False}, frozenset({"f1", "f2"}), COMMIT, UA)
+    item = _item((("demo",),), applies_when=("yes", "asked", "asked_too"))
+    against = _obs(("demo", "f1", "contradicts"))
+    ready: dict[str, Any] = {
+        "checked_kinds": {"demo", "diagram"}, "track_confirmed": True,
+        "expectations_confirmed": True,
+    }
+    high = _results(*[("verified", True)] * 9)
+
+    def stops(facts: dict[str, bool], obs: list[Observation]) -> tuple[Any, ...]:
+        (result,) = evaluate([item], obs, dataclasses.replace(basis, facts=facts))
+        return result.status, result.unanswered, can_send([*high, result], **ready)[1]
+
+    some, both = {"yes": True, "asked": True}, _obs(("demo", "f1", "supports"),
+                                                    ("demo", "f2", "contradicts"))
+    assert stops({"yes": True}, against) == (
+        "failed", ("asked", "asked_too"), ["question_unanswered"])
+    assert stops(some, both) == ("conflict", ("asked_too",), ["question_unanswered"])
+    # Answered: today's rules, and a no needs no other answer
+    assert stops({**some, "asked_too": True}, against) == ("failed", (), ["must_pass_failed"])
+    assert stops({**some, "asked_too": True}, both) == ("conflict", (), ["must_pass_conflict"])
+    assert stops({"asked": False}, against) == ("not_applicable", (), [])
+    # Unanswered, it still counts in the score. One that is only not shown yet stops nothing
+    assert stops({}, []) == ("open", ("yes", "asked", "asked_too"), [])
+    unknown = evaluate([item], [], dataclasses.replace(basis, facts={}))
+    assert score([*high, *unknown]) == 90
+    # One the partner knows applies still fails the send, beside one that waits for an answer
+    two = [*high, *evaluate([item], against, dataclasses.replace(basis, facts={})),
+           *_results(("failed", True))]
+    assert can_send(two, **ready)[1] == ["must_pass_failed", "question_unanswered"]
