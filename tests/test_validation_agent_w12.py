@@ -27,7 +27,9 @@ from codaf.interfaces.main_agent import MainAgentTurn
 from codaf.validation import agent_state, agent_tools, package, record
 from codaf.validation import part as part_module
 from codaf.validation.agent_state import MAX_STATE_BYTES, NO_RUNNER, read_state
+from codaf.validation.checklist import TRACKS
 from codaf.validation.part import PART, ValidationAgent, ValidationRuntime
+from codaf.validation.prompt import VALIDATION_SYSTEM_PROMPT
 
 HOST = "https://ws.cloud.databricks.com"
 SETTINGS = SimpleNamespace(
@@ -153,6 +155,36 @@ async def test_every_turn_wakes_the_runner_reads_once_and_says_what_is_new(
     assert "checking a file" in str((await talk(restarted)).state["finished_since_last_message"])
     assert (await talk(restarted)).state["finished_since_last_message"] == []
     assert order == [f"read after {n} kicks" for n in range(1, 6)]
+
+
+async def test_it_says_what_the_review_is_based_on_for_each_partner_type(
+    db_conn: psycopg.AsyncConnection, talk: Any
+) -> None:
+    """The framework and its public page (#449), true for the type, and never more than the
+    checklist covers."""
+    framework = "Partner Well Architected Framework (PWAF)"
+    page = "https://isvpartners.databricks.com/docs/intro/intro"
+    basis = (await talk(_agent(db_conn))).state["reviewed_against"]
+    assert (framework in basis["what"], basis["page"]) == (True, page)
+
+    vid = await _new(db_conn)
+    said = {None: (await _state(db_conn))["reviewed_against"]["what"]}
+    assert said[None] == basis["what"]  # the type is not chosen yet
+    for track in TRACKS:
+        await record.confirm_track(db_conn, vid, track, owner=OWNER)
+        basis = (await _state(db_conn))["reviewed_against"]
+        assert basis["page"] == page
+        said[track] = basis["what"]
+    assert len(set(said.values())) == 5
+    for what in said.values():
+        assert framework in what and what.endswith("Databricks makes the decision.")
+        assert "not the whole framework" in what
+    assert "your MCP server should follow it" in said["mcpm"]
+    assert "your product" not in said["mcpm"]
+    assert said["delta_sharing"].startswith("Databricks tests your share")
+    assert "If sharing is built into your product" in said["delta_sharing"]
+    # The agent is told to use it, and to add nothing
+    assert "`reviewed_against`" in VALIDATION_SYSTEM_PROMPT
 
 
 async def test_what_finished_is_told_again_when_the_turn_got_no_answer(

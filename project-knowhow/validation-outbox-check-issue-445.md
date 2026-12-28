@@ -22,4 +22,5 @@ and send routes in `backend/codaf/api/validations.py`.
 - **`record.put_settings` alone asks no workspace.** Only the route may call it for a person.
 
 Not covered: the old **outbox** can still be chosen as the private volume after a reinstall. And the listing
-was only run against a fake Files API, not a workspace.
+was only run against a fake Files API. The form of a real listing was compared since: it fits, and an empty
+volume answers with an empty object (#484). Not seen yet: the check with the app's own sign-in.
