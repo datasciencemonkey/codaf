@@ -37,7 +37,7 @@ from test_validation_file_checks_w7 import SECRETS, git, mp4, pdf, png
 BASE_URL, OWNER, TOKEN = "http://localhost:8000", "dev-owner", "owner-token-value"
 PRIVATE, OUTBOX = "/Volumes/main/pf/private", "/Volumes/main/pf/outbox"
 ROOT = "/api/validations"
-FILES_API = "/api/2.0/fs/files"
+FILES_API, FOLDERS_API = "/api/2.0/fs/files", "/api/2.0/fs/directories"
 CSP = "content-security-policy"
 
 
@@ -50,10 +50,23 @@ class FilesApi(httpx.AsyncBaseTransport):
         self.on_put: Callable[[], Awaitable[Any]] | None = None
         self.can_delete = True
         self.calls: list[tuple[str, str]] = []
+        self.listing: Callable[[str], httpx.Response] | None = None
+
+    def folder(self, path: str) -> httpx.Response:
+        """What is directly in ``path``, as the workspace lists it."""
+        inside = {p[len(path) + 1:].partition("/")[::2] for p in self.within(path)}
+        return httpx.Response(200, json={"contents": [
+            {"path": f"{path}/{name}", "name": name, "is_directory": bool(below)}
+            for name, below in sorted(inside)
+        ]} if inside else {})
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         assert request.headers["authorization"] == f"Bearer {TOKEN}"
         assert request.url.host == "workspace.example.com"
+        if request.url.path.startswith(FOLDERS_API):
+            path = request.url.path.removeprefix(FOLDERS_API)
+            self.calls.append(("LIST", path))
+            return (self.listing or self.folder)(path)
         path = request.url.path.removeprefix(FILES_API)
         self.calls.append((request.method, path))
         if request.method == "DELETE":
@@ -609,7 +622,9 @@ async def test_a_browser_that_leaves_mid_upload_leaves_no_object_and_no_row(owne
         "headers": [(k.lower().encode(), v.encode()) for k, v in _headers(owner.app).items()],
         "client": ("127.0.0.1", 44444), "server": ("localhost", 8000),
     }, lambda: _next(messages), _ignore)
-    assert [method for method, _ in owner.files_api.calls] == ["PUT", "DELETE"]
+    assert [method for method, _ in owner.files_api.calls] == [
+        "LIST", "PUT", "DELETE",  # the outbox was looked at when it was saved
+    ]
     assert (owner.files_api.files, await owner.rows()) == ({}, [])
 
 
@@ -986,6 +1001,112 @@ async def test_a_deploys_private_volume_is_used_and_keeps_its_role(
     assert (await fine.rows())[0]["volume_path"].startswith(deploy + "/")
     for one in (owner, swapped, fine):
         await one.client.aclose()
+
+
+# --- What is in a volume before it becomes the outbox (#445) -----------------------------------
+
+
+async def _new_database(owner: Owner) -> None:
+    """The app is installed again: the volumes are as they were, and the record knows nothing."""
+    await owner.pool_run("TRUNCATE codaf.validations, codaf.validation_volume_roles CASCADE")
+    await owner.pool_run("UPDATE codaf.validation_settings SET private_volume = NULL,"
+                         " outbox_volume = NULL")
+
+
+async def _approved(owner: Owner) -> None:
+    sha256 = (await owner.ok("GET", "/package"))["manifest_sha256"]
+    await owner.ok("POST", "/package/approve", {"manifest_sha256": sha256})
+
+
+NOT_EMPTY = (409, "outbox_not_empty")
+
+
+async def test_after_a_reinstall_only_the_real_outbox_is_taken_as_one(owner: Owner) -> None:
+    """With the names the app really wrote: two sent packages, one of them of a second check."""
+    await owner.ready()
+    await _approved(owner)
+    await owner.ok("POST", "/package/send")
+    await owner.ok("POST", "/cycles")
+    await owner.prove()
+    await _approved(owner)
+    await owner.ok("POST", "/package/send")
+    assert len(owner.files_api.within(OUTBOX)) == 2
+
+    await _new_database(owner)
+    new = "/Volumes/main/pf/new"
+    assert await _settings(owner, new, PRIVATE) == NOT_EMPTY
+    assert (await owner.client.get(f"{ROOT}/settings")).json()["outbox_volume"] is None
+    assert await _settings(owner, new, OUTBOX) == (200, None)
+    assert await _settings(owner, PRIVATE, OUTBOX) == (200, None)
+    again = await _start(owner.app, owner.pool, owner.files_api)
+    await again.ready()
+    await _approved(again)
+    await again.ok("POST", "/package/send")
+    assert len(owner.files_api.within(OUTBOX)) == 3
+    await again.client.aclose()
+
+
+async def test_an_outbox_in_use_is_not_looked_through_again(owner: Owner) -> None:
+    """So what somebody else puts there later, or a lost right to list it, breaks nothing."""
+    await owner.ready()
+    await _approved(owner)
+    await owner.ok("POST", "/package/send")
+    owner.files_api.files[f"{OUTBOX}/README.md"] = b"Put here by a colleague"
+    owner.files_api.listing = lambda _path: httpx.Response(403)
+    owner.files_api.calls.clear()
+    assert await _settings(owner, PRIVATE, OUTBOX) == (200, None)
+    await owner.ok("POST", "/cycles")
+    await owner.prove()
+    await _approved(owner)
+    await owner.ok("POST", "/package/send")
+    assert not any(method == "LIST" for method, _ in owner.files_api.calls)
+
+
+async def test_an_outbox_that_cannot_be_looked_into_is_not_saved(
+    pool: AsyncConnectionPool, files_api: FilesApi
+) -> None:
+    owner = await _start(_app(pool), pool, files_api)
+    endless = {"contents": [], "next_page_token": "again"}
+    for reply, expected in (
+        (httpx.Response(403), (409, "outbox_not_listed")),
+        (httpx.Response(404), (409, "outbox_not_found")),
+        (httpx.Response(200, json=endless), (409, "outbox_too_full")),
+        (httpx.Response(503), (503, "storage_unavailable")),
+        (httpx.Response(401), (409, "sign_in_expired")),
+    ):
+        files_api.listing = lambda _path, reply=reply: reply  # type: ignore[misc]
+        assert await _settings(owner, PRIVATE, OUTBOX) == expected
+        assert not (await owner.client.get(f"{ROOT}/settings")).json()["ready"]
+    # What the record knows is refused first, without asking the workspace
+    files_api.calls.clear()
+    assert await _settings(owner, OUTBOX, OUTBOX) == (422, "same_volume")
+    assert files_api.calls == []
+    files_api.listing = None
+    assert await _settings(owner, PRIVATE, OUTBOX) == (200, None)
+    await owner.client.aclose()
+
+
+@pytest.mark.parametrize("by", ["settings", "deploy"])
+async def test_the_outbox_is_looked_at_again_before_the_first_write(
+    pool: AsyncConnectionPool, files_api: FilesApi, by: str
+) -> None:
+    env = {"CODAF_VALIDATION_OUTBOX_VOLUME": OUTBOX} if by == "deploy" else {}
+    owner = await _start(_app(pool, **env), pool, files_api)
+    assert await _settings(owner, PRIVATE, OUTBOX) == (200, None)
+    await owner.ready()
+    await _approved(owner)
+    other = f"{OUTBOX}/validations/{'a' * 32}/{'b' * 32}"
+    files_api.files[other] = b"an upload of another install"
+    assert await owner.refused("POST", "/package/send") == NOT_EMPTY
+    assert list(files_api.within(OUTBOX)) == [other]
+    async with pool.connection() as conn:
+        cur = await conn.execute("SELECT volume FROM codaf.validation_volume_roles")
+        assert await cur.fetchall() == [(PRIVATE,)]  # so it is looked at next time too
+    # The approval still stands: once the volume is clean, or another one is chosen, it goes out
+    del files_api.files[other]
+    await owner.ok("POST", "/package/send")
+    assert len(files_api.within(OUTBOX)) == 1
+    await owner.client.aclose()
 
 
 # --- What a failed send may leave behind ------------------------------------------------------

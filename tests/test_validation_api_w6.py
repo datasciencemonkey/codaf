@@ -503,6 +503,14 @@ OF_ONE: list[tuple[str, str, Any]] = [
 WITH_VOLUMES = {"/files", "/package/approve", "/package/send"}
 
 
+@pytest.fixture(autouse=True)
+def empty_volumes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """There is no workspace here to list an outbox (#445): test_validation_file_routes_w7.py."""
+    async def check_outbox(_volume: str, **_access: str) -> None: ...
+
+    monkeypatch.setattr(validations.volumes, "check_outbox", check_outbox)
+
+
 def _app(db: psycopg.AsyncConnection) -> Any:
     settings = load_settings({"CODAF_DEV_MODE": "true"})  # the validation edition
     app = create_main_app(settings=settings, broker=FakeCredentialBroker())
