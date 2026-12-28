@@ -1392,6 +1392,31 @@ def test_clearing_a_refused_token_keeps_a_newer_one() -> None:
 ITEM = "connected.uc.namespace"
 
 
+@pytest.mark.parametrize("code", ["no_running_warehouse", "warehouse_not_running", "http_503"])
+async def test_only_a_missing_warehouse_stays_named_while_it_is_tried_again(
+    rig: Rig, code: str
+) -> None:
+    """The package says it, and must not change with each try (#480)."""
+    await rig.validation()
+    await rig.work()
+    seen = []
+
+    async def do(work: Work, token: str, store: Store) -> None:
+        seen.append((await rig.row())["error_code"])
+        if len(seen) < 3:
+            raise TemporaryFailure(code)
+
+    await rig.make(do).start()
+    for n in range(1, 4):
+        await rig.settled(n)
+        if n < 3:
+            await rig.make_due()
+            rig.runners[0].kick("test")
+    kept = None if code == "http_503" else code
+    assert seen == [None, kept, kept]
+    assert (await rig.row())["error_code"] is None  # once the search worked
+
+
 class Renewal:
     """A validation whose package was sent with these statuses, and its renewal, now open."""
 

@@ -296,9 +296,21 @@ def _missed(now: Snapshot, rows: list[Row]) -> list[tuple[Row, str, str]]:
 _ANOTHER_WAY = (
     "you", "A check for this item failed twice, so show it another way: {title}."
 )
+# A pause without a warehouse lasts up to 21 minutes, and the owner may have none to start. So it
+# never holds the step: the owner is told, and goes on
+_WAREHOUSE = frozenset({"no_running_warehouse", "warehouse_not_running"})
+_LOGS_OR_ANOTHER_WAY = (
+    "you", "Your logs were not searched, because no SQL warehouse is running. Start one, then"
+    " check your logs, or show this item another way: {title}."
+)
+_ANOTHER_ONE = {
+    "demo": "upload another recording", "diagram": "upload another diagram",
+    "document": "upload another file", "repo": "point to another public repository",
+    "log": "check your logs again later",
+}
 # What to do when the owner cannot do what a failed check needs
 _NOT_POSSIBLE = " If that is not possible, check again anyway, and then"
-_ASKS_OTHERWISE = f"{_NOT_POSSIBLE} you can show it another way."
+_GOES_ON = f"{_NOT_POSSIBLE} the app goes on without it."
 _SENDS_WITHOUT = f"{_NOT_POSSIBLE} you can still send. The package says what was not compared."
 _BY_HAND = (
     " If that does not help, press \u201cAdd something we missed\u201d under Your demo, and say"
@@ -317,8 +329,10 @@ _READS = ("file_id", "repo", "commit_sha", "user_agent", "checklist")
 
 
 def _given_up(now: Snapshot, work: Row, item_id: str) -> bool:
-    """Whether two tries in a row failed to look at this for the item. The owner asked for the
-    second one, and that is enough: the check may never work, so the step goes on without it."""
+    """Whether the step goes on without this look at the item: no warehouse runs, or two tries in a
+    row failed. The owner asked for the second one, and the check may never work."""
+    if work["error_code"] in _WAREHOUSE:
+        return True
     tries = 0
     for w in reversed(now.work):  # newest first
         if (
@@ -327,7 +341,7 @@ def _given_up(now: Snapshot, work: Row, item_id: str) -> bool:
             or item_id not in (w["input"].get("item_ids") or ())
         ):
             continue
-        if w["state"] != "failed" and w["error_code"] not in _WHY_FAILED:
+        if w["state"] != "failed":
             break
         tries += 1
     return tries >= 2
@@ -335,25 +349,52 @@ def _given_up(now: Snapshot, work: Row, item_id: str) -> bool:
 
 def _next_to_show(now: Snapshot, unproven: list[ItemResult], rows: list[Row]) -> NextStepView:
     """The next item to show. ``rows``: the failed and paused readers that were given up."""
-    missed = _missed(now, rows)
-    # Another file or repository is another try, but only if it is not an admin's to solve
-    in_vain: dict[str, set[str]] = {}
-    for w, item_id, source in missed:
-        if source == "log" or w["error_code"] in _WHY_FAILED:
-            in_vain.setdefault(item_id, set()).add(source)
+    failed: dict[str, dict[str, Row]] = {}  # by item and source
+    for w, item_id, source in _missed(now, rows):
+        failed.setdefault(item_id, {})[source] = w
 
-    def no_other_way(r: ItemResult) -> bool:
-        return all(set(group) <= in_vain.get(r.item.id, set()) for group in r.unmet)
+    def untried(r: ItemResult) -> set[str]:
+        return {source for group in r.unmet for source in group} - {*failed.get(r.item.id, ())}
 
     # What the partner has only told us comes late: asking for it again leads nowhere. Last is what
-    # nothing but the failed check can show
-    first = min(unproven, key=lambda r: (no_other_way(r), r.status == "claimed"))
-    its_rows = [w for w, item_id, _ in missed if item_id == first.item.id]
-    if first.unanswered or not its_rows:
+    # nothing but the failed checks can show
+    first = min(unproven, key=lambda r: (not untried(r), r.status == "claimed"))
+    tried = failed.get(first.item.id, {})
+    if first.unanswered or not tried:
         return _about(now, first)
-    if no_other_way(first):
-        return _check_again(its_rows)
-    return _step("prove_item", first.item, _ANOTHER_WAY)
+    if untried(first):
+        no_warehouse = any(w["error_code"] in _WAREHOUSE for w in tried.values())
+        return _step(
+            "prove_item", first.item, _LOGS_OR_ANOTHER_WAY if no_warehouse else _ANOTHER_WAY)
+    if {w["error_code"] for w in tried.values()} <= {*_WHY_FAILED} - _WAREHOUSE:
+        return _check_again([*tried.values()])
+    helps = [
+        "start a SQL warehouse and check your logs" if w["error_code"] in _WAREHOUSE
+        else "ask an admin for the access that is missing, then check again"
+        if w["error_code"] in _WHY_FAILED else _ANOTHER_ONE[source]
+        for source, w in tried.items()
+    ]
+    return _step("prove_item", first.item, ("you", (
+        "Every check that can show this item failed: {title}. What can help:"
+        f" {', or '.join(dict.fromkeys(helps))}."
+    )))
+
+
+def _review(now: Snapshot) -> NextStepView:
+    """The package, with a word about logs that no warehouse was there to search."""
+    row = next((
+        m["row"] for m in compared.not_compared(now)
+        if m["source"] == "log" and m["row"] and m["row"]["error_code"] in _WAREHOUSE
+    ), None)
+    step = _step("review_package")
+    if row is not None:
+        step.text += (
+            " Your logs were not searched, because no SQL warehouse is running. If you can start"
+            " one, " + ("check again under Prove first." if row["state"] == "failed" else
+                        "the app then searches them by itself within 15 minutes.")
+            + " Or go on: the package says that they were not searched."
+        )
+    return step
 
 
 def _log_items_failed(now: Snapshot) -> bool:
@@ -392,9 +433,11 @@ def _never_compared(now: Snapshot) -> NextStepView | None:
     not compared. The words name no file: the agent reads them, and a name is the partner's.
     """
     missing = [
-        # Logs with no rows yet keep looking for a day, and hold nothing up
-        m for m in compared.not_compared(now) if not (
-            m["row"] and m["row"]["state"] == "waiting" and not m["row"]["error_code"])
+        # Logs with no rows yet keep looking for a day, and hold nothing up. Neither do logs with
+        # no warehouse to search them: ``_review`` says so
+        m for m in compared.not_compared(now) if not m["row"] or not (
+            m["row"]["error_code"] in _WAREHOUSE
+            or m["row"]["state"] == "waiting" and not m["row"]["error_code"])
     ]
     rows = {m["row"]["work_id"]: m["row"] for m in missing if m["row"]}
     paused = [w for w in rows.values() if w["state"] == "waiting"]
@@ -402,7 +445,7 @@ def _never_compared(now: Snapshot) -> NextStepView | None:
         return _step("wait_for_checks", words=_SIGN_IN_AGAIN)
     if paused:
         if any(w["error_code"] in _WHY_FAILED for w in paused):
-            return _check_again(paused)
+            return _check_again(paused, _SENDS_WITHOUT)
         return _step("wait_for_checks", words=_trying_again("Comparing your evidence", paused))
     again = [m for m in missing if m["tries"] < 2]
     if not again:
@@ -473,7 +516,9 @@ def stage_and_next_step(
         if not states.get(kind, set()) & {"received", "checked"}:
             return "show", _step(f"upload_{kind}")
     # Work that waits for a time can wait for hours, so only this holds the owner up
-    busy = {w["kind"] for w in now.work if w["state"] in ("ready", "running")}
+    # Another try without a warehouse is over in seconds, and must not take away what is on the page
+    busy = {w["kind"] for w in now.work
+            if w["state"] in ("ready", "running") and w["error_code"] not in _WAREHOUSE}
     # Work that waits for a sign-in goes on only when the owner does something
     signed_out = {w["kind"] for w in now.work if w.get("waiting_for") == "owner"}
     being_checked = {
@@ -501,7 +546,8 @@ def stage_and_next_step(
         return "show", _also_paused(now, _step("wait_for_demo"))
     failed = _readers(now, "failed")
     # A row that waits without an error found no logs yet: that can take a day
-    paused = [w for w in _readers(now, "waiting") if w["error_code"]]
+    paused = [w for state in ("waiting", "ready", "running") for w in _readers(now, state)
+              if w["error_code"] and (state == "waiting" or w["error_code"] in _WAREHOUSE)]
     # Points added by hand do as well, so an unreadable demo never holds the owner up for good
     unread = [w for w in paused if w["kind"] == "read_demo"]
     if not now.points and not now.can_send and unread:
@@ -546,11 +592,11 @@ def stage_and_next_step(
                 return "prove", _ask(now, first)
         if waits:
             if any(w["error_code"] in _WHY_FAILED for w in waits):
-                return "prove", _check_again(waits)  # it would go on by itself, but not for long
+                return "prove", _check_again(waits, _GOES_ON)
             return "prove", _step(
                 "wait_for_checks", words=_trying_again("Comparing your evidence", waits))
         if broken:
-            return "prove", _check_again(broken, _ASKS_OTHERWISE)
+            return "prove", _check_again(broken, _GOES_ON)
         if unproven:
             return "prove", _next_to_show(now, unproven, paused + failed)
         # Only a failed item that is not must-pass can still hold the score down, or no item at all
@@ -562,7 +608,7 @@ def stage_and_next_step(
         return "send", _step("send_package")
     if step := _never_compared(now) or _asked_otherwise(now):
         return "review", step
-    return "review", _step("review_package")
+    return "review", _review(now)
 
 
 def sent_path(now: Snapshot) -> str | None:
