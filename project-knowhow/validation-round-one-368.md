@@ -1,5 +1,5 @@
 ---
-description: Lessons from round one of the validation app (#368) - splitting and stacking pull requests, tests that miss what they are for, screens that say something untrue, retries and writes, what the expert panel found, owner decisions, and what is still not tested
+description: Lessons from round one of the validation app (#368) - splitting and stacking pull requests, tests that miss what they are for, screens that say something untrue, retries and writes, what the expert panel and the live run found, owner decisions, and what is still not tested
 ---
 # Lessons from round one of the validation app (#368)
 
@@ -61,7 +61,7 @@ From pull requests #402 to #437, merged on 2026-12-27 and 2026-12-28 (UTC; #424 
   turn (#422).
 - **One lock order for all.** Files dropped together deadlocked in #402. The order is in `record.py`.
 
-## What the expert panel and the critic found (2026-12-28, on 3b912f2c)
+## What the expert panel found (2026-12-28, on 3b912f2c)
 Every pull request had passed its own review. These gaps are between the parts. None is fixed yet.
 - **A status word must match something the app can prove.** "With Databricks now" shows when the zip is
   in the partner's own volume (#438). Ask of each status: what fact makes it true?
@@ -71,19 +71,37 @@ Every pull request had passed its own review. These gaps are between the parts. 
   contradiction can leave the package without a trace (#439).
 - **Measure at the largest size you accept.** Demos up to 24 hours are accepted, but reading was measured
   up to 5 minutes (#447).
-- **Test with the database connections closed in the middle of work, twice.** One closure delays a
-  comparison by about 17 minutes, and after two it can stay "running" with no timer (#446).
+- **Test with the database connections closed in the middle of work, twice.** After one database restart a
+  comparison waits about 17 minutes, and after two it can stay "running" with no timer (#446, measured
+  with a local Postgres and a fake clock).
 - **Test the second install, not only the first.** On the same database it exits without a screen (#448).
-- **What a check needs may already be in the repository.** The secret patterns were there, but the
-  package step did not use them (#444).
+- **What a check needs may already be in the repository.** The secret patterns were there, but
+  nothing checked text files or typed answers with them (#444).
+
+## What the full live run found (2026-12-28, real models, made-up files, 3b912f2c)
+From describing to sent took about 92 s with 21 model calls. All 26 answers for a connected product were
+right. A hard stop in the middle lost only the item in progress. None of the points below is fixed yet.
+- **Test with data that crosses a unit.** All earlier clips were under a minute. In a 2 minute clip the
+  model wrote 1:10 as 110 seconds (#453). Ask for a form that cannot be misread, and convert it in code.
+- **A value that is out of range is a sign, not noise.** The moments after the end of the clip were
+  dropped silently, and with them the best proof (#453).
+- **Measure "idle" after every feature was used once.** The app was silent for 18 minutes, but after one
+  chat message it asked its database about 200 times a minute until a restart (#454).
+- **What the app assumes must not turn into evidence against the user.** An unanswered question counted
+  as yes, and then an item failed because of it (#455).
 
 ## Owner decisions
+- **A demo is at most 15 minutes to start with**, all clips together (2026-12-28, #447).
+- **Tell the partner that the review is based on the Partner Well Architected Framework.** No extra stage
+  and no "I agree" (2026-12-28, #449). The checklists cover its main public requirements, not all of it.
 - **One Marketplace package holds both apps** (2026-12-27). So with developer mode off, a start must load
   no developer code beyond the short list in `tests/test_module_boundary.py`.
 
 ## Not tested yet (2026-12-28)
-- The whole path, from describing to sent, ran on a real workspace, but with a local server and made-up
-  files. `main` at 3b912f2c also started cleanly as a deployed app. Nobody has used that one signed in.
-- The progress and retry times of #433 have not been seen with a real model.
+- The deployed app was only read while signed in. The full run used the app's own start on a local server.
+- Code review of a repository with a real model, and a log search that finds rows.
+- Real screen recordings, long clips with sound, and sending a connected product.
+- A Marketplace install. The scopes and the database are declared only for bundle deploys, so it may come up
+  unable to act for its user (#440, to be confirmed).
 - `validation-files-issue-375.md` says the slowest file takes about 15 s of processor time. One review of
   #408 measured 20.2 s on a busy machine. We did not measure it again.

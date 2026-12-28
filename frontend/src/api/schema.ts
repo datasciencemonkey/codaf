@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:0e58e2288243da315bf0ecd55929074820a4c3ab2a1f2f04987567c08bf2c44c
+// shared/openapi.json sha256:0aa3081ee0fe7171c3c409371f4d647988f19a0e13253d046e7bdc7f2e4b06b8
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -7355,6 +7355,11 @@ export interface components {
             approved_at: string | null;
             /** Written At */
             written_at: string | null;
+            /**
+             * Package Path
+             * @description As in ValidationView; null unless written
+             */
+            package_path: string | null;
         };
         /** PointAnswerBody */
         PointAnswerBody: {
@@ -8740,6 +8745,11 @@ export interface components {
             points: components["schemas"]["PointView"][];
             /** Files */
             files: components["schemas"]["FileView"][];
+            /**
+             * Package Path
+             * @description The full path of the package that was sent, in the partner's own outbox. Databricks is not told of it. Null: not sent
+             */
+            package_path: string | null;
             /**
              * Outbox Leftover
              * @description A failed send may have left this package in the outbox, and it is no longer what was approved. The app tries to remove it after every change and send, and shows it here until it is sure that it is gone for good; it can be deleted by hand too. Null: nothing is left

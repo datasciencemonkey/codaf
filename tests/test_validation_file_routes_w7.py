@@ -304,6 +304,10 @@ async def test_a_file_leaves_only_in_the_package_the_owner_approved(
     assert (written["state"], written["manifest"]) == ("written", draft["manifest"])
     assert written["written_at"] and written["stops"] == ["already_sent"]
     assert not written["can_send"]
+    # Where it is, so that the partner can tell their Databricks contact (#438)
+    assert written["package_path"] in api.files
+    assert (await owner.ok("GET", ""))["package_path"] == written["package_path"]
+    assert draft["package_path"] is approved["package_path"] is None
     ((path, body),) = api.within(OUTBOX).items()
     cycle = (await owner.ok("GET", ""))["cycle"]["cycle_id"]
     assert re.fullmatch(rf"{OUTBOX}/{cycle}-[0-9a-f]{{32}}\.zip", path)
