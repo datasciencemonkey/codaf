@@ -1,7 +1,6 @@
 import { useId, useState } from "react";
 import type { ValidationView } from "../api/validations";
-import { waysToShow } from "./checklistModel";
-import { CheckAgain } from "./Item";
+import { CheckAgain, waysFor } from "./Item";
 import { usePage } from "./page";
 import { Copy, Panel } from "./parts";
 import { asksToCheck, atAbout, comparisonPaused, gapsOf, waitsOf } from "./waits";
@@ -54,7 +53,7 @@ export function ChecksPanel({ part }: { part: "show" | "prove" }) {
   const { retries, logsAt, logsHeld, needs, unchecked } = waitsOf(view, part);
   const item = view.items.find((i) => i.item_id === view.next_step.item_id);
   // With the logs open in the step, that is where it says when they are searched again
-  const logsInStep = item !== undefined && waysToShow(item)[0] === "log";
+  const logsInStep = item !== undefined && waysFor(view, item)[0] === "log";
   const logsButton = logsInStep && view.user_agent_product !== null && !logsHeld;
   const quietUntil = logsInStep ? null : logsAt;
   const paused = comparisonPaused(view);

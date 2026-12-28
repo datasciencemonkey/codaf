@@ -5,66 +5,55 @@ import { Go, Outcome, Panel } from "./parts";
 import { answerFirst, becauseOf, GROUP, itemsBehind, itemsLeft, mention, questionsFor } from "./questions";
 import { useDoing } from "./useValidation";
 
-type Answers = Readonly<Record<string, boolean>>;
+/** A choice that is not saved yet, and the form it was made in. */
+type Choices = Readonly<Record<string, { value: boolean; by: string }>>;
 
 /**
  * The choices that are not saved yet, by validation. A question can be on the page twice, in an
  * open row and in the list: both show the same choice, or the last one saved would win without a
- * word (#480). A choice goes once it is saved, or when no form shows its question any more.
+ * word (#480). Only the form it was made in saves it, asks for its reason, and takes it along when
+ * it goes: a reason given in one place is never stored for a choice made in another.
  */
-const unsaved = new Map<string, Answers>();
-const shownBy = new Map<string, number>();
+const unsaved = new Map<string, Choices>();
 const listeners = new Set<() => void>();
-const NONE: Answers = {};
-
-function change(id: string, next: Answers) {
-  if (Object.keys(next).length > 0) unsaved.set(id, next);
-  else unsaved.delete(id);
-  listeners.forEach((tell) => tell());
-}
-
-const drop = (id: string, factId: string) => {
-  const { [factId]: _, ...rest } = unsaved.get(id) ?? NONE;
-  change(id, rest);
-};
+const NONE: Choices = {};
 
 const listen = (tell: () => void) => {
   listeners.add(tell);
   return () => void listeners.delete(tell);
 };
 
-const useUnsaved = (id: string) => useSyncExternalStore(listen, useCallback(() => unsaved.get(id) ?? NONE, [id]));
+const choicesOf = (id: string) => unsaved.get(id) ?? NONE;
 
-/** Counts the forms that show a question. */
-function useShown(id: string, factId: string) {
-  useEffect(() => {
-    const key = `${id}:${factId}`;
-    shownBy.set(key, (shownBy.get(key) ?? 0) + 1);
-    return () => {
-      const left = shownBy.get(key)! - 1;
-      if (left > 0) return void shownBy.set(key, left);
-      shownBy.delete(key);
-      drop(id, factId);
-    };
-  }, [id, factId]);
+function change(id: string, next: Choices) {
+  unsaved.set(id, next);
+  listeners.forEach((tell) => tell());
 }
 
-function YesNo({ fact, value, because, said, saved, busy, onChange }: { fact: Fact; value: boolean | undefined; because?: string; said: boolean; saved: boolean; busy: boolean; onChange(value: boolean): void }) {
+/** Takes away the choice for a question, if it is still the one made in this form. */
+function drop(id: string, factId: string, by: string) {
+  if (choicesOf(id)[factId]?.by !== by) return;
+  const { [factId]: _, ...rest } = choicesOf(id);
+  change(id, rest);
+}
+
+function YesNo({ fact, value, because, form, elsewhere, said, saved, busy, onChange }: { fact: Fact; value: boolean | undefined; because?: string; form: string; elsewhere: boolean; said: boolean; saved: boolean; busy: boolean; onChange(value: boolean): void }) {
   // Taken from what they showed us, and not answered by them: chosen, but said to be ours
   const assumed = because !== undefined && value === undefined;
   const id = useId();
-  useShown(usePage().id, fact.fact_id);
+  const { id: validation } = usePage();
+  useEffect(() => () => drop(validation, fact.fact_id, form), [validation, fact.fact_id, form]);
   return (
     <div className="fp-val-question" role="radiogroup" aria-labelledby={`${id}-q`}>
       {said ? <p>Your answer<span className="fp-visually-hidden" id={`${id}-q`}>{fact.question}</span></p> : <p id={`${id}-q`}>{fact.question}</p>}
-      {(because || saved) && <p className="fp-val-note">{saved ? "Saved." : because}</p>}
+      {(because || saved || elsewhere) && <p className="fp-val-note">{saved ? "Saved." : elsewhere ? "You chose this in another place on this page. Save it there, or choose here." : because}</p>}
       <div className="fp-val-yesno">
         {([true, false] as const).map((v) => (
           <label key={String(v)} data-on={value === v || undefined} data-assumed={(assumed && v) || undefined}>
-            <input type="radio" name={id} disabled={busy} checked={value === v || (assumed && v)} onChange={() => onChange(v)} onClick={() => { if (assumed && v) onChange(v); }}
+            <input type="radio" name={id} disabled={busy} checked={value === v || (assumed && v)} onChange={() => onChange(v)} onClick={() => { if ((assumed && v) || (elsewhere && value === v)) onChange(v); }}
               // Space on a radio that is already chosen fires nothing at all in Chrome
               onKeyDown={(e) => {
-                if (!assumed || !v || e.key !== " ") return;
+                if (e.key !== " " || !((assumed && v) || (elsewhere && value === v))) return;
                 e.preventDefault();
                 onChange(v);
               }} />
@@ -99,9 +88,11 @@ function useHeld(next: readonly Fact[], elsewhere: ReadonlySet<string>) {
  */
 function Group({ facts, because, primary = false, note = "Not sure about one? Leave it empty: its items stay on your list.", onTouch, onSaved }: { facts: readonly Fact[]; primary?: boolean; note?: string; because?: Readonly<Record<string, string>>; onTouch?(): void; onSaved?(tookOff: number): void }) {
   const { id: validation, view, write } = usePage();
-  const choices = useUnsaved(validation);
-  const answers: Answers = Object.fromEntries(facts.flatMap((f) => {
-    const value = choices[f.fact_id] ?? f.value;
+  const form = useId();
+  const choices = useSyncExternalStore(listen, useCallback(() => choicesOf(validation), [validation]));
+  const mine = (f: Fact) => choices[f.fact_id]?.by === form;
+  const answers: Readonly<Record<string, boolean>> = Object.fromEntries(facts.flatMap((f) => {
+    const value = choices[f.fact_id]?.value ?? f.value;
     return value === null ? [] : [[f.fact_id, value]];
   }));
   // Saved here: these follow a new reason. An answer given in another place keeps its own
@@ -118,9 +109,17 @@ function Group({ facts, because, primary = false, note = "Not sure about one? Le
     focused.current = null;
   }, [busy]);
   const id = useId();
-  const mine = (f: Fact) => choices[f.fact_id] !== undefined || own.includes(f.fact_id);
-  const changed = facts.filter((f) => mine(f) && (answers[f.fact_id] !== f.value || (answers[f.fact_id] === false && reason.trim() !== f.reason)));
-  const no = facts.some((f) => mine(f) && answers[f.fact_id] === false);
+  const here = (f: Fact) => mine(f) || (own.includes(f.fact_id) && !choices[f.fact_id]);
+  const changed = facts.filter((f) => here(f) && (answers[f.fact_id] !== f.value || (answers[f.fact_id] === false && reason.trim() !== f.reason)));
+  const nos = facts.filter((f) => here(f) && answers[f.fact_id] === false).map((f) => f.fact_id);
+  const no = nos.length > 0;
+  // A reason stays only while a question it was typed for still has a no: the next no is about another one
+  const [reasonFor, setReasonFor] = useState<readonly string[]>(() => facts.map((f) => f.fact_id));
+  if (facts.length > 1 && reason !== "" && !nos.some((f) => reasonFor.includes(f))) setReason("");
+  const explain = (text: string) => {
+    setReason(text);
+    setReasonFor(nos);
+  };
   const unexplained = no && !reason.trim();
   const partly = error !== null && saved.done > 0;
   const ready = changed.length > 0 && !unexplained;
@@ -138,8 +137,7 @@ function Group({ facts, because, primary = false, note = "Not sure about one? Le
         void run(async () => {
           for (const f of changed) {
             after = itemsLeft(await write((api, v) => api.setFact(v, f.fact_id, answers[f.fact_id], answers[f.fact_id] ? undefined : reason.trim())));
-            // Unless it was changed in the other place meanwhile
-            if (unsaved.get(validation)?.[f.fact_id] === answers[f.fact_id]) drop(validation, f.fact_id);
+            drop(validation, f.fact_id, form); // unless it was changed in the other place meanwhile
             setOwn((before) => [...before, f.fact_id]);
             done += 1;
             setSaved({ done, of });
@@ -154,18 +152,18 @@ function Group({ facts, because, primary = false, note = "Not sure about one? Le
     >
       <div className="fp-val-questions">
         {facts.map((f) => (
-          <YesNo key={f.fact_id} fact={f} value={answers[f.fact_id]} because={because?.[f.fact_id]} said={primary} saved={partly && !changed.includes(f) && answers[f.fact_id] !== undefined} busy={busy} onChange={(v) => {
+          <YesNo key={f.fact_id} fact={f} value={answers[f.fact_id]} because={because?.[f.fact_id]} form={form} elsewhere={choices[f.fact_id] !== undefined && !mine(f)} said={primary} saved={partly && !changed.includes(f) && answers[f.fact_id] !== undefined} busy={busy} onChange={(v) => {
             onTouch?.();
-            change(validation, { ...unsaved.get(validation), [f.fact_id]: v });
+            change(validation, { ...choicesOf(validation), [f.fact_id]: { value: v, by: form } });
           }} />
         ))}
       </div>
       {no && (
         <div className="fp-val-field">
-          <label htmlFor={id}>Why not? One line, for the partner engineer</label>
-          <input id={id} className="fp-val-input" value={reason} maxLength={1000} disabled={busy} onChange={(e) => setReason(e.target.value)} />
+          <label htmlFor={id}>Why not? One line{nos.length > 1 ? ` for all ${nos.length} answers with no` : ""}, for the partner engineer</label>
+          <input id={id} className="fp-val-input" value={reason} maxLength={1000} disabled={busy} onChange={(e) => explain(e.target.value)} />
           {reason === "" && !busy && (
-            <button type="button" className="fp-val-quiet fp-val-start" onClick={() => setReason("Our product does not do this.")}>Use “Our product does not do this.”</button>
+            <button type="button" className="fp-val-quiet fp-val-start" onClick={() => explain("Our product does not do this.")}>Use “Our product does not do this.”</button>
           )}
         </div>
       )}

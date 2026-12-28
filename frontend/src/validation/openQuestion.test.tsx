@@ -115,23 +115,53 @@ it("shows one unsaved choice wherever its question is, and saves the reason give
   const inList = places().find((g) => !row.contains(g))!;
   const list = within(inList.closest("form")!);
 
-  fireEvent.click(within(inList).getByRole("radio", { name: "No", hidden: true }));
+  const other = list.getAllByRole("radiogroup", { hidden: true }).find((g) => g !== inList)!;
+  const save = () => list.getByRole("button", { name: /^Save/, hidden: true }) as HTMLButtonElement;
+  const no = (group: HTMLElement) => fireEvent.click(within(group).getByRole("radio", { name: "No", hidden: true }));
+
+  no(inList);
   expect(chosen()).toEqual([[false, true], [false, true]]);
   fireEvent.change(list.getByLabelText(/^Why not/), { target: { value: "From the list." } });
-  fireEvent.click(within(inRow).getByRole("radio", { name: "Yes" }));
-  expect(chosen()).toEqual([[true, false], [true, false]]);
-  fireEvent.click(within(inRow).getByRole("radio", { name: "No" }));
+  // Chosen again in the row, it is the row's: the list asks for no reason, and forgets the one it had
+  no(inRow);
+  expect(list.queryByLabelText(/^Why not/)).toBeNull();
+  expect(within(inList).getByText(/^You chose this in another place on this page/)).toBeTruthy();
+  fireEvent.click(within(other).getByRole("radio", { name: /^Yes/, hidden: true }));
+  expect(save().disabled).toBe(false);
+  no(other);
+  expect((list.getByLabelText(/^Why not/) as HTMLInputElement).value).toBe("");
 
   // The button is off, and a screen reader hears why
   const why = within(row).getAllByRole("status").find((s) => s.textContent === "Say why not first.")!;
   expect(why).toBeTruthy();
   fireEvent.change(within(row).getByLabelText(/^Why not/), { target: { value: "From the row." } });
   expect(why.isConnected && why.textContent).toBe("");
+
+  // The list saves its own answer only
+  fireEvent.change(list.getByLabelText(/^Why not/), { target: { value: "For the other one." } });
+  const before = Object.keys(v.facts);
+  await act(async () => fireEvent.click(save()));
+  await waitFor(() => expect(Object.keys(v.facts).length).toBe(before.length + 1));
+  expect(Object.entries(v.facts).filter(([id]) => !before.includes(id)).map(([, f]) => f.reason)).toEqual(["For the other one."]);
+  expect(v.facts.writes_data).toBeUndefined();
   await act(async () => fireEvent.click(within(row).getByRole("button", { name: "Save my answer" })));
   await waitFor(() => expect(v.facts.writes_data).toMatchObject({ value: false, reason: "From the row." }));
-  // What is left in the list does not replace it with its own reason
-  await act(async () => void fireEvent.submit(inList.closest("form") ?? document.createElement("form")));
-  expect(v.facts.writes_data.reason).toBe("From the row.");
+});
+
+it("never keeps a reason for a question it was not typed for", async () => {
+  open((v) => delete v.facts.uses_jdbc);
+  await asked();
+  const form = within(screen.getAllByRole("button", { name: "Save answers" })[0].closest("form")!);
+  const [first, second] = form.getAllByRole("radiogroup");
+  const pick = (group: HTMLElement, name: string) => fireEvent.click(within(group).getByRole("radio", { name }));
+  const why = () => form.getByLabelText(/^Why not/) as HTMLInputElement;
+  pick(first, "No");
+  fireEvent.change(why(), { target: { value: "For the first." } });
+  pick(second, "No");
+  expect([why().value, form.getByText(/^Why not/).textContent]).toEqual(["For the first.", "Why not? One line for all 2 answers with no, for the partner engineer"]);
+  pick(first, "Yes");
+  expect(why().value).toBe("");
+  expect((form.getByRole("button", { name: "Save answers" }) as HTMLButtonElement).disabled).toBe(true);
 });
 
 it("forgets an unsaved choice once no form shows its question", async () => {
