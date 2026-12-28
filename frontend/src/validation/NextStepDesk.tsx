@@ -116,9 +116,10 @@ function Task({ step, onShowAnswers, onShowMore, sent, onSent, onLate }: TaskPro
     case "upload_demo":
       return (
         <>
-          {/* One thing at a time: before the first upload ever, its two volumes come first */}
-          {settings?.ready !== false && <WhatToRecord key={view.track} />}
+          {/* First, for whoever has a recording already. What to record is right below it */}
           <UploadBox kind="demo" primary />
+          {/* One thing at a time: before the first upload ever, its two volumes come first */}
+          {settings?.ready !== false && <WhatToRecord />}
         </>
       );
     case "upload_diagram":

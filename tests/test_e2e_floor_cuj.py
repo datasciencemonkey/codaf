@@ -2136,7 +2136,13 @@ def _what_to_record_comes_first(page: Any, pg_dsn: str, shot: Callable[[str], No
     before = page.url
     basis = page.locator(".fp-val-basis")
     basis.get_by_text("Each partner type has a checklist here.").wait_for()
-    page.get_by_role("button", name="Choose your partner type").wait_for()
+    page.get_by_role("button", name="Choose your partner type").focus()
+    page.keyboard.press("Enter")
+    page.wait_for_function("() => document.activeElement.type === 'radio'")
+    page.get_by_role("button", name="Cancel").focus()
+    page.keyboard.press("Enter")
+    page.wait_for_function(
+        "() => document.activeElement.innerText === 'Choose your partner type'")
     page.get_by_role("link", name="All validations").click()
     page.get_by_role("link", name="Start another").click()
     page.get_by_role("textbox", name="Your company").fill("Acme")
@@ -2150,20 +2156,25 @@ def _what_to_record_comes_first(page: Any, pg_dsn: str, shot: Callable[[str], No
     assert page.get_by_role("checkbox").count() == 0
     page.get_by_role("button", name="Save the description").click()
     desk = page.locator(".fp-val-desk")
-    desk.get_by_role("heading", name="3 questions first").wait_for()
+    desk.get_by_role("heading", name="What to record: 3 questions first").wait_for()
     desk.get_by_role("button", name="Choose a recording").wait_for()  # nothing is in its way
     shot("record-questions")
     asked = desk.get_by_role("radiogroup")
     asked.filter(has_text="write, stage or manage").get_by_role("radio", name="Yes").check()
+    asked.filter(has_text="Do people sign in").get_by_role("radio", name="Yes").check()
     asked.filter(has_text="Genie").get_by_role("radio", name="No").check()
     desk.get_by_role("button", name=re.compile("^Use ")).click()
     desk.get_by_role("button", name="Save answers").click()
-    desk.get_by_role("heading", name="What to record").wait_for()
+    desk.get_by_role("heading", name="What to record", exact=True).wait_for()
     parts = desk.locator(".fp-val-plan-parts h5").all_inner_texts()
-    assert parts == ["Connect it to Databricks", "Use it on data"]
-    desk.get_by_text("Show the whole setup from the first screen").wait_for()
+    assert parts[:2] == ["Connect it to Databricks", "Use it on data"]
+    desk.get_by_text("Show a person signing in to Databricks with OAuth").wait_for()
+    desk.get_by_text("If it loads data into Databricks:").wait_for()
+    # Whoever has a recording already sees where it goes without scrolling
+    button = desk.get_by_role("button", name="Choose a recording").bounding_box()
+    assert button["y"] + page.evaluate("scrollY") + button["height"] < page.viewport_size["height"]
     desk.get_by_text("is proven with your code or your logs").wait_for()
-    assert desk.get_by_text("Genie answer").count() == 0
+    assert desk.get_by_text("Explore in Genie").count() == 0
     shot("record")
     with psycopg.connect(pg_dsn, autocommit=True) as db:
         assert db.execute("SELECT count(*) FROM codaf.validation_files").fetchone() == (0,)

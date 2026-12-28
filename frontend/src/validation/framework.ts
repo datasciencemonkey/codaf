@@ -7,6 +7,12 @@ import type { PartnerType } from "../api/validations";
  */
 export const FRAMEWORK = "Partner Well Architected Framework (PWAF)";
 export const FRAMEWORK_PAGE = "https://isvpartners.databricks.com/docs/intro/intro";
+export const REVIEWS_PAGE = "https://isvpartners.databricks.com/docs/intro/partner-well-architected-reviews";
+/** The framework's own page does not name these two reviews; the page about the reviews does. */
+export const NEEDS_REVIEWS_PAGE: Readonly<Partial<Record<PartnerType, string>>> = {
+  mcpm: "How Databricks reviews MCP servers",
+  delta_sharing: "How Databricks reviews data sharing",
+};
 
 const REVIEWED_AGAINST: Readonly<Record<PartnerType, string>> = {
   connected_isv: `Databricks reviews your product against the ${FRAMEWORK}, so your product should follow it. This checklist covers the main public requirements for connected products, not the whole framework. Databricks makes the decision.`,

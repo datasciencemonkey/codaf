@@ -332,6 +332,10 @@ p.fp-val-basis > a.fp-link {
   font-weight: 500;
 }
 
+.fp-val-plan > .fp-val-shots {
+  margin-top: 0;
+}
+
 .fp-val-plan-title:focus-visible {
   outline: none;
 }
@@ -361,38 +365,48 @@ p.fp-val-basis > a.fp-link {
 
 .fp-val-plan-shots {
   grid-column: 2;
+  min-width: 0;
+}
+
+.fp-val-plan-shots > ul {
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.fp-val-plan-shots > li {
+.fp-val-plan-shots li {
   padding: var(--space-2) 0;
   border-bottom: 1px solid var(--rule);
 }
 
-.fp-val-plan-shots > li > .fp-val-note {
+.fp-val-plan-shots li > .fp-val-note {
   display: block;
 }
 
-.fp-val-plan-maybe {
-  display: grid;
-  gap: var(--space-3);
-  padding-top: var(--space-2);
-}
-
-.fp-val-plan .fp-val-facts > dd {
+/* What stands under it is one step in: it may not be for this product */
+.fp-val-plan-if {
+  padding-top: var(--space-3);
   font-size: 13px;
   line-height: 20px;
+  font-weight: 500;
+}
+
+.fp-val-plan-if + ul {
+  padding-left: var(--space-4);
+}
+
+.fp-val-fold > .fp-val-plan,
+.fp-val-fold > .fp-val-facts {
+  padding-top: var(--space-2);
 }
 
 .fp-val-more {
   margin-top: var(--space-5);
 }
 
-.fp-val-fold > .fp-val-plan,
-.fp-val-fold > .fp-val-facts {
-  padding-top: var(--space-2);
+.fp-val-plan .fp-val-facts > dd {
+  font-size: 13px;
+  line-height: 20px;
 }
 
 /* ---------------------------------------------------------------- buttons */
