@@ -9189,21 +9189,6 @@
             ],
             "description": "Null: a package from before it had any"
           },
-          "fact_questions": {
-            "anyOf": [
-              {
-                "items": {
-                  "$ref": "#/components/schemas/PackageQuestionView"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Fact Questions",
-            "description": "The words of the questions that facts and items name by id. Null: a package from before it had them"
-          },
           "commit_sha": {
             "anyOf": [
               {
@@ -9245,7 +9230,6 @@
           "facts",
           "items",
           "pages",
-          "fact_questions",
           "commit_sha",
           "app_version"
         ],
@@ -9448,26 +9432,6 @@
           "start_s"
         ],
         "title": "PackagePointView"
-      },
-      "PackageQuestionView": {
-        "properties": {
-          "fact_id": {
-            "type": "string",
-            "title": "Fact Id"
-          },
-          "question": {
-            "type": "string",
-            "title": "Question",
-            "description": "As the checklist of this check has it"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "fact_id",
-          "question"
-        ],
-        "title": "PackageQuestionView"
       },
       "PackageView": {
         "properties": {

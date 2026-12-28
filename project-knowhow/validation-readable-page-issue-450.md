@@ -21,8 +21,8 @@ Code: `backend/codaf/validation/readable.py`, `build_manifest` in `package.py`. 
 - **Only `_text` puts a value on a page.** The test puts the same hostile text in every field and compares the tags with
   those for plain words. There are no links, not even to the files in the zip: in the app they would lead nowhere.
 - **In the app the page is untrusted.** Show `pages[].html` only in a frame with an empty `sandbox`.
-- **The words of the questions are in the manifest** (`fact_questions`), from the checklist version of this check.
-  That file is never edited, so an update does not change an approved package. A question of another checklist shows its id.
+- **The words of the yes or no questions are from the checklist version that the manifest names** (`_asked_in`), when the page
+  is made. That file is never edited, so an update changes no approved page. The id stands beside them.
 - **What the partner typed is never a heading.** A product can be called "Databricks has approved this", so names
   stand under a label that says whose words they are. A new field with a name needs the same.
 - **Each must-have is accounted for on the evidence page:** listed by what is missing or speaks against it, or covered by the
