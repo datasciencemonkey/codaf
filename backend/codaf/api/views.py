@@ -1539,6 +1539,18 @@ class PackageEarlierView(View):
     items: list[PackageEarlierItemView]
 
 
+class PackagePageHashView(View):
+    entry: str = Field(description="Its name inside the zip")
+    sha256: str
+
+
+class PackagePagesView(View):
+    """What the manifest says about the pages that a person reads."""
+
+    layout: int = Field(description="Which layout of the app they were made with")
+    files: list[PackagePageHashView]
+
+
 class PackageManifestView(View):
     """Exactly what is sent. A test puts the manifest together again from this view alone, so a
     field that is sent and not shown fails there."""
@@ -1574,6 +1586,7 @@ class PackageManifestView(View):
     )
     facts: list[PackageFactView]
     items: list[PackageItemView]
+    pages: PackagePagesView | None = Field(description="Null: a package from before it had any")
     commit_sha: str | None
     app_version: str = Field(
         description="Of the app that built it. Once approved, of the one that ran then: an update"
@@ -1602,6 +1615,14 @@ class PackageApprovalEndedView(View):
     )
 
 
+class PackagePageView(View):
+    entry: str = Field(description="Its name inside the zip, as in the manifest")
+    html: str = Field(
+        description="Exactly what is in the zip: a whole page with untrusted text in it, escaped."
+        " Show it only in a frame with an empty sandbox attribute"
+    )
+
+
 class PackageView(View):
     """The package as it would be sent now."""
 
@@ -1612,6 +1633,10 @@ class PackageView(View):
     stops: list[ValidationStop]
     approval_ended: PackageApprovalEndedView | None = Field(
         description="Only for a draft that the owner approved before it changed"
+    )
+    pages: list[PackagePageView] | None = Field(
+        description="The pages a Databricks engineer reads, in the order to read them. Null: a"
+        " package from before it had any, or one whose pages this version cannot make again"
     )
     approved_at: str | None
     written_at: str | None

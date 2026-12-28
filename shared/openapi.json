@@ -9178,6 +9178,17 @@
             "type": "array",
             "title": "Items"
           },
+          "pages": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PackagePagesView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null: a package from before it had any"
+          },
           "commit_sha": {
             "anyOf": [
               {
@@ -9218,6 +9229,7 @@
           "left_out_points",
           "facts",
           "items",
+          "pages",
           "commit_sha",
           "app_version"
         ],
@@ -9249,6 +9261,71 @@
           "end_s"
         ],
         "title": "PackageMomentView"
+      },
+      "PackagePageHashView": {
+        "properties": {
+          "entry": {
+            "type": "string",
+            "title": "Entry",
+            "description": "Its name inside the zip"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "entry",
+          "sha256"
+        ],
+        "title": "PackagePageHashView"
+      },
+      "PackagePageView": {
+        "properties": {
+          "entry": {
+            "type": "string",
+            "title": "Entry",
+            "description": "Its name inside the zip, as in the manifest"
+          },
+          "html": {
+            "type": "string",
+            "title": "Html",
+            "description": "Exactly what is in the zip: a whole page with untrusted text in it, escaped. Show it only in a frame with an empty sandbox attribute"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "entry",
+          "html"
+        ],
+        "title": "PackagePageView"
+      },
+      "PackagePagesView": {
+        "properties": {
+          "layout": {
+            "type": "integer",
+            "title": "Layout",
+            "description": "Which layout of the app they were made with"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/PackagePageHashView"
+            },
+            "type": "array",
+            "title": "Files"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "layout",
+          "files"
+        ],
+        "title": "PackagePagesView",
+        "description": "What the manifest says about the pages that a person reads."
       },
       "PackagePointView": {
         "properties": {
@@ -9409,6 +9486,21 @@
             ],
             "description": "Only for a draft that the owner approved before it changed"
           },
+          "pages": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PackagePageView"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pages",
+            "description": "The pages a Databricks engineer reads, in the order to read them. Null: a package from before it had any, or one whose pages this version cannot make again"
+          },
           "approved_at": {
             "anyOf": [
               {
@@ -9453,6 +9545,7 @@
           "can_send",
           "stops",
           "approval_ended",
+          "pages",
           "approved_at",
           "written_at",
           "package_path"

@@ -70,6 +70,8 @@ from codaf.api.views import (
     PackageItemView,
     PackageLeftOutPointView,
     PackageManifestView,
+    PackagePagesView,
+    PackagePageView,
     PackagePointView,
     PackageView,
     PointView,
@@ -922,6 +924,7 @@ def _manifest_view(manifest: dict[str, Any]) -> PackageManifestView:
         ],
         left_out_points=[PackageLeftOutPointView(**p) for p in manifest["left_out_points"]]
         if "left_out_points" in manifest else None,
+        pages=PackagePagesView(**manifest["pages"]) if "pages" in manifest else None,
         facts=[
             PackageFactView(fact_id=f["id"], value=f["value"], reason=f["reason"])
             for f in manifest["facts"]
@@ -1740,6 +1743,8 @@ async def _package_view(db: DbTarget, validation_id: str, request: Request) -> P
         can_send=now.can_send and now.is_open,
         stops=_stops(now),
         approval_ended=ended,
+        pages=[PackagePageView(entry=name, html=page) for name, page in pages.items()]
+        if (pages := package.pages_of(manifest)) is not None else None,
         approved_at=_at(settled.get("approved_at")),
         # On an approved row it is when a write began that did not end well
         written_at=_at(settled.get("written_at")) if state == "written" else None,

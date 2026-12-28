@@ -30,7 +30,7 @@ from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
 from codaf.protocols import FakeCredentialBroker
-from codaf.validation import agent_state, compared, file_checks, package, record, volumes
+from codaf.validation import agent_state, compared, file_checks, package, readable, record, volumes
 from codaf.validation.status import FILE_SOURCES
 from test_validation_file_checks_w7 import SECRETS, git, mp4, mvhd, pdf, png
 
@@ -315,6 +315,7 @@ async def test_a_file_leaves_only_in_the_package_the_owner_approved(
         assert reasons == ["a package was sent"]  # it set the date of the next check
         assert changed.is_set()
     assert (written["state"], written["manifest"]) == ("written", draft["manifest"])
+    assert written["pages"] == approved["pages"] == draft["pages"]
     assert written["written_at"] and written["stops"] == ["already_sent"]
     assert not written["can_send"]
     # Where it is, so that the partner can tell their Databricks contact (#438)
@@ -326,7 +327,11 @@ async def test_a_file_leaves_only_in_the_package_the_owner_approved(
     assert re.fullmatch(rf"{OUTBOX}/{cycle}-[0-9a-f]{{32}}\.zip", path)
     with zipfile.ZipFile(io.BytesIO(body)) as archive:
         manifest = archive.read("manifest.json")
-        inside = {n.partition("-")[2]: archive.read(n) for n in archive.namelist()[1:]}
+        # The page that was shown before the approval is the one that was sent, to the byte (#450)
+        shown = {p["entry"]: p["html"].encode() for p in draft["pages"]}
+        assert list(shown) == ["read-first.html", "app-results.html"]
+        assert {name: archive.read(name) for name in shown} == shown
+        inside = {n.partition("-")[2]: archive.read(n) for n in archive.namelist()[3:]}
     assert hashlib.sha256(manifest).hexdigest() == draft["manifest_sha256"]
     assert inside == sent and b"SOURCE" not in body and b"client.py" not in body
     listed = {f["name"]: f["sha256"] for f in json.loads(manifest)["files"]}
@@ -578,6 +583,9 @@ async def test_an_approval_for_another_outbox_does_not_read_as_approved(
     # The app was updated too, but that is not why: only the outbox is named
     before = package.__version__
     monkeypatch.setattr(package, "__version__", "98.0.0")
+    monkeypatch.setitem(
+        readable.LAYOUTS, 2, lambda manifest, asked: {"read-first.html": "Other words"})
+    monkeypatch.setattr(readable, "LAYOUT", 2)
     assert await owner.refused("POST", "/package/send") == (409, "outbox_changed")
     now = await owner.ok("GET", "/package")
     assert (now["state"], now["approval_ended"]) == (

@@ -6,6 +6,7 @@ import ast
 import asyncio
 import contextlib
 import hashlib
+import html
 import io
 import json
 import tempfile
@@ -22,7 +23,7 @@ from psycopg_pool import AsyncConnectionPool
 
 import codaf
 from codaf.api.validations import stage_and_next_step
-from codaf.validation import compared, package, record
+from codaf.validation import compared, package, readable, record
 from codaf.validation.demo import MAX_POINTS
 from codaf.validation.gateway import AuthExpired, PermanentFailure, TemporaryFailure
 from test_validation_file_checks_w7 import SECRETS
@@ -148,6 +149,13 @@ async def test_the_manifest_holds_what_the_design_lists_and_nothing_private(
     assert (await _manifest(db_conn, vid))[1] == sha256
     assert b"leak" not in text.lower() and OWNER.encode() not in text
     assert b"/Volumes" not in text
+    # Nor on the pages (#450), which have the same rule: no code, no path of it, no reasoning
+    pages = package.pages_of(manifest)
+    assert pages is not None
+    for page in pages.values():
+        assert "leak" not in page.lower() and OWNER not in page and "/Volumes" not in page
+        assert "src/" not in page
+    assert "We use OAuth" in pages["read-first.html"] and "Older words" not in str(pages)
     for word in (b"passed", b"certified"):
         assert word not in text.lower()
 
@@ -925,7 +933,11 @@ async def test_an_approved_package_is_sent_once(pool: AsyncConnectionPool) -> No
     assert snap.cycle["sent_at"] is not None and snap.validation["next_check_at"] is not None
     with zipfile.ZipFile(io.BytesIO(body)) as sent:
         assert sent.testzip() is None
-        assert sent.namelist() == ["manifest.json", *(f["entry"] for f in manifest["files"])]
+        pages = {p["entry"]: p["sha256"] for p in manifest["pages"]["files"]}
+        assert sent.namelist() == [
+            "manifest.json", "read-first.html", "app-results.html",
+            *(f["entry"] for f in manifest["files"])]
+        assert {n: hashlib.sha256(sent.read(n)).hexdigest() for n in pages} == pages
         assert hashlib.sha256(sent.read("manifest.json")).hexdigest() == sha256
         for file in manifest["files"]:
             assert sent.read(file["entry"]) == _bytes(file["file_id"])
@@ -1169,7 +1181,11 @@ async def test_an_update_of_the_app_takes_back_no_approval(
         await volumes.send(pool, vid)
 
     monkeypatch.setattr(package, "__version__", "99.0.0")
-    assert (await _manifest(pool, vid))[0]["app_version"] == "99.0.0"  # what is new says so
+    monkeypatch.setitem(
+        readable.LAYOUTS, 2, lambda manifest, asked: {"read-first.html": "Other words"})
+    monkeypatch.setattr(readable, "LAYOUT", 2)
+    now = (await _manifest(pool, vid))[0]
+    assert (now["app_version"], now["pages"]["layout"]) == ("99.0.0", 2)  # what is new says so
     assert await _stands(pool, vid)
     assert await package.approve(pool, vid, sha256, owner=OWNER) == package_id
     volumes.on_write = None
@@ -1192,10 +1208,70 @@ async def test_a_change_after_an_update_still_ends_the_approval(
     assert volumes.writes == []
 
 
+@pytest.mark.parametrize("approved_before", ["there were pages", "the layout was dropped"])
+async def test_an_approval_of_other_pages_is_asked_for_again(
+    pool: AsyncConnectionPool, monkeypatch: pytest.MonkeyPatch, approved_before: str
+) -> None:
+    """#450: the partner approves the very pages, so ones they never saw end the approval."""
+    vid, build = await _ready(pool), package.build_manifest
+
+    def without_pages(now: record.Snapshot, **given: Any) -> tuple[dict[str, Any], str]:
+        manifest = {k: v for k, v in build(now, **given)[0].items() if k != "pages"}
+        return manifest, hashlib.sha256(package.canonical_json(manifest)).hexdigest()
+
+    with monkeypatch.context() as before:
+        if approved_before == "there were pages":
+            before.setattr(package, "build_manifest", without_pages)
+        await _approve(pool, vid)
+    if approved_before == "the layout was dropped":
+        monkeypatch.setattr(readable, "LAYOUTS", {2: lambda manifest, asked: {"a.html": "Other"}})
+        monkeypatch.setattr(readable, "LAYOUT", 2)
+    now = await _snap(pool, vid)
+    approved = await package.approved_manifest(pool, now)
+    assert approved is not None and not await _stands(pool, vid)
+    assert package.changes(approved, package.build_manifest(now)[0]) == [
+        {"field": "pages", "by_update": True}]
+
+
+async def test_pages_that_are_not_the_approved_ones_are_never_written(
+    pool: AsyncConnectionPool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Their hashes are compared once more when the zip is built."""
+    vid, volumes = await _ready(pool), Volumes()
+    await _approve(pool, vid)
+    build = package._build_zip
+
+    async def later(*args: Any) -> None:
+        monkeypatch.setitem(
+            readable.LAYOUTS, 1, lambda manifest, asked: {"read-first.html": "Other"})
+        await build(*args)
+
+    monkeypatch.setattr(package, "_build_zip", later)
+    await _refused("package_changed", volumes.send(pool, vid))
+    assert volumes.writes == []
+
+
+async def test_the_questions_named_by_id_are_on_the_page_in_words(
+    pool: AsyncConnectionPool,
+) -> None:
+    vid = await _ready(pool)
+    await record.set_fact(pool, vid, "uses_genie", False, "No Genie", owner=OWNER)
+    manifest, _ = await _manifest(pool, vid)
+    checklist = (await _snap(pool, vid)).checklist
+    pages = package.pages_of(manifest)
+    assert checklist is not None and pages is not None
+    named = {"uses_genie"} | {fact for item in manifest["items"] for fact in item["unanswered"]}
+    words = {f.id: f.question for f in checklist.facts}
+    for fact in named:
+        assert f"{html.escape(words[fact])}</bdi> (<bdi>{fact}" in pages["read-first.html"] + pages[
+            "app-results.html"]
+
+
 def test_a_change_is_the_updates_only_if_no_value_is_different() -> None:
-    approved = {"app_version": "1", "score": 60, "gone": 1, "items": [{"id": "a", "old": 1}]}
+    approved = {"app_version": "1", "pages": 1, "score": 60, "gone": 1,
+                "items": [{"id": "a", "old": 1}]}
     assert package.changes(approved, {**approved, "app_version": "2"}) == []
-    now = {"app_version": "2", "score": 61, "new": [], "items": [{"id": "a", "new": 1}]}
+    now = {"app_version": "2", "pages": 2, "score": 61, "new": [], "items": [{"id": "a", "new": 1}]}
     assert package.changes(approved, now) == [
         {"field": "gone", "by_update": True}, {"field": "items", "by_update": True},
         {"field": "new", "by_update": True}, {"field": "score", "by_update": False},
