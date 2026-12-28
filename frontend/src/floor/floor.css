@@ -493,6 +493,19 @@
   text-wrap: pretty;
 }
 
+/* The page before the developer screens are there. On Home's stage, which has no column of its own,
+   it keeps to the Floor's column, clear of the docked agent panel */
+.fp-home > .fp-waiting {
+  width: min(100% - 2 * var(--space-4), var(--floor-w));
+  margin-top: var(--space-6);
+  margin-left: max(var(--space-4), calc((100% - var(--floor-w) - var(--space-7) - var(--agent-w-dock)) / 2));
+}
+
+.fp-waiting .fp-text-btn {
+  flex: none;
+  white-space: nowrap;
+}
+
 /* Words for a wait that is usually over before anyone reads them: shown after 0.4 s */
 .fp-late {
   animation: fp-late 1ms linear 400ms backwards;

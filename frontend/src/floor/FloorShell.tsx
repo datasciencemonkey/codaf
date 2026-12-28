@@ -151,6 +151,10 @@ export function FloorShell() {
     themeCommand,
   ];
   const basicCommands = [agentCommand, ...viewCommands, themeCommand];
+  // Until the developer screens are there, their controls wait for them; once a load has failed there
+  // is nothing for a run chip or Connections to open, so they are not offered
+  const failed = screens.failures > 0;
+  const turnsOf = (part: DeveloperPart | null) => (view === "validation" ? null : (part?.turns ?? (failed ? null : NO_TURNS_YET)));
 
   return (
     <>
@@ -161,7 +165,7 @@ export function FloorShell() {
           <TopBar
             home={route.home === true || onValidations}
             homeHref={view !== "validation" ? homeHref : floorHash({ ...route, validations: true, validation: undefined, overlay: null })}
-            connections={developer ? (part?.connections ?? connectionsSummary(null)) : null}
+            connections={developer ? (part?.connections ?? (failed ? null : connectionsSummary(null))) : null}
             view={session.developerMode ? view : null}
             onChooseView={chooseView}
             devMode={developer && (part?.devMode ?? false)}
@@ -201,7 +205,7 @@ export function FloorShell() {
             agent={agent.view?.agent ?? null}
             agentDock={route.agentDock}
             held={heldBy(part)}
-            developer={view === "validation" ? null : (part?.turns ?? NO_TURNS_YET)}
+            developer={turnsOf(part)}
             card={stepCard}
             onFocusRun={(runId) => navigate({ focusedRunId: runId })}
             onOpenSettings={() => navigate({ overlay: "agent" })}
@@ -220,7 +224,7 @@ export function FloorShell() {
                 earlier,
                 workspaceHost: session.workspaceHost,
                 onFocusRun: (runId) => navigate({ overlay: null, focusedRunId: runId }),
-                developer: view === "validation" ? null : (part?.turns ?? NO_TURNS_YET),
+                developer: turnsOf(part),
               }}
               developer={view !== "validation"}
               sections={view === "validation" ? null : (part?.agentSheet ?? null)}
@@ -255,13 +259,13 @@ export function FloorShell() {
 function Waiting({ forScreens, loading, failures, onRetry }: { forScreens: boolean; loading: boolean; failures: number; onRetry(): void }) {
   if (!forScreens || failures === 0) {
     return (
-      <main className="fp-floor" aria-label="PartyFact" aria-busy="true">
+      <main className="fp-floor fp-waiting" aria-label="PartyFact" aria-busy="true">
         {forScreens && <p className="fp-muted fp-late">Loading the developer view…</p>}
       </main>
     );
   }
   return (
-    <main className="fp-floor" aria-label="PartyFact" aria-busy={loading || undefined}>
+    <main className="fp-floor fp-waiting" aria-label="PartyFact" aria-busy={loading || undefined}>
       <p className="fp-toast" data-tone="err" role="alert">
         <span>
           {failures === 1

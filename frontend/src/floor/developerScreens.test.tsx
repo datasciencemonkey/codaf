@@ -92,6 +92,9 @@ describe("the developer screens' chunk", () => {
     await pick("Developer");
     await arrives(false);
     expect(screen.getByRole("alert").textContent).toContain("The developer view didn't load. Check your connection, then try again.");
+    // Nothing that would open a developer screen is offered meanwhile
+    expect(screen.queryByRole("button", { name: /^Connections/ })).toBeNull();
+    expect(within(screen.getByRole("complementary", { name: "Agent" })).queryByRole("button", { name: /^Run/ })).toBeNull();
     const retry = screen.getByRole("button", { name: "Try again" });
     await act(async () => fireEvent.click(retry));
     expect(retry.textContent).toBe("Trying again…");
