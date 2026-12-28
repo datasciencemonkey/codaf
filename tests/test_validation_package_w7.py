@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import contextlib
+import dataclasses
 import hashlib
 import io
 import json
@@ -537,6 +538,31 @@ async def test_an_earlier_contradiction_keeps_the_title_of_the_checklist_it_was_
     assert left["why"] == "The logs are now searched for another User-Agent."
     assert [(i["id"], i["title"]) for i in left["items"]] == [
         (i, titles[i]) for i in (BULK_ITEM, SQL_ITEM)]
+
+
+async def test_an_item_that_applies_only_by_assumption_names_its_unanswered_questions(
+    pool: AsyncConnectionPool,
+) -> None:
+    """#455. A yes ends the assumption and a no takes the item away: neither leaves one open."""
+    vid = await _ready(pool)
+    now = await _snap(pool, vid)
+    assert now.checklist is not None
+    asks = {i.id: list(i.applies_when) for i in now.checklist.items}
+    before = _items((await _manifest(pool, vid))[0])
+    assert {i: row["unanswered"] for i, row in before.items()} == asks
+    assert asks["connected.jdbc.driver"] == ["uses_jdbc"] and [] in asks.values()
+    await _approve(pool, vid)
+    for value, reason, status in ((True, None, "verified"), (False, "No", "not_applicable")):
+        await record.set_fact(pool, vid, "uses_jdbc", value, reason, owner=OWNER)
+        item = _items((await _manifest(pool, vid))[0])["connected.jdbc.driver"]
+        assert (item["status"], item["unanswered"]) == (status, [])
+        assert not package.is_approved(await _snap(pool, vid), OUTBOX)
+    # No checklist has an item with two questions yet; after one no, the other one is moot
+    now = await _snap(pool, vid)
+    (gone,) = [r for r in now.results if r.item.id == "connected.jdbc.driver"]
+    two = gone.item.model_copy(update={"applies_when": ("uses_jdbc", "uses_sql")})
+    now = dataclasses.replace(now, results=[dataclasses.replace(gone, item=two)])
+    assert package.build_manifest(now)[0]["items"][0]["unanswered"] == []
 
 
 # --- Points the partner reworded or left out (#442) -------------------------------------------

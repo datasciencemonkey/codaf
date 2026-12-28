@@ -772,7 +772,7 @@ def _manifest_view(manifest: dict[str, Any]) -> PackageManifestView:
         items=[
             PackageItemView(
                 item_id=i["id"], title=i["title"], must_pass=i["must_pass"], status=i["status"],
-                claim=claims.get(i["id"]),
+                claim=claims.get(i["id"]), unanswered=i.get("unanswered"),
                 evidence=[
                     PackageEvidenceView(
                         source=e["source"], answer=e["observation"], file_id=e.get("file_id"),

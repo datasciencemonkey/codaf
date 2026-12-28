@@ -303,7 +303,11 @@ def build_manifest(
         ],
         "items": [
             {"id": r.item.id, "title": r.item.title, "must_pass": r.item.must_pass,
-             "status": r.status, "evidence": evidence.get(r.item.id, [])}
+             "status": r.status, "evidence": evidence.get(r.item.id, []),
+             # No answer counts as yes, so the item is here only by assumption (#455)
+             "unanswered": [
+                 fact for fact in r.item.applies_when if fact not in snapshot.basis.facts
+             ] if r.status != "not_applicable" else []}
             for r in snapshot.results
         ],
         "claims": [{"item_id": i, "words": words} for i, words in sorted(claims.items())],

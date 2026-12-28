@@ -8839,6 +8839,21 @@
             },
             "type": "array",
             "title": "Evidence"
+          },
+          "unanswered": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unanswered",
+            "description": "The questions (fact ids) that nobody answered and that decide whether this item applies: it is here by assumption. Null: a package from before it said so"
           }
         },
         "additionalProperties": false,
@@ -8849,7 +8864,8 @@
           "must_pass",
           "status",
           "claim",
-          "evidence"
+          "evidence",
+          "unanswered"
         ],
         "title": "PackageItemView"
       },

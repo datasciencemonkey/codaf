@@ -1501,6 +1501,10 @@ class PackageItemView(View):
     status: ValidationStatus
     claim: str | None = Field(description="The partner's words. Databricks will check it")
     evidence: list[PackageEvidenceView]
+    unanswered: list[str] | None = Field(
+        description="The questions (fact ids) that nobody answered and that decide whether this"
+        " item applies: it is here by assumption. Null: a package from before it said so"
+    )
 
 
 class PackageEarlierItemView(View):
