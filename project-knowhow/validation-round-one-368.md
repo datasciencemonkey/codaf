@@ -4,7 +4,8 @@ description: Lessons from round one of the validation app (#368) - splitting and
 # Lessons from round one of the validation app (#368)
 
 From pull requests #402 to #437, merged on 2026-12-27 and 2026-12-28 (UTC; #424 went into #427). It follows
-`building-in-parallel.md`. What belongs to one part of the code is in that part's own note.
+`building-in-parallel.md`, and `validation-round-two-368.md` follows it. What belongs to one part of the
+code is in that part's own note.
 
 ## Split, stack and merge
 - **Two pull requests that each pass can disagree on a list.** #402 made uploads load the file checks
@@ -62,38 +63,49 @@ From pull requests #402 to #437, merged on 2026-12-27 and 2026-12-28 (UTC; #424 
 - **One lock order for all.** Files dropped together deadlocked in #402. The order is in `record.py`.
 
 ## What the expert panel found (2026-12-28, on 3b912f2c)
-Every pull request had passed its own review. These gaps are between the parts. None is fixed yet.
-- **A status word must match something the app can prove.** "With Databricks now" shows when the zip is
-  in the partner's own volume (#438). Ask of each status: what fact makes it true?
-- **Follow every "do this" to its end, as the user would.** "Fix it or show more" never clears evidence
-  that speaks against an item (#439).
+Every pull request had passed its own review. These gaps were between the parts. Each point
+says what has fixed it since.
+- **A status word must match something the app can prove.** "With Databricks now" showed when the zip was
+  only in the partner's own volume (#438). Ask of each status: what fact makes it true? **Fixed in #461 and
+  #462.**
+- **Follow every "do this" to its end, as the user would.** "Fix it or show more" never cleared evidence
+  that spoke against an item (#439). **Fixed in #469 and #470:** the step says what clears it. Still open: a way
+  to disagree with a wrong answer, and logs from before a fix, which count for up to 14 days (#465).
 - **When a new answer replaces an old one, decide what the record still says about the old one.** A
-  contradiction can leave the package without a trace (#439).
-- **Measure at the largest size you accept.** Demos up to 24 hours are accepted, but reading was measured
-  up to 5 minutes (#447).
+  contradiction could leave the package without a trace (#439). **Fixed in #469:** the package lists it.
+- **Measure at the largest size you accept.** Demos up to 24 hours were accepted, but reading was measured
+  up to 5 minutes (#447). **Limit fixed in #478 and #479:** 15 minutes, all clips together. The live run then
+  read 15 minutes without sound in full. Still open in #447: asking several items per video call.
 - **Test with the database connections closed in the middle of work, twice.** After one database restart a
-  comparison waits about 17 minutes, and after two it can stay "running" with no timer (#446, measured
-  with a local Postgres and a fake clock).
-- **Test the second install, not only the first.** On the same database it exits without a screen (#448).
+  comparison waited about 17 minutes, and after two it could stay "running" with no timer (#446, measured
+  with a local Postgres and a fake clock). **Fixed in #471.**
+- **Test the second install, not only the first.** On the same database it exited without a screen (#448).
+  **Fixed in #459:** it starts locked, with a screen that says what to do. After a reinstall, the old private
+  volume could also become the outbox (#445). **Fixed in #483.**
 - **What a check needs may already be in the repository.** The secret patterns were there, but
-  nothing checked text files or typed answers with them (#444).
+  nothing checked text files or typed answers with them (#444). **Fixed in #481 and #482.** Pictures, PDFs and
+  videos are still not searched; the page asks the partner to look.
 
 ## What the full live run found (2026-12-28, real models, made-up files, 3b912f2c)
 From describing to sent took about 92 s with 21 model calls. All 26 answers for a connected product were
-right. A hard stop in the middle lost only the item in progress. None of the points below is fixed yet.
+right. A hard stop in the middle lost only the item in progress. Each point says what has fixed it since.
 - **Test with data that crosses a unit.** All earlier clips were under a minute. In a 2 minute clip the
   model wrote 1:10 as 110 seconds (#453). Ask for a form that cannot be misread, and convert it in code.
+  **The fix is merged (#458), but the live proof is still open.**
 - **A value that is out of range is a sign, not noise.** The moments after the end of the clip were
-  dropped silently, and with them the best proof (#453).
+  dropped silently, and with them the best proof (#453). **Since #458 the model is asked once more.**
 - **Measure "idle" after every feature was used once.** The app was silent for 18 minutes, but after one
-  chat message it asked its database about 200 times a minute until a restart (#454).
+  chat message it asked its database about 200 times a minute until a restart (#454). **Fixed in #472.**
 - **What the app assumes must not turn into evidence against the user.** An unanswered question counted
-  as yes, and then an item failed because of it (#455).
+  as yes, and then an item failed because of it (#455). **Fixed in #476 and #477:** the step asks the
+  question first.
 
 ## Owner decisions
-- **A demo is at most 15 minutes to start with**, all clips together (2026-12-28, #447).
+- **A demo is at most 15 minutes to start with**, all clips together (2026-12-28, #447). In the app since
+  #478 and #479.
 - **Tell the partner that the review is based on the Partner Well Architected Framework.** No extra stage
-  and no "I agree" (2026-12-28, #449). The checklists cover its main public requirements, not all of it.
+  and no "I agree" (2026-12-28, #449, not built yet). The checklists cover its main public
+  requirements, not all of it.
 - **One Marketplace package holds both apps** (2026-12-27). So with developer mode off, a start must load
   no developer code beyond the short list in `tests/test_module_boundary.py`.
 
