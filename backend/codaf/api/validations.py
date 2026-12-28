@@ -997,7 +997,11 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
     ),
     "fact_not_found": (404, "This checklist does not ask that question. Reload the page."),
     "item_not_found": (404, "This checklist has no such item for you to answer. Reload the page."),
-    "no_open_cycle": (409, "This was already sent. Start a new check to change anything."),
+    # The outbox is the partner's own, so not "sent" (#464)
+    "no_open_cycle": (
+        409, "A package of this check is already in your outbox. Start a new check to change"
+        " anything."
+    ),
     "track_not_confirmed": (409, "Confirm the partner type first."),
     "validation_exists": (
         409, "There is already a validation for this product and partner type. Open that one."
