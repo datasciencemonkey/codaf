@@ -86,8 +86,6 @@ function partOf(path: string): "core" | "developer" | "validation" {
 
 /** Today's exceptions. Never add one: this list only shrinks, and #394 is done when it is empty. */
 const ALLOWED: readonly Pair[] = [
-  "api/types.ts -> runs/evidence.ts",
-  "api/types.ts -> terminal/TerminalView.tsx",
   "floor/AgentPanel.tsx -> floor/TurnApproval.tsx",
   "floor/AgentPanel.tsx -> state/approvalDecisions.ts",
   "floor/AgentPanel.tsx -> state/useApprovals.ts",
@@ -121,7 +119,6 @@ const ALLOWED: readonly Pair[] = [
   "floor/FloorShell.tsx -> state/useFloorStatsView.ts",
   "floor/FloorShell.tsx -> state/useRunsView.ts",
   "floor/FloorShell.tsx -> validation/ValidationHome.tsx",
-  "floor/approvalText.ts -> state/approvalDecisions.ts",
 ];
 /** How to fix a failure. */
 const HELP =

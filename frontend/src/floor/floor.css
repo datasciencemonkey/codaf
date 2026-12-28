@@ -648,6 +648,14 @@
 
 .fp-mark-glyph {
   flex: none;
+  overflow: visible;
+}
+
+/* The your-turn ping: one SVG ring around the waiting mark (§4.2 #8), invisible at rest */
+.fp-mark-ping {
+  stroke: var(--turn);
+  opacity: 0;
+  pointer-events: none;
 }
 
 .fp-mark-fill {
@@ -688,6 +696,20 @@
 
 .fp-mark[data-mark="shipped"] {
   color: var(--hit);
+}
+
+/* A character that would not show (bidi, zero-width, control): drawn as its code point */
+.fp-hidden-char {
+  display: inline-block;
+  margin: 0 1px;
+  padding: 0 3px;
+  border: 1px dashed var(--warn-border);
+  border-radius: var(--radius);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--warn);
+  white-space: nowrap;
 }
 
 /* ---------------------------------------------------------------- hold to confirm (components/HoldButton.tsx) */
