@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type DragEvent } from "react";
 import { Go, Outcome } from "./parts";
 import { usePage } from "./page";
 import { SetupVolumes } from "./SetupVolumes";
-import { UPLOADS, uploadProblem, type UploadKind } from "./uploads";
+import { clipTime, UPLOADS, uploadProblem, type UploadKind } from "./uploads";
 import { useDoing } from "./useValidation";
 import { megabytes, nameText } from "./words";
 
@@ -12,7 +12,7 @@ import { megabytes, nameText } from "./words";
  * two volumes have to exist, so that comes first, once.
  */
 export function UploadBox({ kind, primary }: { kind: UploadKind; primary: boolean }) {
-  const { write, settings, settingsError, readSettings } = usePage();
+  const { view, write, settings, settingsError, readSettings } = usePage();
   const { busy, error, run, clear } = useDoing();
   const [problem, setProblem] = useState<string | null>(null);
   const [name, setName] = useState("");
@@ -39,6 +39,9 @@ export function UploadBox({ kind, primary }: { kind: UploadKind; primary: boolea
     );
   }
   if (!settings.ready) return <SetupVolumes primary={primary} />;
+  const time = clipTime(view);
+  // The server would refuse any clip now, so there is nothing to choose. An upload under way ends first
+  if (kind === "demo" && time?.full && !busy) return <p className="fp-val-note">{time.text}</p>;
 
   const take = (file: File | undefined) => {
     if (!file || busy) return;
@@ -90,8 +93,10 @@ export function UploadBox({ kind, primary }: { kind: UploadKind; primary: boolea
             </Go>
             <p className="fp-val-note">
               <span className="fp-val-drop-hint">Or drop it here: </span>
-              {types}, up to {megabytes(max)}.
+              {types}, up to {megabytes(max)}{kind === "demo" && " each"}.
             </p>
+            {kind === "demo" && time && <p className="fp-val-note">{time.text} Short clips work best, one for each topic.</p>}
+            {kind === "other" && time && <p className="fp-val-note">A clip added here counts too. {time.text}</p>}
           </>
         )}
         <input

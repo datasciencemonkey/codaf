@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:573ef9993858125845709da47885537589437725c90fdd58a51ffeaad0739355
+// shared/openapi.json sha256:e63660990e8acfb889ac27f9fc382d554a5a9ef7454998f7d4960d77773f363c
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -8810,6 +8810,16 @@ export interface components {
             points: components["schemas"]["PointView"][];
             /** Files */
             files: components["schemas"]["FileView"][];
+            /**
+             * Demo Limit S
+             * @description How long all recordings of one validation may be together, whatever each was uploaded as
+             */
+            demo_limit_s: number | null;
+            /**
+             * Demo Left S
+             * @description What is left of it. A recording that is still being checked is not in it
+             */
+            demo_left_s: number | null;
             /**
              * Package Path
              * @description The full path of the package that was sent, in the partner's own outbox. Databricks is not told of it. Null: not sent

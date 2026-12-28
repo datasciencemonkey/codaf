@@ -115,6 +115,7 @@ describe("which questions are asked", () => {
 it("checks a file against the limits before anything is sent", () => {
   expect(uploadProblem("demo", { name: "Demo.MP4", size: 24_000_000 })).toBeNull();
   expect(uploadProblem("demo", { name: "demo.mp4", size: 61_000_000 })).toMatch(/61 MB. The limit is 24 MB. .*two clips/);
+  expect(uploadProblem("demo", { name: "demo.mp4", size: 61_000_000 })).not.toMatch(/as many/); // they share 15 minutes
   expect(uploadProblem("diagram", { name: "plan.svg", size: 10 })).toMatch(/png, jpeg or pdf/);
   expect(uploadProblem("other", { name: "guide.pdf", size: 0 })).toMatch(/empty/);
 });

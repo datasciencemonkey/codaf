@@ -130,7 +130,7 @@ from codaf.validation.checklist import load_checklist
 from codaf.worker import messaging
 from cuj_matrix import FULL_MATRIX, THEMES, developer_view, views
 from secure_code_idp import SecureCodeIdP, serve_http
-from test_validation_file_checks_w7 import chunk, png
+from test_validation_file_checks_w7 import chunk, mp4, mvhd, png
 from test_validation_file_routes_w7 import TOKEN as VOLUME_TOKEN
 from test_validation_file_routes_w7 import FilesApi
 
@@ -2004,6 +2004,22 @@ def _clear_what_speaks_against_an_item(page: Any, pg_dsn: str, shot: Callable[[s
     page.get_by_role("heading", name=re.compile("^Show more for this item")).wait_for()
 
 
+def _one_clip_too_many(page: Any, shot: Callable[[str], None]) -> None:
+    """The first clip took one minute of fifteen (#447), so one of 14:01 is refused and says why."""
+    page.get_by_role("button", name="Add a clip").click()
+    page.get_by_text("You have 14:00 left.").wait_for()
+    page.locator("input[type=file]").set_input_files(
+        {"name": "long.mp4", "mimeType": "video/mp4", "buffer": mp4(header=mvhd(841_000))}
+    )
+    page.get_by_text("With it, your clips would be longer than 15 minutes together.").wait_for()
+    page.get_by_text("You have 14:00 left.").wait_for()
+    shot("too-long")
+    page.get_by_role("button", name="Remove long.mp4").click()
+    page.get_by_role("button", name="Confirm remove").click()
+    page.get_by_text("long.mp4").wait_for(state="detached")
+    page.get_by_role("button", name="Add a clip").click()
+
+
 def _long_name_fits_the_step_card(page: Any, pg_dsn: str) -> None:
     """The longest product name the server takes ends in an ellipsis inside the chat's card, and
     pushes neither the stage nor the step out of it, at both widths."""
@@ -2112,6 +2128,9 @@ def _check_validation_screens_379(
             _shot("volumes")
             page.get_by_role("button", name="I ran it, use these").click()
             page.get_by_role("button", name="Choose a recording").wait_for()
+            page.get_by_text("mp4, mov or webm, up to 24 MB each.").wait_for()
+            page.get_by_text("All your clips together may be 15 minutes long.").wait_for()
+            _shot("limits")
             # Saved: a reload comes back to the same step
             page.reload()
             page.get_by_role("button", name="Choose a recording").wait_for()
@@ -2132,6 +2151,7 @@ def _check_validation_screens_379(
                 " return v && v.readyState >= 2 && v.duration === 60 && v.currentTime === 6 }"
             )
             _shot("points")
+            _one_clip_too_many(page, _shot)
             page.get_by_role("button", name="Yes, that is right").click()
             page.get_by_text("2 of 2, at 0:44").wait_for()
             page.get_by_role("button", name="No, leave it out").click()

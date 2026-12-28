@@ -96,7 +96,10 @@ const REJECTED: Readonly<Record<string, string>> = {
   no_duration: "The video does not say how long it is. Export it again as mp4.",
   no_video: "The file has sound but no picture. Upload a screen recording.",
 };
-export const rejectedWords = (code: string | null) => REJECTED[code ?? ""] ?? "This file could not be opened. Export it again and upload the new one.";
+export const rejectedWords = (code: string | null, limit: number | null) =>
+  code === "demos_too_long"
+    ? `With it, your clips would be longer than ${limit === null ? "they may be" : lengthInWords(limit)} together. Upload a shorter one, or remove another clip and upload this one again.`
+    : REJECTED[code ?? ""] ?? "This file could not be opened. Export it again and upload the new one.";
 
 export const ALERT: Readonly<Record<ValidationView["alerts"][number]["kind"], string>> = {
   new_check_started: "A new check has started.",
@@ -136,6 +139,9 @@ export function clock(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
+
+/** "15 minutes", as the server's own refusals say a limit. */
+export const lengthInWords = (seconds: number) => `${Math.floor(seconds / 60)} minutes`;
 
 /** "1:12" or "72" as seconds; null when it is neither. */
 export function secondsOf(text: string): number | null {

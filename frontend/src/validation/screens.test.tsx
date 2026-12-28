@@ -72,6 +72,9 @@ describe("from nothing to a demo", () => {
     expect(screen.getByLabelText("The SQL to run").textContent).toContain("CREATE VOLUME IF NOT EXISTS `main`.`partyfact`.`partyfact_uploads`;");
     await press("I ran it, use these");
     await screen.findByRole("button", { name: "Choose a recording" });
+    // Both limits, before anything is chosen
+    expect(screen.getByText(/mp4, mov or webm, up to 24 MB each\./)).toBeTruthy();
+    expect(screen.getByText("All your clips together may be 15 minutes long. Short clips work best, one for each topic.")).toBeTruthy();
 
     // Too large is said before anything is sent
     await choose("Choose a recording", clip("long.mp4", 61_000_000));
@@ -345,6 +348,42 @@ describe("one validation", () => {
     api.fake.world.validations.refuseUpload = { name: "demo.mp4", status: 409, code: "duplicate_file", message: "This file is already here. Choose another one." };
     await choose("Choose a recording", clip());
     expect((await screen.findByRole("alert")).textContent).toBe("This file is already here. Choose another one.");
+  });
+
+  it("says how much time the clips have left, from the server's own number", async () => {
+    const api = createFakeApi("validations");
+    const files = world(api, "prove").files;
+    const open = async () => {
+      const page = app(api, "/prove");
+      await press(/^Show ?done$/);
+      return page;
+    };
+    const first = await open();
+    await press("Add a clip");
+    expect(screen.getByText(/^All your clips together may be 15 minutes long\. You have 13:24 left\. Short clips/)).toBeTruthy();
+    first.unmount();
+
+    // A clip whose length nobody knows yet is not in it, whatever it was added as
+    files.push({ ...files[0], file_id: "more", kind: "other", name: "more.MOV", state: "received", duration_s: null });
+    const second = await open();
+    await press("Add a document");
+    expect(screen.getByText("A clip added here counts too. All your clips together may be 15 minutes long. You have 13:24 left, without the clip that is still being checked.")).toBeTruthy();
+    second.unmount();
+
+    // Refused: the reason, and what to do
+    Object.assign(files.at(-1)!, { state: "rejected", duration_s: 805, reject_code: "demos_too_long" });
+    const third = await open();
+    await screen.findByText(/13:25 long\. Cannot be used\. With it, your clips would be longer than 15 minutes together\. Upload a shorter one, or remove another clip/);
+    third.unmount();
+
+    // Full, or over it from before there was a limit: nothing is wrong, and there is no button that would be refused
+    files[0].duration_s = 1200;
+    await open();
+    await press("Add a clip");
+    expect(screen.getByText("Your clips fill the 15 minutes they may have together. To add another one, remove one first.").getAttribute("role")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Choose a recording" })).toBeNull();
+    await press("Add a document");
+    expect(button("Choose a document")).toBeTruthy();
   });
 
   it("says every alert in words, and never why a check is repeated", async () => {

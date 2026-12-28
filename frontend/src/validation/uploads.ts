@@ -1,5 +1,5 @@
-import type { FileKind } from "../api/validations";
-import { megabytes, nameText } from "./words";
+import type { FileKind, ValidationView } from "../api/validations";
+import { clock, lengthInWords, megabytes, nameText } from "./words";
 
 /** What each upload takes: the server's own limits, said before a byte is sent (#379). */
 export type UploadKind = Exclude<FileKind, "repo_bundle">;
@@ -10,7 +10,7 @@ export const UPLOADS: Readonly<Record<UploadKind, { max: number; endings: readon
     endings: ["mp4", "mov", "webm"],
     types: "mp4, mov or webm",
     choose: "Choose a recording",
-    tooBig: "Export it at 720p, or cut it into two clips: you can add as many as you need.",
+    tooBig: "Export it at 720p, or cut it into two clips, one for each topic.",
   },
   diagram: {
     max: 20_000_000,
@@ -27,6 +27,21 @@ export const UPLOADS: Readonly<Record<UploadKind, { max: number; endings: readon
     tooBig: "Split it, or save it at a smaller size.",
   },
 };
+
+const isClip = (name: string) => UPLOADS.demo.endings.some((e) => name.toLowerCase().endsWith(`.${e}`));
+
+/**
+ * How long all clips together may be and what is left of it, as the server says it (#447). `full`:
+ * the server takes no other clip now. That is no fault: more may have been accepted before.
+ */
+export function clipTime({ demo_limit_s: limit, demo_left_s: left, files }: ValidationView): { full: boolean; text: string } | null {
+  if (limit === null || left === null) return null;
+  const all = lengthInWords(limit);
+  if (left < 1) return { full: true, text: `Your clips fill the ${all} they may have together. To add another one, remove one first.` };
+  const checking = files.some((f) => f.state === "received" && isClip(f.name));
+  const rest = left < limit ? ` You have ${clock(left)} left${checking ? ", without the clip that is still being checked" : ""}.` : "";
+  return { full: false, text: `All your clips together may be ${all} long.${rest}` };
+}
 
 /** Why this file would be refused, or null. */
 export function uploadProblem(kind: UploadKind, file: { name: string; size: number }): string | null {

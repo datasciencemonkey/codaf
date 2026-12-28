@@ -62,6 +62,8 @@ export interface ValidationsWorld {
 }
 
 export const DEMO_SECONDS = 96;
+const DEMO_LIMIT = 900;
+const demoLeft = (v: FakeValidation) => Math.max(0, DEMO_LIMIT - v.files.reduce((sum, f) => sum + (f.state === "checked" ? (f.duration_s ?? 0) : 0), 0));
 const AT = "2026-12-27T15:00:00Z";
 
 const item = (title: string, id: string, over: Partial<FakeItem> = {}): FakeItem => ({
@@ -450,7 +452,7 @@ export function validationView(v: FakeValidation): ValidationView {
       cycle_id: `${v.id}-c${v.cycle}`, number: v.cycle, origin: v.cycle > 1 ? "repeated" : "first", is_open: !v.sentAt, started_at: AT, checklist: v.track ? `${v.track}@1` : null,
       checklist_status: v.track ? "draft" : null, checklist_changed: false, repo: v.repo, source_file_id: null, commit_sha: v.commit,
     },
-    items, facts, points: v.points, files: v.files, work: v.work, alerts: v.alerts, package_path: v.sent?.package_path ?? null, outbox_leftover: v.leftover,
+    items, facts, points: v.points, files: v.files, demo_limit_s: DEMO_LIMIT, demo_left_s: demoLeft(v), work: v.work, alerts: v.alerts, package_path: v.sent?.package_path ?? null, outbox_leftover: v.leftover,
   };
 }
 
@@ -558,6 +560,8 @@ export function validationRoutes(world: ValidationsWorld, changed: (id: string) 
       const name = query.get("name") ?? "";
       if (world.refuseUpload?.name === name) return refuse(world.refuseUpload.status, world.refuseUpload.code, world.refuseUpload.message);
       const kind = query.get("kind") as FileKind;
+      if (/\.(mp4|mov|webm)$/i.test(name) && demoLeft(v) === 0)
+        return refuse(409, "no_demo_time_left", "Your recordings may be 15 minutes long together, and they are. Remove one to make room for another.");
       const id = nextId("file");
       v.files.push(file(id, kind, name, { state: "received", duration_s: null }));
       v.work.push(work("check_file", "running", id));
