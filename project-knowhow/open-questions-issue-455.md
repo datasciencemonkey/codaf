@@ -20,7 +20,12 @@ Code: `ItemResult.unanswered` and `can_send` in `backend/codaf/validation/status
   A checklist with such an item that is no must-have could be sent without the answer.
 - **After a no, what spoke against the item is still under the item**, as `not_applicable` with its evidence, and older
   entries stay in `earlier_contradictions`. `compared.no_longer_counts` never looks at the answers: keep it so.
-- **The renewal alert "no longer holds"** (`runner.py`) does not look at `unanswered` yet.
+- **The renewal alert "no longer holds"** (`runner.py`) waits for the answer too: a yes starts a pass, which tells it.
+  "Needs newer evidence" does not wait, because with enough points the step never asks, and nothing else would say it.
+- **A failed or paused check never keeps the question back (#480)**, but only the question of the next item to show is
+  asked. Asking every open one first would put up to 26 of them before "Check again".
+- **Two tries in a row that failed are enough (`_given_up`).** After that the step asks to show the item another way.
+  Without this, a check that can never work held the partner for ever. What only that check can show comes last.
 
 On the page (`ItemQuestion` in `QuestionSet.tsx`, `answerFirst` in `questions.ts`):
 

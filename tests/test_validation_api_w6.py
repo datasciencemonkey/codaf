@@ -34,6 +34,9 @@ COMMIT = "c" * 40
 
 # --- The stage and the next step (pure) -------------------------------------------------------
 
+OWNER_WAITS = {"waiting_for": "owner", "error_code": "http_401"}
+TIME_WAITS = {"waiting_for": "time", "error_code": "http_503"}
+
 
 def _snapshot(
     *,
@@ -159,6 +162,32 @@ STAGES: list[tuple[str, dict[str, Any], tuple[str, str, str | None]]] = [
     ("failed reader's items are settled",
      {"answers": {"connected.demo": "supports"}, "work": (("match_evidence", "failed", MATCH),)},
      ("prove", "prove_item", "connected.diagram")),
+    # A failed or paused check never keeps an open question back (#480)
+    ("log search failed, and the next item has a question",
+     {"answers": FIRST_TWO, "work": (("log_check", "failed", LOGS),)},
+     ("prove", "answer_question", "connected.telemetry.sql")),
+    ("comparison paused, and the next item has a question",
+     {"answers": FIRST_TWO, "work": (("log_check", "waiting", LOGS, TIME_WAITS),)},
+     ("prove", "answer_question", "connected.telemetry.sql")),
+    ("log search failed, and the question has its answer",
+     {"answers": FIRST_TWO, "facts": {"uses_sql": True},
+      "work": (("log_check", "failed", LOGS),)}, AGAIN),
+    ("log search failed again",
+     {"answers": FIRST_TWO, "facts": {"uses_sql": True},
+      "work": (("log_check", "failed", LOGS),) * 2},
+     ("prove", "prove_item", "connected.telemetry.sql")),
+    ("log search failed again, one of the times for an older name",
+     {"answers": FIRST_TWO, "facts": {"uses_sql": True},
+      "work": (("log_check", "failed", {**LOGS, "user_agent": "Old"}),
+               ("log_check", "failed", LOGS))}, AGAIN),
+    ("log search failed before and after one that worked",
+     {"answers": FIRST_TWO, "facts": {"uses_sql": True},
+      "work": (("log_check", "failed", LOGS), ("log_check", "done", LOGS),
+               ("log_check", "failed", LOGS))}, AGAIN),
+    ("one check failed again, another once",
+     {"answers": FIRST_TWO, "facts": {"uses_sql": True},
+      "work": (("log_check", "failed", LOGS),) * 2 + (("repo_review", "failed", REVIEW),)},
+     AGAIN),
     ("demo being read", {"track": False, "work": (("read_demo", "running"),)},
      ("show", "wait_for_demo", None)),
     ("points to confirm", {"track": False, "points": ("confirmed", "proposed")},
@@ -322,10 +351,6 @@ def test_the_view_has_the_path_of_a_sent_package_only(state: str, shown: bool) -
     assert validations.validation_view(now).package_path == (path if shown else None)
 
 
-OWNER_WAITS = {"waiting_for": "owner", "error_code": "http_401"}
-TIME_WAITS = {"waiting_for": "time", "error_code": "http_503"}
-
-
 def _paused(seconds: int, *, since: int = 0) -> dict[str, Any]:
     start = NOW + timedelta(seconds=since)
     return {**TIME_WAITS, "updated_at": start, "due_at": start + timedelta(seconds=seconds)}
@@ -419,6 +444,61 @@ def test_a_wait_or_a_failure_says_why(
     assert (step.code, step.who) == (code, who) and words in step.text
     if any(why in step.text for _, why in validations._WHY_FAILED.values()):
         assert "don't need to do anything" not in step.text
+
+
+NO_ACCESS = {"error_code": "needs_grant"}
+
+
+@pytest.mark.parametrize("error", ["needs_grant", "no_running_warehouse", "statement_failed"])
+def test_a_check_that_can_never_work_lets_the_partner_go_on(error: str) -> None:
+    """Follow the step to the end, as a partner whose logs can never be searched (#480)."""
+    failed = ("log_check", "failed", {**LOGS, "item_ids": [
+        r.item.id for r in _snapshot().results if any("log" in g for g in r.item.proof)]},
+        {"error_code": error})
+    answers, facts, tries, seen = dict(FIRST_TWO), {}, 1, []
+    questions = {i.id: i.applies_when for i in load_ref(REF)[0].items}
+    for _ in range(100):
+        now = _snapshot(answers=answers, facts=facts, work=(failed,) * tries, not_yet=("log",))
+        stage, step = stage_and_next_step(now)
+        seen.append(step.code)
+        if stage == "review" and step.code == "review_package":
+            break
+        if step.code == "check_again":
+            assert "another way" in step.text or "still send" in step.text
+            tries += 1
+        elif step.code == "answer_question":
+            assert step.fact_id in questions[step.item_id or ""]
+            facts[step.fact_id or ""] = True
+        else:  # by code, a file or a clip: every item that logs can show has another way
+            assert step.code == "prove_item" and step.item_id not in answers
+            answers[step.item_id or ""] = "supports"
+    assert seen[-1] == "review_package" and seen.count("check_again") == 1
+
+
+def test_a_check_that_failed_twice_is_named_and_what_only_it_can_show_comes_last() -> None:
+    items = ["connected.demo", "connected.uc.namespace"]
+    failed = ("match_evidence", "failed", {**MATCH, "item_ids": items}, NO_ACCESS)
+    given: dict[str, Any] = {"work": (failed,) * 2, "facts": {"touches_data": True}}
+    now = _snapshot(**given)
+    named = []
+    for _ in now.results:
+        if (step := stage_and_next_step(now)[1]).code != "prove_item":
+            break
+        named.append(step.item_id)
+        assert ("failed twice" in step.text) is (step.item_id in items)
+        now = dataclasses.replace(now, results=[
+            dataclasses.replace(r, status="verified") if r.item.id == step.item_id
+            else dataclasses.replace(r, unanswered=()) for r in now.results])
+    # Another clip would fail too, and nothing but a clip shows a demo
+    assert "connected.demo" not in named and "connected.uc.namespace" in named
+    assert step.code == "check_again" and "Ask an admin" in step.text
+
+
+@pytest.mark.parametrize("error", ["needs_grant", "http_400"])
+def test_a_demo_that_cannot_be_read_can_be_told_by_hand(error: str) -> None:
+    _, step = stage_and_next_step(_snapshot(
+        track=False, work=(("read_demo", "failed", DEMO, {"error_code": error}),)))
+    assert step.code == "check_again" and "Add something we missed" in step.text
 
 
 def test_a_failed_reader_is_not_asked_again_for_what_it_answered() -> None:

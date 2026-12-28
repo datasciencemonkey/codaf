@@ -275,27 +275,85 @@ def _readers(now: Snapshot, state: str) -> list[Row]:
     return [w for w in latest.values() if w["state"] == state]
 
 
-def _missed_items(now: Snapshot, failed: list[Row]) -> set[str]:
-    """Items a failed or paused reader was to look at and could still prove."""
+def _missed(now: Snapshot, rows: list[Row]) -> list[tuple[Row, str, str]]:
+    """What failed or paused readers were to look at and could still prove: row, item, source."""
     kinds = {f["file_id"]: f["kind"] for f in now.files}
     # Any clip is watched like a demo, whatever it was uploaded as
     sources = {"repo_review": "repo", "log_check": "log", "match_evidence": "demo"}
     unmet = {r.item.id: {s for group in r.unmet for s in group} for r in now.results
              if r.status in _UNPROVEN}
-    return {
-        item_id
-        for w in failed
+    return [
+        (w, item_id, source)
+        for w in rows
         # What it did answer, it would only answer the same
         for item_id in compared.owed(now, w["kind"], w["input"], w.get("work_id"))
-        if (sources.get(w["kind"]) or record.FILE_SOURCE.get(kinds.get(w["input"]["file_id"], "")))
+        if (source := sources.get(w["kind"])
+            or record.FILE_SOURCE.get(kinds.get(w["input"]["file_id"], ""), ""))
         in unmet.get(item_id, ())
-    }
+    ]
 
 
-def _check_again(failed: list[Row]) -> NextStepView:
+_ANOTHER_WAY = (
+    "you", "A check for this item failed twice, so show it another way: {title}."
+)
+# What to do when the owner cannot do what a failed check needs
+_NOT_POSSIBLE = " If that is not possible, check again anyway, and then"
+_ASKS_OTHERWISE = f"{_NOT_POSSIBLE} you can show it another way."
+_SENDS_WITHOUT = f"{_NOT_POSSIBLE} you can still send. The package says what was not compared."
+_BY_HAND = (
+    " If that does not help, press \u201cAdd something we missed\u201d under Your demo, and say"
+    " what it shows."
+)
+
+
+def _check_again(failed: list[Row], or_else: str = "") -> NextStepView:
+    """``or_else`` follows a reason that the owner may not be able to do anything about."""
     why = next((_WHY_FAILED[w["error_code"]] for w in failed
                 if w.get("error_code") in _WHY_FAILED), None)
-    return _step("check_again", words=why)
+    return _step("check_again", words=(why[0], why[1] + or_else) if why else None)
+
+
+_READS = ("file_id", "repo", "commit_sha", "user_agent", "checklist")
+
+
+def _given_up(now: Snapshot, work: Row, item_id: str) -> bool:
+    """Whether two tries in a row failed to look at this for the item. The owner asked for the
+    second one, and that is enough: the check may never work, so the step goes on without it."""
+    tries = 0
+    for w in reversed(now.work):  # newest first
+        if (
+            w["kind"] != work["kind"] or w["state"] == "cancelled"
+            or any(w["input"].get(k) != work["input"].get(k) for k in _READS)
+            or item_id not in (w["input"].get("item_ids") or ())
+        ):
+            continue
+        if w["state"] != "failed" and w["error_code"] not in _WHY_FAILED:
+            break
+        tries += 1
+    return tries >= 2
+
+
+def _next_to_show(now: Snapshot, unproven: list[ItemResult], rows: list[Row]) -> NextStepView:
+    """The next item to show. ``rows``: the failed and paused readers that were given up."""
+    missed = _missed(now, rows)
+    # Another file or repository is another try, but only if it is not an admin's to solve
+    in_vain: dict[str, set[str]] = {}
+    for w, item_id, source in missed:
+        if source == "log" or w["error_code"] in _WHY_FAILED:
+            in_vain.setdefault(item_id, set()).add(source)
+
+    def no_other_way(r: ItemResult) -> bool:
+        return all(set(group) <= in_vain.get(r.item.id, set()) for group in r.unmet)
+
+    # What the partner has only told us comes late: asking for it again leads nowhere. Last is what
+    # nothing but the failed check can show
+    first = min(unproven, key=lambda r: (no_other_way(r), r.status == "claimed"))
+    its_rows = [w for w, item_id, _ in missed if item_id == first.item.id]
+    if first.unanswered or not its_rows:
+        return _about(now, first)
+    if no_other_way(first):
+        return _check_again(its_rows)
+    return _step("prove_item", first.item, _ANOTHER_WAY)
 
 
 def _log_items_failed(now: Snapshot) -> bool:
@@ -351,7 +409,7 @@ def _never_compared(now: Snapshot) -> NextStepView | None:
         return None
     failed = [m["row"] for m in again if m["row"] and m["row"]["error_code"] in _WHY_FAILED]
     if failed:
-        return _check_again(failed)
+        return _check_again(failed, _SENDS_WITHOUT)
     what = [words for source, words in _KIND_WORDS.items()
             if any(m["source"] == source for m in again)]
     items = len({m["item_id"] for m in again})
@@ -449,7 +507,10 @@ def stage_and_next_step(
     if not now.points and not now.can_send and unread:
         return "show", _step("wait_for_demo", words=_trying_again("Reading your demo", unread))
     if not now.points and not now.can_send and any(w["kind"] == "read_demo" for w in failed):
-        return "show", _check_again([w for w in failed if w["kind"] == "read_demo"])
+        step = _check_again([w for w in failed if w["kind"] == "read_demo"], _BY_HAND)
+        if _BY_HAND not in step.text:
+            step.text = f"Your demo could not be read. Check again.{_BY_HAND}"
+        return "show", step
     if any(p["state"] == "proposed" for p in now.points):
         return "show", _step("confirm_points")
     if "track_not_confirmed" in now.stops:
@@ -472,18 +533,26 @@ def stage_and_next_step(
             return "prove", _step("wait_for_checks", words=_SIGN_IN_AGAIN)
         if busy:
             return "prove", _also_paused(now, _step("wait_for_checks", words=_comparing(now)))
-        if _missed_items(now, paused):
-            if any(w["error_code"] in _WHY_FAILED for w in paused):
-                return "prove", _check_again(paused)  # it would go on by itself, but not for long
-            return "prove", _step(
-                "wait_for_checks", words=_trying_again("Comparing your evidence", paused))
-        if _missed_items(now, failed):
-            return "prove", _check_again(failed)
         unproven = [r for r in must + rest if r.status in _UNPROVEN]
-        # What the partner has only told us comes last: asking for it again leads nowhere
-        if unproven:
+        # What was tried twice in vain holds nothing up
+        waits, broken = (
+            [w for w, item_id, _ in _missed(now, rows) if not _given_up(now, w, item_id)]
+            for rows in (paused, failed)
+        )
+        if waits or broken:
+            # The answer to an open question needs none of these checks, and a no can save them
             first = min(unproven, key=lambda r: r.status == "claimed")
-            return "prove", _about(now, first)
+            if first.unanswered:
+                return "prove", _ask(now, first)
+        if waits:
+            if any(w["error_code"] in _WHY_FAILED for w in waits):
+                return "prove", _check_again(waits)  # it would go on by itself, but not for long
+            return "prove", _step(
+                "wait_for_checks", words=_trying_again("Comparing your evidence", waits))
+        if broken:
+            return "prove", _check_again(broken, _ASKS_OTHERWISE)
+        if unproven:
+            return "prove", _next_to_show(now, unproven, paused + failed)
         # Only a failed item that is not must-pass can still hold the score down, or no item at all
         bad = next((r for r in rest if r.status in _BAD), None)
         return "prove", _about(now, bad) if bad else _step("review_facts")

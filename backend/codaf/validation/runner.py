@@ -259,7 +259,9 @@ async def _alert_on_changes(
         item_id, was = result.item.id, before.get(result.item.id)
         kind: record.AlertKind
         if result.status in ("failed", "conflict"):
-            if was is None or was in ("failed", "conflict"):
+            # Nothing counts against an item before the partner said that it applies (#455). The
+            # answer starts a pass, and then this is told
+            if was is None or was in ("failed", "conflict") or result.unanswered:
                 continue
             kind = "no_longer_compliant"
         elif was == "verified" and not busy and _looked_for_in_vain(now, result):
