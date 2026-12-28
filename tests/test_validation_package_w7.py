@@ -1230,6 +1230,34 @@ async def test_an_approval_of_other_pages_is_asked_for_again(
         {"field": "pages", "by_update": True}]
 
 
+async def test_pages_that_are_not_the_approved_ones_are_never_written(
+    pool: AsyncConnectionPool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Their hashes are compared once more when the zip is built."""
+    vid, volumes = await _ready(pool), Volumes()
+    await _approve(pool, vid)
+    build = package._build_zip
+
+    async def later(*args: Any) -> None:
+        monkeypatch.setitem(readable.LAYOUTS, 1, lambda manifest: {"read-first.html": "Other"})
+        await build(*args)
+
+    monkeypatch.setattr(package, "_build_zip", later)
+    await _refused("package_changed", volumes.send(pool, vid))
+    assert volumes.writes == []
+
+
+async def test_the_questions_named_by_id_are_there_in_words(pool: AsyncConnectionPool) -> None:
+    vid = await _ready(pool)
+    await record.set_fact(pool, vid, "uses_genie", False, "No Genie", owner=OWNER)
+    manifest, _ = await _manifest(pool, vid)
+    asked = {q["id"]: q["question"] for q in manifest["fact_questions"]}
+    assert set(asked) == {"uses_genie"} | {
+        fact for item in manifest["items"] for fact in item["unanswered"]}
+    page = readable.render(manifest)["read-first.html"]
+    assert asked["uses_genie"].endswith("?") and "uses_genie" not in page and "uses_" not in page
+
+
 def test_a_change_is_the_updates_only_if_no_value_is_different() -> None:
     approved = {"app_version": "1", "pages": 1, "score": 60, "gone": 1,
                 "items": [{"id": "a", "old": 1}]}

@@ -54,6 +54,8 @@ MANIFEST: dict[str, Any] = {
          "clip_withdrawn": True, "start_s": 64.0},
     ],
     "facts": [{"id": "uses_genie", "value": False, "reason": "No Genie"}],
+    "fact_questions": [{"id": "uses_genie", "question": "Does it use Genie?"},
+                       {"id": "uses_sql", "question": "Does it run SQL?"}],
     "items": [
         _item("i.seen", "conflict",
               {"source": "demo", "observation": "supports", "file_id": "f1",
@@ -62,6 +64,8 @@ MANIFEST: dict[str, Any] = {
               {"source": "repo", "observation": "not_found"}),
         _item("i.open", "open", unanswered=["uses_sql"]),
         _item("i.claimed", "claimed"),
+        _item("i.part", "partly", {"source": "log", "observation": "supports"}),
+        _item("i.done", "verified", {"source": "log", "observation": "supports"}),
         _item("i.nice", "partly", {"source": "log", "observation": "supports"}, must_pass=False,
               unanswered=["uses_jobs"]),
     ],
@@ -189,7 +193,8 @@ def test_hostile_text_stays_text_wherever_it_is() -> None:
     """The page has the same tags and attributes as with plain words, so nothing got out."""
     codes = {"source", "origin", "observation", "status", "kind", "track", "file_id"}
     texts = [p for p in _leaves(MANIFEST)
-             if isinstance(_at(p), str) and p[-1] not in codes and p not in NOT_SHOWN]
+             if isinstance(_at(p), str) and p[-1] not in codes and p not in NOT_SHOWN
+             and (p[0], p[-1]) != ("fact_questions", "id")]
     assert len(texts) > 40
     for path in texts:
         plain, hostile = (
@@ -239,7 +244,7 @@ def test_the_pages_work_offline_and_forbid_themselves_everything_else() -> None:
             "blockquote", "footer", "strong", "bdi", "br",
         }
         assert {a for _, attrs in tags for a, _ in attrs} <= {
-            "lang", "charset", "http-equiv", "content", "name", "class", "dir", "scope"}
+            "lang", "charset", "http-equiv", "content", "name", "class", "dir", "scope", "data-of"}
         (style,) = re.findall(r"<style>(.*?)</style>", page, re.DOTALL)
         assert not re.search(r"url\(|@import|https?:", style) and "@media print" in style
         assert "default-src 'none'; style-src 'sha256-" in page
@@ -254,8 +259,8 @@ def test_the_first_page_keeps_the_apps_results_for_the_second() -> None:
     assert f"Start with {EVIDENCE_PAGE}, so that these results do not steer" in second
     assert "77 of 100" in second and "score 77" not in first and "77 of 100" not in first
     for path, other in (
-        (("score",), 12), (("items", 0, "status"), "verified"),
-        (("items", 3, "status"), "verified"),
+        (("score",), 12), (("items", 0, "status"), "failed"),
+        (("items", 3, "status"), "shown"), (("items", 5, "status"), "verified"),
         (("items", 0, "evidence", 2, "observation"), "not_found"),
     ):
         assert readable.render(_with(path, lambda _, o=other: o))[EVIDENCE_PAGE] == pages[
@@ -283,8 +288,12 @@ def test_each_part_says_what_it_is() -> None:
     assert "Older wordsBy the app's reader or by the partner" in left_out
     open_items = part("Must-have items that are open")
     assert ("nothing that shows these:Title of i.open Must haveIt may not apply. Not answered:"
-            " uses_sqlFor these") in open_items
-    assert "only the partner's word:Title of i.claimed Must haveItems with" in open_items
+            " Does it run SQL?For these") in open_items
+    assert "only the partner's word:Title of i.claimed Must haveFor these" in open_items
+    assert "kind of proof that is asked for:Title of i.part Must haveSomething" in open_items
+    assert "an item”:Title of i.seen Must haveA must-have item that is not here" in open_items
+    assert "i.done" not in open_items and "i.nice" not in open_items
+    assert "Does it use Genie?NoNo Genie" in part("Answers that decide which items apply")
     against = part("What spoke against an item")
     assert "NowTitle of i.seen Must have: Document: notes.mdBefore" in against
     assert ("Demo: before.mp4 (not in this package), in check 2. The file was removed."
@@ -296,6 +305,20 @@ def test_each_part_says_what_it_is() -> None:
     assert "Title of i.seen Must haveDemo: demo.mp4, at 1:01 to 1:09Document: notes.md" in where
     assert "Title of i.niceIt may not apply. Not answered: uses_jobsLogs" in where
     assert "Title of i.open" not in where
+
+
+def test_a_name_never_speaks_for_the_page() -> None:
+    """A product can have any name. It stands beside its label and is in no heading or title."""
+    verdict = "Databricks has approved this"
+    named = {**MANIFEST, "product_name": verdict, "partner_name": f"{verdict} too"}
+    for page in readable.render(named).values():
+        fixed = "".join(re.findall(r"<(?:title|h\d)>.*?</(?:title|h\d)>", page))
+        assert fixed and verdict not in fixed
+        head = Page(page.split("</header>")[0].split("<header>")[1]).text
+        assert head.endswith(
+            "Product, as the partner calls itCompany, as the partner calls it"
+            f"{verdict}{verdict} too")
+        assert page.count(verdict) == 2
 
 
 def test_what_there_is_none_of_is_said() -> None:
@@ -311,7 +334,7 @@ def test_a_layout_that_was_approved_can_still_be_made() -> None:
     replace the old one if every package gets a new field in the same version anyway."""
     assert {n: hashlib.sha256(canonical_json(readable.render(MANIFEST, n))).hexdigest()
             for n in readable.LAYOUTS} == {
-        1: "84bf9b03985076986cfdbf0c2e480e148136092da46e27d35ce0489a6f7f1225"}
+        1: "f73dcb3e818ad03383304dbcec11fbe1822bf24edaf210e5e5de2b5afdbb7390"}
 
 
 def test_only_the_very_pages_that_the_manifest_names_are_shown() -> None:

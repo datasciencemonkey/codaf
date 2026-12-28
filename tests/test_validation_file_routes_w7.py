@@ -30,7 +30,7 @@ from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
 from codaf.protocols import FakeCredentialBroker
-from codaf.validation import agent_state, compared, file_checks, package, record, volumes
+from codaf.validation import agent_state, compared, file_checks, package, readable, record, volumes
 from codaf.validation.status import FILE_SOURCES
 from test_validation_file_checks_w7 import SECRETS, git, mp4, mvhd, pdf, png
 
@@ -375,6 +375,7 @@ def _sent_from(shown: dict[str, Any]) -> dict[str, Any]:
         "withdrawn_files": [without(f, "entry") for f in shown["removed_files"]],
         "earlier_contradictions": earlier,
         "facts": [renamed(f, fact_id="id") for f in shown["facts"]],
+        "fact_questions": [renamed(q, fact_id="id") for q in shown["fact_questions"]],
         "items": items,
         "claims": sorted(claims, key=lambda claim: claim["item_id"]),
     }
@@ -583,6 +584,8 @@ async def test_an_approval_for_another_outbox_does_not_read_as_approved(
     # The app was updated too, but that is not why: only the outbox is named
     before = package.__version__
     monkeypatch.setattr(package, "__version__", "98.0.0")
+    monkeypatch.setitem(readable.LAYOUTS, 2, lambda manifest: {"read-first.html": "Other words"})
+    monkeypatch.setattr(readable, "LAYOUT", 2)
     assert await owner.refused("POST", "/package/send") == (409, "outbox_changed")
     now = await owner.ok("GET", "/package")
     assert (now["state"], now["approval_ended"]) == (
