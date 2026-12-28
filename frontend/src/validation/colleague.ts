@@ -1,11 +1,11 @@
 import type { ChecklistItem, ValidationView } from "../api/validations";
-import { either, SOURCE } from "./words";
+import { either, nameText, SOURCE } from "./words";
 
 /** The message to a colleague about one item (#379). They need no account: they send a file or an answer back. */
 export function askMessage(view: ValidationView, item: ChecklistItem): string {
   const ways = item.unmet.map((group) => either(group.map((s) => SOURCE[s])));
   return [
-    `Hi, we are preparing ${view.product_name} for the Databricks partner review, and I need your help with one item: ${item.title}.`,
+    `Hi, we are preparing ${nameText(view.product_name)} for the Databricks partner review, and I need your help with one item: ${item.title}.`,
     `What is needed: ${item.ask}`,
     `Why: ${item.why}`,
     ...(ways.length ? [`It can be shown with ${ways.join(", and with ")}.`] : []),
