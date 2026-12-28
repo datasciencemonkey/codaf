@@ -1,6 +1,7 @@
 import type { PartyFactApi } from "../api/client";
 import type { Reply } from "../api/http";
 import type { ApprovalView, RunView } from "../api/types";
+import type { ReceiptVerb } from "../floor/approvalText";
 
 /**
  * The owner's decisions on what needs them (Floorplan spec §2.8, #212): native REST writes
@@ -21,7 +22,7 @@ import type { ApprovalView, RunView } from "../api/types";
  * `tool_write:<approval_id>`, `question:<run_id>`; project-knowhow/floorplan-contract-198.md).
  */
 
-export type ReceiptVerb = "approved" | "allowed" | "denied" | "answered" | "retried" | "dismissed";
+export type { ReceiptVerb };
 
 /** `launched`: the runs the write started (a proposal's tickets, a retry's new attempt). */
 export type Decision = { ok: true; verb: ReceiptVerb; launched: string[] } | { ok: false; error: string };

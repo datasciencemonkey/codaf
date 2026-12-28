@@ -63,7 +63,7 @@ export interface Session {
   guard(fn: () => Promise<void>): Promise<void>;
   /** Re-read `/api/me` and every bound slice, then commit them together. */
   refreshAll(): Promise<void>;
-  /** The pinned-tab poll over every slice that polls (`useLiveSync` runs it). */
+  /** The pinned-tab poll over every slice that polls (`useLivePoll` runs it). */
   poll(signal: AbortSignal): Promise<void>;
   /** The slices `useLiveSync` binds; read when a refresh starts. */
   readonly slices: { current: SliceSource };
@@ -206,15 +206,12 @@ export function useSession({
 }
 
 /**
- * Binds the slices to the session, loads them once on mount (live only), and keeps them fresh
- * with the 15 s pinned-tab poll. Call it once, after every state hook. `timed: false` (the
- * validation view, #378) keeps the first load and every write's refresh, and never polls.
+ * Binds the slices to the session and loads them once on mount (live only), then keeps them fresh
+ * (`useLivePoll`). Call it once, after every state hook. `timed: false` keeps the first load and
+ * every write's refresh, and never polls: the shell's own (the validation view asks for nothing on
+ * a timer, #378, and the developer view polls for itself, #394).
  */
-export function useLiveSync(
-  session: Session,
-  slices: SliceSource,
-  { pollWhileHidden = false, timed = true }: { pollWhileHidden?: boolean; timed?: boolean } = {}
-): { reconnecting: boolean } {
+export function useLiveSync(session: Session, slices: SliceSource, { timed = true }: { timed?: boolean } = {}): void {
   useLayoutEffect(() => {
     session.slices.current = slices;
   });
@@ -222,9 +219,17 @@ export function useLiveSync(
   useEffect(() => {
     if (live) void refreshAll();
   }, [live, refreshAll]);
+  useLivePoll(session, { timed });
+}
+
+/** The 15 s pinned-tab poll over the session's slices, once its first load is in. */
+export function useLivePoll(
+  session: Session,
+  { pollWhileHidden = false, timed = true }: { pollWhileHidden?: boolean; timed?: boolean } = {}
+): { reconnecting: boolean } {
   return useLiveRefresh(session.poll, {
     intervalMs: 15_000,
-    enabled: live && timed && session.loadState === "ready",
+    enabled: session.live && timed && session.loadState === "ready",
     pollWhileHidden,
   });
 }
