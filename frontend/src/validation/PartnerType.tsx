@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { PartnerType } from "../api/validations";
 import { usePage } from "./page";
 import { Go, Outcome, Panel, Said } from "./parts";
@@ -21,12 +21,18 @@ export function TypeOptions({ name, value, unsure, onChange }: { name: string; v
 }
 
 /** Confirm the partner type. The app may suggest one from the demo; only the partner sets it. */
-export function PartnerTypeForm({ primary, onDone }: { primary: boolean; onDone?(): void }) {
+export function PartnerTypeForm({ primary, startHere = false, onDone }: { primary: boolean; startHere?: boolean; onDone?(): void }) {
   const { view, write } = usePage();
+  const form = useRef<HTMLFormElement>(null);
+  // The button that opened it is gone: the keyboard goes on in the form
+  useEffect(() => {
+    if (startHere) form.current?.querySelector<HTMLInputElement>("input:checked, input")?.focus();
+  }, [startHere]);
   const [pick, setPick] = useState<PartnerType | null>(view.track ?? view.proposed_track);
   const { busy, error, run } = useDoing();
   return (
     <form
+      ref={form}
       className="fp-val-form"
       onSubmit={(e) => {
         e.preventDefault();
