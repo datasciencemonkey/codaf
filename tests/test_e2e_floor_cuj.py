@@ -2009,6 +2009,44 @@ def _clear_what_speaks_against_an_item(page: Any, pg_dsn: str, shot: Callable[[s
     page.get_by_role("heading", name=re.compile("^Show more for this item")).wait_for()
 
 
+def _answer_the_question_an_item_depends_on(
+    page: Any, pg_dsn: str, shot: Callable[[str], None]
+) -> None:
+    """The demo speaks against an item that is here only because the demo shows a sign-in
+    (#455): the step asks the question, a no with its reason takes the item away, and the step goes
+    on. What spoke against it stays in the package, under the item."""
+    question = "Do people sign in to Databricks through the product?"
+    with psycopg.connect(pg_dsn, autocommit=True) as db:
+        db.execute(
+            "INSERT INTO codaf.validation_observations (observation_key, work_id, cycle_id,"
+            " team_id, launched_by, item_id, source, subject, observation, evidence)"
+            " SELECT 'cuj:connected.oauth.u2m:demo', 'cuj', cycle_id, team_id, launched_by,"
+            " 'connected.oauth.u2m', 'demo', file_id, 'contradicts',"
+            " '{\"moments\": [{\"start_s\": 6, \"end_s\": 9, \"what\": \"A token is pasted\"}]}'"
+            " FROM codaf.validation_files WHERE kind = 'demo' AND state = 'checked'"
+        )
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    page.get_by_role("heading", name=f"Answer this first: {question}").wait_for()
+    desk = page.locator(".fp-val-desk")
+    desk.get_by_text("So the app took it as a yes.").wait_for()
+    # Its group below was being worked on, and leaves it to the step
+    asked = page.locator("[role=radiogroup]").filter(has_text=question)
+    assert asked.count() == 1
+    assert "Evidence speaks against it" not in page.locator("main").inner_text()
+    assert desk.get_by_role("button", name=re.compile("^(Remove|Choose)")).count() == 0
+    desk.get_by_role("radiogroup", name=question).get_by_role("radio", name="No").check()
+    # The pointer is still on it, and the choice can be read
+    ink, ground = desk.locator(".fp-val-yesno > label[data-on]").evaluate(
+        "e => [getComputedStyle(e).color, getComputedStyle(e).backgroundColor]")
+    assert ink != ground and ground == page.evaluate("getComputedStyle(document.body).color")
+    desk.get_by_role("textbox", name=re.compile("^Why not")).fill("Only a service signs in.")
+    shot("question")
+    desk.get_by_role("button", name="Save my answer").click()
+    page.get_by_role("heading", name=re.compile("^Show more for this item")).wait_for()
+    page.get_by_role("button", name="Show: Does not apply").click()
+    page.locator("[data-group=out]").get_by_text("People sign in with OAuth").wait_for()
+
+
 def _long_name_fits_the_step_card(page: Any, pg_dsn: str) -> None:
     """The longest product name the server takes ends in an ellipsis inside the chat's card, and
     pushes neither the stage nor the step out of it, at both widths."""
@@ -2192,6 +2230,7 @@ def _check_validation_screens_379(
                 facts = db.execute("SELECT value, reason FROM codaf.validation_facts").fetchall()
                 assert facts == [(False, "Our product does not do this.")]
             _clear_what_speaks_against_an_item(page, pg_dsn, _shot)
+            _answer_the_question_an_item_depends_on(page, pg_dsn, _shot)
             _everything_was_shown(pg_dsn, but_one=True)
             with psycopg.connect(pg_dsn, autocommit=True) as db:
                 db.execute(
@@ -2262,6 +2301,12 @@ def _check_validation_screens_379(
                 assert manifest["expectations"] == "Changed."
                 (earlier,) = manifest["earlier_contradictions"]
                 assert [i["id"] for i in earlier["items"]] == ["connected.diagram"]
+                (signs_in,) = [
+                    i for i in manifest["items"] if i["id"] == "connected.oauth.u2m"]
+                assert signs_in["status"] == "not_applicable"
+                assert "contradicts" in [e["observation"] for e in signs_in["evidence"]]
+                (no,) = [f for f in manifest["facts"] if f["id"] == "has_users"]
+                assert (no["value"], no["reason"]) == (False, "Only a service signs in.")
                 assert len(package.namelist()) == 3  # the manifest, the demo and the diagram
             files_api.files.clear()
             other.close()

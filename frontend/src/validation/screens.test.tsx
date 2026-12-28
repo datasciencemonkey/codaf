@@ -138,7 +138,7 @@ describe("one validation", () => {
     await press(/^Use “Our product/);
     await press("Save answers");
     await questions().findByText(/^Saved. That took \d+ items? off your list\.$/);
-    expect(Object.values(world(api, "prove").facts)).toEqual([expect.objectContaining({ value: false, reason: "Our product does not do this." })]);
+    expect(Object.values(world(api, "prove").facts).filter((f) => !f.value)).toEqual([expect.objectContaining({ value: false, reason: "Our product does not do this." })]);
     fireEvent.click(button(/^Show \d+ more: Show next$/));
     expect(rows()).toBeGreaterThan(20);
   });
@@ -173,7 +173,7 @@ describe("one validation", () => {
     expect((within(panel).getByLabelText(/^Why not/) as HTMLInputElement).disabled).toBe(true);
     await letGo();
     await within(panel).findByText(/^Saved\./);
-    expect(Object.values(world(api, "prove").facts).map((f) => f.value).sort()).toEqual([false, true]);
+    expect(Object.values(world(api, "prove").facts).map((f) => f.value).sort()).toEqual([false, true, true]); // one was answered before
     expect([...groupOf(0).querySelectorAll("input")].some((i) => i.disabled)).toBe(false);
   });
 
@@ -262,7 +262,7 @@ describe("one validation", () => {
     await letGo();
     await waitFor(() => expect(fold.querySelectorAll("[data-assumed]").length).toBe(count - 1));
     expect(inputs().length / 2).toBe(count - 1);
-    expect(Object.values(world(api, "prove").facts).map((f) => f.value)).toEqual([true]);
+    expect(Object.values(world(api, "prove").facts).map((f) => f.value)).toEqual([true, true]); // one was answered before
   });
 
   it("locks a changed answer too, and names its button for what it does", async () => {
@@ -270,7 +270,7 @@ describe("one validation", () => {
     world(api, "prove").facts.uses_genie = { value: false, reason: "No Genie.", at: "2026-12-27T15:00:00Z" };
     app(api, "/prove");
     await next(/^Show more for this item/);
-    const row = document.querySelector<HTMLElement>("div.fp-val-answer")!;
+    const row = [...document.querySelectorAll<HTMLElement>("div.fp-val-answer")].find((r) => r.textContent!.includes("Genie"))!;
     const change = row.querySelector("button")!;
     fireEvent.click(change);
     expect(change.textContent).toBe("Close");

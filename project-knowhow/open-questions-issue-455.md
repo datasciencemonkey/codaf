@@ -21,3 +21,13 @@ Code: `ItemResult.unanswered` and `can_send` in `backend/codaf/validation/status
 - **After a no, what spoke against the item is still under the item**, as `not_applicable` with its evidence, and older
   entries stay in `earlier_contradictions`. `compared.no_longer_counts` never looks at the answers: keep it so.
 - **The renewal alert "no longer holds"** (`runner.py`) does not look at `unanswered` yet.
+
+On the page (`ItemQuestion` in `QuestionSet.tsx`, `answerFirst` in `questions.ts`):
+
+- **The step chooses nothing for the partner**, also when the description suggests a yes: it says where the word is.
+- **A question is once on the page.** `QuestionsPanel` leaves out the one in the step, also from a group with unsaved
+  choices: saved later, such a choice would replace the answer given in the step.
+- **Other such items are under "Answer first"**, not "Fix first", with the question in the row and no way to clear them yet.
+- **`PackageDesk` says before the approval** how many questions had no answer, because the package does not.
+- **To see it:** `npm run dev:fake`, then `#validations/question?fake=validationWaits`. A fake validation that is stuck on
+  an item with a question needs that answer in its `facts`, or the step asks for it.
