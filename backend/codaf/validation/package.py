@@ -20,6 +20,11 @@ never on a newer package. The package that was sent is the one at the recorded `
 the ``written`` row; any other zip in the outbox is a leftover. Once the owner changes anything,
 ``take_back`` removes what a failed send left, and the record keeps the note until no write can
 bring it back.
+
+**An update of the app takes back no approval by itself (#485).** The approved hash is of all of
+``manifest.json``, also of the values that only describe the app (``app_version``). Those are fixed
+at the approval: from then on the package is built with the values of the approved manifest. So an
+approval ends only when the contents would be others, and ``changes`` says which.
 """
 
 from __future__ import annotations
@@ -294,9 +299,11 @@ def canonical_json(manifest: dict[str, Any]) -> bytes:
 
 
 def build_manifest(
-    snapshot: Snapshot, *, app_version: str = __version__
+    snapshot: Snapshot, *, app_version: str | None = None
 ) -> tuple[dict[str, Any], str]:
     """What the package would hold now, and the SHA-256 the owner approves.
+
+    ``app_version``: only for a package that was approved, see ``as_approved``.
 
     Every field is named here on purpose, so nothing new in the record can leave by itself. It has
     no date: the same record always gives the same manifest.
@@ -323,7 +330,7 @@ def build_manifest(
 
     manifest = {
         "format": "partyfact-package@1",
-        "app_version": app_version,
+        "app_version": app_version or __version__,
         "validation_id": validation["validation_id"],
         "cycle_id": cycle["cycle_id"],
         "cycle_number": cycle["number"],
@@ -389,6 +396,49 @@ def build_manifest(
     return manifest, hashlib.sha256(canonical_json(manifest)).hexdigest()
 
 
+# --- What an approval still covers (#485) --------------------------------------------------------
+
+
+async def approved_manifest(db: record.DbTarget, now: Snapshot) -> dict[str, Any] | None:
+    """The newest manifest the owner approved in this check and that was not sent."""
+    if now.package is None or now.package["state"] != "approved":
+        return None
+    return await record.get_manifest(
+        db, now.package["package_id"], owner=now.validation["launched_by"]
+    )
+
+
+def as_approved(now: Snapshot, approved: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """The package of now, with what describes the app as it was at the approval. It has the
+    approved hash for as long as the contents are the approved ones, whatever version runs."""
+    return build_manifest(now, app_version=approved["app_version"])
+
+
+def _in_both(value: Any, other: Any) -> Any:
+    """``value`` without the fields that ``other`` does not have."""
+    if isinstance(value, dict) and isinstance(other, dict):
+        return {k: _in_both(v, other[k]) for k, v in value.items() if k in other}
+    if isinstance(value, list) and isinstance(other, list) and len(value) == len(other):
+        return [_in_both(a, b) for a, b in zip(value, other, strict=True)]
+    return value
+
+
+def changes(approved: dict[str, Any], manifest: dict[str, Any]) -> list[Row]:
+    """The parts of the manifest that are not as they were approved.
+
+    ``by_update``: all that is different is that a field was added or is gone, which only another
+    version of the app can do. If it is false, a value is different: the partner or a check changed
+    it, or an update did, which cannot be told apart.
+    """
+    return [
+        {"field": field, "by_update": field not in approved or field not in manifest
+         or _in_both(approved[field], manifest[field])
+         == _in_both(manifest[field], approved[field])}
+        for field in sorted((approved.keys() | manifest.keys()) - {"app_version"})
+        if field not in approved or field not in manifest or approved[field] != manifest[field]
+    ]
+
+
 # --- Passwords and tokens in the text (#444) -----------------------------------------------------
 
 
@@ -446,8 +496,11 @@ def _where(path: tuple[Any, ...], manifest: dict[str, Any], now: Snapshot) -> tu
 # --- Approving and sending --------------------------------------------------------------------
 
 
-def _check(now: Snapshot, approved_sha256: str) -> dict[str, Any]:
-    """The manifest, if it is the approved one and may leave. ``approve`` and ``send`` both ask."""
+def _check(
+    now: Snapshot, approved_sha256: str, approved: dict[str, Any] | None
+) -> dict[str, Any]:
+    """The manifest, if it is the approved one and may leave. ``approve`` and ``send`` both ask.
+    ``approved``: the one from before, which counts if it is the one that was named."""
     if not now.is_open:
         raise RecordError("no_open_cycle")
     if not now.can_send:
@@ -460,23 +513,28 @@ def _check(now: Snapshot, approved_sha256: str) -> dict[str, Any]:
         raise RecordError("duplicate_entry")
     if sum(f["size_bytes"] for f in files) > MAX_PACKAGE_BYTES:
         raise RecordError("package_too_large")
-    manifest, sha256 = build_manifest(now)
+    is_named = now.package is not None and now.package["manifest_sha256"] == approved_sha256
+    manifest, sha256 = (
+        as_approved(now, approved) if approved is not None and is_named else build_manifest(now)
+    )
     if sha256 != approved_sha256:
         raise RecordError("package_changed")
     refuse_secrets(manifest, now)
     return manifest
 
 
-def is_approved(now: Snapshot, outbox: str | None) -> bool:
-    """The owner's approval is of the package as it would be built and sent now."""
+def is_approved(now: Snapshot, outbox: str | None, approved: dict[str, Any] | None) -> bool:
+    """The owner's approval is of the package as it would be built and sent now. ``approved`` is
+    the ``approved_manifest``."""
     package = now.package
     return (
         package is not None
+        and approved is not None
         and package["state"] == "approved"
         and now.is_open
         and now.can_send
         and package["outbox_path"] in (None, _path_in(outbox, package))
-        and package["manifest_sha256"] == build_manifest(now)[1]
+        and package["manifest_sha256"] == as_approved(now, approved)[1]
     )
 
 
@@ -494,7 +552,9 @@ async def approve(
         db, validation_id, owner=owner, private_override=private_override,
         outbox_override=outbox_override,
     ) as held:
-        manifest = _check(held.now, manifest_sha256)
+        manifest = _check(
+            held.now, manifest_sha256, await approved_manifest(held.conn, held.now)
+        )
         last = held.now.package
         if (
             last is not None
@@ -549,7 +609,7 @@ async def send(
         package_id = str(package["package_id"])
         if package["state"] == "written":
             return package_id
-        manifest = _ready_to_send(held, package_id, manifest_sha256)
+        manifest = await _ready_to_send(held, package_id, manifest_sha256)
         files = shareable_files(held.now)
 
     # Has no name on disk, so it is gone when it is closed, even if the app is killed
@@ -562,7 +622,7 @@ async def send(
         async with hold() as held:
             if _was_sent(held, package_id):
                 return package_id
-            _ready_to_send(held, package_id, manifest_sha256)
+            await _ready_to_send(held, package_id, manifest_sha256)
             path = _outbox_path(held)
             give_up_at = asyncio.get_running_loop().time() + WRITE_SECONDS
             began, alone = await record.begin_package_write(held, path, zip_sha256)
@@ -575,7 +635,7 @@ async def send(
             ):
                 if _was_sent(held, package_id):
                     return package_id
-                _ready_to_send(held, package_id, manifest_sha256)
+                await _ready_to_send(held, package_id, manifest_sha256)
                 check_outbox_path(path, held.outbox)
                 content.seek(0)
                 ended = False
@@ -608,7 +668,7 @@ def _was_sent(held: HeldForPackage, package_id: str) -> bool:
     )
 
 
-def _ready_to_send(
+async def _ready_to_send(
     held: HeldForPackage, package_id: str, manifest_sha256: str
 ) -> dict[str, Any]:
     package = held.now.package
@@ -618,7 +678,9 @@ def _ready_to_send(
         or package["manifest_sha256"] != manifest_sha256
     ):
         raise RecordError("package_changed")
-    manifest = _check(held.now, package["manifest_sha256"])
+    manifest = _check(
+        held.now, package["manifest_sha256"], await approved_manifest(held.conn, held.now)
+    )
     if package["outbox_path"] not in (None, _outbox_path(held)):
         # An earlier try may have left a zip in the other outbox, and this row remembers it
         raise RecordError("outbox_changed")
@@ -677,10 +739,13 @@ async def write_outbox(
     volumes._check_status(response, 200, 201, 204)
 
 
-def leftover_packages(now: Snapshot, unsent: list[Row], outbox: str | None) -> list[Row]:
+def leftover_packages(
+    now: Snapshot, unsent: list[Row], outbox: str | None, approved: dict[str, Any] | None
+) -> list[Row]:
     """Of ``record.unsent_packages``, those that are not what the owner approves of now. The
     current approval is not one: sending again puts the same zip in the same place."""
-    current = now.package["package_id"] if now.package and is_approved(now, outbox) else None
+    stands = is_approved(now, outbox, approved)
+    current = now.package["package_id"] if now.package and stands else None
     return [p for p in unsent if p["package_id"] != current]
 
 
@@ -704,7 +769,8 @@ async def take_back(
         record.own_connection(db) as conn,
         record.hold_unsent(conn, validation_id, owner=owner) as (held, now, unsent),
     ):
-        for left in leftover_packages(now, unsent, outbox):
+        approved = await approved_manifest(held, now)
+        for left in leftover_packages(now, unsent, outbox, approved):
             path, began_ago = left["outbox_path"], left["write_began_ago"]
             try:
                 async with asyncio.timeout(REMOVE_SECONDS):

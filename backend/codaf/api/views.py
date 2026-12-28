@@ -1575,7 +1575,26 @@ class PackageManifestView(View):
     facts: list[PackageFactView]
     items: list[PackageItemView]
     commit_sha: str | None
-    app_version: str
+    app_version: str = Field(
+        description="Of the app that built it. Once approved, of the one that ran then: an update"
+        " changes nothing that was approved"
+    )
+
+
+class PackageChangeView(View):
+    field: str = Field(description="A field at the top of manifest.json, by its name there")
+    by_update: bool = Field(
+        description="An update of the app added or dropped something in it, and no value is"
+        " different. False: a value is different, whoever changed it"
+    )
+
+
+class PackageApprovalEndedView(View):
+    """Why an approval no longer counts: the contents are others. A new version of the app alone
+    never ends one."""
+
+    app_version: str = Field(description="Of the app that ran when the owner approved")
+    changes: list[PackageChangeView]
 
 
 class PackageView(View):
@@ -1586,6 +1605,9 @@ class PackageView(View):
     manifest_sha256: str = Field(description="Approve sends this back, to approve what was shown")
     can_send: bool
     stops: list[ValidationStop]
+    approval_ended: PackageApprovalEndedView | None = Field(
+        description="Only for a draft that the owner approved before it changed"
+    )
     approved_at: str | None
     written_at: str | None
     package_path: str | None = Field(description="As in ValidationView; null unless written")

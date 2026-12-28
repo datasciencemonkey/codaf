@@ -487,6 +487,44 @@ async def test_an_approval_ends_when_anything_changes(owner: Owner) -> None:
     assert owner.files_api.within(OUTBOX) == {}
 
 
+async def test_an_update_keeps_the_approval_or_the_page_says_what_is_different(
+    owner: Owner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#485. The second update adds a field to the package, so the approval is of other contents."""
+    await owner.ready()
+    first = await owner.ok("GET", "/package")
+    assert first["approval_ended"] is None
+    named = {"manifest_sha256": first["manifest_sha256"]}
+    approved = await owner.ok("POST", "/package/approve", named)
+    monkeypatch.setattr(package, "__version__", "98.0.0")
+    assert await owner.ok("GET", "/package") == approved
+    assert (await owner.ok("GET", ""))["next_step"]["code"] == "send_package"
+    assert (await owner.client.get(ROOT)).json()["validations"][0]["stage"] == "send"
+
+    build = package.build_manifest
+
+    def newer(now: record.Snapshot, **given: Any) -> tuple[dict[str, Any], str]:
+        manifest, _ = build(now, **given)
+        for item in manifest["items"]:
+            item["weight"] = 3
+        return manifest, hashlib.sha256(package.canonical_json(manifest)).hexdigest()
+
+    monkeypatch.setattr(package, "build_manifest", newer)
+    assert await owner.refused("POST", "/package/send", json=named) == (409, "package_changed")
+    now = await owner.ok("GET", "/package")
+    assert (now["state"], now["approval_ended"]) == ("draft", {
+        "app_version": first["manifest"]["app_version"],
+        "changes": [{"field": "items", "by_update": True}],
+    })
+    # The owner's own change is told apart from it
+    await owner.ok("POST", "/items/connected.docs/claim", {"words": "One more thing"})
+    now = await owner.ok("GET", "/package")
+    assert {"field": "claims", "by_update": False} in now["approval_ended"]["changes"]
+    named = {"manifest_sha256": now["manifest_sha256"]}
+    assert (await owner.ok("POST", "/package/approve", named))["approval_ended"] is None
+    assert (await owner.ok("POST", "/package/send", named))["state"] == "written"
+
+
 async def test_a_page_that_is_behind_cannot_send_what_it_does_not_show(owner: Owner) -> None:
     await owner.ready()
     first = (await owner.ok("GET", "/package"))["manifest_sha256"]
