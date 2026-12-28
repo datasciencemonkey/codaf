@@ -9,10 +9,9 @@ deploy from this repository and also want the coding features.
 
 ## Part 1: Install from Marketplace
 
-> **Not in this version yet:** creating a validation on screen, uploading files, sending a package
-> and the background checks. They arrive in the next releases, and this guide will describe them
-> then. Today you get the start page and the PartyFact agent, which answers questions with
-> Genie One and reference skills.
+You describe your integration, upload a demo and a diagram, and the app compares them with the
+checklist for your partner type. The result is a package for your own outbox volume.
+[How a validation goes](#how-a-validation-goes) has the steps.
 
 ### Who should install it
 
@@ -27,11 +26,12 @@ If several people need PartyFact, each installs their own copy.
 For your validation:
 
 - **A demo recording:** a screen recording of your product working with Databricks, from sign-in
-  to result.
+  to result. mp4, mov or webm, at most 24 MB for each clip.
 - **An architecture diagram:** one picture of how your product connects to Databricks, with each
-  service, how it signs in and where data goes.
+  service, how it signs in and where data goes. png, jpeg or pdf, at most 20 MB.
 
-You can't upload them in this version, but they take the longest to make.
+They take the longest to make. You also need two Unity Catalog volumes: one that keeps your files
+private, and an outbox for the package. The app shows you the exact statements to create them.
 
 For the install (ask your workspace admin if you can't do these yourself):
 
@@ -52,8 +52,8 @@ The app acts as you when it answers you. It requests these permissions, listed u
 | --- | --- |
 | `ai-gateway` | Runs the agent's models and reaches Genie One through Unity Gateway |
 | `genie` | Asks Genie One your questions |
-| `files` | Not used in this version. Reserved for your files |
-| `sql` | Not used in this version. Reserved for checks that read logs |
+| `files` | Stores your files in your private volume, plays them back, and writes the package to your outbox |
+| `sql` | Searches your logs for your product's User-Agent. For OpenSharing, also reads your shares, recipients and grants from `system.information_schema`. Both on a SQL warehouse that is already running |
 | `sandbox` | Not used by the validation app. There for developer mode |
 | `workspace.workspace` | Not used by the validation app. There for developer mode |
 
@@ -82,9 +82,27 @@ If you see something else:
 - **No PartyFact screen at all:** the app may not have started. If it can't reach its database, only
   the app's log says so. Open the app in Databricks and read its log.
 
+### How a validation goes
+
+1. **Describe** what the integration should do, in your own words.
+2. **Upload** the demo and the diagram. The app checks each file, then reads the demo and lists what
+   it shows. You can play the recording at each of those moments before you confirm it.
+3. **Confirm your partner type.** The app then compares your files with the checklist, one item at a
+   time. A short demo takes a minute or two; more items and longer clips take longer.
+4. **Prove what is missing**, with another file, your public code or your logs. **Check again**
+   looks at everything that is not settled.
+5. **Review and send.** You read exactly what the package holds and approve it. Only then does the
+   app write it to your outbox. If anything changes after that, it asks you to approve again.
+
+Checks run in the background, so you can close the page. They use your Databricks sign-in: if it
+expires, they pause until you open the app again. A log search with no rows yet looks again every
+hour, for a day. When nothing is waiting, the app does nothing.
+
 ### Where your files and messages stay
 
-- **Your recording and diagram** stay where you keep them. This version takes no files.
+- **Your recording and diagram** are stored in your private volume. The parts that a check needs
+  go to models through your workspace's Unity Gateway. They leave your private volume for the
+  outbox only in a package you approved. Code never goes into a package.
 - **Your conversation with the agent** is stored in the app's Lakebase database, in your workspace.
 - **Your questions** go to models and Genie One through your workspace's Unity Gateway, with your own
   access.

@@ -31,7 +31,22 @@ Code: `backend/codaf/validation/runner.py`. Tests: `tests/test_validation_runner
 - **A clean-up after a timed wait belongs in a `finally`.** The app can stop during that wait.
 
 ## Alerts in a renewal
+- The partner never sees that we check on a schedule, or that a validation runs out. The
+  record says `renewal`, `renewal_started` and `lapsed`; the API view says `repeated` (as the package
+  does), `new_check_started` and `time_to_check_again` (`api/validations.py`).
 - After the rows of each pass, every open renewal is compared with the item statuses in the manifest of the last written package, not with statuses worked out again.
 - `no_longer_compliant`: the item is `failed` or `conflict` now and was neither then. An item the manifest does not have is new, so it raises nothing.
 - `needs_new_evidence`: the item was `verified`, no longer is, nothing is running, and a source that could prove it was read and answered `not_found`. No answer yet, or only an unusable one, raises nothing, or one uploaded diagram would ask for everything else at once. A reader that waits or failed before it got to the item holds the alert back.
 - The alert says what kind it is and which item. It holds no date and no schedule, and no text for the partner should add one.
+
+## In the app
+- `ValidationRuntime` (`validation/startup.py`) builds the runner and runs it beside the server, in both builds. Its handlers need an https host: a test with a local http workspace must pass its own.
+- **A route wakes the runner after its commit** (`_wake_runner` in `api/validations.py`). `_NO_WORK` lists the changes that give it nothing to do.
+- **A kick during a pass fills a free place at once, and is still one more pass.** Without that, a picture uploaded while a demo was read stayed unchecked until the demo was done. The Chrome test found it: unit tests had uploaded one file at a time.
+- **Check ends a pause after an error, not the hourly wait for logs.** The first has an `error_code`, the second has none.
+- **A step's words say why it waits** (`_SIGN_IN_AGAIN`, `_TRYING_AGAIN`, `_WHY_FAILED`). A new way to wait or fail needs its words there, or the partner reads "being checked" for hours.
+- A file check runs in a daemon thread: a pool's threads are joined at exit, and would hold the process.
+
+## Seen live (2026-12-27, the app's own boot on a local server, made-up 36 s demo and diagram, OpenSharing checklist)
+- From describing to sent in under two minutes with 21 model calls: upload 0.5 s, both file checks 0.5 s, reading the demo 16 to 19 s, the suggested type 4 to 7 s, comparing 8 items 75 s (about 9 s an item for the demo), sending 1 s.
+- With a page open for five minutes the app sent the database nothing.

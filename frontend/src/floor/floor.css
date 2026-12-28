@@ -690,6 +690,102 @@
   color: var(--hit);
 }
 
+/* ---------------------------------------------------------------- hold to confirm (components/HoldButton.tsx) */
+
+.fp-hold-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.fp-hold-wrap > .fp-hold {
+  position: relative;
+  min-height: 32px;
+  padding: 0 var(--space-4);
+  border-radius: 999px;
+  white-space: nowrap;
+  --fp-btn-border: var(--ink);
+  --fp-btn-ink: var(--ink);
+  --fp-btn-bg-hover: var(--surface-subtle);
+  /* A hold is a press, not a selection or a context menu */
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: manipulation;
+}
+
+/* The ring round the button: it closes in the hold time, linear, and retracts in 2 beats */
+.fp-hold-ring {
+  position: absolute;
+  top: -5px;
+  left: -5px;
+  width: calc(100% + 10px);
+  height: calc(100% + 10px);
+  overflow: visible;
+  fill: none;
+  stroke-width: 1.5;
+  pointer-events: none;
+}
+
+/* A pill: both radii are half the ring's height (rx alone would clamp to an ellipse) */
+.fp-hold-ring rect {
+  width: calc(100% - 2px);
+  height: calc(100% - 2px);
+  rx: 20px;
+  ry: 20px;
+}
+
+.fp-hold-label {
+  position: relative;
+}
+
+.fp-hold-track {
+  stroke: var(--rule-strong);
+}
+
+.fp-hold-fill {
+  stroke: var(--ink);
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  transition: stroke-dashoffset var(--dur-1) var(--ease-out);
+}
+
+.fp-hold[data-holding="true"] .fp-hold-fill {
+  stroke-dashoffset: 0;
+  transition: stroke-dashoffset var(--hold-ms, 600ms) linear;
+}
+
+/* Armed: the second step, inverted in ink with the ring closed */
+.fp-hold[data-armed="true"] {
+  --fp-btn-bg: var(--ink);
+  --fp-btn-ink: var(--canvas);
+  --fp-btn-bg-hover: var(--ink);
+  --fp-btn-ink-hover: var(--canvas);
+}
+
+.fp-hold[data-armed="true"] .fp-hold-fill {
+  stroke-dashoffset: 0;
+}
+
+.fp-hold[data-mode="two-step"] .fp-hold-ring {
+  display: none;
+}
+
+.fp-hold-wrap > .fp-hold:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+@media (max-width: 640px) {
+  .fp-hold-wrap > .fp-hold {
+    min-height: 44px;
+  }
+
+  .fp-hold-ring rect {
+    rx: 26px;
+    ry: 26px;
+  }
+}
+
 /* ---------------------------------------------------------------- overlays */
 
 .fp-overlay {

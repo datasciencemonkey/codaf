@@ -69,7 +69,7 @@ _ALERTS: Final[dict[str, str]] = {
     "renewal_started": "It is time to check this again.",
     "no_longer_compliant": "Something shown before no longer holds.",
     "needs_new_evidence": "This needs newer evidence.",
-    "lapsed": "This needs to be checked again before it counts.",
+    "lapsed": "It is time to check this again.",
 }
 
 

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { AgentText } from "./ApprovalCard";
+import { AgentText } from "./AgentText";
 import "./conversation.styles.css";
 
 /**

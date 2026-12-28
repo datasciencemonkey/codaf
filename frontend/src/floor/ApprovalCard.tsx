@@ -10,16 +10,14 @@ import {
   revealHidden,
   textSize,
 } from "./approvalText";
-import { bayNumber } from "./floorModel";
+import { bayNumber } from "./runState";
 import { repoLabel } from "./runsModel";
 import { RowFrame, RowGlyph, RowNumber, RowTime } from "./Row";
 import { askRow, stoppedAskRow, type RowModel } from "./rowModel";
 import { guardrailsHashFor } from "./floorRoute";
-import { HoldButton } from "./HoldButton";
+import { HoldButton } from "../components/HoldButton";
 import { AgentText } from "./AgentText";
 import { ViaBadge } from "./ViaBadge";
-
-export { AgentText };
 
 /**
  * The native approval card (Floorplan spec §2.8, invariant 8 / D6, #212): one component for every

@@ -187,6 +187,39 @@ async def test_the_manifest_holds_what_the_design_lists_and_nothing_private(
     ]
 
 
+@pytest.mark.parametrize("origin", ["resubmit", "renewal"])
+async def test_a_package_says_only_that_a_check_was_repeated(
+    pool: AsyncConnectionPool, monkeypatch: pytest.MonkeyPatch, origin: str
+) -> None:
+    """The partner can open the zip in their own outbox, and is not told of a yearly check. The
+    record keeps what started it. A package approved while the manifest still said so is shown
+    for approval once more, and then goes out."""
+    vid, volumes = await _ready(pool), Volumes()
+    assert (await _manifest(pool, vid))[0]["origin"] == "first"
+    await _run(pool, "UPDATE codaf.validation_cycles SET origin = %s, number = 2", origin)
+    build = package.build_manifest
+
+    def older(now: record.Snapshot) -> tuple[dict[str, Any], str]:
+        manifest = {**build(now)[0], "origin": now.cycle["origin"]}
+        return manifest, hashlib.sha256(package.canonical_json(manifest)).hexdigest()
+
+    with monkeypatch.context() as before:
+        before.setattr(package, "build_manifest", older)
+        await _approve(pool, vid)
+    now = await record.get_validation(pool, vid, owner=OWNER)
+    assert not package.is_approved(now, OUTBOX)
+    await _refused("package_changed", volumes.send(pool, vid))
+    assert volumes.writes == []
+
+    await _approve(pool, vid)
+    await volumes.send(pool, vid)
+    with zipfile.ZipFile(io.BytesIO(volumes.writes[0][1])) as sent:
+        text = sent.read("manifest.json")
+    assert json.loads(text)["origin"] == "repeated"
+    assert b"renewal" not in text and b"resubmit" not in text
+    assert (await record.get_validation(pool, vid, owner=OWNER)).cycle["origin"] == origin
+
+
 def test_only_real_times_are_taken_from_a_readers_moments() -> None:
     good = {"start_s": 1, "end_s": 2.5}
     bad = [
@@ -270,8 +303,12 @@ class Volumes:
             await self.on_write()
 
     async def send(self, db: AsyncConnectionPool, vid: str, **given: Any) -> str:
+        """Names the package that was approved last, unless told to name another."""
+        rows = await _run(db, "SELECT manifest_sha256 FROM codaf.validation_packages"
+                              " ORDER BY created_at DESC LIMIT 1")
         return await package.send(
-            db, vid, read_private=self.read, write_outbox=self.write, **{"owner": OWNER, **given}
+            db, vid, read_private=self.read, write_outbox=self.write,
+            **{"owner": OWNER, "manifest_sha256": rows[0][0] if rows else "0" * 64, **given},
         )
 
 
@@ -327,7 +364,7 @@ async def test_an_approved_package_is_sent_once(pool: AsyncConnectionPool) -> No
     assert (row["state"], row["outbox_path"], row["zip_sha256"], row["manifest_sha256"]) == (
         "written", path, hashlib.sha256(body).hexdigest(), sha256,
     )
-    assert path == f"{OUTBOX}/{snap.cycle['cycle_id']}.zip"
+    assert path == f"{OUTBOX}/{snap.cycle['cycle_id']}-{package_id}.zip"
     assert snap.cycle["sent_at"] is not None and snap.validation["next_check_at"] is not None
     with zipfile.ZipFile(io.BytesIO(body)) as sent:
         assert sent.testzip() is None
@@ -476,6 +513,42 @@ async def test_a_change_while_sending_stops_it(
     assert any(path for (path,) in paths) == (number == 3)
 
 
+async def test_only_the_package_that_was_named_is_sent(pool: AsyncConnectionPool) -> None:
+    """A page that still shows the first package must not send the second."""
+    vid, volumes = await _ready(pool), Volumes()
+    first = (await _manifest(pool, vid))[1]
+    await _approve(pool, vid)
+    await record.add_claim(pool, vid, "connected.docs", "One more thing", owner=OWNER)
+    second = (await _manifest(pool, vid))[1]
+    package_id = await _approve(pool, vid)
+    await _refused("package_changed", volumes.send(pool, vid, manifest_sha256=first))
+    assert volumes.writes == [] and (await _package(pool, vid))["outbox_path"] is None
+    assert await volumes.send(pool, vid, manifest_sha256=second) == package_id
+    # Sent now: the same answer again for that one. For the other there is nothing left to approve
+    assert await volumes.send(pool, vid, manifest_sha256=second) == package_id
+    await _refused("no_open_cycle", volumes.send(pool, vid, manifest_sha256=first))
+    assert len(volumes.writes) == 1
+
+
+@pytest.mark.parametrize("number", [2, 3], ids=["zip being built", "about to write"])
+async def test_the_named_package_is_checked_again_under_the_lock(
+    pool: AsyncConnectionPool, monkeypatch: pytest.MonkeyPatch, number: int
+) -> None:
+    """Even if the approved row itself came to stand for something else that may be sent."""
+    vid, volumes = await _ready(pool), Volumes()
+    await _approve(pool, vid)
+
+    async def replace() -> None:
+        await record.add_claim(pool, vid, "connected.docs", "One more thing", owner=OWNER)
+        await _run(pool, "UPDATE codaf.validation_packages SET manifest_sha256 = %s",
+                   (await _manifest(pool, vid))[1])
+
+    _before_check(monkeypatch, number, replace)
+    await _refused("package_changed", volumes.send(pool, vid))
+    assert volumes.writes == []
+    assert ((await _package(pool, vid))["outbox_path"] is not None) == (number == 3)
+
+
 async def _prove_twice(db: AsyncConnectionPool, vid: str) -> None:
     """Prove everything a second way, so that losing the document leaves it sendable."""
     snap = await record.get_validation(db, vid, owner=OWNER)
@@ -570,7 +643,7 @@ async def test_files_that_could_collide_in_the_zip_are_refused(
 async def test_a_crash_after_the_write_neither_loses_nor_doubles_the_package(
     pool: AsyncConnectionPool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """One path per cycle and the same bytes every time, so sending again replaces the zip."""
+    """One path per approval and the same bytes every time, so sending again replaces the zip."""
     vid, volumes = await _ready(pool), Volumes()
     package_id = await _approve(pool, vid)
 
@@ -618,6 +691,84 @@ async def test_a_crash_after_the_write_neither_loses_nor_doubles_the_package(
     await volumes.send(pool, other, **elsewhere)
     assert volumes.writes[-1][0].startswith("/Volumes/main/pf/elsewhere/")
     await _refused("volume_role_conflict", record.check_volume_roles(pool, OUTBOX, None))
+
+
+@pytest.mark.parametrize(("error", "over"), [
+    (PermanentFailure("http_403"), True), (AuthExpired("http_401"), True),
+    (TemporaryFailure("connection"), False), (TemporaryFailure("http_504"), False),
+    (TimeoutError(), False),
+], ids=str)
+async def test_a_write_stays_noted_unless_the_volume_refused_it(
+    pool: AsyncConnectionPool, error: Exception, over: bool
+) -> None:
+    """Without an answer, or with one from a proxy, the zip may still land."""
+    vid, volumes = await _ready(pool), Volumes()
+    await _approve(pool, vid)
+
+    async def fail() -> None:
+        assert (await _package(pool, vid))["written_at"] is not None  # committed before the write
+        raise error
+
+    volumes.on_write = fail
+    with contextlib.suppress(Exception):
+        await volumes.send(pool, vid)
+    assert ((await _package(pool, vid))["written_at"] is None) == over
+    # A refusal says how that try ended, not how the one before it did
+    error = PermanentFailure("http_403")
+    with pytest.raises(PermanentFailure):
+        await volumes.send(pool, vid)
+    assert ((await _package(pool, vid))["written_at"] is None) == over
+
+
+async def test_a_write_that_ended_does_not_end_the_note_of_a_later_one(
+    pool: AsyncConnectionPool,
+) -> None:
+    """Two sends of one package lose their lock. The volume answers the first while the second is
+    still on its way."""
+    vid, first, second = await _ready(pool), Volumes(), Volumes()
+    await _approve(pool, vid)
+    on_its_way, lost = asyncio.Event(), asyncio.Event()
+    sending: list[asyncio.Task[str]] = []
+
+    async def write_second() -> None:
+        on_its_way.set()
+        await lost.wait()
+        raise TemporaryFailure("connection")
+
+    async def write_first() -> None:
+        await _run(pool, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+                         " WHERE state = 'idle in transaction'")
+        sending.append(asyncio.create_task(second.send(pool, vid)))
+        async with asyncio.timeout(10):
+            await on_its_way.wait()
+
+    first.on_write, second.on_write = write_first, write_second
+    with pytest.raises(psycopg.OperationalError):
+        await first.send(pool, vid)
+    began = (await _package(pool, vid))["written_at"]
+    lost.set()
+    with pytest.raises(TemporaryFailure):
+        await sending[0]
+    assert began is not None and (await _package(pool, vid))["written_at"] == began
+
+
+async def test_the_sent_time_is_when_the_package_was_there(pool: AsyncConnectionPool) -> None:
+    """Not when the write began, which can be minutes before."""
+    vid, volumes = await _ready(pool), Volumes()
+    await _approve(pool, vid)
+    landed: list[Any] = []
+
+    async def land() -> None:
+        landed.extend(await _run(
+            pool, "SELECT clock_timestamp(), clock_timestamp() + INTERVAL '1 year'"
+        ))
+
+    volumes.on_write = land
+    await volumes.send(pool, vid)
+    ((at, a_year_later),) = landed
+    now = await record.get_validation(pool, vid, owner=OWNER)
+    assert (await _package(pool, vid))["written_at"] > at and now.cycle["sent_at"] > at
+    assert now.validation["valid_until"] > a_year_later
 
 
 async def _raise() -> None:

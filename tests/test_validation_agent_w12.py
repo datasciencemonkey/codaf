@@ -270,12 +270,21 @@ async def test_it_says_why_something_waits_and_that_nothing_runs_without_a_runne
     assert "new sign-in" in why["reading the demo"]
     assert "An admin may have to grant it" in told["did_not_finish"][0]["why"]
     assert [w["what"] for w in told["running"]] == ["reading the diagram"]
-    assert told["next_step"]["what"] == "Your evidence is being compared with the checklist."
+    # One step waits for the owner's sign-in, so that is the next step (#377)
+    assert told["next_step"]["who"] == "you"
+    assert told["next_step"]["what"].startswith("Your sign-in to Databricks has expired")
     assert "background_checks" not in told and told["not_started"] == []
 
     told = await _state(db_conn, running=False)
     assert told["running"] == [] and told["background_checks"] == NO_RUNNER
     assert [w["what"] for w in told["not_started"]] == ["reading the diagram"]
+    assert told["next_step"]["what"].startswith("Your sign-in to Databricks has expired")
+
+    # Without that, and with no failed step to act on, the next step would be the app's
+    await db_conn.execute(
+        "DELETE FROM codaf.validation_work WHERE waiting_for = 'owner' OR state = 'failed'"
+    )
+    told = await _state(db_conn, running=False)
     assert "nothing is running" in told["next_step"]["what"]
 
 

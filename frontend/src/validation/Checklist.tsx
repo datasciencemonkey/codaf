@@ -31,8 +31,8 @@ function ItemRow({ item }: { item: ChecklistItem }) {
           <div className="fp-val-check-body">
             <ItemStatusLine item={item} />
             <p>{item.why}</p>
-            {item.status !== "verified" && item.status !== "not_applicable" && <p className="fp-val-lede">{item.ask}</p>}
-            {needs(item) && <p className="fp-val-note">{needs(item)}</p>}
+            {editable && item.status !== "verified" && item.status !== "not_applicable" && <p className="fp-val-lede">{item.ask}</p>}
+            {editable && needs(item) && <p className="fp-val-note">{needs(item)}</p>}
             {reasons.map((f) => <p className="fp-val-note" key={f.fact_id}>{f.question} You said no: {f.reason}</p>)}
             <EvidenceList item={item} />
             {editable && <Ways item={item} primary={false} startOpen={false} />}

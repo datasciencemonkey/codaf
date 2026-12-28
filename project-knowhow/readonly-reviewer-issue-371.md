@@ -4,7 +4,7 @@ description: The read-only code reviewer (#371) - bounding a hostile git fetch, 
 # The read-only code reviewer (#371)
 
 Code: `backend/codaf/validation/` (`repo_source.py`, `findings.py`, `review.py`) and
-`_write_commit_tree` in `backend/codaf/evidence/tree.py`.
+`_write_commit_tree` in `backend/codaf/source_tree/tree.py`.
 
 ## Use
 `commit = await resolve_head(source)` (store it first), then

@@ -105,7 +105,7 @@ add-skill UI are A2. Code: `backend/codaf/skills/` (mapping, archive), `executio
   commit. Trees over 50k entries are refused before
   parsing (1M entries used 685 MB RSS). An upstream crash (a directory named `run_tests.sh`
   raises `IsADirectoryError`) becomes a `validate-pwaf-error` FAIL check.
-- **Head tree (`evidence/tree.py`), hostile input:**
+- **Head tree (`source_tree/tree.py`), hostile input:**
   1. Re-check the bundle sha256.
   2. `clone --bare` the origin mirror (`GitHubPublisher.origin_for`, the publisher's cached
      mirror), then `fetch` the bundle branch with BundleChecker's hardened git.
@@ -117,8 +117,8 @@ add-skill UI are A2. Code: `backend/codaf/skills/` (mapping, archive), `executio
   Skipped and listed: symlinks, submodules, `.git` paths, `..`, overlong names, files over 1 MiB,
   and validate_pwaf's own excluded dirs. Caps: 5000 files, 32 MiB. There is no checkout, so no
   filters, hooks or LFS run. The tree is deleted once the pack is built.
-- **Killable child process (`evidence/runner.py`):** upstream's hard-coded-URL lookahead
-  `(?![>\s]*["']?\s*#)` backtracks quadratically on a whitespace run. Measured: 32 Ki spaces took
+- **Killable child process (`evidence/runner.py`; its limits are in `source_tree/child.py`):**
+  upstream's hard-coded-URL lookahead `(?![>\s]*["']?\s*#)` backtracks quadratically on a whitespace run. Measured: 32 Ki spaces took
   3.3 s and 128 Ki took 45 s, so a 1 MiB file would take most of an hour. A thread cannot be
   stopped, and the reconcile awaits the build.
   - So the whole build (tree, validate_pwaf, proof) runs in a child: JSON spec on stdin, the event

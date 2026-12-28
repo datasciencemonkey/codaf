@@ -48,7 +48,6 @@ from codaf.db.pool import DbTarget, acquire_connection
 from codaf.db.repos import FactoryConfig, FactoryRepo, IntakeRepo, is_chat_issue
 from codaf.evidence.runner import EvidenceSpec, build_evidence_in_subprocess
 from codaf.evidence.templates import TEMPLATES
-from codaf.evidence.tree import EvidenceTreeError
 from codaf.execution import approvals, reusable
 from codaf.execution.artifacts import safe_read_run_report
 from codaf.execution.base import ExecutionTarget, TargetHandle
@@ -69,6 +68,7 @@ from codaf.memory.preferences import PreferenceStore
 from codaf.protocols import CredentialBroker, LeaderLease
 from codaf.publisher.github_publisher import GitHubPublisher
 from codaf.skills.partner import Track
+from codaf.source_tree.tree import EvidenceTreeError
 from codaf.tasks import stop_tasks
 from codaf.worker import chats
 from codaf.worker.boxes import LOCK_WAIT_SECONDS, SharedBoxes
@@ -1630,7 +1630,7 @@ class FactoryWorker:
 
         A background task, started after the bundle check passed and the PR opened, for a
         factory with a track. ``validate_pwaf`` runs in the app on a tree rebuilt from the bundle
-        without a checkout (``codaf.evidence.tree``), inside a killable child with a wall-clock
+        without a checkout (``codaf.source_tree.tree``), inside a killable child with a wall-clock
         limit (``codaf.evidence.runner``), never in the Sandbox. A build that fails or times out
         is recorded as ``status: failed`` with its reason, so a repo cannot hide its evidence by
         breaking the build. Every write (the run-folder copy, the events) needs the live lease.

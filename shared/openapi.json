@@ -5678,10 +5678,10 @@
           "kind": {
             "type": "string",
             "enum": [
-              "renewal_started",
+              "new_check_started",
               "no_longer_compliant",
               "needs_new_evidence",
-              "lapsed"
+              "time_to_check_again"
             ],
             "title": "Kind"
           },
@@ -11635,10 +11635,10 @@
             "type": "string",
             "enum": [
               "first",
-              "resubmit",
-              "renewal"
+              "repeated"
             ],
-            "title": "Origin"
+            "title": "Origin",
+            "description": "repeated: every check after the first, whatever started it"
           },
           "is_open": {
             "type": "boolean",
@@ -12261,7 +12261,7 @@
               }
             ],
             "title": "Outbox Leftover",
-            "description": "A failed send may have left this package in the outbox, and it is no longer what was approved. The app removes it at the next change or send; it can be deleted by hand too. Null: nothing is left"
+            "description": "A failed send may have left this package in the outbox, and it is no longer what was approved. The app tries to remove it after every change and send, and shows it here until it is sure that it is gone for good; it can be deleted by hand too. Null: nothing is left"
           },
           "work": {
             "items": {
@@ -12383,6 +12383,33 @@
             ],
             "title": "Error Code"
           },
+          "needs": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Needs",
+            "description": "What to ask an admin for, when access is missing: a sentence, or the exact SQL to run. It can name the owner, so show it only to them"
+          },
+          "failed_items": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/WorkItemErrorView"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failed Items",
+            "description": "log_check: items that could not be checked, also while it waits for others. Null when there are none"
+          },
           "updated_at": {
             "type": "string",
             "title": "Updated At"
@@ -12397,6 +12424,8 @@
           "waiting_for",
           "file_id",
           "error_code",
+          "needs",
+          "failed_items",
           "updated_at"
         ],
         "title": "ValidationWorkView",
@@ -12419,6 +12448,25 @@
           "validations"
         ],
         "title": "ValidationsView"
+      },
+      "WorkItemErrorView": {
+        "properties": {
+          "item_id": {
+            "type": "string",
+            "title": "Item Id"
+          },
+          "error_code": {
+            "type": "string",
+            "title": "Error Code"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "item_id",
+          "error_code"
+        ],
+        "title": "WorkItemErrorView"
       },
       "WorkerMessageRequest": {
         "properties": {

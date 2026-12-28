@@ -31,6 +31,7 @@ from psycopg_pool import AsyncConnectionPool
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.github.public_repo import repo_slug
 from codaf.validation.checklist import Checklist, Item, current_version, load_checklist, load_ref
+from codaf.validation.log_checks import CHECKS
 from codaf.validation.status import Basis, ItemResult, Observation, can_send, evaluate, score
 
 Row = dict[str, Any]
@@ -252,7 +253,7 @@ async def check_volume_roles(
 #   2. the validation's row (``_lock``, and all that call it); never two validations in one go
 #   3. a volume's role (``_claim_role``), only while the volume has none yet
 # Rows below a validation (its cycles, files, work, packages) come after it. A change that takes
-# just one of them, and nothing after it, needs no validation: ``package_may_be_there``,
+# just one of them, and nothing after it, needs no validation: ``end_package_write``,
 # ``mark_alert_seen`` and the runner's claim of one work row. The runner's own fence comes before 1.
 
 
@@ -466,21 +467,25 @@ async def open_resubmit(db: DbTarget, validation_id: str, *, owner: str) -> str:
 
 
 async def mark_sent(db: DbTarget, cycle_id: str, *, owner: str) -> bool:
-    """Record that the open cycle's package was sent, and set the dates that follow from it."""
+    """Record that the open cycle's package was sent, and set the dates that follow from it.
+
+    Not ``NOW()``: that is when the transaction began, before a write that can take minutes.
+    """
     async with _tx(db) as conn:
         validation, _ = await _lock_cycle(conn, cycle_id, owner)
-        sent = await conn.execute(
-            "UPDATE codaf.validation_cycles SET sent_at = NOW()"
-            " WHERE cycle_id = %s AND sent_at IS NULL AND closed_at IS NULL",
-            (cycle_id,),
+        sent = await _one(
+            conn,
+            "UPDATE codaf.validation_cycles SET sent_at = clock_timestamp()"
+            " WHERE cycle_id = %s AND sent_at IS NULL AND closed_at IS NULL RETURNING sent_at",
+            cycle_id,
         )
-        if sent.rowcount == 0:
+        if sent is None:
             return False
         await conn.execute(
-            "UPDATE codaf.validations SET valid_until = NOW() + INTERVAL '1 year',"
-            " next_check_at = NOW() + INTERVAL '1 year' - INTERVAL '30 days'"
+            "UPDATE codaf.validations SET valid_until = %s + INTERVAL '1 year',"
+            " next_check_at = %s + INTERVAL '1 year' - INTERVAL '30 days'"
             " WHERE validation_id = %s",
-            (validation["validation_id"],),
+            (sent["sent_at"], sent["sent_at"], validation["validation_id"]),
         )
         await create_work_for(conn, "cycle_ended", cycle_id=cycle_id)
         return True
@@ -1014,6 +1019,14 @@ async def request_check(db: DbTarget, validation_id: str, *, owner: str) -> list
     """The owner pressed Check: create work for everything that is not settled yet."""
     async with _tx(db) as conn:
         _, cycle = await _lock_open(conn, validation_id, owner)
+        # Do not leave the owner waiting out a pause after an error. Logs that have no rows yet
+        # have no error, and keep their hour.
+        await conn.execute(
+            "UPDATE codaf.validation_work SET state = 'ready', waiting_for = NULL, due_at = NULL,"
+            " updated_at = NOW() WHERE cycle_id = %s AND state = 'waiting'"
+            " AND waiting_for = 'time' AND error_code IS NOT NULL",
+            (cycle["cycle_id"],),
+        )
         return await create_work_for(conn, "check", cycle_id=cycle["cycle_id"])
 
 
@@ -1103,38 +1116,60 @@ async def approve_package(
     return package_id
 
 
-async def set_package_path(held: HeldForPackage, outbox_path: str, zip_sha256: str) -> None:
-    """Record where the approved package is about to go. Commit this before writing there, so a
-    crash cannot make the record forget that the volume was an outbox."""
+async def begin_package_write(
+    held: HeldForPackage, outbox_path: str, zip_sha256: str
+) -> tuple[Any, bool]:
+    """Record where the approved package is about to go, and since when. Commit this before writing
+    there, so a crash can forget neither that the volume was an outbox nor that a zip may land.
+
+    In an ``approved`` row ``written_at`` means just that: a write began then, and is not known to
+    have ended. Returns it, and whether no earlier write of this package was still noted.
+    """
     await _claim_role(held.conn, held.outbox, "outbox")
+    clock = await _one(held.conn, "SELECT clock_timestamp() AS now")
+    began = clock["now"] if clock else None
     await _change_approved(
-        held, "outbox_path = %s, zip_sha256 = %s, outbox_removed_at = NULL",
-        outbox_path, zip_sha256,
+        held, "outbox_path = %s, zip_sha256 = %s, outbox_removed_at = NULL, written_at = %s",
+        outbox_path, zip_sha256, began,
     )
+    return began, held.now.package is not None and held.now.package["written_at"] is None
 
 
-async def package_may_be_there(db: DbTarget, package_id: str, *, owner: str) -> None:
-    """A send ended badly once it had begun to write. If its lock was lost, the path may have been
-    cleared before the zip landed, so that no longer counts."""
+async def end_package_write(db: DbTarget, package_id: str, began: Any, *, owner: str) -> None:
+    """The write that began then has ended, and the package was not recorded as sent. Its zip may
+    be there. ``not_found`` if it was sent after all, or if another write began since."""
     async with _tx(db) as conn:
         done = await conn.execute(
-            "UPDATE codaf.validation_packages SET outbox_removed_at = NULL WHERE package_id = %s"
-            " AND launched_by = %s AND state = 'approved' AND outbox_path IS NOT NULL",
-            (package_id, owner),
+            "UPDATE codaf.validation_packages SET written_at = NULL WHERE package_id = %s"
+            " AND launched_by = %s AND state = 'approved' AND written_at = %s",
+            (package_id, owner, began),
         )
         if done.rowcount == 0:
             raise RecordError("not_found")
 
 
+async def was_sent(held: HeldForPackage, manifest_sha256: str) -> bool:
+    """The validation's package with this manifest was sent, in this check or an earlier one."""
+    return await _one(
+        held.conn,
+        "SELECT 1 AS sent FROM codaf.validation_packages p"
+        " JOIN codaf.validation_cycles c USING (cycle_id)"
+        " WHERE c.validation_id = %s AND p.manifest_sha256 = %s AND p.state = 'written' LIMIT 1",
+        held.now.validation["validation_id"], manifest_sha256,
+    ) is not None
+
+
 async def unsent_packages(db: DbTarget, validation_id: str, *, owner: str) -> list[Row]:
     """Packages of any cycle that were not sent, but that a failed send may have left in an outbox.
 
-    Never the path of a sent one: every package of a cycle goes to the same path.
+    ``write_began_ago``: seconds since a write to that path began that is not known to have ended.
+    Never the path of a sent one: before #375 was done, all packages of a cycle had the same path.
     """
     async with acquire_connection(db) as conn:
         rows = await _all(
             conn,
-            "SELECT p.package_id, p.outbox_path FROM codaf.validations v"
+            "SELECT p.package_id, p.outbox_path, EXTRACT(EPOCH FROM clock_timestamp()"
+            " - p.written_at)::float8 AS write_began_ago FROM codaf.validations v"
             " LEFT JOIN (codaf.validation_cycles c JOIN codaf.validation_packages p"
             " ON p.cycle_id = c.cycle_id AND p.state = 'approved' AND p.outbox_path IS NOT NULL"
             " AND p.outbox_removed_at IS NULL AND NOT EXISTS"
@@ -1154,7 +1189,7 @@ async def unsent_packages(db: DbTarget, validation_id: str, *, owner: str) -> li
 async def hold_unsent(
     db: DbTarget, validation_id: str, *, owner: str
 ) -> AsyncIterator[tuple[psycopg.AsyncConnection, Snapshot, list[Row]]]:
-    """The validation, locked so that no send can be writing, and its ``unsent_packages``."""
+    """The validation, locked so that no send can begin to write, and its ``unsent_packages``."""
     async with _tx(db) as conn:
         async with _not_for_long(conn):
             validation = await _lock(conn, validation_id, owner)
@@ -1163,7 +1198,7 @@ async def hold_unsent(
 
 
 async def mark_package_removed(conn: psycopg.AsyncConnection, outbox_path: str) -> None:
-    """The zip at ``outbox_path`` is gone, or was replaced by the one that was sent."""
+    """The zip at ``outbox_path`` is gone, and no write can bring it back."""
     await conn.execute(
         "UPDATE codaf.validation_packages SET outbox_removed_at = NOW()"
         " WHERE outbox_path = %s AND state = 'approved' AND outbox_removed_at IS NULL",
@@ -1173,9 +1208,7 @@ async def mark_package_removed(conn: psycopg.AsyncConnection, outbox_path: str) 
 
 async def mark_package_written(held: HeldForPackage) -> None:
     """The package is in the outbox: record that, and that its cycle was sent, as one change."""
-    await _change_approved(held, "state = 'written', written_at = NOW()")
-    if held.now.package is not None:  # an earlier package at this path was just replaced
-        await mark_package_removed(held.conn, held.now.package["outbox_path"])
+    await _change_approved(held, "state = 'written', written_at = clock_timestamp()")
     if not await mark_sent(
         held.conn, held.now.cycle["cycle_id"], owner=held.now.validation["launched_by"]
     ):
@@ -1246,10 +1279,10 @@ def _plan(event: Event, now: Snapshot, file_id: str | None) -> list[tuple[str, d
     def read_file(fid: str, everything: bool) -> list[tuple[str, dict[str, Any]]]:
         """Compare one checked file with the checklist, once a track is confirmed."""
         file = checked[fid]
-        source = FILE_SOURCE.get(file["kind"])
-        # No reader takes a clip that was uploaded as `other`
+        # A clip is watched like a demo, whatever it was uploaded as
         is_clip = (file["media_type"] or "").startswith("video/")
-        if source is None or (source != "demo" and is_clip):
+        source = "demo" if is_clip else FILE_SOURCE.get(file["kind"])
+        if source is None:
             return []
         items = _items_to_check(now, source, everything=everything)
         kind = "match_evidence" if source == "demo" else "read_diagram"
@@ -1263,8 +1296,12 @@ def _plan(event: Event, now: Snapshot, file_id: str | None) -> list[tuple[str, d
 
     def search_logs(everything: bool) -> list[tuple[str, dict[str, Any]]]:
         product = now.validation["user_agent_product"]
-        items = _items_to_check(now, "log", everything=everything) if product else []
-        given = {"user_agent": product, "checklist": ref, "target": f"{ref}|{product}",
+        # Only what a query can decide; without a User-Agent, only what is not found by it
+        items = [
+            i for i in _items_to_check(now, "log", everything=everything)
+            if i in CHECKS and (product or not CHECKS[i].tables)
+        ]
+        given = {"user_agent": product, "checklist": ref, "target": f"{ref}|{product or ''}",
                  "item_ids": items}
         return [("log_check", given)] if items else []
 

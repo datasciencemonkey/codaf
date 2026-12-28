@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CommandPalette, type PaletteCommand } from "../components/CommandPalette";
 import { CloseIcon } from "../components/Icons";
 import { useAttentionNotifications, useNotificationPreference } from "../hooks/useAttentionNotifications";
@@ -97,6 +97,8 @@ export function FloorShell() {
   // The address follows the view: `#validations`, or where the owner was on the developer side
   const { replace } = route;
   const developerRoute = useRef<FloorRoute | null>(null);
+  // The validation that was open when the owner left for the developer side (#379)
+  const openValidation = useRef<string | undefined>(undefined);
   const routeNow = useRef<FloorRoute>(route);
   routeNow.current = route;
   const onValidations = route.validations === true;
@@ -105,8 +107,9 @@ export function FloorShell() {
     const blank = { focusedRunId: null, repoFilter: null, group: "status", fake } as const;
     if (view === "validation" && !onValidations) {
       developerRoute.current = { ...rest, fake, overlay };
-      replace({ ...blank, overlay: overlay === "agent" ? "agent" : null, validations: true });
+      replace({ ...blank, overlay: overlay === "agent" ? "agent" : null, validations: true, validation: openValidation.current });
     } else if (view === "developer" && onValidations) {
+      openValidation.current = rest.validation;
       replace(developerRoute.current ?? { ...blank, overlay: null, home: true });
     }
   }, [view, onValidations, replace]);
@@ -121,6 +124,8 @@ export function FloorShell() {
     if (next === "developer") setReturns((n) => n + 1);
   };
   const { theme, toggleTheme } = useThemeMode();
+  // The open validation's card in the chat (#379): the page that is open puts it there
+  const [stepCard, setStepCard] = useState<ReactNode>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
 
   useEffect(() => {
@@ -302,7 +307,7 @@ export function FloorShell() {
     <div className="fp-shell" data-testid="floor-shell">
       <TopBar
         home={route.home === true || onValidations}
-        homeHref={view !== "validation" ? homeHref : floorHash({ ...route, validations: true, overlay: null })}
+        homeHref={view !== "validation" ? homeHref : floorHash({ ...route, validations: true, validation: undefined, overlay: null })}
         connections={developer ? summary : null}
         view={session.developerMode ? view : null}
         onChooseView={chooseView}
@@ -325,6 +330,7 @@ export function FloorShell() {
             notice={session.notice}
             onDismissNotice={session.dismissNotice}
             onAskAgent={askAgent}
+            onCard={setStepCard}
           />
         ) : view === null ? (
           <main className="fp-floor" aria-label="PartyFact" aria-busy="true" />
@@ -436,6 +442,7 @@ export function FloorShell() {
         agentDock={route.agentDock}
         held={held}
         developer={view !== "validation"}
+        card={stepCard}
         onFocusRun={(runId) => navigate({ focusedRunId: runId })}
         onOpenSettings={() => navigate({ overlay: "agent" })}
         earlier={earlier}

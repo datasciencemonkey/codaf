@@ -11,10 +11,11 @@ from agents import FunctionTool
 from codaf.agentbricks.cards import HANDOFF_ID_PREFIX
 from codaf.interfaces.components import ComponentContext
 from codaf.interfaces.main_agent import MainAgentTurn
-from codaf.part import AgentPart, CoreServices, Part, PartRuntime
+from codaf.part import AgentPart, Part
 from codaf.validation.agent_state import State, read_state
 from codaf.validation.agent_tools import TOOLS, build_validation_tools
 from codaf.validation.prompt import VALIDATION_SYSTEM_PROMPT
+from codaf.validation.startup import ValidationRuntime as RunnerRuntime
 
 NO_VALIDATION = {
     "validations": "none yet",
@@ -105,15 +106,16 @@ class ValidationAgent(AgentPart):
         return blocks
 
 
-class ValidationRuntime(PartRuntime):
-    def __init__(self, core: CoreServices) -> None:
-        self._pool = core.context.pool
+class ValidationRuntime(RunnerRuntime):
+    """The runner's runtime, which also lets the agent find the app that holds the runner."""
 
     def attach(self, main_app: Any, path_a_app: Any | None) -> None:
-        _apps[self._pool] = main_app
+        super().attach(main_app, path_a_app)
+        _apps[self._core.context.pool] = main_app
 
     async def stop(self) -> None:
-        _apps.pop(self._pool, None)
+        _apps.pop(self._core.context.pool, None)
+        await super().stop()
 
 
 def _agent(ctx: ComponentContext) -> ValidationAgent:

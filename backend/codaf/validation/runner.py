@@ -33,6 +33,7 @@ from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
+from codaf.auth.obo_cache import OboTokenCache
 from codaf.db.leader import (
     VALIDATION_ADVISORY_LOCK_KEY,
     DsnSource,
@@ -42,7 +43,6 @@ from codaf.db.leader import (
     PostgresLeaderLease,
     fenced_tx,
 )
-from codaf.terminal.bearer_sidecar import OboTokenCache
 from codaf.validation import record
 from codaf.validation.gateway import AccessDenied, AuthExpired, GatewayError, TemporaryFailure
 from codaf.validation.status import ItemResult, Observation, _is_current
@@ -441,13 +441,25 @@ class ValidationRunner:
     # --- When a pass starts ---------------------------------------------------------------------
 
     async def start(self) -> None:
-        """Start listening for reasons. The first one is that the app started."""
-        if self._main is not None:
-            raise RuntimeError("A ValidationRunner starts once")
+        """Start listening for reasons. The first one is that the app started.
+
+        After its task has ended it can be started again.
+        """
+        if self._main is None:
+            self._bearer.add_listener(lambda: self.kick("owner signed in"))
+        elif not self._main.done():
+            raise RuntimeError("The ValidationRunner is running")
         self._loop = asyncio.get_running_loop()
-        self._bearer.add_listener(lambda: self.kick("owner signed in"))
         self._main = asyncio.create_task(self._run(), name="validation-runner")
         self.kick("boot")
+
+    async def ended(self) -> None:
+        """Wait until the runner's task is over: after ``stop``, or because of a bug in it."""
+        if self._main is not None:
+            await asyncio.wait({self._main})
+            if not self._main.cancelled() and (error := self._main.exception()) is not None:
+                # Read here, or asyncio logs it with its message, which can quote a row
+                logger.error("validation work: the runner ended (%s)", type(error).__name__)
 
     def kick(self, reason: str) -> None:
         """Ask for a pass, from any thread. During a pass, any number of these is one more pass."""
@@ -609,19 +621,31 @@ class ValidationRunner:
             self._changed(row["validation_id"])
 
     async def _run_ready(self, fence: _Fence) -> None:
+        """Run rows until none is ready. A kick meanwhile fills a free place at once: a small
+        file must not wait for a long video that is being read beside it."""
         running: set[asyncio.Task[None]] = set()
+        kicked = asyncio.create_task(self._wake.wait())
+        again = False
         try:
             while True:
                 while len(running) < AT_ONCE and (work := await self._claim(fence)) is not None:
                     running.add(asyncio.create_task(self._run_row(fence, work)))
                 if not running:
                     return
-                done, running = await asyncio.wait(
-                    running, return_when=asyncio.FIRST_COMPLETED
+                done, _ = await asyncio.wait(
+                    {*running, kicked}, return_when=asyncio.FIRST_COMPLETED
                 )
-                for task in done:
+                running -= done
+                for task in done - {kicked}:
                     task.result()
+                if kicked in done:
+                    self._wake.clear()
+                    kicked, again = asyncio.create_task(self._wake.wait()), True
+                    await self._reclaim_and_wake(fence)
         finally:
+            kicked.cancel()
+            if again:
+                self._wake.set()  # it still is one more pass
             for task in running:
                 task.cancel()
             await asyncio.gather(*running, return_exceptions=True)
