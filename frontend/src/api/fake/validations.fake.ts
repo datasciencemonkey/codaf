@@ -130,6 +130,7 @@ export function everyStage(): FakeValidation[] {
   return [
     blank("describe", "Acme Sync"),
     blank("upload", "Acme Loader", { expectations: EXPECTATIONS }),
+    blank("record", "Acme Scribe", { expectations: "Acme Scribe signs in and reads tables.", track: "connected_isv" }),
     blank("diagram", "Acme Notes", { expectations: EXPECTATIONS, files: [file("demo1", "demo", "notes.mp4")], points: points("confirmed") }),
     blank("reading", "Acme Stream", {
       expectations: EXPECTATIONS, files: base.files, work: [work("read_demo", "running", "demo1")],
