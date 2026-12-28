@@ -7,19 +7,37 @@ Code: `_start_again`, `_carry_answers` and `add_questions` in `backend/codaf/val
 `compared.py`, `_answer_databricks` in `api/validations.py`. Tests: `tests/test_validation_questions_w13.py`.
 
 ## What a new check brings along
-- **Every new check on the same checklist brings the answers along**, not only one for a question: those about files, about the
-  code, and the partner's own words. `from_check` in the evidence says which check gave each first. A new partner type and the
-  yearly check bring none.
+- **Every new check on the same checklist brings along the answers that count**, not only one for a question: those about files,
+  the code and the logs, and the partner's own words. `from_check` in the evidence says which check gave each first. A new partner
+  type brings none. "Check everything again" (`everything=true`) brings only the partner's words.
+- **What the logs and the code said stands until they are looked at again**, as what it was. So a must-have that they speak
+  against is not cleared by a new check alone. The logs are always searched again, and the newest commit is looked up: if it is
+  the same one, no model is asked. Until then the commit under review is the earlier one (`_commit_in_use`).
+- **Nothing can be approved or sent before that new look** (`compared.unfinished`, the stop `still_checking`), in every check after
+  the first. It counts once: a row that is done, failed for good, had no warehouse, or found no rows yet lets the partner go on, so a check that can never
+  work locks nobody out. The package then says from which check the answer is, and that it was not compared again.
+  But a must-have that the last look spoke against still stops them, as in the check before.
 - **An answer is copied with what it was asked with, translated** (`asked_the_same`). The copy of a clip has a new id, and a point
   of a withdrawn clip has none in the next check, so the hash changes although the partner changed nothing. Without this
   every item of that clip would be asked again. Points also keep their order, which is in that hash.
-- **What was old stays old.** So changed words, a failed comparison and a new clip are asked about in the new check, as before.
-- **The code's answers count once its newest commit turns out to be the same one.** Until it is looked up they are neither
-  evidence nor "code that is no longer under review".
-- **The logs are not brought along.** They change by themselves, and searching them again costs no model call. So a new check
-  can have a lower score until that search is done, or for good if the product did nothing in the last 14 days.
+- **What was old stays old.** Changed words, a failed comparison and a new clip are asked about in the new check, as before.
+- **A raised `READER_VERSION`, another model or an edited checklist:** a new check then asks again only what is not settled (nothing found,
+  against, or only partly proven). What is proven stays, with the answer of the older reader. Who wants all of it asked by the
+  newer one takes "Check everything again".
+- **The yearly check always looks at everything.** A check with brought-along answers does not move its date: `mark_sent` counts
+  from the oldest answer in it, and never moves a date back. If the date comes while such a check is open, `open_renewal` deletes the
+  copies and asks again; files, questions and the partner's words stay. The check that gave an answer first still has it, so no
+  contradiction is lost.
 - **`earlier_contradictions` names the check that found it**, also for an answer that was brought along.
-- A new source of evidence must be sorted into one of these in `_carry_answers`; without that it is not brought along.
+- A new source of evidence comes along by itself, because `_carry_answers` takes what counts. If it changes without the partner, as
+  the logs do, leave its copies out in `compared._answers`, and add its row to `unfinished`.
+
+## In the package
+- **`from_check` is there only when it is not this check.** So `changes` treats it, and `questions_copied_by_partner`, as a value: an
+  update is not blamed when one comes or goes (`_SOMETIMES`).
+- **The words of the yes or no questions are on the pages from layout 2 on**, taken from the checklist that the manifest names when the
+  page is made. In the manifest they would end approvals that were given before. If a version of a checklist is ever
+  dropped or edited, the pages of its packages can no longer be made.
 
 ## The question
 - **It is the partner's copy.** The app has no link to Databricks. Never write "Databricks asked": write "the question you copied

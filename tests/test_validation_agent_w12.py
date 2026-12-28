@@ -27,7 +27,9 @@ from codaf.interfaces.main_agent import MainAgentTurn
 from codaf.validation import agent_state, agent_tools, package, record
 from codaf.validation import part as part_module
 from codaf.validation.agent_state import MAX_STATE_BYTES, NO_RUNNER, read_state
+from codaf.validation.checklist import TRACKS
 from codaf.validation.part import PART, ValidationAgent, ValidationRuntime
+from codaf.validation.prompt import VALIDATION_SYSTEM_PROMPT
 
 HOST = "https://ws.cloud.databricks.com"
 SETTINGS = SimpleNamespace(
@@ -153,6 +155,36 @@ async def test_every_turn_wakes_the_runner_reads_once_and_says_what_is_new(
     assert "checking a file" in str((await talk(restarted)).state["finished_since_last_message"])
     assert (await talk(restarted)).state["finished_since_last_message"] == []
     assert order == [f"read after {n} kicks" for n in range(1, 6)]
+
+
+async def test_it_says_what_the_review_is_based_on_for_each_partner_type(
+    db_conn: psycopg.AsyncConnection, talk: Any
+) -> None:
+    """The framework and its public page (#449), true for the type, and never more than the
+    checklist covers."""
+    framework = "Partner Well Architected Framework (PWAF)"
+    page = "https://isvpartners.databricks.com/docs/intro/intro"
+    basis = (await talk(_agent(db_conn))).state["reviewed_against"]
+    assert (framework in basis["what"], basis["page"]) == (True, page)
+
+    vid = await _new(db_conn)
+    said = {None: (await _state(db_conn))["reviewed_against"]["what"]}
+    assert said[None] == basis["what"]  # the type is not chosen yet
+    for track in TRACKS:
+        await record.confirm_track(db_conn, vid, track, owner=OWNER)
+        basis = (await _state(db_conn))["reviewed_against"]
+        assert basis["page"] == page
+        said[track] = basis["what"]
+    assert len(set(said.values())) == 5
+    for what in said.values():
+        assert framework in what and what.endswith("Databricks makes the decision.")
+        assert "not the whole framework" in what
+    assert "your MCP server should follow it" in said["mcpm"]
+    assert "your product" not in said["mcpm"]
+    assert said["delta_sharing"].startswith("Databricks tests your share")
+    assert "If sharing is built into your product" in said["delta_sharing"]
+    # The agent is told to use it, and to add nothing
+    assert "`reviewed_against`" in VALIDATION_SYSTEM_PROMPT
 
 
 async def test_what_finished_is_told_again_when_the_turn_got_no_answer(
@@ -327,6 +359,32 @@ async def test_it_asks_the_open_question_and_holds_nothing_against_an_assumed_it
     assert first["now"] == "the evidence speaks against it"
     assert "applies_only_if_the_owner_says_yes_to" not in first
     assert told["next_step"]["what"].startswith("A file you uploaded speaks against this item")
+
+
+async def test_an_item_names_what_speaks_against_it_until_that_is_gone(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """#456: the agent named the right file, and took it back when asked."""
+    vid, item = await _ready(db_conn), "connected.oauth.u2m"
+
+    async def against() -> Any:
+        for i in (await _state(db_conn))["items_to_work_on"]:
+            if i["item_id"] == item:
+                return i.get("against")
+        return None
+
+    assert await against() is None
+    for n in range(4):
+        await _add_file(db_conn, vid, f"f{n}", "other", name=f"{EVIL} {n}.pdf")
+        await _observe(db_conn, vid, item, "document", f"f{n}", "contradicts")
+    names = [{"untrusted": f"{EVIL} {n}.pdf"} for n in range(4)]
+    assert await against() == {"files": names[:3], "more_files": 1}
+
+    for n in (0, 1):
+        await record.remove_file(db_conn, vid, f"f{n}", owner=OWNER)
+    await _observe(db_conn, vid, item, "document", "f2", "supports")  # its newest answer counts
+    await _observe(db_conn, vid, item, "log", "2026-12-01/2026-12-14", "contradicts")
+    assert await against() == {"files": names[3:], "also": ["the logs"]}
 
 
 async def test_an_approved_package_is_ready_to_send_as_on_the_screen(

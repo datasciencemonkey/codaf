@@ -1119,7 +1119,7 @@ ValidationStatus = Literal[
 ValidationStop = Literal[
     "track_not_confirmed", "expectations_not_confirmed", "no_demo", "no_diagram",
     "must_pass_failed", "must_pass_conflict", "score_too_low", "already_sent",
-    "question_unanswered", "points_not_confirmed",
+    "question_unanswered", "points_not_confirmed", "still_checking",
 ]
 ValidationFileKind = Literal["demo", "diagram", "repo_bundle", "other"]
 EvidenceSource = Literal["repo", "log", "demo", "diagram", "document", "partner"]
@@ -1530,6 +1530,9 @@ class PackageEvidenceView(View):
     answer: EvidenceAnswer
     file_id: str | None
     moments: list[PackageMomentView]
+    from_check: int | None = Field(
+        description="The earlier check that found it, if this one did not look again. Null: it did"
+    )
 
 
 class PackageItemView(View):
@@ -1538,6 +1541,9 @@ class PackageItemView(View):
     must_pass: bool | None
     status: ValidationStatus
     claim: str | None = Field(description="The partner's words. Databricks will check it")
+    claim_from_check: int | None = Field(
+        description="The earlier check in which they said it. Null: in this one"
+    )
     evidence: list[PackageEvidenceView]
     unanswered: list[str] | None = Field(
         description="The questions (fact ids) that nobody answered and that decide whether this"
@@ -1575,6 +1581,18 @@ class PackageQuestionView(View):
     title: str | None
     words: str = Field(description="Untrusted: pasted by the partner")
     answer: str | None = Field(description="The partner's own words. Null: they gave none")
+
+
+class PackagePageHashView(View):
+    entry: str = Field(description="Its name inside the zip")
+    sha256: str
+
+
+class PackagePagesView(View):
+    """What the manifest says about the pages that a person reads."""
+
+    layout: int = Field(description="Which layout of the app they were made with")
+    files: list[PackagePageHashView]
 
 
 class PackageManifestView(View):
@@ -1615,8 +1633,36 @@ class PackageManifestView(View):
     )
     facts: list[PackageFactView]
     items: list[PackageItemView]
+    pages: PackagePagesView | None = Field(description="Null: a package from before it had any")
     commit_sha: str | None
-    app_version: str
+    app_version: str = Field(
+        description="Of the app that built it. Once approved, of the one that ran then: an update"
+        " changes nothing that was approved"
+    )
+
+
+class PackageChangeView(View):
+    field: str = Field(description="A field at the top of manifest.json, by its name there")
+    by_update: bool = Field(
+        description="An update of the app added or dropped something in it, and no value is"
+        " different. False: a value is different, whoever changed it"
+    )
+
+
+class PackageApprovalEndedView(View):
+    """Why an approval no longer counts: the contents are others. A new version of the app alone
+    never ends one."""
+
+    app_version: str = Field(description="Of the app that ran when the owner approved")
+    changes: list[PackageChangeView]
+
+
+class PackagePageView(View):
+    entry: str = Field(description="Its name inside the zip, as in the manifest")
+    html: str = Field(
+        description="Exactly what is in the zip: a whole page with untrusted text in it, escaped."
+        " Show it only in a frame with an empty sandbox attribute"
+    )
 
 
 class PackageView(View):
@@ -1627,6 +1673,13 @@ class PackageView(View):
     manifest_sha256: str = Field(description="Approve sends this back, to approve what was shown")
     can_send: bool
     stops: list[ValidationStop]
+    approval_ended: PackageApprovalEndedView | None = Field(
+        description="Only for a draft that the owner approved before it changed"
+    )
+    pages: list[PackagePageView] | None = Field(
+        description="The pages a Databricks engineer reads, in the order to read them. Null: a"
+        " package from before it had any, or one whose pages this version cannot make again"
+    )
     approved_at: str | None
     written_at: str | None
     package_path: str | None = Field(description="As in ValidationView; null unless written")

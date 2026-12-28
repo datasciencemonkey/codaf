@@ -19,7 +19,7 @@ import math
 import re
 import uuid
 from collections.abc import AsyncIterator, Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Final, Literal
 
@@ -96,6 +96,12 @@ class Snapshot:
     @property
     def is_open(self) -> bool:
         return self.cycle["sent_at"] is None and self.cycle["closed_at"] is None
+
+    @property
+    def brought_along(self) -> list[Row]:
+        """The answers that count now and that an earlier check gave. Not the partner's words."""
+        return [o for o in compared.counting(self)
+                if o["evidence"].get("from_check") and o["source"] != "partner"]
 
     @property
     def progress(self) -> tuple[int, int]:
@@ -524,18 +530,26 @@ async def _newest_cycle(conn: psycopg.AsyncConnection, validation_id: str) -> Ro
     return cycle
 
 
-async def open_resubmit(db: DbTarget, validation_id: str, *, owner: str) -> str:
-    """Start again from the newest cycle, on the same checklist version; an unsent one closes."""
+async def open_resubmit(
+    db: DbTarget, validation_id: str, *, everything: bool = False, owner: str
+) -> str:
+    """Start again from the newest cycle, on the same checklist version; an unsent one closes.
+    With ``everything`` all evidence is asked about again, also what did not change."""
     async with _tx(db) as conn:
         validation = await _lock(conn, validation_id, owner)
-        return await _start_again(conn, validation, await _newest_cycle(conn, validation_id))
+        return await _start_again(
+            conn, validation, await _newest_cycle(conn, validation_id), everything=everything)
 
 
-async def _start_again(conn: psycopg.AsyncConnection, validation: Row, previous: Row) -> str:
-    """The next cycle, with the files, the answers about them, and the partner's words for items.
+async def _start_again(
+    conn: psycopg.AsyncConnection, validation: Row, previous: Row, *, everything: bool = False
+) -> str:
+    """The next cycle, with the files, the answers that count, and the partner's words for items.
 
-    So a model is asked only about what changed. The code's answers count once its newest commit
-    turns out to be the one they are about. The logs change by themselves and are searched again.
+    So a model is asked only about what changed, and nothing that spoke against an item is gone
+    before it was looked at again. The logs are always searched again, and the newest commit is
+    looked up: until then their answers of the check before count, and nothing can be sent
+    (``compared.unfinished``).
     """
     if validation["track"] is None:
         raise RecordError("track_not_confirmed")
@@ -546,37 +560,32 @@ async def _start_again(conn: psycopg.AsyncConnection, validation: Row, previous:
         checklist_sha256=previous["checklist_sha256"],
     )
     after = (await _snapshots(conn, [validation], evidence=False))[0]
-    await _carry_answers(conn, before, after)
+    await _carry_answers(conn, before, after, everything=everything)
     await create_work_for(conn, "cycle_copied", cycle_id=cycle_id)
     return cycle_id
 
 
 async def _carry_answers(
-    conn: psycopg.AsyncConnection, before: Snapshot, after: Snapshot
+    conn: psycopg.AsyncConnection, before: Snapshot, after: Snapshot, *, everything: bool
 ) -> None:
-    """Copy the answers that counted, about the same bytes or commit. ``from_check`` in the
-    evidence says which check gave each first."""
+    """Copy the answers that count. ``from_check`` in the evidence says which check gave each
+    first. With ``everything`` only the partner's words, which nobody can ask again."""
     paths = {f["volume_path"]: f["file_id"] for f in after.files}
-    subjects = {f["file_id"]: paths[f["volume_path"]] for f in before.files
-                if f["state"] == "checked"}
-    newest = {  # observations are oldest first
-        (o["item_id"], o["source"], o["subject"]): o["observation_id"]
-        for o in before.observations if o["observation"] != "unusable"
-    }
-    for o in before.observations:
+    copies = {f["file_id"]: paths[f["volume_path"]] for f in before.files
+              if f["state"] == "checked"}
+    commit = before.basis.commit_sha
+    # The unusable ones only count how often it was tried
+    vain = [] if everything else [
+        o for o in before.observations if o["observation"] == "unusable"
+        and (o["subject"] in copies or o["source"] == "repo" and o["subject"] == commit)
+    ]
+    kept = [o for o in compared.counting(before) if o["source"] == "partner" or not everything]
+    for o in sorted([*kept, *vain], key=lambda o: o["observation_id"]):
         source, subject = o["source"], o["subject"]
-        if source in FILE_SOURCE.values():
-            copy = subjects.get(subject)
-        elif source == "repo":
-            copy = subject if subject == before.cycle["commit_sha"] else None
-        else:
-            copy = subject if source == "partner" else None
-        # The unusable ones are kept to count how often it was tried
-        if copy is None or o["observation"] != "unusable" and (
-            newest[o["item_id"], source, subject] != o["observation_id"]
-        ):
-            continue
+        copy = copies[subject] if source in FILE_SOURCE.values() else subject
         evidence = {"from_check": before.cycle["number"], **o["evidence"]}
+        if source == "repo":
+            evidence["code_of"] = _code_of(before.cycle, before.files)
         if asked := evidence.get("asked_with"):
             evidence["asked_with"] = compared.asked_the_same(
                 asked, compared.asked_with(before, source, subject),
@@ -590,6 +599,21 @@ async def _carry_answers(
             (f"{after.cycle['cycle_id']}:{o['observation_id']}", after.cycle["cycle_id"], copy,
              Jsonb(evidence), o["observation_id"]),
         )
+
+
+def _code_of(cycle: Row, files: Sequence[Row]) -> str | None:
+    """Which code a check looks at, by a name that stays the same in the next check."""
+    return cycle["repo"] or next(
+        (f["sha256"] for f in files if f["file_id"] == cycle["source_file_id"]), None)
+
+
+def _commit_in_use(cycle: Row, files: Sequence[Row], observations: Sequence[Row]) -> str | None:
+    """The commit under review. Until this check has looked up the newest one, the commit that the
+    answers it brought along are about: what the code said stands until it is read again."""
+    code = _code_of(cycle, files)
+    return cycle["commit_sha"] or next(
+        (o["subject"] for o in observations if code is not None and o["source"] == "repo"
+         and o["evidence"].get("from_check") and o["evidence"].get("code_of") == code), None)
 
 
 # --- What Databricks asked, as the partner copied it in (#451) --------------------------------
@@ -674,9 +698,13 @@ async def mark_sent(db: DbTarget, cycle_id: str, *, owner: str) -> bool:
     """Record that the open cycle's package was sent, and set the dates that follow from it.
 
     Not ``NOW()``: that is when the transaction began, before a write that can take minutes.
+    The dates count from when everything was looked at: with answers of an earlier check, from the
+    oldest of those. So such a check never puts off the yearly one.
     """
     async with _tx(db) as conn:
         validation, _ = await _lock_cycle(conn, cycle_id, owner)
+        now = (await _snapshots(conn, [validation], evidence=False))[0]
+        looked_at = min((o["observed_at"] for o in now.brought_along), default=None)
         sent = await _one(
             conn,
             "UPDATE codaf.validation_cycles SET sent_at = clock_timestamp()"
@@ -686,10 +714,11 @@ async def mark_sent(db: DbTarget, cycle_id: str, *, owner: str) -> bool:
         if sent is None:
             return False
         await conn.execute(
-            "UPDATE codaf.validations SET valid_until = %s + INTERVAL '1 year',"
-            " next_check_at = %s + INTERVAL '1 year' - INTERVAL '30 days'"
+            "UPDATE codaf.validations SET"
+            " valid_until = GREATEST(valid_until, %s + INTERVAL '1 year'), next_check_at ="
+            " GREATEST(valid_until, %s + INTERVAL '1 year') - INTERVAL '30 days'"
             " WHERE validation_id = %s",
-            (sent["sent_at"], sent["sent_at"], validation["validation_id"]),
+            (*[looked_at or sent["sent_at"]] * 2, validation["validation_id"]),
         )
         await create_work_for(conn, "cycle_ended", cycle_id=cycle_id)
         return True
@@ -1237,7 +1266,8 @@ async def _snapshots(
         "SELECT observation_id, cycle_id, item_id, source, subject, observation, work_id,"
         " observed_at, CASE WHEN %s THEN evidence ELSE"
         " jsonb_build_object('user_agent', evidence -> 'user_agent',"
-        " 'asked_with', evidence -> 'asked_with') END AS evidence"
+        " 'asked_with', evidence -> 'asked_with', 'from_check', evidence -> 'from_check',"
+        " 'code_of', evidence -> 'code_of') END AS evidence"
         " FROM codaf.validation_observations WHERE cycle_id = ANY(%s) ORDER BY observation_id",
         evidence, cycle_ids,
     )
@@ -1297,7 +1327,7 @@ def _snapshot(
     basis = Basis(
         facts={f["fact_id"]: f["value"] for f in facts},
         checked_files=frozenset(f["file_id"] for f in checked),
-        commit_sha=cycle["commit_sha"],
+        commit_sha=_commit_in_use(cycle, files, observations),
         user_agent_product=validation["user_agent_product"],
     )
     results = evaluate(
@@ -1318,7 +1348,7 @@ def _snapshot(
         expectations_confirmed=validation["expectations_confirmed_at"] is not None,
         points_answered=all(p["state"] != "proposed" for p in points),
     )
-    return Snapshot(
+    now = Snapshot(
         validation=validation, cycle=cycle, checklist=checklist,
         checklist_sha256=sha256, checklist_changed=sha256 != cycle["checklist_sha256"],
         facts={f["fact_id"]: f for f in facts}, files=files, points=points,
@@ -1326,6 +1356,9 @@ def _snapshot(
         basis=basis, results=results, score=score(results), can_send=sendable, stops=stops,
         earlier=earlier, questions=questions,
     )
+    if compared.unfinished(now):
+        now = replace(now, can_send=False, stops=[*stops, "still_checking"])
+    return now
 
 
 async def request_check(db: DbTarget, validation_id: str, *, owner: str) -> list[str]:
@@ -1729,8 +1762,9 @@ def _plan(
 async def open_renewal(db: DbTarget, validation_id: str) -> str | None:
     """The runner's yearly check: a new cycle when ``next_check_at`` has passed, else None.
 
-    With a cycle already open, that one is the fresh check, so only the date is cleared. Creates no
-    work: a renewal waits for the partner's new demo.
+    With a cycle already open, that one becomes the fresh check, and the date is cleared. What it
+    brought along from an earlier one is asked again; its files and questions stay. A new cycle
+    gets no work: it waits for the partner's new demo.
     """
     async with _tx(db) as conn:
         validation = await _lock(conn, validation_id, _RUNNER)
@@ -1743,6 +1777,14 @@ async def open_renewal(db: DbTarget, validation_id: str) -> str | None:
             return None
         previous = await _newest_cycle(conn, validation_id)
         if previous["sent_at"] is None and previous["closed_at"] is None:
+            # Only copies: the check that gave an answer first still has it, so nothing that spoke
+            # against an item is lost
+            gone = await conn.execute(
+                "DELETE FROM codaf.validation_observations WHERE cycle_id = %s"
+                " AND source <> 'partner' AND evidence ? 'from_check'", (previous["cycle_id"],))
+            if gone.rowcount:
+                await raise_alert(conn, previous["cycle_id"], "lapsed")
+                await create_work_for(conn, "cycle_copied", cycle_id=previous["cycle_id"])
             return None
         track = validation["track"]
         checklist, sha256 = load_checklist(track, current_version(track))

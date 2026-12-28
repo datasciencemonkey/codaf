@@ -1,0 +1,575 @@
+"""The two pages of a package that a person reads (#450): plain offline HTML, made by fixed code.
+
+``read-first.html`` has the evidence and the partner's words. ``app-results.html`` has what the app
+made of them, its statuses and score, so that a reviewer can look for themselves first.
+
+* **Everything on them is from the manifest.** This module may import nothing that could read a
+  file, the record or a model. Every field is named here on purpose: one that is not named is not
+  shown.
+* **All text in a manifest is hostile**: it is from the partner, from file names and from models.
+  Only ``_text`` puts it on a page. There are no links, scripts, pictures or forms at all, and the
+  page forbids them to itself.
+* **The approved hash covers the pages**, because the manifest names each with its SHA-256. A page
+  that was approved is made again when it is sent. So an update that only changes the words here
+  must keep the old layout in ``LAYOUTS`` and add the new one under the next number (#485).
+* **One thing is not in the manifest:** the words of the yes or no questions, which ``asked`` has by
+  their ids, from the checklist that the manifest names (#451). Layout 1 shows the ids alone.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import html
+import re
+from collections.abc import Callable, Iterable, Mapping
+from typing import Any, Final
+
+Row = dict[str, Any]
+
+EVIDENCE_PAGE: Final = "read-first.html"
+RESULTS_PAGE: Final = "app-results.html"
+
+_TRACKS: Final = {
+    "connected_isv": "Connected product", "built_on": "Built on Databricks",
+    "delta_sharing": "Data sharing", "mcpm": "MCP server",
+}
+_KINDS: Final = {"demo": "Demo", "diagram": "Diagram", "other": "Document"}
+_FROM: Final = {
+    "demo": "Demo", "document": "Document", "diagram": "Diagram", "log": "Logs", "repo": "Code",
+}
+_SAYS: Final = {
+    "supports": "shows it", "contradicts": "speaks against it", "not_found": "does not show it",
+}
+_STATUS: Final = {
+    "failed": "Evidence speaks against it",
+    "conflict": "The evidence disagrees",
+    "open": "Nothing shown",
+    "unclear": "The app looked and did not find it",
+    "shown": "Seen, but it needs another kind of proof",
+    "partly": "Partly shown",
+    "claimed": "Only the partner's word",
+    "verified": "Evidence found",
+    "not_applicable": "Does not apply, by the partner's answer",
+    "databricks": "For Databricks to check",
+}
+
+# --- Hostile text -----------------------------------------------------------------------------
+
+# Characters that hide, or that turn the text after them around. The same list as the app's screens
+# (``approvalText.ts``), with what cannot be written to a file or is no character at all.
+_HIDDEN: Final = (
+    (0x00, 0x08), (0x0B, 0x1F), (0x7F, 0x9F), (0xAD, 0xAD), (0x34F, 0x34F), (0x61C, 0x61C),
+    (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F), (0x200B, 0x200F), (0x2028, 0x202E),
+    (0x2060, 0x206F), (0x3164, 0x3164), (0xD800, 0xDFFF), (0xFDD0, 0xFDEF), (0xFE00, 0xFE0F),
+    (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFFB), (0xFFFE, 0xFFFF), (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF),
+)
+_JOINERS: Final = "\u200c\u200d"
+_KEYCAP: Final = "\u20e3"
+
+
+_HIDDEN_CHAR: Final = re.compile(
+    "[" + "".join(f"{chr(low)}-{chr(high)}" for low, high in _HIDDEN) + "]"
+)
+
+
+def _belongs(before: str, char: str, after: str) -> bool:
+    """Some scripts and emoji are written with a joiner, and an emoji with the sign that asks for
+    its picture. Never next to Latin letters, and never two in a row."""
+    def is_written(other: str) -> bool:
+        return other > "\u02ff" and not _HIDDEN_CHAR.match(other)
+
+    if char in _JOINERS:
+        return (is_written(before) or before == "\ufe0f") and is_written(after)
+    return char == "\ufe0f" and (is_written(before) or after == _KEYCAP)
+
+
+def _text(value: Any) -> str:
+    """The only way for a value of the manifest onto a page. What would hide shows as its code."""
+    def show(found: re.Match[str]) -> str:
+        text, at, char = found.string, found.start(), found.group()
+        belongs = _belongs(text[max(at - 1, 0):at], char, text[at + 1:at + 2])
+        return char if belongs else f"U+{ord(char):04X}"
+
+    return html.escape(_HIDDEN_CHAR.sub(show, str(value)), quote=True)
+
+
+def _name(value: Any) -> str:
+    """A value within a sentence: text that runs from right to left does not move what is around."""
+    return f"<bdi>{_text(value)}</bdi>"
+
+
+def _words(value: Any, whose: str) -> str:
+    """Somebody's own words, in a box that says whose they are."""
+    return f'<blockquote><p dir="auto">{_text(value)}</p><footer>{whose}</footer></blockquote>'
+
+
+# --- Pieces -----------------------------------------------------------------------------------
+
+PARTNER = "The partner's words"
+READER = "Written by the app's reader, a model"
+EITHER = "By the app's reader or by the partner. It was not kept which"
+
+
+def _clock(seconds: float) -> str:
+    whole = max(0, int(seconds))
+    return f"{whole // 60}:{whole % 60:02}"
+
+
+def _times(moments: Iterable[Row]) -> str:
+    return ", ".join(
+        _clock(m["start_s"]) + (f" to {_clock(m['end_s'])}" if m["end_s"] is not None else "")
+        for m in moments
+    )
+
+
+def _size(count: int) -> str:
+    return "under 0.1 MB" if count < 100_000 else f"{count / 1_000_000:.1f} MB"
+
+
+def _list(rows: Iterable[str]) -> str:
+    items = "".join(f"<li>{row}</li>" for row in rows)
+    return f"<ul>{items}</ul>" if items else "<p>None.</p>"
+
+
+def _table(head: Iterable[str], rows: Iterable[Iterable[str]]) -> str:
+    body = "".join(
+        "<tr>" + "".join(f"<td>{cell}</td>" for cell in row) + "</tr>" for row in rows
+    )
+    top = "".join(f'<th scope="col">{cell}</th>' for cell in head)
+    return (
+        f"<table><thead><tr>{top}</tr></thead><tbody>{body}</tbody></table>"
+        if body else "<p>None.</p>"
+    )
+
+
+def _section(title: str, *parts: str) -> str:
+    return f"<section><h2>{title}</h2>{''.join(parts)}</section>"
+
+
+def _note(text: str) -> str:
+    return f'<p class="note">{text}</p>'
+
+
+def _from(row: Row) -> str:
+    """Which earlier check it is from, for what this one did not look at again (#451)."""
+    return f" (from check {_text(row['from_check'])})" if "from_check" in row else ""
+
+
+class _Names:
+    """What the manifest calls its files and items, and the checklist its questions, by id."""
+
+    def __init__(self, manifest: Row, asked: Mapping[str, str]) -> None:
+        self._asked = asked
+        self._files = {f["file_id"]: f["name"] for f in manifest["files"]}
+        self._gone = {f["file_id"]: f["name"] for f in manifest["withdrawn_files"]}
+        self._items = {i["id"]: i for i in manifest["items"]}
+
+    def has(self, file_id: str | None) -> bool:
+        return file_id in self._files
+
+    def file(self, file_id: str | None) -> str:
+        if file_id in self._files:
+            return _name(self._files[file_id])
+        if file_id in self._gone:
+            return f"{_name(self._gone[file_id])}, which the partner withdrew"
+        return "a file that is not in this package"
+
+    def item(self, item_id: str) -> str:
+        item = self._items.get(item_id)
+        if item is None:
+            return f"{_name(item_id)}, which is not on this checklist"
+        return self.of(item)
+
+    def question(self, fact_id: str) -> str:
+        """In words, with the id, which is what the manifest has."""
+        words = self._asked.get(fact_id)
+        return f"{_name(words)} ({_name(fact_id)})" if words else _name(fact_id)
+
+    @staticmethod
+    def of(item: Row) -> str:
+        """An item, by its title if there is one."""
+        must = " <strong>Must have</strong>" if item["must_pass"] else ""
+        return _name(item["title"] or item["id"]) + must
+
+    def place(self, evidence: Row) -> str:
+        """Where a piece of evidence is: its source, its file and its times."""
+        file_id, moments = evidence.get("file_id"), evidence.get("moments")
+        return (
+            _FROM.get(evidence["source"], _name(evidence["source"]))
+            + (f": {self.file(file_id)}" if file_id else "")
+            + (f", at {_times(moments)}" if moments else "") + _from(evidence)
+        )
+
+    def point(self, point: Row) -> str:
+        """Where a point is in a demo."""
+        clip = (
+            "a clip that the partner withdrew" if point["clip_withdrawn"]
+            else self.file(point["file_id"]) if point["file_id"] else None
+        )
+        if point["start_s"] is None:
+            return _note(f"In {clip}" if clip else "Not in a demo")
+        return _note(f"At {_clock(point['start_s'])}" + (f" in {clip}" if clip else ""))
+
+
+# --- The page to read first --------------------------------------------------------------------
+
+
+def _points(manifest: Row, names: _Names) -> str:
+    rows = []
+    for p in manifest["points"]:
+        said = p["title"] + (f"\n{p['detail']}" if p["detail"] else "")
+        whose = (
+            PARTNER if p["source"] == "partner" or p["edited"]
+            else EITHER if p["edited"] is None else READER
+        )
+        rows.append(names.point(p) + _words(said, whose) + (
+            _note("The partner reworded this. Before that it said:") + _words(p["read_as"], READER)
+            if p["edited"] and p["read_as"] is not None else ""
+        ))
+    return _section(
+        "What the demo shows",
+        _note("Moments that the partner confirmed or added."), _list(rows),
+    )
+
+
+_ANSWERED: Final = {
+    True: "The partner left this out.",
+    False: "The partner withdrew the clip before answering this.",
+    None: "The partner left this out, or withdrew the clip before answering. It was not kept"
+          " which.",
+}
+
+
+def _left_out(manifest: Row, names: _Names) -> str:
+    return _section(
+        "Points that were left out",
+        _note("What the app's reader saw in a demo, and is not among the points above."),
+        _list(
+            names.point(p) + (
+                _words(p["read_as"], READER) if p["read_as"] is not None
+                else _words(p["title"], EITHER)
+            ) + _note(_ANSWERED[p["answered"]])
+            for p in manifest["left_out_points"]
+        ),
+    )
+
+
+def _assumed(item: Row, names: _Names) -> str:
+    """No answer counts as a yes, so the item may be here for nothing (#455)."""
+    asked = ", ".join(names.question(q) for q in item["unanswered"])
+    return _note(f"It may not apply. Not answered: {asked}") if asked else ""
+
+
+def _where_to_look(manifest: Row, names: _Names) -> str:
+    rows = []
+    for item in manifest["items"]:
+        found = [e for e in item["evidence"] if e["observation"] != "not_found"]
+        if found:
+            rows.append([
+                names.of(item) + _assumed(item, names), _list(names.place(e) for e in found)])
+    return _section(
+        "Where to look, item by item",
+        _note(
+            "Files and times that say something about an item, for it or against it. What the app"
+            f" made of them is in {RESULTS_PAGE}."
+        ),
+        _table(["Item", "Evidence"], rows),
+    )
+
+
+def _open_items(manifest: Row, names: _Names) -> str:
+    def those(*statuses: str) -> str:
+        return _list(
+            names.of(i) + _assumed(i, names)
+            for i in manifest["items"] if i["must_pass"] and i["status"] in statuses
+        )
+
+    return _section(
+        "Must-have items that are open",
+        _note("The app found nothing that shows these:"), those("open", "unclear"),
+        _note("For these there is only the partner's word:"), those("claimed"),
+        _note(f"Items with only a part of the proof are not listed here. See {RESULTS_PAGE}."),
+    )
+
+
+def _claims(manifest: Row, names: _Names) -> str:
+    return _section(
+        "Claims",
+        _note("What the partner told the app. These are claims, not evidence."),
+        _list(names.item(c["item_id"]) + _from(c) + _words(c["words"], PARTNER)
+              for c in manifest["claims"]),
+    )
+
+
+def _against(manifest: Row, names: _Names) -> str:
+    now = [
+        f"{names.of(item)}: {names.place(e)}"
+        for item in manifest["items"] for e in item["evidence"]
+        if e["observation"] == "contradicts"
+    ]
+    before = [
+        _FROM.get(e["source"], _name(e["source"]))
+        + (f": {_name(e['name'])}" if e["name"] is not None else "")
+        + ("" if e["name"] is None or names.has(e["file_id"]) else " (not in this package)")
+        + (f", commit {_name(e['commit_sha'])}" if e["commit_sha"] else "")
+        + f", in check {_text(e['check'])}. {_text(e['why'])}"
+        + _list(
+            names.of(i) + (f", at {_times(i['moments'])}" if i["moments"] else "")
+            for i in e["items"]
+        )
+        for e in manifest["earlier_contradictions"]
+    ]
+    gone = [
+        f"{_name(f['name'])}, {_KINDS.get(f['kind'], 'File')}, {_size(f['size_bytes'])}"
+        + _list(names.item(i) for i in f["contradicted"])
+        for f in manifest["withdrawn_files"]
+    ]
+    return _section(
+        "What spoke against an item",
+        "<h3>Now</h3>", _list(now),
+        "<h3>Before, and it no longer counts</h3>", _list(before),
+        "<h3>Files that the partner withdrew after that</h3>",
+        _note("They are not in this package."), _list(gone),
+    )
+
+
+def _not_compared(manifest: Row, names: _Names) -> str:
+    return _section(
+        "What was not compared",
+        _note("This could speak for or against the items under it. The app did not compare it."),
+        _list(
+            f"{names.place(n)}. {_text(n['why'])}" + _list(names.item(i) for i in n["item_ids"])
+            for n in manifest["not_compared"]
+        ),
+    )
+
+
+def _answers(manifest: Row, names: _Names) -> str:
+    return _section(
+        "Answers that decide which items apply",
+        _note("From the partner. A question without an answer counts as a yes."),
+        _table(["Question", "Answer", "Reason"], [
+            [names.question(f["id"]), "Yes" if f["value"] else "No", _name(f["reason"] or "")]
+            for f in manifest["facts"]
+        ]),
+    )
+
+
+def _about(manifest: Row) -> str:
+    checklist = manifest["checklist"] or {"id": "None", "sha256": ""}
+    repeated = "First check" if manifest["origin"] == "first" else "Repeated check"
+    facts = [
+        ("Check", f"Number {_text(manifest['cycle_number'])}. {repeated}"),
+        ("Checklist", f"{_name(checklist['id'])}<br>{_name(checklist['sha256'])}"),
+        ("Commit", _name(manifest["commit_sha"] or "None")),
+        ("Validation", _name(manifest["validation_id"])),
+        ("Check id", _name(manifest["cycle_id"])),
+        ("Package format", _name(manifest["format"])),
+        ("App version", _name(manifest["app_version"])),
+    ]
+    prints = [
+        *((f["name"], f["sha256"]) for f in manifest["files"]),
+        *((f["name"], f["sha256"]) for f in manifest["withdrawn_files"]),
+        *((e["name"], e["sha256"]) for e in manifest["earlier_contradictions"] if e["sha256"]),
+    ]
+    return _section(
+        "About this package",
+        _table(["What", "Value"], facts),
+        "<h3>Fingerprints of the files (SHA-256)</h3>",
+        _table(["File", "SHA-256"], [[_name(name), _name(sha256)] for name, sha256 in prints]),
+        _note(
+            "manifest.json has all of this for programs, and also what is in"
+            f" {RESULTS_PAGE}."
+        ),
+    )
+
+
+COPIED: Final = "Copied in by the partner, as a question from Databricks"
+
+
+def _questions(manifest: Row) -> str:
+    """Only if there are any: most packages answer none."""
+    asked = manifest.get("questions_copied_by_partner")
+    if not asked:
+        return ""
+    return _section(
+        "Questions that this package answers",
+        _note(
+            "This is the partner's own copy of what they were asked. The app has no link to"
+            " Databricks, so it cannot tell if these were the words."
+        ),
+        _list(
+            (_name(q["title"] or q["item_id"]) if q["item_id"] else "Not about one item")
+            + _note(f"Copied in after check {_text(q['after_check'])}")
+            + _words(q["words"], COPIED)
+            + (_note("The partner did not answer this in words.") if q["answer"] is None
+               else _words(q["answer"], PARTNER))
+            for q in asked
+        ),
+    )
+
+
+def _nothing_new(manifest: Row) -> str:
+    """One line, when all the evidence there is was found by an earlier check."""
+    found = [e for item in manifest["items"] for e in item["evidence"]]
+    if not found or not all("from_check" in e for e in found):
+        return ""
+    return _note(
+        "In this check nothing was compared again: all evidence here was found by an earlier one."
+    )
+
+
+def _evidence_page(manifest: Row, asked: Mapping[str, str]) -> str:
+    names = _Names(manifest, asked)
+    return _page(
+        manifest, "Evidence",
+        _note(
+            "The app PartyFact put this together for a Databricks partner engineer. It is no"
+            " verdict: only the engineer decides."
+        ),
+        '<div class="order"><p><strong>Read this page and open the files first.</strong> Then open'
+        f" {RESULTS_PAGE}. The app's own statuses and score are there, apart from this page, so"
+        " that you can look at the evidence before you see what the app made of it.</p></div>",
+        _nothing_new(manifest),
+        _section(
+            "Description",
+            f"<p>{_name(_TRACKS.get(manifest['track'], manifest['track'] or 'No type'))}</p>",
+            _words(manifest["expectations"] or "", PARTNER),
+        ),
+        _questions(manifest),
+        _section("Files", _table(["Name", "Kind", "Size", "Where in this package"], [
+            [_name(f["name"]), _KINDS.get(f["kind"], "File"), _size(f["size_bytes"]),
+             _name(f["entry"])]
+            for f in manifest["files"]
+        ])),
+        _points(manifest, names),
+        _left_out(manifest, names),
+        _where_to_look(manifest, names),
+        _open_items(manifest, names),
+        _claims(manifest, names),
+        _against(manifest, names),
+        _not_compared(manifest, names),
+        _answers(manifest, names),
+        _about(manifest),
+    )
+
+
+# --- The page to open after that ------------------------------------------------------------------
+
+
+def _results_page(manifest: Row, asked: Mapping[str, str]) -> str:
+    names = _Names(manifest, asked)
+    rows = [
+        [names.of(item) + _note(_name(item["id"])),
+         _STATUS.get(item["status"], _name(item["status"])) + _assumed(item, names),
+         _list(
+             f"{names.place(e)}: {_SAYS.get(e['observation'], _name(e['observation']))}"
+             for e in item["evidence"]
+         )]
+        for item in manifest["items"]
+    ]
+    return _page(
+        manifest, "The app's own results",
+        '<div class="order"><p><strong>Open this after you have looked at the evidence'
+        f" yourself.</strong> Start with {EVIDENCE_PAGE}, so that these results do not steer your"
+        " first look.</p></div>",
+        _note(
+            "The app worked these out from the answers of its readers. Most of those are models,"
+            " and they can be wrong. It is no verdict: only a Databricks partner engineer decides."
+        ),
+        _nothing_new(manifest),
+        _section(
+            "Score", f"<p>{_text(manifest['score'])} of 100</p>",
+            _note("How complete the evidence is by the app's count. Claims add nothing to it."),
+        ),
+        _section("The checklist", _table(["Item", "Status", "What was looked at"], rows)),
+    )
+
+
+# --- The frame ------------------------------------------------------------------------------------
+
+_STYLE: Final = """
+:root{color-scheme:light}
+body{margin:0 auto;max-width:52rem;padding:2rem 1.25rem;color:#1b1f23;background:#fff;
+font:1rem/1.5 system-ui,sans-serif;overflow-wrap:anywhere}
+h1{font-size:1.75rem;line-height:1.2;margin:0 0 .25rem}
+h2{font-size:1.25rem;margin:2.25rem 0 .5rem;padding-top:.75rem;border-top:1px solid #c9ced4}
+h3{font-size:1rem;margin:1.25rem 0 .25rem}
+p{margin:.25rem 0}
+ul{margin:.25rem 0;padding-left:1.25rem}
+li{margin:.4rem 0}
+.note,footer{color:#4a5159;font-size:.875rem}
+.order{border:2px solid #1b1f23;padding:.75rem 1rem;margin:1rem 0}
+blockquote{margin:.4rem 0;padding:.4rem .9rem;background:#f3f5f7;border:1px solid #c9ced4;
+overflow:hidden}
+blockquote p{white-space:pre-wrap}
+table{width:100%;border-collapse:collapse;margin:.5rem 0}
+th,td{text-align:left;vertical-align:top;padding:.4rem .75rem .4rem 0;
+border-bottom:1px solid #dde1e5}
+td ul{padding-left:1rem;margin:0}
+@media print{body{max-width:none;padding:0;font-size:10.5pt}
+h2,h3{break-after:avoid}li,tr,blockquote{break-inside:avoid}thead{display:table-header-group}}
+"""
+_STYLE_HASH: Final = base64.b64encode(hashlib.sha256(_STYLE.encode()).digest()).decode()
+
+
+def _page(manifest: Row, title: str, *parts: str) -> str:
+    product = f"{_name(manifest['product_name'])}, by {_name(manifest['partner_name'])}"
+    return (
+        '<!doctype html>\n<html lang="en"><head><meta charset="utf-8">'
+        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src'
+        f" 'sha256-{_STYLE_HASH}'; base-uri 'none'; form-action 'none'\">"
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        f"<title>{title}</title><style>{_STYLE}</style></head>"
+        f"<body><header><p>{title}</p><h1>{product}</h1></header><main>{''.join(parts)}</main>"
+        "</body></html>\n"
+    )
+
+
+def _layout_2(manifest: Row, asked: Mapping[str, str]) -> dict[str, str]:
+    return {
+        EVIDENCE_PAGE: _evidence_page(manifest, asked),
+        RESULTS_PAGE: _results_page(manifest, asked),
+    }
+
+
+def _layout_1(manifest: Row, _asked: Mapping[str, str]) -> dict[str, str]:
+    return _layout_2(manifest, {})
+
+
+LAYOUTS: Final[dict[int, Callable[[Row, Mapping[str, str]], dict[str, str]]]] = {
+    1: _layout_1, 2: _layout_2,
+}
+LAYOUT: Final = max(LAYOUTS)
+
+
+def render(manifest: Row, asked: Mapping[str, str], layout: int = LAYOUT) -> dict[str, str]:
+    """Each page of the package by its name in the zip. Its ``pages`` field is not looked at.
+    ``asked``: the words of the checklist's questions, by their ids."""
+    return LAYOUTS[layout](manifest, asked)
+
+
+def listed(manifest: Row, asked: Mapping[str, str], layout: int | None = None) -> Row:
+    """What the manifest says about its pages. ``layout``: the approved one, if the app has it."""
+    used = layout if layout in LAYOUTS else LAYOUT
+    assert used is not None
+    return {
+        "layout": used,
+        "files": [
+            {"entry": entry, "sha256": hashlib.sha256(page.encode()).hexdigest()}
+            for entry, page in render(manifest, asked, used).items()
+        ],
+    }
+
+
+def of(manifest: Row, asked: Mapping[str, str]) -> dict[str, str] | None:
+    """The very pages that a manifest names, or None: it is from before there were any, or this
+    version of the app cannot make them again."""
+    said = manifest.get("pages")
+    if said is None or said["layout"] not in LAYOUTS or (
+        listed(manifest, asked, said["layout"]) != said
+    ):
+        return None
+    return render(manifest, asked, said["layout"])

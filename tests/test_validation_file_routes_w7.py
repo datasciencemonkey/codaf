@@ -315,6 +315,7 @@ async def test_a_file_leaves_only_in_the_package_the_owner_approved(
         assert reasons == ["a package was sent"]  # it set the date of the next check
         assert changed.is_set()
     assert (written["state"], written["manifest"]) == ("written", draft["manifest"])
+    assert written["pages"] == approved["pages"] == draft["pages"]
     assert written["written_at"] and written["stops"] == ["already_sent"]
     assert not written["can_send"]
     # Where it is, so that the partner can tell their Databricks contact (#438)
@@ -326,7 +327,11 @@ async def test_a_file_leaves_only_in_the_package_the_owner_approved(
     assert re.fullmatch(rf"{OUTBOX}/{cycle}-[0-9a-f]{{32}}\.zip", path)
     with zipfile.ZipFile(io.BytesIO(body)) as archive:
         manifest = archive.read("manifest.json")
-        inside = {n.partition("-")[2]: archive.read(n) for n in archive.namelist()[1:]}
+        # The page that was shown before the approval is the one that was sent, to the byte (#450)
+        shown = {p["entry"]: p["html"].encode() for p in draft["pages"]}
+        assert list(shown) == ["read-first.html", "app-results.html"]
+        assert {name: archive.read(name) for name in shown} == shown
+        inside = {n.partition("-")[2]: archive.read(n) for n in archive.namelist()[3:]}
     assert hashlib.sha256(manifest).hexdigest() == draft["manifest_sha256"]
     assert inside == sent and b"SOURCE" not in body and b"client.py" not in body
     listed = {f["name"]: f["sha256"] for f in json.loads(manifest)["files"]}
@@ -353,11 +358,14 @@ def _sent_from(shown: dict[str, Any]) -> dict[str, Any]:
         for e in item["evidence"]:
             absent = () if e["source"] == "demo" else ("moments",)
             absent += () if e["source"] in FILE_SOURCES else ("file_id",)
+            absent += ("from_check",) if e["from_check"] is None else ()
             evidence.append(renamed(without(e, *absent), answer="observation"))
         if item["claim"] is not None:
-            claims.append({"item_id": item["item_id"], "words": item["claim"]})
+            said = {"from_check": item["claim_from_check"]} if item["claim_from_check"] else {}
+            claims.append({"item_id": item["item_id"], "words": item["claim"], **said})
         items.append(renamed(
-            {**{k: v for k, v in item.items() if k != "claim"}, "evidence": evidence}, item_id="id"
+            {**{k: v for k, v in item.items()
+                if k not in ("claim", "claim_from_check")}, "evidence": evidence}, item_id="id"
         ))
     plain = {k: v for k, v in shown.items()
              if k not in ("checklist_sha256", "removed_files", "questions")}
@@ -492,6 +500,44 @@ async def test_an_approval_ends_when_anything_changes(owner: Owner) -> None:
     assert owner.files_api.within(OUTBOX) == {}
 
 
+async def test_an_update_keeps_the_approval_or_the_page_says_what_is_different(
+    owner: Owner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#485. The second update adds a field to the package, so the approval is of other contents."""
+    await owner.ready()
+    first = await owner.ok("GET", "/package")
+    assert first["approval_ended"] is None
+    named = {"manifest_sha256": first["manifest_sha256"]}
+    approved = await owner.ok("POST", "/package/approve", named)
+    monkeypatch.setattr(package, "__version__", "98.0.0")
+    assert await owner.ok("GET", "/package") == approved
+    assert (await owner.ok("GET", ""))["next_step"]["code"] == "send_package"
+    assert (await owner.client.get(ROOT)).json()["validations"][0]["stage"] == "send"
+
+    build = package.build_manifest
+
+    def newer(now: record.Snapshot, **given: Any) -> tuple[dict[str, Any], str]:
+        manifest, _ = build(now, **given)
+        for item in manifest["items"]:
+            item["weight"] = 3
+        return manifest, hashlib.sha256(package.canonical_json(manifest)).hexdigest()
+
+    monkeypatch.setattr(package, "build_manifest", newer)
+    assert await owner.refused("POST", "/package/send", json=named) == (409, "package_changed")
+    now = await owner.ok("GET", "/package")
+    assert (now["state"], now["approval_ended"]) == ("draft", {
+        "app_version": first["manifest"]["app_version"],
+        "changes": [{"field": "items", "by_update": True}],
+    })
+    # The owner's own change is told apart from it
+    await owner.ok("POST", "/items/connected.docs/claim", {"words": "One more thing"})
+    now = await owner.ok("GET", "/package")
+    assert {"field": "claims", "by_update": False} in now["approval_ended"]["changes"]
+    named = {"manifest_sha256": now["manifest_sha256"]}
+    assert (await owner.ok("POST", "/package/approve", named))["approval_ended"] is None
+    assert (await owner.ok("POST", "/package/send", named))["state"] == "written"
+
+
 async def test_a_page_that_is_behind_cannot_send_what_it_does_not_show(owner: Owner) -> None:
     await owner.ready()
     first = (await owner.ok("GET", "/package"))["manifest_sha256"]
@@ -518,7 +564,7 @@ async def test_a_page_that_is_behind_cannot_send_what_it_does_not_show(owner: Ow
     assert (await owner.client.post(at, **named)).json() == written.json()
     old = {"json": {"manifest_sha256": first}}
     assert await _code(owner.client.post(at, **old)) == (409, "no_open_cycle")
-    assert validations.ANSWERS["no_open_cycle"][1].startswith("This was already sent.")
+    assert "is already in your outbox." in validations.ANSWERS["no_open_cycle"][1]
     # And so it stays once a new check is open, whether or not that one has a package yet
     await owner.ok("POST", "/cycles")
     assert await _code(owner.client.post(at, **named)) == (409, "no_open_cycle")

@@ -259,7 +259,9 @@ async def _alert_on_changes(
         item_id, was = result.item.id, before.get(result.item.id)
         kind: record.AlertKind
         if result.status in ("failed", "conflict"):
-            if was is None or was in ("failed", "conflict"):
+            # Nothing counts against an item before the partner said that it applies (#455). The
+            # answer starts a pass, and then this is told
+            if was is None or was in ("failed", "conflict") or result.unanswered:
                 continue
             kind = "no_longer_compliant"
         elif was == "verified" and not busy and _looked_for_in_vain(now, result):
@@ -713,7 +715,10 @@ class ValidationRunner:
                     f"""
                     UPDATE codaf.validation_work w
                     SET state = CASE WHEN {_LIVE} THEN 'running' ELSE 'cancelled' END,
-                        leader_epoch = %s, error_code = NULL, updated_at = NOW(),
+                        leader_epoch = %s, updated_at = NOW(),
+                        -- Kept for the length of a try, or the package would change with each one
+                        error_code = CASE WHEN w.error_code IN
+                          ('no_running_warehouse', 'warehouse_not_running') THEN w.error_code END,
                         input = w.input - 'again'
                     FROM codaf.validation_cycles c
                     WHERE c.cycle_id = w.cycle_id AND w.work_id = (
@@ -925,6 +930,12 @@ class ValidationRunner:
                     good = False
                 else:
                     self._changed(row["validation_id"])
+        if due:  # a date can give a cycle that is open new work, after this pass ran its rows
+            async with fence.tx() as tx:
+                if await _rows(
+                    tx, "SELECT 1 FROM codaf.validation_work WHERE state = 'ready' LIMIT 1"
+                ):
+                    self._wake.set()
         return good
 
     async def _next_row(self) -> float | None:

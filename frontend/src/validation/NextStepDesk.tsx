@@ -12,6 +12,7 @@ import { PartnerTypeForm } from "./PartnerType";
 import { PointReview } from "./Points";
 import { ItemQuestion } from "./QuestionSet";
 import { UploadBox } from "./UploadBox";
+import { WhatToRecord } from "./WhatToRecord";
 import { AskAdmin, ComparisonBar } from "./Waits";
 import { asksToCheck, atAbout, comparisonPaused, SIGNED_OUT, stepRetriesAt, waitsOf } from "./waits";
 import { againstOf, WayOut } from "./WayOut";
@@ -74,20 +75,6 @@ export function NextStepDesk({ onShowAnswers, onShowMore }: { onShowAnswers(): v
   );
 }
 
-/** What to record, in the order to record it. */
-function Shots() {
-  return (
-    <>
-      <p className="fp-val-lede">This is what everything else is checked against. A few minutes is enough:</p>
-      <ol className="fp-val-shots">
-        <li>Connect your product to Databricks, from the first screen.</li>
-        <li>Use it the way a customer would.</li>
-        <li>Show the result in Databricks.</li>
-      </ol>
-    </>
-  );
-}
-
 /** What to ask an admin for, if anything, and the one button. */
 function AskAndCheck() {
   const { view } = usePage();
@@ -131,9 +118,10 @@ function Task({ step, onShowAnswers, onShowMore, sent, onSent, onLate }: TaskPro
     case "upload_demo":
       return (
         <>
-          {/* One thing at a time: before the first upload ever, its two volumes come first */}
-          {settings?.ready !== false && <Shots />}
+          {/* First, for whoever has a recording already. What to record is right below it */}
           <UploadBox kind="demo" primary />
+          {/* One thing at a time: before the first upload ever, its two volumes come first */}
+          {settings?.ready !== false && <WhatToRecord />}
         </>
       );
     case "upload_diagram":
