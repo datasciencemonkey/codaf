@@ -1,5 +1,4 @@
 import type { ApprovalView } from "../api/types";
-import type { ReceiptVerb } from "../state/approvalDecisions";
 
 /**
  * The words and plain-text rules of Needs you (Floorplan spec §2.8, §6.7, #212). Pure.
@@ -15,6 +14,9 @@ export const TITLES: Record<ApprovalView["kind"], string> = {
 };
 
 export const KNOWN_KINDS: ReadonlySet<string> = new Set(Object.keys(TITLES));
+
+/** What the owner did with something that waited for them. */
+export type ReceiptVerb = "approved" | "allowed" | "denied" | "answered" | "retried" | "dismissed";
 
 const VERBS: Record<ReceiptVerb, string> = {
   approved: "Approved",
