@@ -66,7 +66,7 @@ describe("what the package shows", () => {
     const keys = [...["build_manifest", "_withdrawn", "_item_of", "_earlier_contradictions", "moment_times", "by_evidence"].map(body).join("\n").matchAll(/"(\w+)": /g)].map((m) => m[1]);
     const evidence = [...body("_evidence").matchAll(/entry(?:\["(\w+)"\]| = \{([^}]*)\})/g)].flatMap((m) => (m[1] ? [m[1]] : [...m[2].matchAll(/"(\w+)":/g)].map((k) => k[1])));
     // The server writes these before the page can show them (#451). The page's own change takes this line out
-    const COMING = ["questions_copied_by_partner", "after_check", "answer"];
+    const COMING = ["questions_copied_by_partner", "after_check", "answer", "from_check"];
     expect([...new Set([...keys, ...evidence])].filter((k) => !COMING.includes(k)).sort()).toEqual(Object.keys(FIELDS).sort());
     const shown = textOf(manifest);
     for (const [field, text] of Object.entries(FIELDS)) expect(shown, field).toContain(text);
