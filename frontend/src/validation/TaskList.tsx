@@ -1,6 +1,6 @@
 import type { ValidationSummary } from "../api/validations";
 import { Mark, Score } from "./parts";
-import { STAGES, typeName } from "./words";
+import { nameText, STAGES, typeName } from "./words";
 
 const stageName = (v: ValidationSummary) => (v.sent_at ? "Sent" : (STAGES.find((s) => s.id === v.stage)?.name ?? ""));
 
@@ -13,9 +13,9 @@ function Task({ task, href }: { task: ValidationSummary; href: string }) {
         <div>
           <h3 className="fp-val-task-name">
             {/* The link covers the card */}
-            <a className="fp-val-task-link" href={href}>{task.product_name}</a>
+            <a className="fp-val-task-link" href={href}>{nameText(task.product_name)}</a>
           </h3>
-          <p className="fp-val-note">{task.partner_name}, {typeName(task.track).toLowerCase()}{task.cycle_number > 1 && `, check ${task.cycle_number}`}</p>
+          <p className="fp-val-note">{nameText(task.partner_name)}, {typeName(task.track).toLowerCase()}{task.cycle_number > 1 && `, check ${task.cycle_number}`}</p>
         </div>
         <div className="fp-val-task-stage">
           <span className="fp-val-pips" aria-hidden="true">
@@ -53,11 +53,11 @@ export function TaskList({ tasks, hrefOf, newHref }: { tasks: readonly Validatio
       <section className="fp-val-desk" aria-labelledby="val-next">
         <p className="fp-val-desk-who">
           <Mark kind={next ? "waiting" : "shipped"} />
-          {next ? `Your next step for ${next.product_name}` : "Nothing needs you now"}
+          {next ? `Your next step for ${nameText(next.product_name)}` : "Nothing needs you now"}
         </p>
         <h3 className="fp-val-desk-title" id="val-next">{next ? next.next_step.text : "Start another whenever you are ready."}</h3>
         <div className="fp-val-row fp-val-actions">
-          <a className="fp-val-lava" href={next ? hrefOf(next.validation_id) : newHref}>{next ? `Continue with ${next.product_name}` : "Start a validation"}</a>
+          <a className="fp-val-lava" href={next ? hrefOf(next.validation_id) : newHref}>{next ? `Continue with ${nameText(next.product_name)}` : "Start a validation"}</a>
         </div>
       </section>
       <ul className="fp-val-tasks" aria-label="Validations">

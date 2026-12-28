@@ -1,5 +1,5 @@
 import type { FileKind } from "../api/validations";
-import { megabytes } from "./words";
+import { megabytes, nameText } from "./words";
 
 /** What each upload takes: the server's own limits, said before a byte is sent (#379). */
 export type UploadKind = Exclude<FileKind, "repo_bundle">;
@@ -31,10 +31,11 @@ export const UPLOADS: Readonly<Record<UploadKind, { max: number; endings: readon
 /** Why this file would be refused, or null. */
 export function uploadProblem(kind: UploadKind, file: { name: string; size: number }): string | null {
   const { max, endings, types, tooBig } = UPLOADS[kind];
+  const name = nameText(file.name);
   if (!endings.includes(/\.([^.]+)$/.exec(file.name)?.[1].toLowerCase() ?? "")) {
-    return `“${file.name}” is not a type we can open here. Choose ${types}.`;
+    return `“${name}” is not a type we can open here. Choose ${types}.`;
   }
-  if (file.size === 0) return `“${file.name}” is empty. Choose another file.`;
-  if (file.size > max) return `“${file.name}” is ${megabytes(file.size)}. The limit is ${megabytes(max)}. ${tooBig}`;
+  if (file.size === 0) return `“${name}” is empty. Choose another file.`;
+  if (file.size > max) return `“${name}” is ${megabytes(file.size)}. The limit is ${megabytes(max)}. ${tooBig}`;
   return null;
 }

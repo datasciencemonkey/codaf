@@ -4,7 +4,7 @@ import { usePage } from "./page";
 import { SetupVolumes } from "./SetupVolumes";
 import { UPLOADS, uploadProblem, type UploadKind } from "./uploads";
 import { useDoing } from "./useValidation";
-import { megabytes } from "./words";
+import { megabytes, nameText } from "./words";
 
 /**
  * One upload (#379): the limits first, checked before a byte leaves; then how far it is, with a way
@@ -46,7 +46,7 @@ export function UploadBox({ kind, primary }: { kind: UploadKind; primary: boolea
     const wrong = uploadProblem(kind, file);
     setProblem(wrong);
     if (wrong) return;
-    setName(file.name);
+    setName(nameText(file.name));
     setPart(0);
     const controller = new AbortController();
     stop.current = controller;

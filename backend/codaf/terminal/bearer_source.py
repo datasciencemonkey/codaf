@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 from codaf.protocols import CredentialBroker
 
 if TYPE_CHECKING:
-    from codaf.terminal.bearer_sidecar import OboTokenCache
+    from codaf.auth.obo_cache import OboTokenCache
 
 OBO_MODE = "OBO"
 # Mirrors `resources.apps.codaf_app.user_api_scopes` in databricks.yml (parity-tested): an OBO

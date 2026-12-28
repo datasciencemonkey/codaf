@@ -7,7 +7,7 @@ import { SetupVolumes } from "./SetupVolumes";
 import { UploadBox } from "./UploadBox";
 import type { UploadKind } from "./uploads";
 import { useDoing } from "./useValidation";
-import { clock, FILE_NAME, megabytes, rejectedWords } from "./words";
+import { clock, FILE_NAME, megabytes, nameText, rejectedWords } from "./words";
 
 const STATE = {
   received: { mark: "working", word: "Being checked" },
@@ -24,7 +24,7 @@ function FileRow({ file }: { file: ValidationFile }) {
     <li className="fp-val-file">
       <Mark kind={mark} />
       <div className="fp-val-file-text">
-        <p className="fp-val-file-name">{file.name}</p>
+        <p className="fp-val-file-name">{nameText(file.name)}</p>
         <p className="fp-val-note">
           {FILE_NAME[file.kind]}, {megabytes(file.size_bytes)}
           {file.duration_s ? `, ${clock(file.duration_s)} long` : ""}. {word}.{file.state === "rejected" && ` ${rejectedWords(file.reject_code)}`}
@@ -32,7 +32,7 @@ function FileRow({ file }: { file: ValidationFile }) {
         <Outcome error={error} />
       </div>
       {editable && (
-        <ConfirmButton label={`Remove ${file.name}`} note="It stops counting." busy={busy} onConfirm={() => void run(() => write((api, id) => api.removeFile(id, file.file_id)))}>
+        <ConfirmButton label={`Remove ${nameText(file.name)}`} note="It stops counting." busy={busy} onConfirm={() => void run(() => write((api, id) => api.removeFile(id, file.file_id)))}>
           Remove
         </ConfirmButton>
       )}

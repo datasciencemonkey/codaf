@@ -175,7 +175,7 @@ UI (from the owner conversation):
 - The custom-OAuth-app prerequisite and copy are removed.
 
 ### 6.4 Background identity matrix *(Decided: owner decision, 2026-12-18)*
-An OBO token exists only while a browser request is in flight (`OboTokenCache`, `backend/codaf/terminal/bearer_sidecar.py:19`, is an in-memory TTL cache), and the app service principal cannot see the user's Sandboxes or home folder. So:
+An OBO token exists only while a browser request is in flight (`OboTokenCache`, `backend/codaf/auth/obo_cache.py`, is an in-memory TTL cache), and the app service principal cannot see the user's Sandboxes or home folder. So:
 
 | Operation | Signed in (secure code) | Signed out (OBO only) |
 |---|---|---|

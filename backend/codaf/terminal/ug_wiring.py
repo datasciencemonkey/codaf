@@ -14,8 +14,8 @@ from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from codaf.auth.obo_cache import OboTokenCache
 from codaf.security.child_env import build_child_env
-from codaf.terminal.bearer_sidecar import OboTokenCache
 from codaf.terminal.bearer_source import (
     OBO_MODE,
     OBO_USER_API_SCOPES,

@@ -37,6 +37,7 @@ from codaf.auth.install_owner import (
     InstallOwnerBinding,
     app_service_principal_client,
 )
+from codaf.auth.obo_cache import OboTokenCache
 from codaf.config import ConfigurationError, Settings
 from codaf.db.lakebase import (
     LakebaseOAuthCredentialProvider,
@@ -61,7 +62,6 @@ from codaf.interfaces.components import (
 from codaf.interfaces.main_agent import DEFAULT_MAIN_AGENT_MODEL, MainAgent
 from codaf.part import CoreServices, PartRuntime
 from codaf.protocols import CredentialBroker
-from codaf.terminal.bearer_sidecar import OboTokenCache
 
 logger = logging.getLogger(__name__)
 

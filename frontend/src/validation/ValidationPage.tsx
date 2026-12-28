@@ -15,7 +15,7 @@ import { QuestionsPanel } from "./QuestionSet";
 import { useStepCard } from "./StepCard";
 import { ChecksPanel } from "./Waits";
 import { useDoing, useSettings, useValidation } from "./useValidation";
-import { ALERT, typeName } from "./words";
+import { ALERT, nameText, typeName } from "./words";
 
 /** One validation, `#validations/<id>` (#379): where it stands, the one next step, and its stage. */
 export function ValidationPage({ id, href, listHref, onCard }: { id: string; href: string; listHref: string; onCard(card: ReactNode): void }) {
@@ -109,8 +109,8 @@ function Body() {
   return (
     <>
       <header className="fp-val-top">
-        <h2 className="fp-val-name-big" id="val-name">{view.product_name}</h2>
-        <p className="fp-val-sub">{view.partner_name}, {typeName(view.track).toLowerCase()}</p>
+        <h2 className="fp-val-name-big" id="val-name">{nameText(view.product_name)}</h2>
+        <p className="fp-val-sub">{nameText(view.partner_name)}, {typeName(view.track).toLowerCase()}</p>
       </header>
       <Alerts />
       <StageTrack stage={view.stage} shown={shown} sent={view.sent_at !== null} onShow={setPicked} />
