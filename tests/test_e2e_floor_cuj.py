@@ -1392,7 +1392,11 @@ def _open_page(
         ctx.add_init_script(init)
     page = ctx.new_page()
     page.on("console", lambda m: seen.console.append(m.text) if m.type == "error" else None)
-    page.on("pageerror", lambda e: seen.page.append(str(e)))
+    # The scripts above also run in a frame that may do nothing, where they cannot reach the storage
+    page.on(
+        "pageerror",
+        lambda e: None if "The document is sandboxed" in str(e) else seen.page.append(str(e)),
+    )
     page.on(
         "request",
         lambda r: (
@@ -2318,7 +2322,21 @@ def _check_validation_screens_379(
             other.get_by_role("textbox", name="What it does with Databricks").fill("Changed.")
             other.get_by_role("button", name="Save the description").click()
             page.get_by_role("button", name="Show what changed").click()
-            page.get_by_role("button", name="Approve this package").click()
+            # The very pages that Databricks gets are read before the approval (#450)
+            pages = page.get_by_role("region", name="The pages Databricks reads")
+            first = pages.frame_locator("iframe").first
+            first.get_by_text("Read this page and open the files first.").wait_for()
+            assert "Changed." in first.locator("blockquote").first.inner_text()
+            assert first.locator("body").evaluate("() => origin") == "null"  # cut off from the app
+            pages.scroll_into_view_if_needed()
+            _shot("pages")
+            read = pages.locator("iframe").evaluate_all("all => all.map(f => f.srcdoc)")
+            # The frame is a process of its own, so a click in the moment of the scroll can still
+            # land in it: Chrome has to draw the page at its new place first
+            approve = page.get_by_role("button", name="Approve this package")
+            approve.scroll_into_view_if_needed()
+            page.wait_for_timeout(300)
+            approve.click()
             hold = page.get_by_role("button", name="Hold to send")
             hold.scroll_into_view_if_needed()
             _shot("approved")
@@ -2361,7 +2379,10 @@ def _check_validation_screens_379(
                 ]
                 (left_out,) = manifest["left_out_points"]
                 assert (left_out["read_as"][:16], left_out["start_s"]) == ("Runs a SQL query", 44)
-                # The manifest, its two pages (#450), the demo and the diagram
+                assert [
+                    package.read(name).decode() for name in ("read-first.html", "app-results.html")
+                ] == read
+                # The manifest, its two pages, the demo and the diagram
                 assert len(package.namelist()) == 5
             files_api.files.clear()
             other.close()

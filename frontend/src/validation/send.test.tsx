@@ -229,6 +229,49 @@ describe("reading and sending the package", () => {
     expect(within(panel).queryByRole("button", { name: /send|approve/i })).toBeNull();
   });
 
+  it("shows the very pages of the package before the approval and after it, in frames that may do nothing (#450)", async () => {
+    const api = createFakeApi("validations");
+    world(api, "review").expectations = "Copies <script>alert(1)</script> tables";
+    open(api, "review");
+    await screen.findByRole("button", { name: "Approve this package" });
+    const { pages } = await api.validations.getPackage("review");
+    const same = async () => {
+      const region = await screen.findByRole("region", { name: "The pages Databricks reads" });
+      const frames = [...region.querySelectorAll("iframe")];
+      expect(frames.map((f) => f.getAttribute("srcdoc"))).toEqual(pages!.map((p) => p.html));
+      expect(frames.map((f) => f.getAttribute("sandbox"))).toEqual(["", ""]);
+      // The evidence is there to read. The app's results are one press away, as for the engineer
+      expect([...region.querySelectorAll("details")].map((d) => d.open)).toEqual([true, false]);
+      expect(region.compareDocumentPosition(document.querySelector(".fp-val-package")!)).toBe(Node.DOCUMENT_POSITION_PRECEDING);
+    };
+    await same();
+    await press("Approve this package");
+    await hold();
+    await sent();
+    await same();
+  });
+
+  it("says why an approval no longer counts, and blames an update only for what it did (#485)", async () => {
+    const api = createFakeApi("validations");
+    const review = world(api, "review");
+    review.ended = { app_version: "0.0.9", changes: [{ field: "items", by_update: true }, { field: "pages", by_update: true }, { field: "a_new_field", by_update: true }] };
+    const { unmount } = open(api, "review");
+    const said = async () => (await screen.findByText(/You approved this package before/)).closest("[role=status]")!.textContent!;
+    expect(await said()).toContain("You changed nothing there: The checklist, The pages Databricks reads, Technical details.");
+    expect(await said()).not.toMatch(/Not as you approved it|0\.0\.9/);
+    expect(part("items").textContent).toContain("Changed");
+    expect(part("description").textContent).not.toContain("Changed");
+    unmount();
+
+    review.ended = { app_version: "0.0.9", changes: [{ field: "expectations", by_update: false }, { field: "track", by_update: false }] };
+    open(api, "review");
+    expect(await said()).toContain("Not as you approved it: Your description. The app was also updated since, from version 0.0.9 to 0.1.0, and that can be a reason too.");
+    expect(await said()).not.toContain("You changed nothing");
+    await press("Approve this package");
+    await screen.findByRole("button", { name: "Hold to send" });
+    expect(screen.queryByText(/You approved this package before/)).toBeNull();
+  });
+
   it("never swaps the package under the reader, or approves one that was not shown", async () => {
     const api = createFakeApi("validations");
     open(api, "review");

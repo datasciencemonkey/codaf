@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:3828b6ffeff068d9e8acaa2ab47b586254f12b73ece78db5d8b000e06804261c
+// shared/openapi.json sha256:9c935c237c28a1223bf3b6f1ed3fea348537da5ab86d1d69b969ab7ec33b210d
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -7175,6 +7175,33 @@ export interface components {
             /** Display Name */
             display_name: string | null;
         };
+        /**
+         * PackageApprovalEndedView
+         * @description Why an approval no longer counts: the contents are others. A new version of the app alone
+         *     never ends one.
+         */
+        PackageApprovalEndedView: {
+            /**
+             * App Version
+             * @description Of the app that ran when the owner approved
+             */
+            app_version: string;
+            /** Changes */
+            changes: components["schemas"]["PackageChangeView"][];
+        };
+        /** PackageChangeView */
+        PackageChangeView: {
+            /**
+             * Field
+             * @description A field at the top of manifest.json, by its name there
+             */
+            field: string;
+            /**
+             * By Update
+             * @description An update of the app added or dropped something in it, and no value is different. False: a value is different, whoever changed it
+             */
+            by_update: boolean;
+        };
         /** PackageEarlierItemView */
         PackageEarlierItemView: {
             /** Item Id */
@@ -7414,9 +7441,14 @@ export interface components {
             facts: components["schemas"]["PackageFactView"][];
             /** Items */
             items: components["schemas"]["PackageItemView"][];
+            /** @description Null: a package from before it had any */
+            pages: components["schemas"]["PackagePagesView"] | null;
             /** Commit Sha */
             commit_sha: string | null;
-            /** App Version */
+            /**
+             * App Version
+             * @description Of the app that built it. Once approved, of the one that ran then: an update changes nothing that was approved
+             */
             app_version: string;
         };
         /** PackageMomentView */
@@ -7425,6 +7457,42 @@ export interface components {
             start_s: number;
             /** End S */
             end_s: number | null;
+        };
+        /** PackagePageHashView */
+        PackagePageHashView: {
+            /**
+             * Entry
+             * @description Its name inside the zip
+             */
+            entry: string;
+            /** Sha256 */
+            sha256: string;
+        };
+        /** PackagePageView */
+        PackagePageView: {
+            /**
+             * Entry
+             * @description Its name inside the zip, as in the manifest
+             */
+            entry: string;
+            /**
+             * Html
+             * @description Exactly what is in the zip: a whole page with untrusted text in it, escaped. Show it only in a frame with an empty sandbox attribute
+             */
+            html: string;
+        };
+        /**
+         * PackagePagesView
+         * @description What the manifest says about the pages that a person reads.
+         */
+        PackagePagesView: {
+            /**
+             * Layout
+             * @description Which layout of the app they were made with
+             */
+            layout: number;
+            /** Files */
+            files: components["schemas"]["PackagePageHashView"][];
         };
         /** PackagePointView */
         PackagePointView: {
@@ -7477,6 +7545,13 @@ export interface components {
             can_send: boolean;
             /** Stops */
             stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent" | "question_unanswered" | "points_not_confirmed")[];
+            /** @description Only for a draft that the owner approved before it changed */
+            approval_ended: components["schemas"]["PackageApprovalEndedView"] | null;
+            /**
+             * Pages
+             * @description The pages a Databricks engineer reads, in the order to read them. Null: a package from before it had any, or one whose pages this version cannot make again
+             */
+            pages: components["schemas"]["PackagePageView"][] | null;
             /** Approved At */
             approved_at: string | null;
             /** Written At */

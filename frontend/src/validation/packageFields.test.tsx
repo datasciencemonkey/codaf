@@ -2,6 +2,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import builder from "../../../backend/codaf/validation/package.py?raw";
+import readable from "../../../backend/codaf/validation/readable.py?raw";
 import compared from "../../../backend/codaf/validation/compared.py?raw";
 import routes from "../../../backend/codaf/api/validations.py?raw";
 import type { Manifest, ValidationView } from "../api/validations";
@@ -41,6 +42,7 @@ describe("what the package shows", () => {
     not_compared: "What was not compared", why: "Why X", item_ids: "Item X",
     earlier_contradictions: "What spoke against an item before", check: "in check 41",
     edited: "You changed the words here", read_as: "Read X", left_out_points: "You left these out", clip_withdrawn: "in a clip that you withdrew", answered: "You withdrew the clip before you answered these", unanswered: "You did not answer: fact.open.x",
+    pages: "page-x.html", layout: "Layout 71",
   };
   const file = { file_id: "fid-1", kind: "demo" as const, name: "file-x.mp4", size_bytes: 7_700_000, sha256: "sha-of-file" };
   const manifest = {
@@ -54,6 +56,7 @@ describe("what the package shows", () => {
     items: [{ item_id: "item.id.x", title: "Item X", must_pass: true, status: "partly" as const, claim: "Claim X", unanswered: ["fact.open.x"],
       evidence: [{ source: "demo" as const, answer: "contradicts" as const, file_id: "fid-1", moments: [{ start_s: 61, end_s: 69 }] }] }],
     files: [{ ...file, contradicted: null, entry: "files/fid-1-file-x.mp4" }], removed_files: [{ ...file, file_id: "fid-2", kind: "diagram" as const, name: "gone-x.png", entry: null, contradicted: ["item.id.x"] }],
+    pages: { layout: 71, files: [{ entry: "page-x.html", sha256: "sha-of-page" }] },
     not_compared: [{ source: "demo" as const, file_id: "fid-1", why: "Why X", item_ids: ["item.id.x"] }],
     earlier_contradictions: [
       { check_number: 41, source: "demo" as const, file_id: "fid-3", name: "before-x.mp4", sha256: "sha-before", commit_sha: null, why: "Why before.", items: [{ item_id: "item.id.x", title: "Item before", must_pass: true, moments: [{ start_s: 75, end_s: null }] }] },
@@ -62,8 +65,8 @@ describe("what the package shows", () => {
   };
 
   it("has every field the server's builder writes, so a new one there fails here", () => {
-    const body = (name: string) => new RegExp(`\\ndef ${name}\\([\\s\\S]*?(?=\\n(?:def |async def |class |# ---))`).exec(name === "by_evidence" ? compared : builder)![0];
-    const keys = [...["build_manifest", "_withdrawn", "_item_of", "_earlier_contradictions", "moment_times", "by_evidence"].map(body).join("\n").matchAll(/"(\w+)": /g)].map((m) => m[1]);
+    const body = (name: string) => new RegExp(`\\ndef ${name}\\([\\s\\S]*?(?=\\n(?:def |async def |class |# ---))`).exec({ by_evidence: compared, listed: readable }[name] ?? builder)![0];
+    const keys = [...["build_manifest", "_withdrawn", "_item_of", "_earlier_contradictions", "moment_times", "by_evidence", "listed"].map(body).join("\n").matchAll(/"(\w+)": |manifest\["(\w+)"\] = /g)].map((m) => m[1] ?? m[2]);
     const evidence = [...body("_evidence").matchAll(/entry(?:\["(\w+)"\]| = \{([^}]*)\})/g)].flatMap((m) => (m[1] ? [m[1]] : [...m[2].matchAll(/"(\w+)":/g)].map((k) => k[1])));
     expect([...new Set([...keys, ...evidence])].sort()).toEqual(Object.keys(FIELDS).sort());
     const shown = textOf(manifest);

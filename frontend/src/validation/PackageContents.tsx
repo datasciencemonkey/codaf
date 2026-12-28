@@ -17,7 +17,7 @@ export function Stops({ stops }: { stops: readonly string[] }) {
 
 export type Part = "description" | "files" | "points" | "facts" | "uncompared" | "earlier" | "items" | "told" | "withdrawn" | "details";
 
-/** The package in the parts the screen shows, so that what changed can be named. */
+/** The package in the parts the screen shows, so that what changed can be named. Its pages are made from the rest, so they are in none. */
 const partsOf = (m: Manifest): Record<Part, unknown> => ({
   description: [m.partner_name, m.product_name, m.track, m.expectations],
   files: m.files,
@@ -249,6 +249,7 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
           <dt>Checklist</dt><dd className="fp-val-mono">{m.checklist}<br />{m.checklist_sha256}</dd>
           <dt>Commit</dt><dd className="fp-val-mono">{m.commit_sha ?? "None"}</dd>
           <dt>App version</dt><dd className="fp-val-mono">{m.app_version}</dd>
+          {m.pages && <><dt>Pages</dt><dd className="fp-val-mono">Layout {m.pages.layout}{m.pages.files.map((p) => <Fragment key={p.entry}><br />{p.entry}<br />{p.sha256}</Fragment>)}</dd></>}
           {[...m.files, ...m.removed_files].map((f) => (
             <Fragment key={f.file_id}>
               <dt>{nameText(f.name)}</dt>

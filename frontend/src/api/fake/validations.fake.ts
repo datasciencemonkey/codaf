@@ -48,6 +48,8 @@ export interface FakeValidation {
   approved: string | null;
   /** What was sent, kept as it was. */
   sent: PackageView | null;
+  /** What the server says once an approval no longer counts (#485). */
+  ended?: PackageView["approval_ended"];
   leftover: string | null;
 }
 
@@ -320,7 +322,7 @@ function manifestOf(v: FakeValidation, view: ValidationView): Manifest {
   const files = (state: ValidationFile["state"]) =>
     v.files.filter((f) => f.kind !== "repo_bundle" && f.state === state)
       .map((f) => ({ file_id: f.file_id, kind: f.kind, name: f.name, size_bytes: f.size_bytes, sha256: hex(f.file_id) }));
-  return {
+  const manifest: Manifest = {
     partner_name: v.partner, product_name: v.product, track: v.track ?? "connected_isv", cycle_number: v.cycle, checklist: `${v.track}@1`,
     checklist_sha256: hex("checklist"), score: view.score, expectations: v.expectations ?? "", files: files("checked").map((f) => ({ ...f, contradicted: null, entry: `files/${f.file_id}-${f.name}` })),
     removed_files: files("removed").map((f) => ({ ...f, entry: null, contradicted: ["connected.uc.managed_tables"] })),
@@ -340,8 +342,19 @@ function manifestOf(v: FakeValidation, view: ValidationView): Manifest {
       })),
     })),
     not_compared: v.notCompared, earlier_contradictions: structuredClone(v.earlier), commit_sha: v.commit, app_version: "0.1.0", format_version: "partyfact-package@1", validation_id: v.id, cycle_id: `${v.id}-c${v.cycle}`,
-    origin: v.cycle > 1 ? "repeated" : "first",
+    origin: v.cycle > 1 ? "repeated" : "first", pages: null,
   };
+  return { ...manifest, pages: { layout: 1, files: pagesOf(manifest).map((p) => ({ entry: p.entry, sha256: hex(p.html) })) } };
+}
+
+/** `readable.render`, in short: the server's own pages are longer. */
+function pagesOf(m: Manifest): NonNullable<PackageView["pages"]> {
+  const text = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  const page = (title: string, body: string) => `<!doctype html><html lang="en"><title>${title}</title><body><h1>${text(m.product_name)}, by ${text(m.partner_name)}</h1><p>${body}</p></body></html>`;
+  return [
+    { entry: "read-first.html", html: page("Evidence", text(m.expectations)) },
+    { entry: "app-results.html", html: page("The app's own results", `${m.score} of 100`) },
+  ];
 }
 
 function packageView(v: FakeValidation): PackageView {
@@ -353,6 +366,7 @@ function packageView(v: FakeValidation): PackageView {
   return {
     state: approved ? "approved" : "draft", manifest, manifest_sha256: sha, can_send: view.can_send, stops: view.stops,
     approved_at: approved ? AT : null, written_at: null, package_path: null,
+    approval_ended: approved ? null : v.ended ?? null, pages: pagesOf(manifest),
   };
 }
 const isApproved = (v: FakeValidation, sha: string) => v.approved === sha;

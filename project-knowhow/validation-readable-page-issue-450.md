@@ -23,3 +23,11 @@ Code: `backend/codaf/validation/readable.py`, `build_manifest` in `package.py`. 
 - **In the app the page is untrusted.** Show `pages[].html` only in a frame with an empty `sandbox`.
 - **Questions are shown by their id**, because the manifest does not have their words.
 - **`pages` is made from the other fields**, so `changes` names it only when nothing else is different.
+
+## On the screen
+- `PackagePages.tsx` shows both pages below the package's parts, the first one open. `ApprovalEnded.tsx` says why an
+  approval no longer counts (#485): give a new field in the manifest a part name there, or it is only called
+  "Technical details".
+- **In a Chrome test, wait a moment between a scroll and a click near such a frame.** Chrome runs a sandboxed frame in
+  a process of its own, so a click in the same instant as the scroll can land in the frame. Seen on the phone size.
+- Playwright's init scripts run in the frame too, and fail there on `localStorage`. `_open_page` leaves that error out.
