@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:e63660990e8acfb889ac27f9fc382d554a5a9ef7454998f7d4960d77773f363c
+// shared/openapi.json sha256:0e0d657850e7c82b1e62245c0531de85f878e9a7c171ca1c791efbd08d142c7e
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -7112,7 +7112,7 @@ export interface components {
              * @description check_again: a check failed or never ran, and only the owner's Check starts it
              * @enum {string}
              */
-            code: "describe_expectations" | "upload_demo" | "upload_diagram" | "wait_for_files" | "wait_for_demo" | "confirm_points" | "confirm_track" | "fix_item" | "prove_item" | "wait_for_checks" | "check_again" | "review_facts" | "review_package" | "send_package" | "wait_for_databricks";
+            code: "describe_expectations" | "upload_demo" | "upload_diagram" | "wait_for_files" | "wait_for_demo" | "confirm_points" | "confirm_track" | "fix_item" | "prove_item" | "wait_for_checks" | "check_again" | "review_facts" | "review_package" | "send_package" | "wait_for_databricks" | "answer_question";
             /** Text */
             text: string;
             /**
@@ -7123,9 +7123,14 @@ export interface components {
             who: "you" | "app" | "databricks";
             /**
              * Item Id
-             * @description The checklist item, for fix_item and prove_item
+             * @description The checklist item, for fix_item, prove_item and answer_question
              */
             item_id: string | null;
+            /**
+             * Fact Id
+             * @description The question to answer, for answer_question. item_id applies only if it is yes
+             */
+            fact_id: string | null;
         };
         /**
          * NotComparedView
@@ -7415,7 +7420,7 @@ export interface components {
             /** Can Send */
             can_send: boolean;
             /** Stops */
-            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent")[];
+            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent" | "question_unanswered")[];
             /** Approved At */
             approved_at: string | null;
             /** Written At */
@@ -8609,7 +8614,7 @@ export interface components {
              * @description Only with cannot_send: everything that keeps can_send false
              * @default []
              */
-            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent")[];
+            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent" | "question_unanswered")[];
         };
         /**
          * ValidationErrorView
@@ -8785,7 +8790,7 @@ export interface components {
              * Stops
              * @description Everything that keeps can_send false
              */
-            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent")[];
+            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent" | "question_unanswered")[];
             /** @description Null when nothing is being compared. It changes with every answer */
             comparison: components["schemas"]["ComparisonView"] | null;
             /**
