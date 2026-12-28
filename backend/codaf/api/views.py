@@ -1351,6 +1351,16 @@ class ComparisonView(View):
     items_to_compare: int = Field(description="All of them, the compared ones included")
 
 
+class NotComparedView(View):
+    """Evidence that could prove these items or speak against them, but was not compared with
+    them. They can be verified by something else all the same."""
+
+    source: EvidenceSource
+    file_id: str | None = Field(description="Null for the code and the logs")
+    why: str = Field(description="In plain words, for the partner and for Databricks")
+    item_ids: list[str]
+
+
 class AlertView(View):
     alert_id: int
     kind: Literal[
@@ -1372,6 +1382,12 @@ class ValidationView(ValidationProgress):
     stops: list[ValidationStop] = Field(description="Everything that keeps can_send false")
     comparison: ComparisonView | None = Field(
         description="Null when nothing is being compared. It changes with every answer"
+    )
+    not_compared: list[NotComparedView] | None = Field(
+        description="What was not compared yet, or could not be. The package says it too"
+    )
+    check_note: str | None = Field(
+        description="Why Check would bring nothing new now. Null: it would, or work goes on"
     )
     cycle: ValidationCycleView
     items: list[ChecklistItemView] = Field(description="Empty until a track is confirmed")
@@ -1462,6 +1478,9 @@ class PackageManifestView(View):
     files: list[PackageFileView]
     removed_files: list[PackageFileView] = Field(
         description="Withdrawn files that had contradicted an item. Listed, not included"
+    )
+    not_compared: list[NotComparedView] | None = Field(
+        description="What the package says was not compared. Null: a package from before it did"
     )
     points: list[PackagePointView]
     facts: list[PackageFactView]

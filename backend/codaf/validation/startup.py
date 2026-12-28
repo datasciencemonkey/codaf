@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-import os
 from typing import Any
 
 from codaf.api import _validation_signals as signals
-from codaf.interfaces.main_agent import DEFAULT_MAIN_AGENT_MODEL
 from codaf.part import CoreServices, PartRuntime
+from codaf.validation.compared import review_model
 from codaf.validation.handlers import make_handlers
 from codaf.validation.runner import ValidationRunner
 
@@ -29,7 +28,7 @@ class ValidationRuntime(PartRuntime):
             make_handlers(
                 context.pool,
                 host=host if "://" in host else f"https://{host}",
-                review_model=os.environ.get("CODAF_ORCHESTRATOR_MODEL") or DEFAULT_MAIN_AGENT_MODEL,
+                review_model=review_model(),
             ),
             on_change=signals.changed,
             bearer=self._core.bearer,

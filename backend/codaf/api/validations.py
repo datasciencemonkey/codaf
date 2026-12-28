@@ -59,6 +59,7 @@ from codaf.api.views import (
     FileView,
     MomentView,
     NextStepView,
+    NotComparedView,
     PackageEvidenceView,
     PackageFactView,
     PackageFileView,
@@ -83,7 +84,7 @@ from codaf.api.views import (
 )
 from codaf.db.pool import DbTarget, request_db_connection
 from codaf.observability import emit_security_audit
-from codaf.validation import log_checks, package, record, volumes
+from codaf.validation import compared, log_checks, package, record, volumes
 from codaf.validation.file_checks import MAX_BYTES
 from codaf.validation.gateway import AuthExpired, GatewayError, TemporaryFailure
 from codaf.validation.log_checks import USER_AGENT_HELP
@@ -211,7 +212,8 @@ def _missed_items(now: Snapshot, failed: list[Row]) -> set[str]:
     return {
         item_id
         for w in failed
-        for item_id in w["input"].get("item_ids", ())
+        # What it did answer, it would only answer the same
+        for item_id in compared.owed(now, w["kind"], w["input"], w.get("work_id"))
         if (sources.get(w["kind"]) or record.FILE_SOURCE.get(kinds.get(w["input"]["file_id"], "")))
         in unmet.get(item_id, ())
     }
@@ -221,6 +223,103 @@ def _check_again(failed: list[Row]) -> NextStepView:
     why = next((_WHY_FAILED[w["error_code"]] for w in failed
                 if w.get("error_code") in _WHY_FAILED), None)
     return _step("check_again", words=why)
+
+
+def _log_items_failed(now: Snapshot) -> bool:
+    """Whether a search of the logs could not be made for an item that still counts. Another one
+    can work, for example once an admin gave access, so Check is the thing to do."""
+    return any(
+        w["kind"] == "log_check"
+        and set(compared.owed(now, w["kind"], w["input"], w.get("work_id")))
+        & set(w["input"].get("item_ids", ()) if w["state"] == "failed"
+              else w["input"].get("failed_items") or ())
+        for w in _readers(now, "failed") + _readers(now, "waiting")
+    )
+
+
+def _check_note(now: Snapshot) -> str | None:
+    would = record.check_would(now) if now.observations else None
+    if would is None or would - {"log_check"} or _log_items_failed(now):
+        return None
+    return (
+        "Nothing else changed since the last check, so checking again only searches your logs"
+        " again." if would else
+        "Nothing changed since the last check, so checking again would give the same answers."
+    ) + " Upload another file, correct a moment or change an answer first."
+
+
+_KIND_WORDS = {
+    "demo": "a recording", "diagram": "a diagram", "document": "a file", "repo": "your code",
+    "log": "your logs",
+}
+
+
+def _never_compared(now: Snapshot) -> NextStepView | None:
+    """Evidence that could still speak against an item must not go out without a word (#377).
+
+    One more try by the owner. If that fails too, they may send, and the package says what was
+    not compared. The words name no file: the agent reads them, and a name is the partner's.
+    """
+    missing = [
+        # Logs with no rows yet keep looking for a day, and hold nothing up
+        m for m in compared.not_compared(now) if not (
+            m["row"] and m["row"]["state"] == "waiting" and not m["row"]["error_code"])
+    ]
+    rows = {m["row"]["work_id"]: m["row"] for m in missing if m["row"]}
+    paused = [w for w in rows.values() if w["state"] == "waiting"]
+    if any(w.get("waiting_for") == "owner" for w in paused):
+        return _step("wait_for_checks", words=_SIGN_IN_AGAIN)
+    if paused:
+        if any(w["error_code"] in _WHY_FAILED for w in paused):
+            return _check_again(paused)
+        return _step("wait_for_checks", words=_trying_again("Comparing your evidence", paused))
+    again = [m for m in missing if m["tries"] < 2]
+    if not again:
+        return None
+    failed = [m["row"] for m in again if m["row"] and m["row"]["error_code"] in _WHY_FAILED]
+    if failed:
+        return _check_again(failed)
+    what = [words for source, words in _KIND_WORDS.items()
+            if any(m["source"] == source for m in again)]
+    items = len({m["item_id"] for m in again})
+    return _step("check_again", words=("you", (
+        f"{' and '.join(what).capitalize()} {'was' if len(what) == 1 else 'were'} not compared"
+        f" with {items} checklist item{'s' if items != 1 else ''}. Check again. If that does not"
+        " help, you can still send, and the package says what was not compared."
+    )))
+
+
+def _asked_otherwise(now: Snapshot) -> NextStepView | None:
+    """The partner's words changed since the answers, which could be others now. Only when no
+    comparison goes on, or waits to."""
+    if any(w["kind"] in record.EVIDENCE_KINDS and (
+        w["state"] in ("ready", "running") or w["state"] == "waiting" and w["error_code"]
+    ) for w in now.work):
+        return None
+    items = len(compared.could_differ(now))
+    return _step("check_again", words=("you", (
+        "Your description or a moment you added changed after your evidence was compared, so the"
+        f" answer for {items} checklist item{'s' if items != 1 else ''} could be different now."
+        " Check again."
+    ))) if items else None
+
+
+def _also_paused(now: Snapshot, step: NextStepView) -> NextStepView:
+    """While only something else is busy, say as well that the comparison is paused."""
+    rows = [w for w in _readers(now, "waiting")
+            if w["error_code"] and w["kind"] in record.EVIDENCE_KINDS]
+    if not rows or any(
+        w["state"] in ("ready", "running") and w["kind"] in record.EVIDENCE_KINDS for w in now.work
+    ):
+        return step
+    signed_out = any(w.get("waiting_for") == "owner" for w in rows)
+    if signed_out:
+        words = _SIGN_IN_AGAIN[1]
+    elif any(w["error_code"] in _WHY_FAILED for w in rows):  # somebody has to do something
+        words = _check_again(rows).text
+    else:
+        words = _trying_again("Comparing your evidence", rows)[1]
+    return step.model_copy(update={"text": f"{step.text} {words}"})
 
 
 def stage_and_next_step(
@@ -261,12 +360,14 @@ def stage_and_next_step(
         if "check_file" in signed_out:
             return "show", _step("wait_for_files", words=_SIGN_IN_AGAIN)
         paused = all(w["state"] == "waiting" for w in being_checked.values())
-        return "show", _step("wait_for_files", words=_trying_again(
-            "Checking your file", list(being_checked.values())) if paused else None)
+        if paused:
+            return "show", _step("wait_for_files", words=_trying_again(
+                "Checking your file", list(being_checked.values())))
+        return "show", _also_paused(now, _step("wait_for_files"))
     if "read_demo" in signed_out:
         return "show", _step("wait_for_demo", words=_SIGN_IN_AGAIN)
     if "read_demo" in busy:
-        return "show", _step("wait_for_demo")
+        return "show", _also_paused(now, _step("wait_for_demo"))
     failed = _readers(now, "failed")
     # A row that waits without an error found no logs yet: that can take a day
     paused = [w for w in _readers(now, "waiting") if w["error_code"]]
@@ -286,13 +387,15 @@ def stage_and_next_step(
     if _PROVE_STOPS & set(now.stops):
         must = [r for r in now.results if r.item.must_pass]
         rest = [r for r in now.results if r.item.proof and not r.item.must_pass]
+        if step := _asked_otherwise(now):  # it may be how the owner fixed one
+            return "prove", step
         for r in must:
             if r.status in _BAD:
                 return "prove", _step("fix_item", r.item)
         if signed_out:
             return "prove", _step("wait_for_checks", words=_SIGN_IN_AGAIN)
         if busy:
-            return "prove", _step("wait_for_checks", words=_comparing(now))
+            return "prove", _also_paused(now, _step("wait_for_checks", words=_comparing(now)))
         if _missed_items(now, paused):
             if any(w["error_code"] in _WHY_FAILED for w in paused):
                 return "prove", _check_again(paused)  # it would go on by itself, but not for long
@@ -309,9 +412,11 @@ def stage_and_next_step(
         bad = next((r.item for r in rest if r.status in _BAD), None)
         return "prove", _step("fix_item" if bad else "review_facts", bad)
     if busy:
-        return "review", _step("wait_for_checks", words=_comparing(now))
+        return "review", _also_paused(now, _step("wait_for_checks", words=_comparing(now)))
     if package_approved:
         return "send", _step("send_package")
+    if step := _never_compared(now) or _asked_otherwise(now):
+        return "review", step
     return "review", _step("review_package")
 
 
@@ -458,6 +563,10 @@ def validation_view(
         comparison=ComparisonView(
             items_compared=now.comparison[0], items_to_compare=now.comparison[1]
         ) if now.comparison else None,
+        not_compared=[
+            NotComparedView(**n) for n in compared.by_evidence(compared.not_compared(now))
+        ],
+        check_note=_check_note(now),
         outbox_leftover=leftover,
         cycle=ValidationCycleView(
             cycle_id=cycle["cycle_id"],
@@ -542,6 +651,8 @@ def _manifest_view(manifest: dict[str, Any]) -> PackageManifestView:
         checklist_sha256=manifest["checklist"]["sha256"],
         files=files(manifest["files"]),
         removed_files=files(manifest["withdrawn_files"]),
+        not_compared=[NotComparedView(**n) for n in manifest["not_compared"]]
+        if "not_compared" in manifest else None,
         points=[
             PackagePointView(**{k: p[k] for k in PackagePointView.model_fields})
             for p in manifest["points"]

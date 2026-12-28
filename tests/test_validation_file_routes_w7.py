@@ -30,7 +30,7 @@ from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
 from codaf.protocols import FakeCredentialBroker
-from codaf.validation import file_checks, package, record, volumes
+from codaf.validation import compared, file_checks, package, record, volumes
 from codaf.validation.status import FILE_SOURCES
 from test_validation_file_checks_w7 import git, mp4, pdf, png
 
@@ -204,7 +204,19 @@ class Owner:
         await self.done()
 
     async def done(self) -> None:
-        """No reader has anything left to do."""
+        """No reader has anything left to do, and what is left was compared and not found."""
+        now = await record.get_validation(self.pool, self.vid, owner=OWNER)
+        await self.pool_run("UPDATE codaf.validation_cycles SET commit_sha ="
+                            " COALESCE(commit_sha, %s) WHERE cycle_id = %s",
+                            "c" * 40, now.cycle["cycle_id"])  # what the review reads
+        for m in compared.not_compared(now):
+            await record.add_observation(
+                self.pool, cycle_id=now.cycle["cycle_id"], work_id="reader", item_id=m["item_id"],
+                source=m["source"], observation="not_found",
+                subject=m["file_id"] or (
+                    "2026-12-01/2026-12-14" if m["source"] == "log"
+                    else now.cycle["commit_sha"] or "c" * 40),
+                evidence={"user_agent": "Acme_Sync"} if m["source"] == "log" else {})
         await self.pool_run("UPDATE codaf.validation_work SET state = 'done'"
                             " WHERE state = 'ready'")
 

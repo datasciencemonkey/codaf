@@ -31,7 +31,7 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 from codaf.interfaces.main_agent import DEFAULT_MAIN_AGENT_MODEL
-from codaf.validation import demo, diagram, log_checks, record, repo_source, review
+from codaf.validation import compared, demo, diagram, log_checks, record, repo_source, review
 from codaf.validation.file_checks import MAX_BYTES, CheckedFile, FileRefused, check_file
 from codaf.validation.gateway import (
     AccessDenied,
@@ -214,7 +214,7 @@ class _Handlers:
         if now.validation["track"] is not None:
             return
         track, reason = await demo.propose_track(
-            _confirmed(now), now.validation["expectations"] or "", **self._as(token)
+            compared.confirmed_moments(now), now.validation["expectations"] or "", **self._as(token)
         )
         await store(_propose_track, work, track, clip(reason))
 
@@ -223,29 +223,29 @@ class _Handlers:
         clip uploaded as ``other`` is watched like a demo."""
         now = await self._snapshot(work)
         file = _file(now, work)
-        if not _unanswered(now, work):
+        if not self._owed(now, work):
             return
         content, checked = await self._open(file, token)
         is_clip = checked.duration_s is not None
         source = "demo" if is_clip else record.FILE_SOURCE[file["kind"]]
-        async for now, item in self._each(work):
+        async for now, item in self._each(work, (source, file["file_id"])):
             _file(now, work)  # or it was removed meanwhile
             expectations = now.validation["expectations"] or ""
             if is_clip:
                 answer = await demo.match(
                     content, checked.duration_s or 0.0, item, expectations,
-                    _confirmed(now, file["file_id"]),
+                    compared.confirmed_moments(now, file["file_id"]),
                     media_type=checked.media_type, has_sound=checked.has_sound, **self._as(token),
                 )
             else:
                 answer = await diagram.read_diagram(
                     content, checked.media_type, item, expectations, **self._as(token)
                 )
-            await _observe(store, item["id"], source, file["file_id"], answer)
+            await _observe(store, item["id"], source, file["file_id"], answer, now)
 
     async def repo_review(self, work: Work, token: str, store: Store) -> None:
         now = await self._snapshot(work)
-        if not _unanswered(now, work):
+        if not self._owed(now, work):
             return
         async with self._source(now, work, token) as source:
             newest = work.input.get("commit_sha") or await repo_source.resolve_head(source)
@@ -253,7 +253,7 @@ class _Handlers:
             if commit is None:
                 return  # the source changed, or another row reviews this commit
             async with repo_source.commit_tree(source, commit) as tree:
-                async for now, item in self._each(work):
+                async for now, item in self._each(work, ("repo", commit)):
                     try:
                         answer = await review.review_item(
                             tree, item, now.validation["expectations"] or "", token=token,
@@ -266,10 +266,10 @@ class _Handlers:
                             "Ask a workspace admin for access to the model"
                             f" {self._review_model}.",
                         ) from None
-                    await _observe(store, item["id"], "repo", commit, answer)
+                    await _observe(store, item["id"], "repo", commit, answer, now)
 
     async def log_check(self, work: Work, token: str, store: Store) -> None:
-        items = _unanswered(await self._snapshot(work), work)
+        items = self._owed(await self._snapshot(work), work)
         settings = await record.get_settings(self._db)
         today = datetime.now(UTC).date()
 
@@ -315,13 +315,23 @@ class _Handlers:
             raise WorkEnded
         return now
 
-    async def _each(self, work: Work) -> AsyncIterator[tuple[Snapshot, dict[str, Any]]]:
+    @staticmethod
+    def _owed(
+        now: Snapshot, work: Work, reads: tuple[str, str] | None = None
+    ) -> list[dict[str, Any]]:
+        """The row's items that count and that it still has to ask about."""
+        wanted = set(compared.owed(now, work.kind, work.input, work.work_id, reads=reads))
+        return [r.item.model_dump(mode="json") for r in now.results if r.item.id in wanted]
+
+    async def _each(
+        self, work: Work, reads: tuple[str, str]
+    ) -> AsyncIterator[tuple[Snapshot, dict[str, Any]]]:
         """The row's items one by one, with the record as it is at that moment: an answer given
         meanwhile can rule an item out, and its model call would be for nothing."""
         given: set[str] = set()
         while True:
             now = await self._snapshot(work)
-            item = next((i for i in _unanswered(now, work) if i["id"] not in given), None)
+            item = next((i for i in self._owed(now, work, reads) if i["id"] not in given), None)
             if item is None:
                 return
             given.add(item["id"])
@@ -413,25 +423,6 @@ def _file(now: Snapshot, work: Work, *, state: str | None = "checked") -> Row:
     raise WorkEnded  # removed meanwhile
 
 
-def _unanswered(now: Snapshot, work: Work) -> list[dict[str, Any]]:
-    """The row's items that count and that it has no answer for yet, whatever that was about."""
-    answered = {o["item_id"] for o in now.observations if o["work_id"] == work.work_id}
-    wanted = set(work.input.get("item_ids") or ()) - answered
-    return [
-        r.item.model_dump(mode="json") for r in now.results
-        if r.item.id in wanted and r.status != "not_applicable"
-    ]
-
-
-def _confirmed(now: Snapshot, file_id: str | None = None) -> list[dict[str, Any]]:
-    """The confirmed integration points; with ``file_id``, not those of another file."""
-    return [
-        {"start_s": p["start_s"], "what": p["detail"] or p["title"]}
-        for p in now.points
-        if p["state"] == "confirmed" and (file_id is None or p["file_id"] in (None, file_id))
-    ]
-
-
 def _clean_points(points: Sequence[Mapping[str, Any]], length: float) -> list[Row]:
     """The points that can be stored: some words, and a time inside the clip."""
     clean = []
@@ -445,6 +436,11 @@ def _clean_points(points: Sequence[Mapping[str, Any]], length: float) -> list[Ro
 
 
 async def _observe(
-    store: Store, item_id: str, source: str, subject: str, answer: tuple[str, dict[str, Any]]
+    store: Store, item_id: str, source: str, subject: str, answer: tuple[str, dict[str, Any]],
+    now: Snapshot | None = None,
 ) -> None:
-    await store.observe(item_id, source, subject, answer[0], storable(answer[1]))
+    """``now``: the record that the question was made from, for a model's answer."""
+    evidence = storable(answer[1])
+    if now is not None:
+        evidence["asked_with"] = compared.asked_with(now, source, subject)
+    await store.observe(item_id, source, subject, answer[0], evidence)

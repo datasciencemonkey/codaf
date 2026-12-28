@@ -8355,6 +8355,56 @@
         "title": "NextStepView",
         "description": "The one thing to do now, computed together with the stage."
       },
+      "NotComparedView": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "repo",
+              "log",
+              "demo",
+              "diagram",
+              "document",
+              "partner"
+            ],
+            "title": "Source"
+          },
+          "file_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Id",
+            "description": "Null for the code and the logs"
+          },
+          "why": {
+            "type": "string",
+            "title": "Why",
+            "description": "In plain words, for the partner and for Databricks"
+          },
+          "item_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Item Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "file_id",
+          "why",
+          "item_ids"
+        ],
+        "title": "NotComparedView",
+        "description": "Evidence that could prove these items or speak against them, but was not compared with\nthem. They can be verified by something else all the same."
+      },
       "OmniSessionLink": {
         "properties": {
           "state": {
@@ -8751,6 +8801,21 @@
             "title": "Removed Files",
             "description": "Withdrawn files that had contradicted an item. Listed, not included"
           },
+          "not_compared": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/NotComparedView"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Not Compared",
+            "description": "What the package says was not compared. Null: a package from before it did"
+          },
           "points": {
             "items": {
               "$ref": "#/components/schemas/PackagePointView"
@@ -8805,6 +8870,7 @@
           "expectations",
           "files",
           "removed_files",
+          "not_compared",
           "points",
           "facts",
           "items",
@@ -12251,6 +12317,33 @@
             ],
             "description": "Null when nothing is being compared. It changes with every answer"
           },
+          "not_compared": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/NotComparedView"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Not Compared",
+            "description": "What was not compared yet, or could not be. The package says it too"
+          },
+          "check_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Check Note",
+            "description": "Why Check would bring nothing new now. Null: it would, or work goes on"
+          },
           "cycle": {
             "$ref": "#/components/schemas/ValidationCycleView"
           },
@@ -12335,6 +12428,8 @@
           "user_agent_product",
           "stops",
           "comparison",
+          "not_compared",
+          "check_note",
           "cycle",
           "items",
           "facts",

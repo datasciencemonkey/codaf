@@ -41,7 +41,7 @@ import psycopg
 from psycopg_pool import AsyncConnectionPool
 
 from codaf import __version__
-from codaf.validation import record, volumes
+from codaf.validation import compared, record, volumes
 from codaf.validation.gateway import AuthExpired, GatewayError, PermanentFailure
 from codaf.validation.record import HeldForPackage, RecordError, Row, Snapshot, parse_volume
 from codaf.validation.status import FILE_SOURCES, Observation, _is_current
@@ -246,6 +246,10 @@ def build_manifest(
             for f in files
         ],
         "withdrawn_files": _withdrawn(snapshot),
+        # Also when an item is verified by something else: this could have spoken against it
+        "not_compared": compared.by_evidence([
+            m for m in compared.not_compared(snapshot) if m["file_id"] in (None, *included)
+        ]),
     }
     return manifest, hashlib.sha256(canonical_json(manifest)).hexdigest()
 

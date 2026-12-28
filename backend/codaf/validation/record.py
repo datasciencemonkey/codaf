@@ -31,8 +31,9 @@ from psycopg_pool import AsyncConnectionPool
 
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.github.public_repo import repo_slug
+from codaf.validation import compared
 from codaf.validation.checklist import Checklist, Item, current_version, load_checklist, load_ref
-from codaf.validation.log_checks import CHECKS
+from codaf.validation.compared import FILE_SOURCE as FILE_SOURCE
 from codaf.validation.status import Basis, ItemResult, Observation, can_send, evaluate, score
 
 Row = dict[str, Any]
@@ -42,8 +43,6 @@ Event = Literal[
     "items_count_again",
 ]
 AlertKind = Literal["renewal_started", "no_longer_compliant", "needs_new_evidence", "lapsed"]
-# The proof source each kind of file is evidence for (a repo bundle is read as `repo`)
-FILE_SOURCE = {"demo": "demo", "diagram": "diagram", "other": "document"}
 EVIDENCE_KINDS = ("match_evidence", "read_diagram", "repo_review", "log_check")
 RUNNER_ONLY = frozenset({
     "open_renewal", "mark_file_checked", "clip_has_sound", "mark_file_rejected", "propose_points",
@@ -105,7 +104,6 @@ class Snapshot:
         """Checklist items that were compared with the evidence, of those that are to be. None when
         nothing is being compared. Worked out from the answers, so nobody has to write it."""
         items = {r.item.id for r in self.results if r.status != "not_applicable"}
-        answered = {(o.get("work_id"), o["item_id"]) for o in self.observations}
         planned, owed = set(), set()
         for w in self.work:
             given = w["input"]
@@ -116,10 +114,9 @@ class Snapshot:
             # Logs that have no rows yet can take a day, and hold nothing up
             if tries_again_at(w) is not None and not w["error_code"]:
                 continue
-            asked = items.intersection(given.get("item_ids") or ())
-            planned |= asked
+            planned |= items.intersection(given.get("item_ids") or ())
             if w["state"] != "done":
-                owed |= {i for i in asked if (w.get("work_id"), i) not in answered}
+                owed |= set(compared.owed(self, w["kind"], given, w.get("work_id")))
         return (len(planned) - len(owed), len(planned)) if owed else None
 
 
@@ -977,7 +974,8 @@ async def _snapshots(
         "cycle_id",
         "SELECT observation_id, cycle_id, item_id, source, subject, observation, work_id,"
         " observed_at, CASE WHEN %s THEN evidence ELSE"
-        " jsonb_build_object('user_agent', evidence -> 'user_agent') END AS evidence"
+        " jsonb_build_object('user_agent', evidence -> 'user_agent',"
+        " 'asked_with', evidence -> 'asked_with') END AS evidence"
         " FROM codaf.validation_observations WHERE cycle_id = ANY(%s) ORDER BY observation_id",
         evidence, cycle_ids,
     )
@@ -1061,15 +1059,34 @@ async def request_check(db: DbTarget, validation_id: str, *, owner: str) -> list
     """The owner pressed Check: create work for everything that is not settled yet."""
     async with _tx(db) as conn:
         _, cycle = await _lock_open(conn, validation_id, owner)
-        # Do not leave the owner waiting out a pause after an error. Logs that have no rows yet
-        # have no error, and keep their hour.
+        # Do not leave the owner waiting out a pause after an error, of the row or of one item in
+        # it. Logs that only have no rows yet keep their hour. A look more by the owner takes
+        # none of the row's own (``polls``), or pressing Check often would end its day early.
         await conn.execute(
             "UPDATE codaf.validation_work SET state = 'ready', waiting_for = NULL, due_at = NULL,"
+            " polls = CASE WHEN error_code IS NULL THEN GREATEST(polls - 1, 0) ELSE polls END,"
             " updated_at = NOW() WHERE cycle_id = %s AND state = 'waiting'"
-            " AND waiting_for = 'time' AND error_code IS NOT NULL",
+            " AND waiting_for = 'time' AND (error_code IS NOT NULL"
+            " OR COALESCE(input -> 'failed_items', '{}') <> '{}')",
             (cycle["cycle_id"],),
         )
         return await create_work_for(conn, "check", cycle_id=cycle["cycle_id"])
+
+
+def check_would(now: Snapshot) -> set[str] | None:
+    """The kinds of work that Check would start now; None while some goes on, or waits to."""
+    waiting = [w for w in now.work if w["state"] == "waiting"]
+    if not now.is_open or any(w["state"] in ("ready", "running") for w in now.work) or any(
+        w["error_code"] or w.get("waiting_for") == "owner" for w in waiting
+    ):
+        return None
+    # Logs that only have no rows yet keep their hour
+    asleep = {(w["kind"], w["input"].get("target")) for w in waiting
+              if not w["input"].get("failed_items")}
+    return {
+        kind for kind, given in _plan("check", now, None, None)
+        if (kind, given["target"]) not in asleep
+    }
 
 
 # --- Packages ---------------------------------------------------------------------------------
@@ -1291,6 +1308,7 @@ async def _cancel(
 _TAKES_ON = """w.input || jsonb_build_object('item_ids', (
     SELECT jsonb_agg(DISTINCT i) FROM jsonb_array_elements(
       COALESCE(w.input -> 'item_ids', '[]') || ({more} -> 'item_ids')) AS i))
+  || jsonb_strip_nulls(jsonb_build_object('asked_with', {more} -> 'asked_with'))
   || CASE WHEN w.state = 'running' THEN '{{"again": true}}'::jsonb ELSE '{{}}'::jsonb END"""
 
 
@@ -1308,31 +1326,32 @@ def _items_to_check(
     now: Snapshot, source: str, subject: str | None, *, everything: bool,
     only: Collection[str] | None = None,
 ) -> list[str]:
-    """Items that ``source`` can prove or speak against, and that count.
+    """Items that ``source`` can prove or speak against, that count, and that asking about again
+    could change something for (``compared.py``).
 
-    All of them, or those not settled yet and those never compared with this ``subject`` (the file,
-    the commit; None for the logs). With ``only``, just the ones of these never compared with it.
+    All of them, or those not settled yet, those never compared with this ``subject`` (the file, the
+    commit; None for the logs) and those asked about before the partner changed their words. With
+    ``only``, those of them whose answer is missing or old.
     What another file or source says about an item is no reason to leave it out: this one may
     contradict it.
     """
-    answered = {
-        o["item_id"] for o in now.observations
-        if o["source"] == source and (
-            o["subject"] == subject if subject is not None
-            else o["evidence"].get("user_agent") in (None, now.basis.user_agent_product)
-        )
-    }
+    compared_before = compared.compared(now, source, subject)
+    same = compared.answered(now, source, subject)
+    otherwise = compared.asked_otherwise(now, source, subject)
     wanted = []
     for r in now.results:
         item: Item = r.item
         if r.status == "not_applicable" or not any(source in group for group in item.proof):
             continue
-        never = item.id not in answered
+        if item.id in same:
+            continue
+        never = item.id not in compared_before
         if only is not None:
-            if never and item.id in only:
+            # A search of the logs is no more out of date for one of these than for the others
+            if item.id in only and (never or source != "log"):
                 wanted.append(item.id)
         elif (
-            everything or never or r.status in ("failed", "conflict")
+            everything or never or item.id in otherwise or r.status in ("failed", "conflict")
             or any(source in group for group in r.unmet)
         ):
             wanted.append(item.id)
@@ -1351,30 +1370,30 @@ def _plan(
 
     def read_file(fid: str, everything: bool) -> list[tuple[str, dict[str, Any]]]:
         """Compare one checked file with the checklist, once a track is confirmed."""
-        file = checked[fid]
-        # A clip is watched like a demo, whatever it was uploaded as
-        is_clip = (file["media_type"] or "").startswith("video/")
-        source = "demo" if is_clip else FILE_SOURCE.get(file["kind"])
+        source = compared.source_of(checked[fid])
         if source is None:
             return []
         items = _items_to_check(now, source, fid, everything=everything, only=only)
         kind = "match_evidence" if source == "demo" else "read_diagram"
-        given = {"file_id": fid, "checklist": ref, "target": f"{ref}|{fid}", "item_ids": items}
+        given = {"file_id": fid, "checklist": ref, "target": f"{ref}|{fid}", "item_ids": items,
+                 "asked_with": compared.asked_with(now, source, fid)}
         return [(kind, given)] if items else []
 
     def review(everything: bool) -> list[tuple[str, dict[str, Any]]]:
         ready = cycle["repo"] is not None or cycle["source_file_id"] in checked
         items = _items_to_check(
-            now, "repo", cycle["commit_sha"] or "newest", everything=everything, only=only
+            now, "repo", cycle["commit_sha"], everything=everything, only=only
         ) if ready else []
-        return [("repo_review", {**_source_input(cycle), "item_ids": items})] if items else []
+        given = {**_source_input(cycle), "item_ids": items,
+                 "asked_with": compared.asked_with(now, "repo", cycle["commit_sha"])}
+        return [("repo_review", given)] if items else []
 
     def search_logs(everything: bool) -> list[tuple[str, dict[str, Any]]]:
         product = now.validation["user_agent_product"]
         # Only what a query can decide; without a User-Agent, only what is not found by it
         items = [
             i for i in _items_to_check(now, "log", None, everything=everything, only=only)
-            if i in CHECKS and (product or not CHECKS[i].tables)
+            if compared.log_can_tell(now, i)
         ]
         given = {"user_agent": product, "checklist": ref, "target": f"{ref}|{product or ''}",
                  "item_ids": items}
@@ -1560,16 +1579,32 @@ async def add_observation(
     observation: str,
     evidence: Mapping[str, Any],
 ) -> bool:
-    """Append one answer. False when this work row already stored it, so a retry changes nothing."""
+    """Append one answer. False when this work row already stored it, so a retry changes nothing.
+
+    An answer to another question (``asked_with``, see ``compared.py``) than the row's last one is
+    a new answer, also when the question is one from before: the owner changed a moment back."""
+    key, asked = f"{work_id}:{item_id}:{source}:{subject}", evidence.get("asked_with")
     async with _tx(db) as conn:
+        if asked:
+            last = await _one(
+                conn,
+                "SELECT observation_id, evidence ->> 'asked_with' AS asked"
+                " FROM codaf.validation_observations WHERE cycle_id = %s AND work_id = %s"
+                " AND item_id = %s AND source = %s AND subject = %s"
+                " ORDER BY observation_id DESC LIMIT 1",
+                cycle_id, work_id, item_id, source, subject,
+            )
+            if last is not None and last["asked"] == asked:
+                return False
+            key += f":{asked}:{last['observation_id'] if last else ''}"
         done = await conn.execute(
             "INSERT INTO codaf.validation_observations (observation_key, cycle_id, team_id,"
             " launched_by, factory_id, item_id, source, subject, observation, work_id, evidence)"
             " SELECT %s, cycle_id, team_id, launched_by, factory_id, %s, %s, %s, %s, %s, %s"
             " FROM codaf.validation_cycles WHERE cycle_id = %s"
             " ON CONFLICT (observation_key) DO NOTHING",
-            (f"{work_id}:{item_id}:{source}:{subject}", item_id, source, subject, observation,
-             work_id, Jsonb(dict(evidence)), cycle_id),
+            (key, item_id, source, subject,
+             observation, work_id, Jsonb(dict(evidence)), cycle_id),
         )
         return done.rowcount == 1
 
@@ -1631,7 +1666,7 @@ async def resolve_commit(db: DbTarget, work_id: str, commit_sha: str) -> str | N
                 f"{_TAKES_ON.format(more='%s::jsonb')} WHERE cycle_id = %s"
                 " AND kind = 'repo_review' AND input ->> 'target' = %s AND work_id <> %s"
                 " AND state IN ('waiting', 'ready', 'running')",
-                (Jsonb(made_for), cycle["cycle_id"], source["target"], work_id),
+                (Jsonb(made_for), Jsonb(made_for), cycle["cycle_id"], source["target"], work_id),
             )
             return None
         return commit_sha
