@@ -9,7 +9,9 @@ Code: `_start_again`, `_carry_answers` and `add_questions` in `backend/codaf/val
 ## What a new check brings along
 - **Every new check on the same checklist brings along the answers that count**, not only one for a question: those about files,
   the code and the logs, and the partner's own words. `from_check` in the evidence says which check gave each first. A new partner
-  type brings none. "Check everything again" (`everything=true`) brings only the partner's words.
+  type brings none. "Check everything again" (`everything=true`) leaves only the answers about files behind. What the logs and the
+  code said comes along there too, because the new look may not be possible; `ask_again` has the code read again even at
+  the same commit.
 - **What the logs and the code said stands until they are looked at again**, as what it was. So a must-have that they speak
   against is not cleared by a new check alone. The logs are always searched again, and the newest commit is looked up: if it is
   the same one, no model is asked. Until then the commit under review is the earlier one (`_commit_in_use`).
@@ -17,6 +19,9 @@ Code: `_start_again`, `_carry_answers` and `add_questions` in `backend/codaf/val
   the first. It counts once: a row that is done, failed for good, had no warehouse, or found no rows yet lets the partner go on, so a check that can never
   work locks nobody out. The package then says from which check the answer is, and that it was not compared again.
   But a must-have that the last look spoke against still stops them, as in the check before.
+- **A search that ran and found no rows replaces what an earlier search said**, for or against, at once. The row goes on looking
+  for a day, because logs come late (`NO_ROWS_YET`). The old contradiction is then in `earlier_contradictions` with "The logs were
+  searched again and had no rows." A search that could not run replaces nothing.
 - **An answer is copied with what it was asked with, translated** (`asked_the_same`). The copy of a clip has a new id, and a point
   of a withdrawn clip has none in the next check, so the hash changes although the partner changed nothing. Without this
   every item of that clip would be asked again. Points also keep their order, which is in that hash.
@@ -26,9 +31,13 @@ Code: `_start_again`, `_carry_answers` and `add_questions` in `backend/codaf/val
   newer one takes "Check everything again".
 - **The yearly check always looks at everything.** A check with brought-along answers does not move its date: `mark_sent` counts
   from the oldest answer in it, and never moves a date back. If the date comes while such a check is open, `open_renewal` deletes the
-  copies and asks again; files, questions and the partner's words stay. The check that gave an answer first still has it, so no
+  copies and asks again; files, questions and the partner's words stay. It also cancels the looks that check had made, so nothing can be sent before the new ones. The check that gave an answer first still has it, so no
   contradiction is lost.
 - **`earlier_contradictions` names the check that found it**, also for an answer that was brought along.
+- **Known limits, left as they are:** the wait for a new look holds in every check after the first, also after a change of the partner
+  type. A must-have that the code or the logs spoke against still stops the partner while the new look keeps failing; the ways out
+  are a look that works, other code or another User-Agent. In the yearly case above, answers that the open check gave itself
+  stay, and are not asked again. A look that was made once holds nobody up later, also when Check starts another.
 - A new source of evidence comes along by itself, because `_carry_answers` takes what counts. If it changes without the partner, as
   the logs do, leave its copies out in `compared._answers`, and add its row to `unfinished`.
 

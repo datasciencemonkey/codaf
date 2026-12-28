@@ -45,6 +45,9 @@ MAX_UNUSABLE: Final = 3
 # The proof source each kind of file is evidence for (a repo bundle is read as `repo`)
 FILE_SOURCE = {"demo": "demo", "diagram": "diagram", "other": "document"}
 
+# In place of what a model was asked with: a search ran over its whole window and found no rows. It
+# replaces what an earlier search said, but its row goes on looking, because logs come late
+NO_ROWS_YET: Final = "no_rows_yet"
 NO_WAREHOUSE: Final = ("no_running_warehouse", "warehouse_not_running")
 _WHY: Final[dict[str, str]] = {
     "needs_grant": "The check needs access that the app did not have.",
@@ -68,6 +71,7 @@ _REWORDED = (
 )
 _ANOTHER = "It was compared again, and the answer was another one."
 _LATER_LOGS = "A later search of the logs gave another answer."
+_QUIET_LOGS = "The logs were searched again and had no rows."
 _OTHER_CODE = "That code is no longer the code under review."
 _OTHER_AGENT = "The logs are now searched for another User-Agent."
 _OTHER_TYPE = "The partner type was changed after this, and a new check was started."
@@ -125,13 +129,15 @@ def asked_the_same(asked: str, before: str, after: str) -> str:
 def _answers(now: Snapshot, source: str, subject: str | None) -> list[Row]:
     """The answers of ``source`` about ``subject``; the logs have none, but a name they were
     searched for. A search of an earlier check counts until this one was made, and is no reason
-    not to make it."""
+    not to make it. The same goes for a review, if everything is to be asked again (``ask_again``).
+    """
     return [
         o for o in now.observations
         if o["source"] == source and (
             o["evidence"].get("user_agent") in (None, now.basis.user_agent_product)
             and not o["evidence"].get("from_check")
-            if source == "log" else o["subject"] == subject
+            and o["evidence"].get("asked_with") != NO_ROWS_YET
+            if source == "log" else o["subject"] == subject and not o["evidence"].get("ask_again")
         )
     ]
 
@@ -177,7 +183,8 @@ def answered(
     change by themselves, so for them only the row's own answers count.
     """
     if source == "log":
-        return {o["item_id"] for o in now.observations if work_id and o.get("work_id") == work_id}
+        return {o["item_id"] for o in now.observations if work_id and o.get("work_id") == work_id
+                and o["evidence"].get("asked_with") != NO_ROWS_YET}
     asked = asked_with(now, source, subject)
     answers = _answers(now, source, subject)
     done = {
@@ -419,7 +426,7 @@ def _replaced(now: Snapshot, row: Row, later: Row | None) -> str | None:
         return _REMOVED
     if later is not None:
         if source == "log":
-            return _LATER_LOGS
+            return _LATER_LOGS if later["evidence"].get("row_count") != 0 else _QUIET_LOGS
         before, after = (_words(o["evidence"].get("asked_with")) for o in (row, later))
         return _REWORDED if before and after and before != after else _ANOTHER
     if source == "repo" and row["subject"] != row["commit_sha"]:
