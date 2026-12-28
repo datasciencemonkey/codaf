@@ -112,7 +112,10 @@ const SECRET: Readonly<Record<string, string>> = {
   secret_url_password: "a web or database address with a password in it",
   secret_labelled_password: "a password or a secret key",
 };
-export function rejectedWords(code: string | null): string {
+export function rejectedWords(code: string | null, limit: number | null = null): string {
+  if (code === "demos_too_long") {
+    return `With it, your clips would be longer than ${limit === null ? "they may be" : lengthInWords(limit)} together. Upload a shorter one, or remove another clip and upload this one again.`;
+  }
   if (code?.startsWith("secret_")) {
     return `The text has what looks like ${SECRET[code] ?? "a password or a token"}. Take it out and upload the file again. If it is not a real one, write <your-token> in its place.`;
   }
@@ -158,6 +161,9 @@ export function clock(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
+
+/** "15 minutes", as the server's own refusals say a limit. */
+export const lengthInWords = (seconds: number) => `${Math.floor(seconds / 60)} minutes`;
 
 /** "1:12" or "72" as seconds; null when it is neither. */
 export function secondsOf(text: string): number | null {

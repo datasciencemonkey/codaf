@@ -17,7 +17,7 @@ const STATE = {
 } as const;
 
 function FileRow({ file }: { file: ValidationFile }) {
-  const { write, editable } = usePage();
+  const { view, write, editable } = usePage();
   const { busy, error, run } = useDoing();
   const { mark, word } = STATE[file.state];
   return (
@@ -27,7 +27,7 @@ function FileRow({ file }: { file: ValidationFile }) {
         <p className="fp-val-file-name">{nameText(file.name)}</p>
         <p className="fp-val-note">
           {FILE_NAME[file.kind]}, {megabytes(file.size_bytes)}
-          {file.duration_s ? `, ${clock(file.duration_s)} long` : ""}. {word}.{file.state === "rejected" && ` ${rejectedWords(file.reject_code)}`}
+          {file.duration_s ? `, ${clock(file.duration_s)} long` : ""}. {word}.{file.state === "rejected" && ` ${rejectedWords(file.reject_code, view.demo_limit_s)}`}
         </p>
         <Outcome error={error} />
       </div>
