@@ -162,6 +162,7 @@ class World:
         now = await self.case.now()
         assert now.checklist is not None
         await self.told(now)
+        await self.known(now)
         read: list[tuple[str, str, str, str | None]] = []  # source, subject, what is read, agent
         for f in now.files:
             if f["state"] == "checked":
@@ -217,6 +218,40 @@ class World:
         assert now.score == score(right) and now.comparison is None
         return now
 
+
+    async def known(self, now: record.Snapshot) -> None:
+        """What is known to speak against an item of this checklist counts until there is a reason
+        for the opposite: a look that was made after it (a copy of an answer is none), or a source
+        that is gone. So a known failure never turns into "can send" by itself."""
+        manifest, _ = build_manifest(now)
+        mine = {i["id"] for i in manifest["items"]}
+        shas = {f["sha256"] for f in now.files if f["state"] == "checked"}
+        looks = await self.case.sql(
+            "SELECT o.item_id, o.source, COALESCE(f.sha256, CASE WHEN o.source = 'repo' THEN"
+            " o.subject END, ''), max(o.observation_id) FROM codaf.validation_observations o"
+            " JOIN codaf.validation_cycles c USING (cycle_id)"
+            " LEFT JOIN codaf.validation_files f ON f.file_id = o.subject"
+            " WHERE c.validation_id = %s AND NOT o.evidence ? 'from_check'"
+            " AND o.observation <> 'unusable' GROUP BY 1, 2, 3", self.case.vid)
+        newest = {(item, source, about): number for item, source, about, number in looks}
+        for e in manifest["earlier_contradictions"]:
+            for item in e["items"]:
+                if item["id"] not in mine or e["why"] == compared._OTHER_AGENT:
+                    continue
+                if e["sha256"] and e["sha256"] not in shas or e["commit_sha"] and (
+                    e["commit_sha"] != now.basis.commit_sha
+                ):
+                    continue
+                about = e["sha256"] or e["commit_sha"] or ""
+                (against,) = (await self.case.sql(
+                    "SELECT max(o.observation_id) FROM codaf.validation_observations o"
+                    " JOIN codaf.validation_cycles c USING (cycle_id)"
+                    " LEFT JOIN codaf.validation_files f ON f.file_id = o.subject"
+                    " WHERE c.validation_id = %s AND o.item_id = %s AND o.source = %s"
+                    " AND o.observation = 'contradicts' AND NOT o.evidence ? 'from_check'"
+                    " AND (%s = '' OR f.sha256 = %s OR o.subject = %s)", self.case.vid,
+                    item["id"], e["source"], about, about, about))[0]
+                assert newest[item["id"], e["source"], about] > against, (item["id"], e["why"])
 
     async def told(self, now: record.Snapshot) -> None:
         """Nothing that ever spoke against an item leaves the package without a word (#439): it is
@@ -849,7 +884,8 @@ async def test_any_order_ends_like_comparing_everything_at_once(
             now = await case.now()
             what = roll.choice(
                 ("answer",) * 6 + ("upload",) * 3 + ("moment",) * 2
-                + ("remove", "type", "code", "logs", "points", "check", "words", "new check"))
+                + ("remove", "type", "code", "logs", "points", "check", "words", "new check",
+                   "yearly"))
             did.append(what)
             with contextlib.suppress(record.RecordError):  # such as an answer before a type
                 if what == "answer" and now.checklist and now.checklist.facts:
@@ -877,6 +913,10 @@ async def test_any_order_ends_like_comparing_everything_at_once(
                 elif what == "words":
                     await record.confirm_expectations(
                         case.db, case.vid, roll.choice(("It syncs", "It shares")), owner=OWNER)
+                elif what == "yearly":
+                    await case.sql("UPDATE codaf.validations SET next_check_at = NOW()"
+                                   " WHERE validation_id = %s", case.vid)
+                    await record.open_renewal(case.db, case.vid)
                 elif what == "new check":
                     await record.open_resubmit(
                         case.db, case.vid, everything=roll.random() < 0.3, owner=OWNER)
@@ -943,7 +983,7 @@ async def test_any_order_ends_like_comparing_everything_at_once(
             assert world.calls == before
         except AssertionError as error:
             raise AssertionError(f"seed {seed}: {did}\n{error}") from error
-    assert len(done) == 24 and min(done.values()) >= 1, done  # each change, at both times
+    assert len(done) == 26 and min(done.values()) >= 1, done  # each change, at both times
 
 
 SEEDS = 40

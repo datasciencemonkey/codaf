@@ -24,6 +24,7 @@ from psycopg_pool import AsyncConnectionPool
 import codaf
 from codaf.api.validations import stage_and_next_step
 from codaf.validation import compared, package, readable, record
+from codaf.validation.checklist import load_ref
 from codaf.validation.demo import MAX_POINTS
 from codaf.validation.gateway import AuthExpired, PermanentFailure, TemporaryFailure
 from test_validation_file_checks_w7 import SECRETS
@@ -314,10 +315,9 @@ async def _said_again(db: Any, vid: str, answer: str = "supports") -> None:
         {"start_s": 73, "end_s": None, "what": "LEAK what", "on_screen": "LEAK screen"}])
 
 
-async def _type_there_and_back(db: Any, vid: str) -> None:
+async def _type_changed(db: Any, vid: str) -> None:
     await _said_again(db, vid, "contradicts")
     await record.confirm_track(db, vid, "mcpm", owner=OWNER)
-    await record.confirm_track(db, vid, "connected_isv", owner=OWNER)
 
 
 async def _code_changed(db: Any, vid: str) -> None:
@@ -342,11 +342,6 @@ async def _latest_code(db: Any, vid: str) -> None:
     async with record.acquire_connection(db) as conn:
         await conn.execute(
             "UPDATE codaf.validation_cycles SET commit_sha = %s WHERE number = 2", ("e" * 40,))
-
-
-async def _everything_again(db: Any, vid: str) -> None:
-    await _said_again(db, vid, "contradicts")
-    await record.open_resubmit(db, vid, everything=True, owner=OWNER)
 
 
 async def _logs_of_a_new_check(db: Any, vid: str) -> None:
@@ -402,7 +397,9 @@ async def _new_check_after_sending(db: Any, vid: str) -> None:
     await _said_again(db, vid, "contradicts")
     snap = await _snap(db, vid)
     assert await record.mark_sent(db, snap.cycle["cycle_id"], owner=OWNER)
-    await record.open_resubmit(db, vid, everything=True, owner=OWNER)
+    async with record.acquire_connection(db) as conn:
+        await conn.execute("UPDATE codaf.validations SET next_check_at = NOW()")
+    assert await record.open_renewal(db, vid)  # which starts from nothing
 
 
 @pytest.mark.parametrize(("clear", "source", "why"), [
@@ -416,8 +413,7 @@ async def _new_check_after_sending(db: Any, vid: str) -> None:
     (_bundle_removed, "repo", "That code is no longer the code under review."),
     (_latest_code, "repo", "That code is no longer the code under review."),
     (_logs_of_a_new_check, "log", "A later search of the logs gave another answer."),
-    (_everything_again, "demo", "A new check was started after this."),
-    (_type_there_and_back, "demo",
+    (_type_changed, "demo",
      "The partner type was changed after this, and a new check was started."),
     (_new_check_after_sending, "demo",
      "The package of that check was written, and a new check was started after this."),
@@ -435,11 +431,13 @@ async def test_each_way_a_contradiction_goes_leaves_one_entry_with_its_reason(
     item = {"demo": DEMO_ITEM, "repo": CODE_ITEM, "log": BULK_ITEM}[source]
     now = await _snap(db_conn, vid)
     assert now.checklist is not None
-    title = next(i.title for i in now.checklist.items if i.id == item)
+    judged_by = load_ref("connected_isv@1")[0]  # also once the type is another one
+    title = next(i.title for i in judged_by.items if i.id == item)
     assert [(i["id"], i["title"], i["must_pass"]) for i in left["items"]] == [(item, title, True)]
     if source == "demo":
         checked = {f["file_id"] for f in now.files}
-        assert left["file_id"] in checked and left["name"] == "demo1.bin"  # the copy, if copied
+        assert not checked or left["file_id"] in checked  # the copy, if copied
+        assert left["name"] == "demo1.bin"
         assert left["sha256"] == hashlib.sha256(_bytes("demo1")).hexdigest()
         assert left["items"][0]["moments"] == [{"start_s": 73.0, "end_s": None}]
     else:
