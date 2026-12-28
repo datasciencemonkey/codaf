@@ -8474,6 +8474,149 @@
         ],
         "title": "OwnerView"
       },
+      "PackageEarlierItemView": {
+        "properties": {
+          "item_id": {
+            "type": "string",
+            "title": "Item Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title",
+            "description": "As the checklist of that check had it. Null: this app no longer has that one"
+          },
+          "must_pass": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Must Pass"
+          },
+          "moments": {
+            "items": {
+              "$ref": "#/components/schemas/PackageMomentView"
+            },
+            "type": "array",
+            "title": "Moments",
+            "description": "demo: when it was seen in the clip"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "item_id",
+          "title",
+          "must_pass",
+          "moments"
+        ],
+        "title": "PackageEarlierItemView"
+      },
+      "PackageEarlierView": {
+        "properties": {
+          "check_number": {
+            "type": "integer",
+            "title": "Check Number",
+            "description": "The check that found it"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "repo",
+              "log",
+              "demo",
+              "diagram",
+              "document",
+              "partner"
+            ],
+            "title": "Source"
+          },
+          "file_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Id",
+            "description": "Null for the code and the logs"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name",
+            "description": "Of the file, which need not be in this package"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256",
+            "description": "Of the file"
+          },
+          "commit_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit Sha",
+            "description": "Only for the code"
+          },
+          "why": {
+            "type": "string",
+            "title": "Why",
+            "description": "What replaced it, in plain words, for the partner and Databricks"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PackageEarlierItemView"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "check_number",
+          "source",
+          "file_id",
+          "name",
+          "sha256",
+          "commit_sha",
+          "why",
+          "items"
+        ],
+        "title": "PackageEarlierView",
+        "description": "Evidence that spoke against these items and no longer does. It stops nothing."
+      },
       "PackageEvidenceView": {
         "properties": {
           "source": {
@@ -8816,6 +8959,21 @@
             "title": "Not Compared",
             "description": "What the package says was not compared. Null: a package from before it did"
           },
+          "earlier_contradictions": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PackageEarlierView"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Earlier Contradictions",
+            "description": "Everything in this and earlier checks that spoke against an item and no longer counts. Null: a package from before it did"
+          },
           "points": {
             "items": {
               "$ref": "#/components/schemas/PackagePointView"
@@ -8871,6 +9029,7 @@
           "files",
           "removed_files",
           "not_compared",
+          "earlier_contradictions",
           "points",
           "facts",
           "items",

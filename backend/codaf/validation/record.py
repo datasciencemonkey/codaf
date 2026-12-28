@@ -85,6 +85,9 @@ class Snapshot:
     score: int
     can_send: bool
     stops: list[str]
+    # The answers of the checks before this one, wherever one of them spoke against an item, with
+    # the check and the file each is about (``compared.no_longer_counts``)
+    earlier: Sequence[Row] = ()
 
     @property
     def is_open(self) -> bool:
@@ -650,11 +653,11 @@ async def set_source(
     commit_sha: str | None = None,
     file_id: str | None = None,
     owner: str,
-) -> None:
+) -> bool:
     """Point the review at a public GitHub repo (at a commit, or its newest one) or a bundle.
 
-    Saving the source it already has changes nothing: the commit it resolved, the review of it and
-    the answers all stay. A newer commit is asked for by name, or by a new cycle.
+    False when it has that source already. That changes nothing: the commit it resolved, the review
+    of it and the answers all stay. A newer commit is asked for by name, or by a new cycle.
     """
     if (repo is None) == (file_id is None) or (file_id is not None and commit_sha is not None):
         raise RecordError("one_source_needed")
@@ -671,7 +674,7 @@ async def set_source(
         if (repo, file_id) == (cycle["repo"], cycle["source_file_id"]) and commit_sha in (
             None, cycle["commit_sha"]
         ):
-            return
+            return False
         if file_id is not None and await _one(
             conn,
             "SELECT 1 FROM codaf.validation_files WHERE file_id = %s AND cycle_id = %s"
@@ -686,6 +689,7 @@ async def set_source(
         )
         await _cancel(conn, cycle_id, kinds=("repo_review",))
         await create_work_for(conn, "source_set", cycle_id=cycle_id)
+        return True
 
 
 async def add_claim(
@@ -933,6 +937,24 @@ async def list_validations(db: DbTarget, *, owner: str) -> list[Snapshot]:
         return await _snapshots(conn, rows, evidence=False)
 
 
+# ``Snapshot.earlier``. Of the evidence only what says why an answer no longer counts, and when in
+# a clip it was
+_EARLIER = """
+SELECT c.validation_id, c.number AS "check", c.checklist, c.commit_sha, c.sent_at,
+  c.closed_at, o.observation_id, o.item_id, o.source, o.subject, o.observation,
+  jsonb_build_object('user_agent', o.evidence -> 'user_agent',
+    'asked_with', o.evidence -> 'asked_with', 'moments', o.evidence -> 'moments') AS evidence,
+  f.name AS file_name, f.kind AS file_kind, f.sha256 AS file_sha256, f.state AS file_state
+FROM codaf.validation_cycles c
+JOIN codaf.validation_observations o ON o.cycle_id = c.cycle_id
+LEFT JOIN codaf.validation_files f ON f.cycle_id = o.cycle_id AND f.file_id = o.subject
+WHERE c.validation_id = ANY(%s) AND NOT c.cycle_id = ANY(%s) AND EXISTS (
+  SELECT 1 FROM codaf.validation_observations a WHERE a.cycle_id = o.cycle_id
+  AND a.item_id = o.item_id AND a.source = o.source AND a.observation = 'contradicts')
+ORDER BY c.number, o.observation_id
+"""
+
+
 async def _snapshots(
     conn: psycopg.AsyncConnection, validations: Sequence[Row], *, evidence: bool
 ) -> list[Snapshot]:
@@ -998,12 +1020,14 @@ async def _snapshots(
         " WHERE cycle_id = ANY(%s) ORDER BY cycle_id, created_at DESC, package_id",
         cycle_ids,
     )
+    earlier = await by("validation_id", _EARLIER, ids, cycle_ids) if evidence else {}
     return [
         _snapshot(
             v, c, facts.get(c["cycle_id"], []), files.get(c["cycle_id"], []),
             points.get(c["cycle_id"], []), observations.get(c["cycle_id"], []),
             work.get(c["cycle_id"], []), alerts.get(v["validation_id"], []),
             next(iter(packages.get(c["cycle_id"], [])), None),
+            earlier.get(v["validation_id"], []),
         )
         for v in validations
         if (c := cycles.get(v["validation_id"])) is not None
@@ -1020,6 +1044,7 @@ def _snapshot(
     work: list[Row],
     alerts: list[Row],
     package: Row | None = None,
+    earlier: Sequence[Row] = (),
 ) -> Snapshot:
     checklist, sha256 = load_ref(cycle["checklist"]) if cycle["checklist"] else (None, None)
     checked = [f for f in files if f["state"] == "checked"]
@@ -1052,6 +1077,7 @@ def _snapshot(
         facts={f["fact_id"]: f for f in facts}, files=files, points=points,
         observations=observations, work=work, alerts=alerts, package=package,
         basis=basis, results=results, score=score(results), can_send=sendable, stops=stops,
+        earlier=earlier,
     )
 
 

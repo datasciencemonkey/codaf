@@ -21,7 +21,7 @@ import pytest
 from psycopg_pool import AsyncConnectionPool
 
 import codaf
-from codaf.validation import package, record
+from codaf.validation import compared, package, record
 from codaf.validation.gateway import AuthExpired, PermanentFailure, TemporaryFailure
 
 OWNER = "owner@example.com"
@@ -273,6 +273,226 @@ def test_a_file_name_cannot_choose_where_it_is_unpacked() -> None:
         "trailing/": "_",
     }.items():
         assert package.entry_name("f1", name) == f"files/f1-{entry}", name
+
+
+# --- What spoke against an item earlier (#439) ------------------------------------------------
+
+DEMO_ITEM, CODE_ITEM = "connected.demo", "connected.public_apis"
+SQL_ITEM, BULK_ITEM = "connected.telemetry.sql", "connected.ingest.bulk"
+REMOVED = "The file was removed."
+REWORDED = (
+    "It was compared again after the description or a moment was changed, and the answer was"
+    " another one."
+)
+ANOTHER = "It was compared again, and the answer was another one."
+
+
+async def _snap(db: Any, vid: str) -> record.Snapshot:
+    return await record.get_validation(db, vid, owner=OWNER)
+
+
+async def _earlier(db: Any, vid: str) -> list[dict[str, Any]]:
+    return list((await _manifest(db, vid))[0]["earlier_contradictions"])
+
+
+async def _said_again(db: Any, vid: str, answer: str = "supports") -> None:
+    """The demo is asked about its item again, with the partner's words as they are now."""
+    asked = compared.asked_with(await _snap(db, vid), "demo", "demo1")
+    await _observe(db, vid, DEMO_ITEM, "demo", "demo1", answer, asked_with=asked, moments=[
+        {"start_s": 73, "end_s": None, "what": "LEAK what", "on_screen": "LEAK screen"}])
+
+
+async def _type_there_and_back(db: Any, vid: str) -> None:
+    await _said_again(db, vid, "contradicts")
+    await record.confirm_track(db, vid, "mcpm", owner=OWNER)
+    await record.confirm_track(db, vid, "connected_isv", owner=OWNER)
+
+
+async def _code_changed(db: Any, vid: str) -> None:
+    await record.set_source(db, vid, repo="acme/leak", commit_sha=COMMIT, owner=OWNER)
+    await _observe(db, vid, CODE_ITEM, "repo", COMMIT, "contradicts", reasoning="LEAK",
+                   citations=[{"path": "leak.py", "line": 1, "text": "LEAK"}])
+    await record.set_source(db, vid, repo="acme/leak2", owner=OWNER)
+
+
+async def _latest_code(db: Any, vid: str) -> None:
+    await record.set_source(db, vid, repo="acme/leak", commit_sha=COMMIT, owner=OWNER)
+    await _observe(db, vid, CODE_ITEM, "repo", COMMIT, "contradicts")
+    await record.open_resubmit(db, vid, owner=OWNER)
+
+
+async def _bundle_removed(db: Any, vid: str) -> None:
+    await _add_file(db, vid, "code1", "repo_bundle", name="leak.bundle")
+    await record.set_source(db, vid, file_id="code1", owner=OWNER)
+    async with record.acquire_connection(db) as conn:
+        await conn.execute("UPDATE codaf.validation_cycles SET commit_sha = %s", (COMMIT,))
+    await _observe(db, vid, CODE_ITEM, "repo", COMMIT, "contradicts")
+    await record.remove_file(db, vid, "code1", owner=OWNER)
+
+
+async def _file_removed(db: Any, vid: str) -> None:
+    await _said_again(db, vid, "contradicts")
+    await record.remove_file(db, vid, "demo1", owner=OWNER)
+
+
+async def _words_changed(db: Any, vid: str) -> None:
+    await _said_again(db, vid, "contradicts")
+    await record.confirm_expectations(db, vid, "The old box is gone.", owner=OWNER)
+    await _said_again(db, vid)
+
+
+async def _moment_changed(db: Any, vid: str) -> None:
+    await _said_again(db, vid, "contradicts")
+    await record.add_point(
+        db, vid, title="It signs in", file_id="demo1", start_s=3, owner=OWNER)
+    await _said_again(db, vid, "not_found")
+
+
+async def _asked_again(db: Any, vid: str) -> None:
+    await _said_again(db, vid, "contradicts")
+    await _observe(db, vid, DEMO_ITEM, "demo", "demo1", "supports")
+
+
+async def _later_logs(db: Any, vid: str) -> None:
+    await _observe(db, vid, BULK_ITEM, "log", "1/2", "contradicts", user_agent=AGENT)
+    await _observe(db, vid, BULK_ITEM, "log", "3/4", "not_found", user_agent=AGENT)
+
+
+async def _other_agent(db: Any, vid: str) -> None:
+    await _observe(db, vid, BULK_ITEM, "log", "1/2", "contradicts", user_agent=AGENT)
+    await record.set_user_agent(db, vid, "Acme_Other", owner=OWNER)
+
+
+async def _new_check_after_sending(db: Any, vid: str) -> None:
+    await _said_again(db, vid, "contradicts")
+    snap = await _snap(db, vid)
+    assert await record.mark_sent(db, snap.cycle["cycle_id"], owner=OWNER)
+    await record.open_resubmit(db, vid, owner=OWNER)
+
+
+@pytest.mark.parametrize(("clear", "source", "why"), [
+    (_file_removed, "demo", REMOVED),
+    (_words_changed, "demo", REWORDED),
+    (_moment_changed, "demo", REWORDED),
+    (_asked_again, "demo", ANOTHER),
+    (_later_logs, "log", "A later search of the logs gave another answer."),
+    (_other_agent, "log", "The logs are now searched for another User-Agent."),
+    (_code_changed, "repo", "That code is no longer the code under review."),
+    (_bundle_removed, "repo", "That code is no longer the code under review."),
+    (_latest_code, "repo", "A new check was started after this."),
+    (_type_there_and_back, "demo",
+     "The partner type was changed after this, and a new check was started."),
+    (_new_check_after_sending, "demo",
+     "The package of that check was written, and a new check was started after this."),
+], ids=lambda given: getattr(given, "__name__", None))
+async def test_each_way_a_contradiction_goes_leaves_one_entry_with_its_reason(
+    db_conn: psycopg.AsyncConnection, clear: Callable[..., Awaitable[None]], source: str, why: str,
+) -> None:
+    vid = await _ready(db_conn)
+    assert await _earlier(db_conn, vid) == []
+    await clear(db_conn, vid)
+
+    manifest, _ = await _manifest(db_conn, vid)
+    (left,) = manifest["earlier_contradictions"]
+    assert (left["check"], left["source"], left["why"]) == (1, source, why)
+    item = {"demo": DEMO_ITEM, "repo": CODE_ITEM, "log": BULK_ITEM}[source]
+    now = await _snap(db_conn, vid)
+    assert now.checklist is not None
+    title = next(i.title for i in now.checklist.items if i.id == item)
+    assert [(i["id"], i["title"], i["must_pass"]) for i in left["items"]] == [(item, title, True)]
+    if source == "demo":
+        checked = {f["file_id"] for f in now.files}
+        assert left["file_id"] in checked and left["name"] == "demo1.bin"  # the copy, if copied
+        assert left["sha256"] == hashlib.sha256(_bytes("demo1")).hexdigest()
+        assert left["items"][0]["moments"] == [{"start_s": 73.0, "end_s": None}]
+    else:
+        assert (left["file_id"], left["name"], left["sha256"]) == (None, None, None)
+        assert left["items"][0]["moments"] == []
+    assert left["commit_sha"] == (COMMIT if source == "repo" else None)
+    assert not any(e["observation"] == "contradicts"
+                   for i in manifest["items"] for e in i["evidence"])
+    assert "leak" not in json.dumps(manifest).lower()
+
+
+async def test_what_still_speaks_against_an_item_is_not_called_earlier(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """The same file, commit or logs saying it again now is under the item, once. Coming back from
+    an answer that could not be used changes nothing either."""
+    vid = await _ready(db_conn)
+    await _words_changed(db_conn, vid)
+    assert len(await _earlier(db_conn, vid)) == 1
+    await _said_again(db_conn, vid, "contradicts")
+    await _observe(db_conn, vid, DEMO_ITEM, "demo", "demo1", "unusable")
+    assert await _earlier(db_conn, vid) == []
+    await record.open_resubmit(db_conn, vid, owner=OWNER)
+    assert [e["check"] for e in await _earlier(db_conn, vid)] == [1]
+    copy = next(f["file_id"] for f in (await _snap(db_conn, vid)).files if f["kind"] == "demo")
+    await _observe(db_conn, vid, DEMO_ITEM, "demo", copy, "contradicts")
+    assert await _earlier(db_conn, vid) == []
+    items = _items((await _manifest(db_conn, vid))[0])
+    assert [e["observation"] for e in items[DEMO_ITEM]["evidence"]] == ["contradicts"]
+    # And once the copy says something else, there is one entry, of the check that found it last
+    await _observe(db_conn, vid, DEMO_ITEM, "demo", copy, "supports")
+    assert [(e["check"], e["file_id"], e["why"]) for e in await _earlier(db_conn, vid)] == [
+        (2, copy, ANOTHER)]
+
+
+async def test_an_earlier_contradiction_blocks_nothing_and_the_approval_covers_it(
+    pool: AsyncConnectionPool,
+) -> None:
+    vid, volumes = await _ready(pool), Volumes()
+    await _approve(pool, vid)
+    await _said_again(pool, vid, "contradicts")
+    assert not (await _snap(pool, vid)).can_send
+    await _observe(pool, vid, DEMO_ITEM, "demo", "demo1", "supports")
+    now = await _snap(pool, vid)
+    # Nothing else is different from what was approved
+    assert now.can_send and not package.is_approved(now, OUTBOX)
+    await _refused("package_changed", volumes.send(pool, vid))
+    await _approve(pool, vid)
+    await volumes.send(pool, vid)
+    with zipfile.ZipFile(io.BytesIO(volumes.writes[0][1])) as sent:
+        told = json.loads(sent.read("manifest.json"))["earlier_contradictions"]
+    assert [e["why"] for e in told] == [ANOTHER]
+
+
+async def test_earlier_contradictions_are_grouped_by_evidence_and_reason(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """Also for a checklist that this app no longer has: the entry stays, without a title."""
+    vid = await _ready(db_conn)
+    for item in ("connected.oauth.u2m", DEMO_ITEM):
+        await _observe(db_conn, vid, item, "demo", "demo1", "contradicts")
+    await _observe(db_conn, vid, "connected.diagram", "diagram", "diagram1", "contradicts")
+    for file_id in ("demo1", "diagram1"):
+        await record.remove_file(db_conn, vid, file_id, owner=OWNER)
+    assert [(e["source"], [i["id"] for i in e["items"]]) for e in await _earlier(db_conn, vid)] == [
+        ("demo", [DEMO_ITEM, "connected.oauth.u2m"]), ("diagram", ["connected.diagram"]),
+    ]
+    await record.open_resubmit(db_conn, vid, owner=OWNER)
+    await db_conn.execute(
+        "UPDATE codaf.validation_cycles SET checklist = 'connected_isv@99' WHERE number = 1")
+    demo, diagram = await _earlier(db_conn, vid)
+    assert [(i["id"], i["title"], i["must_pass"]) for i in demo["items"]] == [
+        (DEMO_ITEM, None, None), ("connected.oauth.u2m", None, None)]
+    assert (demo["why"], demo["name"], diagram["name"]) == (REMOVED, "demo1.bin", "diagram1.bin")
+
+
+async def test_an_earlier_contradiction_keeps_the_title_of_the_checklist_it_was_judged_by(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    vid = await _ready(db_conn)
+    for item, window in ((BULK_ITEM, "1/2"), (SQL_ITEM, "3/4")):  # two searches, one entry
+        await _observe(db_conn, vid, item, "log", window, "contradicts", user_agent=AGENT)
+    now = await _snap(db_conn, vid)
+    assert now.checklist is not None
+    titles = {i.id: i.title for i in now.checklist.items}
+    await record.confirm_track(db_conn, vid, "mcpm", owner=OWNER)
+    (left,) = await _earlier(db_conn, vid)
+    assert left["why"].startswith("The partner type was changed")
+    assert {i["id"]: i["title"] for i in left["items"]} == {
+        i: titles[i] for i in (BULK_ITEM, SQL_ITEM)}
 
 
 # --- approve and send -------------------------------------------------------------------------

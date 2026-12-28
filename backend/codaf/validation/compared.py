@@ -24,7 +24,7 @@ import hashlib
 import json
 import os
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Final
 
 from codaf.interfaces.main_agent import DEFAULT_MAIN_AGENT_MODEL
@@ -57,6 +57,19 @@ _FAILED = "The check did not finish because of an error."
 _NO_ROWS = "Nothing was found in the logs so far."
 _UNREACHABLE = "The service that reads it could not be reached."
 _NOT_YET = "It was not compared yet."
+# Why a contradiction no longer counts. The partner and Databricks both read these
+_REMOVED = "The file was removed."
+_REWORDED = (
+    "It was compared again after the description or a moment was changed, and the answer was"
+    " another one."
+)
+_ANOTHER = "It was compared again, and the answer was another one."
+_LATER_LOGS = "A later search of the logs gave another answer."
+_OTHER_CODE = "That code is no longer the code under review."
+_OTHER_AGENT = "The logs are now searched for another User-Agent."
+_OTHER_TYPE = "The partner type was changed after this, and a new check was started."
+_NEXT_CHECK = "A new check was started after this."
+_WRITTEN = "The package of that check was written, and a new check was started after this."
 
 
 def source_of(file: Mapping[str, Any]) -> str | None:
@@ -292,6 +305,75 @@ def by_evidence(missing: list[Row]) -> list[Row]:
         {"source": source, "file_id": file_id or None, "why": why, "item_ids": sorted(items)}
         for (source, file_id, why), items in sorted(grouped.items())
     ]
+
+
+def _all_answers(now: Snapshot) -> Iterable[Row]:
+    """Every answer of every check, oldest first, with its check and the file it is about."""
+    files = {f["file_id"]: f for f in now.files}
+    for o in now.observations:
+        file = files.get(o["subject"]) or {}
+        yield {
+            **o, "check": now.cycle["number"], "commit_sha": now.cycle["commit_sha"],
+            "checklist": now.cycle["checklist"], "file_name": file.get("name"),
+            "file_kind": file.get("kind"), "file_sha256": file.get("sha256"),
+            "file_state": file.get("state"),
+        }
+
+
+def no_longer_counts(now: Snapshot) -> list[tuple[Row, str]]:
+    """Each time evidence spoke against an item and no longer does, with what replaced it.
+
+    One for each item and piece of evidence, the last time. If that evidence speaks against the
+    item again now, it is not here: the item itself says so. A copy of a file is the same evidence.
+    The rows are those of ``record.Snapshot.earlier``, also for the newest check.
+    """
+    asked: dict[tuple[Any, ...], list[Row]] = {}
+    for o in [*now.earlier, *_all_answers(now)]:
+        if o["observation"] != "unusable":
+            about = o["evidence"].get("user_agent") if o["source"] == "log" else o["subject"]
+            asked.setdefault((o["check"], o["item_id"], o["source"], about), []).append(o)
+    gone: dict[tuple[Any, ...], tuple[Row, str]] = {}
+    still = set()
+    for (_, item_id, source, about), answers in asked.items():
+        last = max(
+            (n for n, o in enumerate(answers) if o["observation"] == "contradicts"), default=None
+        )
+        if last is None:
+            continue
+        row = answers[last]
+        evidence = (item_id, source, row["file_sha256"] or about)
+        why = _replaced(now, row, answers[last + 1] if last + 1 < len(answers) else None)
+        if why is None:
+            still.add(evidence)
+        else:
+            gone[evidence] = row, why
+    return [gone[evidence] for evidence in gone if evidence not in still]
+
+
+def _replaced(now: Snapshot, row: Row, later: Row | None) -> str | None:
+    """Why this contradiction does not count now, or None while it does. ``later``: the answer
+    about the same evidence that came next in the same check."""
+    source = row["source"]
+    if source in FILE_SOURCE.values() and row["file_state"] != "checked":
+        return _REMOVED
+    if later is not None:
+        if source == "log":
+            return _LATER_LOGS
+        before, after = (_words(o["evidence"].get("asked_with")) for o in (row, later))
+        return _REWORDED if before and after and before != after else _ANOTHER
+    if source == "repo" and row["subject"] != row["commit_sha"]:
+        return _OTHER_CODE
+    if source == "log" and row["evidence"].get("user_agent") not in (
+        None, now.basis.user_agent_product
+    ):
+        return _OTHER_AGENT
+    if row["check"] == now.cycle["number"]:
+        return None
+    if row["sent_at"]:
+        return _WRITTEN
+    # Changed and changed back can leave no check of the other type behind, only this date
+    confirmed = now.validation["track_confirmed_at"]
+    return _OTHER_TYPE if confirmed and confirmed >= row["closed_at"] else _NEXT_CHECK
 
 
 def log_can_tell(now: Snapshot, item_id: str) -> bool:

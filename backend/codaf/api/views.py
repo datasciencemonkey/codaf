@@ -1457,6 +1457,28 @@ class PackageItemView(View):
     evidence: list[PackageEvidenceView]
 
 
+class PackageEarlierItemView(View):
+    item_id: str
+    title: str | None = Field(
+        description="As the checklist of that check had it. Null: this app no longer has that one"
+    )
+    must_pass: bool | None
+    moments: list[PackageMomentView] = Field(description="demo: when it was seen in the clip")
+
+
+class PackageEarlierView(View):
+    """Evidence that spoke against these items and no longer does. It stops nothing."""
+
+    check_number: int = Field(description="The check that found it")
+    source: EvidenceSource
+    file_id: str | None = Field(description="Null for the code and the logs")
+    name: str | None = Field(description="Of the file, which need not be in this package")
+    sha256: str | None = Field(description="Of the file")
+    commit_sha: str | None = Field(description="Only for the code")
+    why: str = Field(description="What replaced it, in plain words, for the partner and Databricks")
+    items: list[PackageEarlierItemView]
+
+
 class PackageManifestView(View):
     """Exactly what is sent. A test puts the manifest together again from this view alone, so a
     field that is sent and not shown fails there."""
@@ -1481,6 +1503,10 @@ class PackageManifestView(View):
     )
     not_compared: list[NotComparedView] | None = Field(
         description="What the package says was not compared. Null: a package from before it did"
+    )
+    earlier_contradictions: list[PackageEarlierView] | None = Field(
+        description="Everything in this and earlier checks that spoke against an item and no longer"
+        " counts. Null: a package from before it did"
     )
     points: list[PackagePointView]
     facts: list[PackageFactView]
