@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
 
 import httpx2
@@ -32,7 +33,12 @@ def main_agent(
     **core: Any,
 ) -> AgentBricksMainAgent:
     """The agent with the parts of one app (``codaf.editions``), on a test's own seams."""
-    parts: list[AgentPart] = [ValidationAgent()]
+    parts: list[AgentPart] = [
+        ValidationAgent(
+            conn=core.get("conn"),
+            settings=SimpleNamespace(developer_mode=developer_mode, app_host="localhost"),
+        )
+    ]
     if developer_mode:
         parts.append(
             DeveloperAgent(

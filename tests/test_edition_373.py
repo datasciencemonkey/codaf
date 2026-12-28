@@ -59,9 +59,16 @@ INSTRUCTIONS = Path(__file__).parent / "fixtures" / "agent-instructions"
 TOOL_ORDER = (
     "list_factories", "list_sandboxes", "query_runs", "get_run", "invoke_mcp_tool",
     "draft_tickets", "render_surface", "genie_ask", "dispatch_run", "run_status",
-    "read_evidence", "list_skills", "load_skill", "read_skill_files",
+    "read_evidence", "list_skills", "load_skill", "read_skill_files", "get_validation",
+    "continue_validation", "propose_validation", "lookup_guidance",
 )
-VALIDATION_TOOLS = {"render_surface", "genie_ask", "list_skills", "load_skill", "read_skill_files"}
+# #380: in both apps, but the developer instructions stay as they are and do not name them
+OF_VALIDATIONS = {
+    "get_validation", "continue_validation", "propose_validation", "lookup_guidance",
+}
+VALIDATION_TOOLS = {
+    "render_surface", "genie_ask", "list_skills", "load_skill", "read_skill_files",
+} | OF_VALIDATIONS
 
 
 def _named_tools(prose: str) -> set[str]:
@@ -128,7 +135,11 @@ async def test_the_agents_tools_and_instructions_agree_in_each_edition(
     assert [t["function"]["name"] for t in body["tools"]] == [
         name for name in TOOL_ORDER if developer_mode or name in VALIDATION_TOOLS
     ]
-    assert _named_tools(json.dumps(system)) == offered
+    assert _named_tools(json.dumps(system)) == (
+        offered - OF_VALIDATIONS if developer_mode else offered
+    )
+    # No validation yet: the developer's turn is what it was, the validation app's says so
+    assert len(body["messages"]) == (2 if developer_mode else 3)
     # read_evidence's description names the validate_pwaf validator, which is no tool of its own
     assert _named_tools(json.dumps(body["tools"])) - {"validate_pwaf"} == offered
     # The route kinds describe developer mode's three routes, so only it breaks a tie

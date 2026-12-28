@@ -122,6 +122,7 @@ Durable, high-signal engineering learnings captured before every pull request. E
 - [`upload-exception-issue-375.md`](upload-exception-issue-375.md) — The one route that takes more than 1 MiB (#375): what its handler must do for itself about the hash, the ceiling and a client that leaves.
 - [`validation-package-issue-375.md`](validation-package-issue-375.md) — The package builder (#375): what to pass to approve and send, why a crash neither loses nor doubles a package, and which locks it holds.
 - [`guidance-lookup-issue-380.md`](guidance-lookup-issue-380.md) — Reading a public docs page safely (#380): httpx with redirects, cookies and compressed bodies, and what to settle before registering the tool.
+- [`validation-agent-issue-380.md`](validation-agent-issue-380.md) — The agent and the validation (#380): how the current state gets into every turn, why the agent cannot change the record, and what to do when you add a tool, a word or a field.
 - [`postgres-versioned-migrations.md`](postgres-versioned-migrations.md) — Why a new column or table is always a new `VERSIONED_MIGRATIONS` entry, and the guardrails for it.
 - [`backend-durability-and-sse.md`](backend-durability-and-sse.md) — Run uniqueness constraints (#61), worker supervision and lease recovery (#56), and live SSE with `202` turns (#60).
 - [`ai-orchestrator-and-evals.md`](ai-orchestrator-and-evals.md) — Usage totals across model calls, gateway error mapping, context for a retry, and cleaning preference text (#69 to #73).

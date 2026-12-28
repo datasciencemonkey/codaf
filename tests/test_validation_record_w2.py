@@ -387,7 +387,7 @@ async def test_work_is_not_doubled_and_ends_with_its_file(db_conn: psycopg.Async
     await record.set_user_agent(db_conn, vid, "Acme_Sync", owner=OWNER)
     await record.set_source(db_conn, vid, repo="https://github.com/acme/sync", owner=OWNER)
     await _upload(db_conn, vid, "doc1", "other", media_type="text/plain")
-    await _upload(db_conn, vid, "clip1", "other")  # no reader takes a clip sent as `other`
+    await _upload(db_conn, vid, "clip1", "other")  # a clip is watched like a demo
     await _upload(db_conn, vid, "demo1", checked=False)
     cycle_id = (await record.get_validation(db_conn, vid, owner=OWNER)).cycle["cycle_id"]
     await db_conn.execute(
@@ -400,8 +400,9 @@ async def test_work_is_not_doubled_and_ends_with_its_file(db_conn: psycopg.Async
     live = await _live(db_conn, vid)
     assert set(live) == {
         ("repo_review", "acme/sync"), ("read_diagram", "doc1"), ("check_file", "demo1"),
-        ("log_check", "Acme_Sync"),
+        ("log_check", "Acme_Sync"), ("match_evidence", "clip1"),
     }
+    assert "connected.demo" in live["match_evidence", "clip1"]
     # A row that has not started takes on items it did not have
     everything = live["read_diagram", "doc1"]
     await db_conn.execute(
@@ -424,7 +425,7 @@ async def test_work_is_not_doubled_and_ends_with_its_file(db_conn: psycopg.Async
     live = await _live(db_conn, vid)
     assert set(live) == {
         ("repo_review", "acme/sync"),  # running: it finds its source changed
-        ("repo_review", "acme/other"), ("log_check", "Acme_Sync2"),
+        ("repo_review", "acme/other"), ("log_check", "Acme_Sync2"), ("match_evidence", "clip1"),
     }
     assert not await record.mark_file_checked(db_conn, "demo1", media_type="video/mp4")
     await _upload(db_conn, vid, "demo1b")
@@ -896,3 +897,36 @@ async def test_a_user_agent_set_after_the_track_starts_a_log_check(
     live = await _live(db_conn, vid)
     assert set(live) == {("log_check", "Acme_Sync")}
     assert "connected.telemetry.sql" in live["log_check", "Acme_Sync"]
+
+
+async def test_sharing_is_checked_in_the_logs_without_a_user_agent(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    vid = await _new(db_conn)
+    await record.confirm_track(db_conn, vid, "delta_sharing", owner=OWNER)
+    live = await _live(db_conn, vid)
+    assert live == {("log_check", ""): [
+        f"delta_sharing.{i}" for i in ("grant", "privileges", "recipient", "test_share")]}
+    # Only items a query can decide: no log shows which connection is the partner's server
+    other = await record.create_validation(
+        db_conn, partner_name="Acme", product_name="Server", launched_by=OWNER)
+    await record.set_user_agent(db_conn, other, "Acme_Sync", owner=OWNER)
+    await record.confirm_track(db_conn, other, "mcpm", owner=OWNER)
+    assert await _live(db_conn, other) == {}
+
+
+async def test_check_ends_the_pause_after_an_error_but_not_the_wait_for_logs(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    vid = await _new(db_conn)
+    await record.confirm_track(db_conn, vid, "connected_isv", owner=OWNER)
+    await record.set_user_agent(db_conn, vid, "Acme_Sync", owner=OWNER)
+    await _upload(db_conn, vid, "demo1", checked=False)
+    await db_conn.execute(
+        "UPDATE codaf.validation_work SET state = 'waiting', waiting_for = 'time', retries = 2,"
+        " due_at = NOW() + INTERVAL '1 hour',"
+        " error_code = CASE kind WHEN 'check_file' THEN 'http_503' END")
+    assert await record.request_check(db_conn, vid, owner=OWNER) == []
+    work = (await record.get_validation(db_conn, vid, owner=OWNER)).work
+    assert {w["kind"]: (w["state"], w["retries"]) for w in work} == {
+        "check_file": ("ready", 2), "log_check": ("waiting", 2)}

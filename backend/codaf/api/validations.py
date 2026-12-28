@@ -11,7 +11,8 @@
   ``GET .../files/{file_id}/content`` plays a checked file back.
 * ``GET .../package`` is exactly what would be sent. ``approve`` and ``send`` go through
   ``validation/package.py``, the one door to the outbox; only this module may import it.
-* The check answers 503 ``not_available_yet`` until the part that runs it is built.
+* ``POST .../check`` creates work for everything that is not settled. A change that creates work,
+  or sets a date, wakes the background runner (``validation/runner.py``) once it is committed.
 
 Volumes are read and written with the owner's own token, from the request.
 
@@ -76,6 +77,7 @@ from codaf.api.views import (
     ValidationView,
     ValidationWorkView,
     View,
+    WorkItemErrorView,
 )
 from codaf.db.pool import DbTarget, request_db_connection
 from codaf.observability import emit_security_audit
@@ -120,8 +122,31 @@ _STEPS: Final[dict[str, tuple[Literal["you", "app", "databricks"], str]]] = {
 }
 
 
-def _step(code: Any, item: Any = None) -> NextStepView:
-    who, text = _STEPS[code]
+# In place of a step's own words, when there is a reason the owner should know
+_SIGN_IN_AGAIN = (
+    "you", "Your sign-in to Databricks has expired, so this is paused. Reload the page to go on."
+)
+_TRYING_AGAIN = (
+    "app", "A file could not be read just now. The app tries it again by itself in a few minutes."
+)
+_SUGGESTION_COMES = (
+    "you", "Confirm the partner type. A suggestion will be here in a few seconds, or choose now."
+)
+_NO_WAREHOUSE = (
+    "you", "No SQL warehouse is running, so your logs were not searched. Start one, then check"
+    " again."
+)
+_WHY_FAILED: Final = {
+    "needs_grant": (
+        "you", "A check needs access that you do not have. Ask an admin for it, then check again."
+    ),
+    "no_running_warehouse": _NO_WAREHOUSE,
+    "warehouse_not_running": _NO_WAREHOUSE,
+}
+
+
+def _step(code: Any, item: Any = None, words: tuple[Any, str] | None = None) -> NextStepView:
+    who, text = words or _STEPS[code]
     return NextStepView(
         code=code, who=who, text=text.format(title=item.title) if item else text,
         item_id=item.id if item else None,
@@ -159,7 +184,8 @@ def _failed_readers(now: Snapshot) -> list[Row]:
 def _missed_items(now: Snapshot, failed: list[Row]) -> set[str]:
     """Items a failed reader was to look at and could still prove, so that Check tries it again."""
     kinds = {f["file_id"]: f["kind"] for f in now.files}
-    sources = {"repo_review": "repo", "log_check": "log"}
+    # Any clip is watched like a demo, whatever it was uploaded as
+    sources = {"repo_review": "repo", "log_check": "log", "match_evidence": "demo"}
     unmet = {r.item.id: {s for group in r.unmet for s in group} for r in now.results
              if r.status in _UNPROVEN}
     return {
@@ -169,6 +195,12 @@ def _missed_items(now: Snapshot, failed: list[Row]) -> set[str]:
         if (sources.get(w["kind"]) or record.FILE_SOURCE.get(kinds.get(w["input"]["file_id"], "")))
         in unmet.get(item_id, ())
     }
+
+
+def _check_again(failed: list[Row]) -> NextStepView:
+    why = next((_WHY_FAILED[w["error_code"]] for w in failed
+                if w.get("error_code") in _WHY_FAILED), None)
+    return _step("check_again", words=why)
 
 
 def stage_and_next_step(
@@ -192,27 +224,38 @@ def stage_and_next_step(
             return "show", _step(f"upload_{kind}")
     # Work that waits for a time can wait for hours, so only this holds the owner up
     busy = {w["kind"] for w in now.work if w["state"] in ("ready", "running")}
+    # Work that waits for a sign-in goes on only when the owner does something
+    signed_out = {w["kind"] for w in now.work if w.get("waiting_for") == "owner"}
     being_checked = {
-        w["input"].get("file_id") for w in now.work
+        w["input"].get("file_id"): w for w in now.work
         if w["kind"] == "check_file" and w["state"] in ("ready", "running", "waiting")
     }
     unchecked = [kind for kind in ("demo", "diagram") if "checked" not in states[kind]]
     for kind in unchecked:
         if not any(f["file_id"] in being_checked for f in now.files
                    if f["kind"] == kind and f["state"] == "received"):
-            return "show", _step("check_again")
+            return "show", _check_again([
+                w for w in now.work if w["kind"] == "check_file" and w["state"] == "failed"
+            ][-1:])
     if unchecked:
-        return "show", _step("wait_for_files")
+        if "check_file" in signed_out:
+            return "show", _step("wait_for_files", words=_SIGN_IN_AGAIN)
+        paused = all(w["state"] == "waiting" for w in being_checked.values())
+        return "show", _step("wait_for_files", words=_TRYING_AGAIN if paused else None)
+    if "read_demo" in signed_out:
+        return "show", _step("wait_for_demo", words=_SIGN_IN_AGAIN)
     if "read_demo" in busy:
         return "show", _step("wait_for_demo")
     failed = _failed_readers(now)
     # Points added by hand do as well, so an unreadable demo never holds the owner up for good
     if not now.points and not now.can_send and any(w["kind"] == "read_demo" for w in failed):
-        return "show", _step("check_again")
+        return "show", _check_again([w for w in failed if w["kind"] == "read_demo"])
     if any(p["state"] == "proposed" for p in now.points):
         return "show", _step("confirm_points")
     if "track_not_confirmed" in now.stops:
-        return "show", _step("confirm_track")
+        return "show", _step(
+            "confirm_track", words=_SUGGESTION_COMES if "propose_track" in busy else None
+        )
 
     if _PROVE_STOPS & set(now.stops):
         must = [r for r in now.results if r.item.must_pass]
@@ -220,13 +263,17 @@ def stage_and_next_step(
         for r in must:
             if r.status in _BAD:
                 return "prove", _step("fix_item", r.item)
+        if signed_out:
+            return "prove", _step("wait_for_checks", words=_SIGN_IN_AGAIN)
         if busy:
             return "prove", _step("wait_for_checks")
         if _missed_items(now, failed):
-            return "prove", _step("check_again")
-        for r in must + rest:
-            if r.status in _UNPROVEN:
-                return "prove", _step("prove_item", r.item)
+            return "prove", _check_again(failed)
+        unproven = [r for r in must + rest if r.status in _UNPROVEN]
+        # What the partner has only told us comes last: asking for it again leads nowhere
+        if unproven:
+            first = min(unproven, key=lambda r: r.status == "claimed")
+            return "prove", _step("prove_item", first.item)
         # Only a failed item that is not must-pass can still hold the score down, or no item at all
         bad = next((r.item for r in rest if r.status in _BAD), None)
         return "prove", _step("fix_item" if bad else "review_facts", bad)
@@ -420,6 +467,11 @@ def validation_view(
                 work_id=w["work_id"], kind=w["kind"], state=w["state"],
                 waiting_for=w["waiting_for"], file_id=w["input"].get("file_id"),
                 error_code=w["error_code"], updated_at=w["updated_at"].isoformat(),
+                needs=(w["input"].get("needs") or {}).get("statement"),
+                failed_items=[
+                    WorkItemErrorView(item_id=i, error_code=code)
+                    for i, code in (w["input"].get("failed_items") or {}).items()
+                ] or None,
             )
             for w in now.work
         ],
@@ -583,7 +635,8 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
         409, "Two files would have the same name in the package. Remove one and upload it again."
     ),
     "outside_outbox": (
-        500, "The package was not sent, because its path is not in the outbox. Check the settings."
+        409, "The outbox volume changed while this was being sent, so nothing was sent. Send the"
+        " package again."
     ),
     "outbox_timeout": (503, "The outbox took too long to answer. Send the package again."),
     "busy": (409, "Another change to this validation is not finished. Try again in a minute."),
@@ -608,7 +661,6 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
     ),
     "storage_unavailable": (503, "The volume did not answer. Try again in a minute."),
     "storage_refused": (500, "The volume refused the request. Check the volumes in settings."),
-    "not_available_yet": (503, "This part of the app is not available yet."),
     "invalid_request": (422, "The request could not be read. Check what you entered."),
     "database_unavailable": (503, "The database cannot be reached. Try again in a minute."),
     "internal_error": (500, "Something went wrong. Try again."),
@@ -813,6 +865,17 @@ async def _view(db: DbTarget, validation_id: str, request: Request) -> Validatio
     )
 
 
+# Changes that neither create work nor set a date, so they give the runner no reason to look
+_NO_WORK = frozenset({record.mark_alert_seen, record.add_claim, record.set_fact})
+
+
+def _wake_runner(request: Request, reason: str) -> None:
+    """Call it after the commit: the runner looks at once, and must find what was written."""
+    runner = getattr(request.app.state, "validation_runner", None)
+    if runner is not None:
+        runner.kick(reason)
+
+
 async def _changed(request: Request, validation_id: str) -> None:
     """After every committed change: tell the open pages, and take back a package that a failed
     send may have left in the outbox, if it is no longer what the owner approved.
@@ -848,6 +911,8 @@ async def _write(
     async with request_db_connection(request) as conn:
         assert conn is not None
         await change(conn, validation_id, *args, **given, owner=_owner(request))
+    if change not in _NO_WORK:
+        _wake_runner(request, "the owner changed something")
     await _changed(request, validation_id)
     async with request_db_connection(request) as conn:
         assert conn is not None
@@ -1035,6 +1100,7 @@ async def upload_file(
             await volumes.remove(path, **access)
         raise
     # The file has its row now, so nothing below may remove it
+    _wake_runner(request, "a file arrived")
     await _changed(request, validation_id)
     async with request_db_connection(request) as conn:
         assert conn is not None
@@ -1155,9 +1221,10 @@ async def add_claim(
 @router.post(
     "/{validation_id}/check", response_model=ValidationView, dependencies=[Depends(_owned)]
 )
-async def check(validation_id: Id) -> ValidationView:
-    """Check everything in the open cycle that is not settled yet."""
-    raise RecordError("not_available_yet")
+async def check(validation_id: Id, request: Request) -> ValidationView:
+    """Check everything in the open cycle that is not settled yet. It runs in the background; work
+    that paused after an error is tried now."""
+    return await _write(request, record.request_check, validation_id)
 
 
 async def _package_view(db: DbTarget, validation_id: str, request: Request) -> PackageView:
@@ -1237,4 +1304,5 @@ async def send_package(
         read_private=partial(volumes.download, **access),
         write_outbox=partial(package.write_outbox, outbox=outbox, **access),
     )
+    _wake_runner(request, "a package was sent")  # it set the dates of the next check
     return await _after_package(validation_id, "validation_package_sent", request)

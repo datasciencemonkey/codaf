@@ -16,6 +16,7 @@ import re
 import zipfile
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -283,7 +284,10 @@ async def test_a_file_leaves_only_in_the_package_the_owner_approved(
         assert (view["stage"], view["next_step"]["code"]) == ("send", "send_package")
 
     with signals.listen(owner.vid) as changed:
+        reasons: list[str] = []
+        owner.app.state.validation_runner = SimpleNamespace(kick=reasons.append)
         written = await owner.ok("POST", "/package/send")
+        assert reasons == ["a package was sent"]  # it set the date of the next check
         assert changed.is_set()
     assert (written["state"], written["manifest"]) == ("written", draft["manifest"])
     assert written["written_at"] and written["stops"] == ["already_sent"]
@@ -468,6 +472,17 @@ async def test_an_approval_for_another_outbox_does_not_read_as_approved(owner: O
     assert await owner.refused("POST", "/package/send") == (409, "outbox_changed")
     assert (await owner.ok("GET", "/package"))["state"] == "draft"
     assert (await owner.ok("GET", ""))["next_step"]["code"] == "review_package"
+
+
+async def test_an_outbox_that_changes_during_a_send_is_a_refusal_with_a_reason(
+    owner: Owner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await owner.ready()
+    sha256 = (await owner.ok("GET", "/package"))["manifest_sha256"]
+    await owner.ok("POST", "/package/approve", {"manifest_sha256": sha256})
+    monkeypatch.setattr(package, "_outbox_path", lambda held: "/Volumes/main/pf/third/a.zip")
+    assert await owner.refused("POST", "/package/send") == (409, "outside_outbox")
+    assert owner.files_api.within(OUTBOX) == {}
 
 
 async def test_a_file_changed_in_the_volume_after_approval_is_not_sent(owner: Owner) -> None:
