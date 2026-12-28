@@ -8853,6 +8853,66 @@
         ],
         "title": "PackageItemView"
       },
+      "PackageLeftOutPointView": {
+        "properties": {
+          "read_as": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read As",
+            "description": "Untrusted: what the reader wrote. Null: it was not kept, see title"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title",
+            "description": "Untrusted: only without read_as. The words as they were when it was left out, by the reader or by the partner"
+          },
+          "file_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Id"
+          },
+          "start_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start S"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "read_as",
+          "title",
+          "file_id",
+          "start_s"
+        ],
+        "title": "PackageLeftOutPointView",
+        "description": "What the reader saw in a demo of this package, and the partner left out. It stops nothing."
+      },
       "PackageManifestView": {
         "properties": {
           "format_version": {
@@ -8995,6 +9055,21 @@
             "type": "array",
             "title": "Points"
           },
+          "left_out_points": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PackageLeftOutPointView"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Left Out Points",
+            "description": "Null: a package from before it said so"
+          },
           "facts": {
             "items": {
               "$ref": "#/components/schemas/PackageFactView"
@@ -9045,6 +9120,7 @@
           "not_compared",
           "earlier_contradictions",
           "points",
+          "left_out_points",
           "facts",
           "items",
           "commit_sha",
@@ -9112,6 +9188,30 @@
             "title": "Source",
             "description": "demo: read from the recording; partner: added by hand"
           },
+          "edited": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edited",
+            "description": "The partner replaced the words of the demo's reader. Null: not known, the reader's text was not kept"
+          },
+          "read_as": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read As",
+            "description": "Untrusted: what the reader had written. Only when edited"
+          },
           "file_id": {
             "anyOf": [
               {
@@ -9141,6 +9241,8 @@
           "title",
           "detail",
           "source",
+          "edited",
+          "read_as",
           "file_id",
           "start_s"
         ],
@@ -9269,7 +9371,7 @@
               }
             ],
             "title": "Detail",
-            "description": "Left out: unchanged"
+            "description": "Left out: unchanged, but a new title for what a demo shows also replaces the longer text of the demo's reader"
           }
         },
         "additionalProperties": false,
@@ -9404,6 +9506,30 @@
             ],
             "title": "Evidence Text",
             "description": "Untrusted: what was seen or said"
+          },
+          "edited": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edited",
+            "description": "demo: the partner replaced the reader's words. Null: it was answered before the app kept the reader's text, so it is not known whose words these are"
+          },
+          "read_as": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read As",
+            "description": "Untrusted: all that the demo's reader wrote, once the point is answered. Null: there is none, or it was not kept"
           }
         },
         "additionalProperties": false,
@@ -9416,7 +9542,9 @@
           "state",
           "file_id",
           "start_s",
-          "evidence_text"
+          "evidence_text",
+          "edited",
+          "read_as"
         ],
         "title": "PointView",
         "description": "An integration point: something the product does with Databricks."

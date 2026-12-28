@@ -1295,6 +1295,17 @@ MIGRATION_V212_SQL: tuple[str, ...] = (
     "ALTER TABLE codaf.validation_packages ADD COLUMN IF NOT EXISTS outbox_removed_at TIMESTAMPTZ",
 )
 
+MIGRATION_V213_SQL: tuple[str, ...] = (
+    # #442: what the demo's reader wrote, kept once the partner answers the point. NULL on an
+    # answered one: it was answered before this, and the reader's text may be gone.
+    """
+    ALTER TABLE codaf.validation_points
+        ADD COLUMN IF NOT EXISTS reader_title TEXT
+            CHECK (char_length(reader_title) BETWEEN 1 AND 200),
+        ADD COLUMN IF NOT EXISTS reader_detail TEXT CHECK (char_length(reader_detail) <= 2000)
+    """,
+)
+
 # --- Migration numbering (PartyFact spec §18, #137) -------------------------------------------
 # Versions 1..LEGACY_MAX_VERSION predate PartyFact and are frozen: never add another one there.
 # PartyFact build-plan issue N (the §18 build-plan number, NOT the GitHub issue number) appends
@@ -1381,6 +1392,7 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     (195, "message_and_proposal_via", MIGRATION_V195_SQL),
     (211, "validation_record", MIGRATION_V211_SQL),
     (212, "validation_volume_roles", MIGRATION_V212_SQL),
+    (213, "validation_point_reader_text", MIGRATION_V213_SQL),
 )
 
 

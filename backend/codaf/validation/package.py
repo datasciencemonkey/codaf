@@ -281,9 +281,21 @@ def build_manifest(
         "expectations": validation["expectations"],
         "points": [
             {"title": p["title"], "detail": p["detail"], "source": p["source"],
+             # By the partner; null: answered before the app kept the reader's text (#442)
+             "edited": record.was_edited(p),
+             "read_as": record.read_as(p) if record.was_edited(p) else None,
              "file_id": p["file_id"] if p["file_id"] in included else None,
              "start_s": p["start_s"]}
             for p in snapshot.points if p["state"] == "confirmed"
+        ],
+        # Of the demos in this package. It stops nothing: there are good reasons to leave one out
+        "left_out_points": [
+            {"read_as": record.read_as(p),
+             # Only if the reader's text was not kept: these may be the partner's own words
+             "title": None if record.read_as(p) else p["detail"] or p["title"],
+             "file_id": p["file_id"], "start_s": p["start_s"]}
+            for p in snapshot.points
+            if p["state"] == "dismissed" and p["source"] == "demo" and p["file_id"] in included
         ],
         "facts": [
             {"id": fact_id, "value": f["value"], "reason": None if f["value"] else f["reason"]}

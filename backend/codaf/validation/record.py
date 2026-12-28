@@ -437,7 +437,8 @@ async def _next_cycle(
     checklist: str,
     checklist_sha256: str,
 ) -> str:
-    """Open the next cycle. A resubmit also takes the confirmed points and every checked file.
+    """Open the next cycle. A resubmit also takes every checked file, the confirmed points, and what
+    the partner left out of a demo that comes along: it is not read again.
 
     Observations, claims, the commit and packages are never copied: everything is checked again.
     """
@@ -470,10 +471,14 @@ async def _next_cycle(
         )
     for point in await _all(
         conn,
-        "SELECT * FROM codaf.validation_points WHERE cycle_id = %s AND state = 'confirmed'"
+        "SELECT * FROM codaf.validation_points WHERE cycle_id = %s AND state <> 'proposed'"
         " ORDER BY created_at",
         previous["cycle_id"],
     ):
+        if point["state"] == "dismissed" and (
+            point["source"] != "demo" or point["file_id"] not in copies
+        ):
+            continue
         await _insert(
             conn, "validation_points", None,
             **{**point, "point_id": _new_id(), "cycle_id": cycle_id,
@@ -841,7 +846,8 @@ async def remove_file(db: DbTarget, validation_id: str, file_id: str, *, owner: 
             (cycle_id, file_id),
         )
         await conn.execute(
-            "UPDATE codaf.validation_points SET state = 'dismissed'"
+            "UPDATE codaf.validation_points SET state = 'dismissed',"
+            " reader_title = title, reader_detail = detail"
             " WHERE file_id = %s AND state = 'proposed'",
             (file_id,),
         )
@@ -884,6 +890,30 @@ async def add_point(
         return point_id
 
 
+def _same_words(one: str | None, other: str | None) -> bool:
+    """The same but for spaces and line breaks, which a text field changes by itself."""
+    return (one or "").split() == (other or "").split()
+
+
+def read_as(point: Row) -> str | None:
+    """All the demo's reader wrote for a point that was answered. None: a point of the partner's
+    own, one still to be answered, or one answered before this was kept (#442)."""
+    return point["reader_detail"] or point["reader_title"]
+
+
+def was_edited(point: Row) -> bool | None:
+    """Whether a point has the partner's words in place of the reader's. None: it was answered
+    before the reader's text was kept, so nobody can tell."""
+    if point["source"] == "partner" or point["state"] == "proposed":
+        return False
+    if point["reader_title"] is None:
+        return None
+    return not (
+        _same_words(point["title"], point["reader_title"])
+        and _same_words(point["detail"], point["reader_detail"])
+    )
+
+
 async def update_point(
     db: DbTarget,
     validation_id: str,
@@ -894,7 +924,10 @@ async def update_point(
     detail: str | None = None,
     owner: str,
 ) -> None:
-    """Confirm (with or without an edit) or dismiss a point. None leaves a text as it is."""
+    """Confirm (with or without an edit) or dismiss a point. None leaves a text as it is, but a new
+    title for what a demo shows also replaces the reader's detail, which is the longer form of the
+    old one. The reader's own text is kept, and typing it again brings all of it back.
+    """
     title = _text("title", title, 200) if title is not None else None
     if detail is not None:
         detail = _text("detail", detail, 2000) if detail.strip() else ""
@@ -902,14 +935,25 @@ async def update_point(
         _, cycle = await _lock_open(conn, validation_id, owner)
         point = await _one(
             conn,
-            "UPDATE codaf.validation_points SET state = %s, title = COALESCE(%s, title),"
-            " detail = COALESCE(%s, detail) WHERE point_id = %s AND cycle_id = %s"
-            " RETURNING file_id",
-            state, title, detail, point_id,
-            cycle["cycle_id"],
+            "SELECT * FROM codaf.validation_points WHERE point_id = %s AND cycle_id = %s",
+            point_id, cycle["cycle_id"],
         )
         if point is None:
             raise RecordError("not_found")
+        reader = point["reader_title"], point["reader_detail"]
+        if point["state"] == "proposed":  # nobody but the reader has written in it yet
+            reader = point["title"], point["detail"]
+        words = point["title"], point["detail"]
+        if title is not None and not _same_words(title, point["title"]):
+            if point["source"] == "partner":
+                words = title, point["detail"]
+            else:
+                words = reader if _same_words(title, reader[0]) else (title, None)
+        await conn.execute(
+            "UPDATE codaf.validation_points SET state = %s, title = %s, detail = %s,"
+            " reader_title = %s, reader_detail = %s WHERE point_id = %s",
+            (state, words[0], words[1] if detail is None else detail, *reader, point_id),
+        )
         await create_work_for(
             conn, "points_confirmed", cycle_id=cycle["cycle_id"], file_id=point["file_id"]
         )

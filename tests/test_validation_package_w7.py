@@ -161,9 +161,10 @@ async def test_the_manifest_holds_what_the_design_lists_and_nothing_private(
         (f["file_id"], f["name"], f["kind"], f["size_bytes"]) for f in manifest["files"]
     ] == [(f, f"{f}.bin", k, len(_bytes(f))) for f, k in FILES.items()]
     assert manifest["points"] == [{
-        "title": "Writes a table", "detail": None, "source": "partner", "file_id": "demo1",
-        "start_s": 2.0,
+        "title": "Writes a table", "detail": None, "source": "partner", "edited": False,
+        "read_as": None, "file_id": "demo1", "start_s": 2.0,
     }]
+    assert manifest["left_out_points"] == []
     assert manifest["facts"] == [
         {"id": "uses_genie", "value": False, "reason": "No Genie"},
         {"id": "uses_sql", "value": True, "reason": None},
@@ -536,6 +537,119 @@ async def test_an_earlier_contradiction_keeps_the_title_of_the_checklist_it_was_
     assert left["why"] == "The logs are now searched for another User-Agent."
     assert [(i["id"], i["title"]) for i in left["items"]] == [
         (i, titles[i]) for i in (BULK_ITEM, SQL_ITEM)]
+
+
+# --- Points the partner reworded or left out (#442) -------------------------------------------
+
+LONG = "Reads a table. " * 20  # more than a title holds, so the reader's text is in the detail
+
+
+async def _read_points(db: Any, vid: str, *said: str) -> list[str]:
+    """What the demo's reader saw, a second apart, and nothing answered yet: the points' ids."""
+    await record.propose_points(db, "demo1", [
+        {"start_s": n, "what": what, "evidence": "LEAK screen"} for n, what in enumerate(said, 1)
+    ])
+    return [p["point_id"] for p in (await _snap(db, vid)).points]
+
+
+async def _answer(db: Any, vid: str, point: str, state: str = "confirmed", **words: str) -> None:
+    await record.update_point(db, vid, point, state=state, owner=OWNER, **words)  # type: ignore[arg-type]
+
+
+async def _told(db: Any, vid: str) -> tuple[list[Any], list[Any]]:
+    """The points as (title, detail, edited, read_as), and those left out as (title, read_as, at)"""
+    manifest = (await _manifest(db, vid))[0]
+    return (
+        [(p["title"], p["detail"], p["edited"], p["read_as"]) for p in manifest["points"]],
+        [(p["title"], p["read_as"], p["start_s"]) for p in manifest["left_out_points"]],
+    )
+
+
+async def test_a_package_says_which_points_were_reworded_or_left_out(
+    pool: AsyncConnectionPool,
+) -> None:
+    """It stops nothing, and the approval covers it: leaving one out after it needs another one."""
+    vid, volumes = await _ready(pool), Volumes()
+    kept, edited, left_out = await _read_points(pool, vid, "Signs in", "Reads", "Shows a name")
+    await _answer(pool, vid, kept)
+    await _answer(pool, vid, edited, title="Reads with OAuth")
+    await _answer(pool, vid, left_out)
+    await _approve(pool, vid)
+    await _answer(pool, vid, left_out, "dismissed")
+    assert (await _snap(pool, vid)).can_send
+    await _refused("package_changed", volumes.send(pool, vid))
+    await _approve(pool, vid)
+    await volumes.send(pool, vid)
+    with zipfile.ZipFile(io.BytesIO(volumes.writes[0][1])) as archive:
+        sent = json.loads(archive.read("manifest.json"))
+    assert [(p["title"], p["source"], p["edited"], p["read_as"]) for p in sent["points"]] == [
+        ("Signs in", "demo", False, None), ("Reads with OAuth", "demo", True, "Reads")]
+    assert sent["left_out_points"] == [
+        {"title": None, "read_as": "Shows a name", "file_id": "demo1", "start_s": 3.0}]
+
+
+async def test_rewording_a_long_point_replaces_all_of_it_and_back_is_no_edit(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    vid = await _ready(db_conn)
+    (point,) = await _read_points(db_conn, vid, LONG)
+    title, text = LONG[:200], LONG.strip()
+    await _answer(db_conn, vid, point, title=f" {title} ")  # saved as it was
+    assert await _told(db_conn, vid) == ([(title, text, False, None)], [])
+    await _answer(db_conn, vid, point, title="Writes")
+    # Also what the demo is compared with: not still the words that the partner replaced
+    assert compared.confirmed_moments(await _snap(db_conn, vid))[0]["what"] == "Writes"
+    assert await _told(db_conn, vid) == ([("Writes", None, True, text)], [])
+    await _answer(db_conn, vid, point, title="Writes twice")
+    assert await _told(db_conn, vid) == ([("Writes twice", None, True, text)], [])
+    await _answer(db_conn, vid, point, "dismissed")  # not the partner's words
+    assert await _told(db_conn, vid) == ([], [(None, text, 1.0)])
+    await _answer(db_conn, vid, point, title=title.replace(" ", "\n"))
+    assert await _told(db_conn, vid) == ([(title, text, False, None)], [])
+    await _answer(db_conn, vid, point, detail="And writes")
+    assert await _told(db_conn, vid) == ([(title, "And writes", True, text)], [])
+
+
+async def test_what_was_answered_before_the_app_kept_the_readers_text_is_unknown(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    vid = await _ready(db_conn)
+    old, gone, new = await _read_points(db_conn, vid, "a", "b", "c")
+    for point, state in ((old, "confirmed"), (gone, "dismissed")):
+        await db_conn.execute(
+            "UPDATE codaf.validation_points SET state = %s, title = 'Old words'"
+            " WHERE point_id = %s", (state, point))
+    await _answer(db_conn, vid, new)  # still open when the app was updated, so it is known
+    assert await _told(db_conn, vid) == (
+        [("Old words", None, None, None), ("c", None, False, None)], [("Old words", None, 2.0)])
+
+
+async def test_left_out_points_follow_their_demo(db_conn: psycopg.AsyncConnection) -> None:
+    """A new check has them too, because the demo is not read again. A withdrawn demo takes its
+    points along: nobody left out what was still to be answered."""
+    vid = await _ready(db_conn)
+    left_out, reworded, waiting = await _read_points(db_conn, vid, "a", "b", "c")
+    by_hand = await record.add_point(
+        db_conn, vid, title="Mine", file_id="demo1", start_s=9, owner=OWNER)
+    await _answer(db_conn, vid, by_hand, "dismissed")  # the reader never said this
+    await _answer(db_conn, vid, left_out, "dismissed")
+    await _answer(db_conn, vid, reworded, title="B")
+    await _answer(db_conn, vid, waiting)
+    before = [("B", None, True, "b"), ("c", None, False, None)], [(None, "a", 1.0)]
+    assert await _told(db_conn, vid) == before
+    await record.open_resubmit(db_conn, vid, owner=OWNER)
+    assert await _told(db_conn, vid) == before
+    now = await _snap(db_conn, vid)
+    demo = next(f["file_id"] for f in now.files if f["kind"] == "demo")
+    assert (await _manifest(db_conn, vid))[0]["left_out_points"][0]["file_id"] == demo
+    assert len(now.points) == 3
+    await record.propose_points(db_conn, demo, [{"start_s": 5, "what": "d", "evidence": ""}])
+    await record.remove_file(db_conn, vid, demo, owner=OWNER)
+    assert (await _told(db_conn, vid))[1] == []
+    asked = next(p for p in (await _snap(db_conn, vid)).points if p["title"] == "d")
+    assert asked["state"] == "dismissed"
+    await _answer(db_conn, vid, asked["point_id"])  # put back: still known as the reader's words
+    assert ("d", None, False, None) in (await _told(db_conn, vid))[0]
 
 
 # --- approve and send -------------------------------------------------------------------------

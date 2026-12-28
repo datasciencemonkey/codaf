@@ -66,6 +66,7 @@ from codaf.api.views import (
     PackageFactView,
     PackageFileView,
     PackageItemView,
+    PackageLeftOutPointView,
     PackageManifestView,
     PackagePointView,
     PackageView,
@@ -683,7 +684,13 @@ def validation_view(
             for f in (checklist.facts if checklist else ())
             for answer in (now.facts.get(f.id, unanswered),)
         ],
-        points=[PointView(**{k: p[k] for k in PointView.model_fields}) for p in now.points],
+        points=[
+            PointView(**{
+                **{k: p.get(k) for k in PointView.model_fields},
+                "edited": record.was_edited(p), "read_as": record.read_as(p),
+            })
+            for p in now.points
+        ],
         files=[
             FileView(**{**{k: f[k] for k in FileView.model_fields},
                         "received_at": f["received_at"].isoformat()})
@@ -752,9 +759,12 @@ def _manifest_view(manifest: dict[str, Any]) -> PackageManifestView:
             for e in manifest["earlier_contradictions"]
         ] if "earlier_contradictions" in manifest else None,
         points=[
-            PackagePointView(**{k: p[k] for k in PackagePointView.model_fields})
+            # An older package does not say whether a point was edited
+            PackagePointView(**{k: p.get(k) for k in PackagePointView.model_fields})
             for p in manifest["points"]
         ],
+        left_out_points=[PackageLeftOutPointView(**p) for p in manifest["left_out_points"]]
+        if "left_out_points" in manifest else None,
         facts=[
             PackageFactView(fact_id=f["id"], value=f["value"], reason=f["reason"])
             for f in manifest["facts"]
@@ -1065,7 +1075,11 @@ class PointBody(_Body):
 class PointAnswerBody(_Body):
     state: Literal["confirmed", "dismissed"]
     title: str | None = Field(default=None, description="Left out: unchanged")
-    detail: str | None = Field(default=None, description="Left out: unchanged")
+    detail: str | None = Field(
+        default=None,
+        description="Left out: unchanged, but a new title for what a demo shows also replaces the"
+        " longer text of the demo's reader",
+    )
 
 
 class SourceBody(_Body):
