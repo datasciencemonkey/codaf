@@ -446,6 +446,42 @@ def test_a_wait_or_a_failure_says_why(
         assert "don't need to do anything" not in step.text
 
 
+@pytest.mark.parametrize(
+    ("product", "partner", "points", "asks"),
+    [
+        ("DataHop", "Acme", [("Loads a table", "Globex Loader")], True),
+        ("DataHop", "Acme", [("Loads a table", "DATAHOP 2.1")], False),
+        ("Data Hop", "Acme", [("Loads a table", "DataHop")], False),
+        ("DataHop Cloud", "Acme", [("It signs in", "acme-hop.example")], False),
+        ("Acme Sync", "Acme", [("Loads a table", "Globex Sync for Databricks")], True),
+        ("Sync", "Acme", [("The user opens Sync", "")], False),  # a name of common words only
+        ("数据桥", "Acme", [("Opens 数据桥", "")], False),
+        ("DataHop", "Acme", [("Loads", "Globex"), ("Reads", "DataHop")], False),  # one is enough
+        ("DataHop", "Acme", [("", "")], False),  # nothing was read, so nothing can be said
+    ],
+)
+def test_a_demo_that_never_names_the_product_is_asked_about_and_never_failed(
+    product: str, partner: str, points: list[tuple[str, str]], asks: bool
+) -> None:
+    now = _snapshot(track=False)
+    read = [{"state": "proposed", "source": "demo", "file_id": "demo", "title": title,
+             "detail": None, "evidence_text": seen} for title, seen in points]
+    names = {"product_name": product, "partner_name": partner}
+
+    def step(*more: dict[str, Any], **changed: Any) -> Any:
+        return stage_and_next_step(dataclasses.replace(
+            now, validation={**now.validation, **names},
+            points=[*({**p, **changed} for p in read), *more]))[1]
+
+    assert ("If it shows another product, remove it" in step().text) is asks
+    assert step().code == "confirm_points" and product not in step().text
+    # To confirm them is the answer: a product with two names goes on as any other
+    assert step(state="confirmed").code == "confirm_track"
+    # What was read in a clip that was removed says nothing about the one that is there
+    left = {**read[0], "file_id": "gone", "title": product}
+    assert ("another product" in step(left).text) is asks
+
+
 NO_ACCESS = {"error_code": "needs_grant"}
 
 

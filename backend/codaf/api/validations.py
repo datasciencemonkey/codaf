@@ -232,6 +232,39 @@ def _fix(now: Snapshot, item: Any) -> NextStepView:
     )))
 
 
+_ANOTHER_NAME = (
+    " The name of your product was not found in it. If it shows another product, remove it under"
+    " Your files and upload the right one. If your product has another name there, just go on, and"
+    " say so in your description."
+)
+# Words that many product names have, so that they do not tell one product from another
+_ANY_PRODUCT = frozenset(
+    "databricks the and for with app apps application data cloud connector connect integration"
+    " platform server service services software tool tools suite solution analytics agent sync"
+    " mcp api sdk inc llc ltd gmbh corp company labs technologies systems".split()
+)
+
+
+def _not_named(now: Snapshot) -> bool:
+    """Whether nothing read in a demo names the product or the partner.
+
+    It is only ever a question: a product can be renamed or have two names, and a short clip need
+    not name it, so one clip that does is enough. Any telling word of either name counts.
+    """
+    def words(text: Any) -> list[str]:
+        return re.findall(r"[^\W_]+", str(text or "").casefold())
+
+    shown = "".join(
+        word for p in now.points
+        if p.get("source") == "demo" and p["state"] != "dismissed"
+        and p.get("file_id") in now.basis.checked_files
+        for part in ("title", "detail", "evidence_text") for word in words(p.get(part))
+    )
+    product, partner = (words(now.validation[k]) for k in ("product_name", "partner_name"))
+    telling = {w for w in product + partner if len(w) > 2 and w not in _ANY_PRODUCT}
+    return bool(shown) and not any(w in shown for w in {*telling, "".join(product)})
+
+
 def _about(now: Snapshot, result: ItemResult) -> NextStepView:
     """What to do about an item: whether it applies comes first."""
     if result.unanswered:
@@ -512,7 +545,10 @@ def stage_and_next_step(
             step.text = f"Your demo could not be read. Check again.{_BY_HAND}"
         return "show", step
     if any(p["state"] == "proposed" for p in now.points):
-        return "show", _step("confirm_points")
+        step = _step("confirm_points")
+        if _not_named(now):
+            step.text += _ANOTHER_NAME
+        return "show", step
     if "track_not_confirmed" in now.stops:
         return "show", _step(
             "confirm_track", words=_SUGGESTION_COMES if "propose_track" in busy else None

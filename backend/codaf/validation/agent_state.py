@@ -20,7 +20,12 @@ from urllib.parse import quote, urlencode
 
 import psycopg
 
-from codaf.api.validations import _package_approved, sent_path, stage_and_next_step
+from codaf.api.validations import (
+    _counting,
+    _package_approved,
+    sent_path,
+    stage_and_next_step,
+)
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.security.untrusted_text import clip
 from codaf.validation import record
@@ -31,6 +36,7 @@ MAX_STATE_BYTES = 7000  # as JSON in ASCII, so that a tool result (8 KiB) is nev
 MAX_NAME_CHARS = 80
 MAX_OTHERS = 5
 MAX_ROWS = 10
+MAX_FILES = 3  # that speak against one item
 _ID = re.compile(r"[A-Za-z0-9._-]{1,128}")
 _ENDED = ("done", "failed")
 
@@ -320,10 +326,35 @@ def _failure(work: Row) -> str:
     return "It ended with an error. The owner can check again, or show it another way."
 
 
+def _against(now: Snapshot) -> dict[str, dict[str, Any]]:
+    """By item, what speaks against it now: the same story as the way out on the screen. With the
+    names of the files, or the agent takes back which one it was as soon as it is asked."""
+    files = {f["file_id"]: f for f in now.files}
+    found: dict[str, dict[str, Any]] = {}
+    for o in _counting(now):
+        if o["observation"] != "contradicts":
+            continue
+        bundle = now.cycle["source_file_id"] if o["source"] == "repo" else None
+        file = files.get(bundle or o["subject"])
+        said = found.setdefault(o["item_id"], {})
+        if file is not None:
+            said.setdefault("files", []).append(untrusted(file["name"]))
+        elif o["source"] in ("repo", "log"):
+            said.setdefault("also", []).append(
+                "the code in the repository" if o["source"] == "repo" else "the logs"
+            )
+    for said in found.values():
+        if len(said.get("files", ())) > MAX_FILES:
+            said["more_files"] = len(said["files"]) - MAX_FILES
+            del said["files"][MAX_FILES:]
+    return found
+
+
 def _items(now: Snapshot) -> Iterator[dict[str, Any]]:
     """What stops or lowers the evidence, worst and must-pass first."""
     order = list(_STATUS)
     questions = {f.id: f.question for f in now.checklist.facts} if now.checklist else {}
+    against = _against(now)
     for r in sorted(
         (r for r in now.results if r.status in _STATUS),
         key=lambda r: (r.status not in ("failed", "conflict"), not r.item.must_pass,
@@ -333,6 +364,7 @@ def _items(now: Snapshot) -> Iterator[dict[str, Any]]:
             "item_id": r.item.id, "title": r.item.title, "must_pass": r.item.must_pass,
             "now": _MAY_NOT_APPLY if r.unanswered and r.status in ("failed", "conflict")
             else _STATUS[r.status],
+            **({"against": against[r.item.id]} if r.item.id in against else {}),
             "ask": r.item.ask, "guidance": r.item.source_url,
             **({"applies_only_if_the_owner_says_yes_to": questions[r.unanswered[0]]}
                if r.unanswered else {}),
