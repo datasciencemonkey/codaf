@@ -14,13 +14,10 @@ import {
 } from "react";
 import { preferredWidth, type A2UIEnvelope } from "../a2ui/A2UISurface";
 import { envelopeOf } from "../api/conversation";
-import type { RunView } from "../api/types";
 import { SlidersIcon } from "../components/Icons";
 import { DUR, EASE_OUT } from "../motion/curves";
 import { loadGsap } from "../motion/gsapMotion";
 import { useMotionScope } from "../motion/useMotion";
-import type { Decision, DecisionAction } from "../state/approvalDecisions";
-import type { ApprovalsState } from "../state/useApprovals";
 import { useConversation } from "../state/useConversation";
 import type { EarlierConversationsState } from "../state/useEarlierConversations";
 import type { Session } from "../state/useSession";
@@ -37,10 +34,10 @@ import {
   withoutRuns,
   type AgentSize,
 } from "./agentPanelModel";
+import type { DeveloperTurns } from "./developerPart";
 import { WORKING_STATES, bayNumber, runMark } from "./runState";
 import { StateMark } from "./StateMark";
 import { NewConversationAsk } from "./NewConversation";
-import { TurnApproval } from "./TurnApproval";
 import { TurnList } from "./TurnList";
 import { PANEL_SPOT_KEY } from "./composerSpot";
 import { headFrame, useComposerSpot } from "./useComposerSpot";
@@ -59,17 +56,11 @@ import "./agentPanel.styles.css";
  * until the panel is closed. ⌘J closes and opens it. Focus never moves because of a stretch.
  *
  * Reads go through `useConversation` (the contract's `ConversationView` / `TurnView` only).
- * A decision a turn raised is S4's native `ApprovalCard` under that turn (D6), on the same
- * `useApprovals` state as Needs you, so deciding in either place resolves both.
+ * A decision a turn raised is S4's native `ApprovalCard` under that turn (D6), drawn by the
+ * developer screens on the same state as Needs you, so deciding in either place resolves both.
  */
 export interface AgentPanelProps {
   session: Session;
-  /** The Floor's runs: the run chips' bay numbers and the Full size's rail. */
-  runs: RunView[];
-  /** The Floor's approvals state (S4): pending cards, this tab's receipts and `decide`. */
-  approvals: ApprovalsState;
-  /** Hosts a card's link may open (`ConnectionsView.allowed_link_hosts`). */
-  allowedHosts: readonly string[];
   /** `AgentView.agent`: the composer waits, with the reason, while the agent isn't ready. */
   agent: { ready: boolean; not_ready_reason: string | null } | null;
   /** The old Chat's hash opened the Floor: start docked. */
@@ -83,10 +74,10 @@ export interface AgentPanelProps {
   onFocusRun(runId: string): void;
   onOpenSettings(): void;
   /**
-   * False in the validation view (#378): turns show no run chip and no decision card, and Full has
+   * Null in the validation view (#378): turns show no run chip and no decision card, and Full has
    * no rail of runs. The conversation is the same one, so a switch never remounts the panel.
    */
-  developer?: boolean;
+  developer: DeveloperTurns | null;
   /** A card between the conversation and the composer (#379). Following a link in it uncovers the page. */
   card?: ReactNode;
   /** New conversation (#303), shared with the Agent sheet: the panel reads again on each start. */
@@ -158,13 +149,10 @@ function GripIcon() {
 
 export function AgentPanel({
   session,
-  runs,
-  approvals,
-  allowedHosts,
   agent,
   agentDock,
   held = false,
-  developer = true,
+  developer,
   card,
   onFocusRun,
   onOpenSettings,
@@ -419,17 +407,6 @@ export function AgentPanel({
 
   const { refreshAll, notify, api, csrfToken } = session;
   const reloadConversation = conversation.reload;
-  // `decide` refreshes every view; the conversation too, for the runs a decision started
-  const { decide } = approvals;
-  const decideHere = useCallback(
-    async (action: DecisionAction) => {
-      const result = await decide(action);
-      void reloadConversation();
-      return result;
-    },
-    [decide, reloadConversation]
-  );
-
   // A follow-up a reply offers goes into the composer for the owner to read and send: the
   // agent writes the button and its prompt, so one click never speaks for the owner
   const [prefill, setPrefill] = useState<{ text: string; key: number } | null>(null);
@@ -497,12 +474,14 @@ export function AgentPanel({
 
   const notReady = agent && !agent.ready ? (agent.not_ready_reason ?? "The agent isn't ready yet.") : null;
   const preview = newest ? (newest.status === "streaming" ? (newest.activity ?? "Thinking") : previewText(newest)) : null;
+  const runs = developer?.runs ?? [];
   const activeRuns = runs.filter((r) => r.pr === null && WORKING_STATES.has(r.state));
 
   // A turn from the developer view can name runs and approvals: the validation view has neither
+  const named = developer !== null;
   const turns = useMemo(
-    () => (developer ? conversation.turns : conversation.turns.map(withoutRuns)),
-    [developer, conversation.turns]
+    () => (named ? conversation.turns : conversation.turns.map(withoutRuns)),
+    [named, conversation.turns]
   );
   const empty = conversation.loaded && conversation.turns.length === 0;
 
@@ -738,9 +717,8 @@ export function AgentPanel({
                 onAction={(env, action, payload) => void onAction(env, action, payload)}
                 // A retired action on an old card (#274 removed the factory ones, #269)
                 onUnavailable={() => notify(UNAVAILABLE, "err")}
-                renderApproval={(id) => (
-                  <TurnApproval id={id} approvals={approvals} allowedHosts={allowedHosts} onDecide={decideHere} onOpenRun={focusRun} />
-                )}
+                // A decision reads every view again; the conversation too, for the runs it started
+                renderApproval={(id) => developer?.renderApproval(id, { decided: () => void reloadConversation(), openRun: focusRun })}
               />
             )}
           </div>

@@ -493,6 +493,17 @@
   text-wrap: pretty;
 }
 
+/* Words for a wait that is usually over before anyone reads them: shown after 0.4 s */
+.fp-late {
+  animation: fp-late 1ms linear 400ms backwards;
+}
+
+@keyframes fp-late {
+  from {
+    visibility: hidden;
+  }
+}
+
 .fp-toast {
   display: flex;
   align-items: center;
