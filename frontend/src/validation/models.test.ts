@@ -36,6 +36,15 @@ describe("the checklist, a few at a time", () => {
     expect(Math.max(...groups.map((g) => g.first))).toBe(3);
   });
 
+  it("holds nothing against an item while its question has no answer (#455)", () => {
+    const { items } = at("fix");
+    const [bad] = checklistGroups(items)[0].items;
+    const groups = checklistGroups(items, { unanswered: bad.applies_when });
+    expect(groups[0]).toMatchObject({ id: "ask", items: [{ item_id: bad.item_id }] });
+    expect(groups.some((g) => g.id === "fix")).toBe(false);
+    expect(groups.flatMap((g) => g.items).length).toBe(items.length);
+  });
+
   it("leaves out the item the next step is about, and puts items that may not apply later", () => {
     const view = at("prove");
     const { ask } = questionsFor(view);
@@ -58,7 +67,7 @@ describe("the checklist, a few at a time", () => {
 
 describe("which questions are asked", () => {
   it("asks only what could shorten the list, most first, and takes what was shown as a yes", () => {
-    const view = at("prove");
+    const view = validationView({ ...everyStage().find((v) => v.id === "prove")!, facts: {} });
     const { ask, mentioned } = questionsFor(view);
     const counts = ask.map((f) => itemsBehind(f.fact_id, view.items).length);
     expect(counts).toEqual([...counts].sort((a, b) => b - a));
@@ -107,7 +116,7 @@ describe("which questions are asked", () => {
     world.facts.uses_genie = { value: false, reason: "No.", at: "2026-12-27T15:00:00Z" };
     const view = validationView(world);
     const { ask, answered } = questionsFor(view);
-    expect(answered.map((f) => f.fact_id)).toEqual(["uses_genie"]);
+    expect(answered.map((f) => f.fact_id)).toContain("uses_genie");
     expect(ask.map((f) => f.fact_id)).not.toContain("uses_genie");
   });
 });

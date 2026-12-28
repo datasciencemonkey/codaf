@@ -1,4 +1,5 @@
 import type { ChecklistItem, Fact, ValidationView } from "../api/validations";
+import { clock } from "./words";
 
 /**
  * Which yes/no questions to ask (#379). A connected product has 26, and an unanswered one keeps
@@ -55,6 +56,14 @@ const WORDS: Readonly<Record<string, RegExp>> = {
   embeds_sharing: /\b(?:opensharing|delta sharing)\b/i,
 };
 
+/** The questions with no answer that decide whether this item applies at all (#455). */
+export const openQuestions = (item: Pick<ChecklistItem, "applies_when" | "status">, facts: readonly Fact[]): Fact[] =>
+  item.status === "not_applicable" ? [] : facts.filter((f) => f.value === null && item.applies_when.includes(f.fact_id));
+
+/** Something speaks against it, and nobody said whether it applies: the answer comes before anything else. */
+export const answerFirst = (item: Pick<ChecklistItem, "applies_when" | "status">, facts: readonly Fact[]): boolean =>
+  (item.status === "failed" || item.status === "conflict") && openQuestions(item, facts).length > 0;
+
 /** The items a "no" to this question would take off the list. */
 export function itemsBehind(factId: string, items: readonly ChecklistItem[]): ChecklistItem[] {
   return items.filter((i) => i.applies_when.includes(factId) && i.status !== "not_applicable" && i.status !== "verified");
@@ -81,7 +90,10 @@ function said(word: RegExp, texts: readonly (string | null)[]): string | null {
   return found;
 }
 
-function mention(factId: string, view: ValidationView): Omit<Mentioned, "fact"> | null {
+/** Why a question was taken as a yes: the partner's own word, and where it is. */
+export const becauseOf = ({ word, at }: Omit<Mentioned, "fact">) => `“${word}” ${at === null ? "is in your description" : `is at ${clock(at)} in your demo`}.`;
+
+export function mention(factId: string, view: ValidationView): Omit<Mentioned, "fact"> | null {
   const word = Object.hasOwn(WORDS, factId) ? WORDS[factId] : null;
   if (!word) return null;
   const shown = view.points.filter((p) => p.state === "confirmed").map((p) => ({ at: p.start_s, word: said(word, [p.title, p.detail, p.evidence_text]) }));
