@@ -23,7 +23,8 @@ bring it back.
 
 **An update of the app takes back no approval by itself (#485).** The approved hash is of all of
 ``manifest.json``, also of the values that only describe the app (``app_version``). Those are fixed
-at the approval: from then on the package is built with the values of the approved manifest. So an
+at the approval, like the layout of the two pages that a person reads (``readable.py``): from then
+on the package is built with the values of the approved manifest. So an
 approval ends only when the contents would be others, and ``changes`` says which.
 """
 
@@ -46,7 +47,7 @@ import psycopg
 from psycopg_pool import AsyncConnectionPool
 
 from codaf import __version__
-from codaf.validation import compared, record, volumes
+from codaf.validation import compared, readable, record, volumes
 from codaf.validation.checklist import load_ref
 from codaf.validation.file_checks import (
     SECRET_SHAPES,
@@ -299,11 +300,12 @@ def canonical_json(manifest: dict[str, Any]) -> bytes:
 
 
 def build_manifest(
-    snapshot: Snapshot, *, app_version: str | None = None
+    snapshot: Snapshot, *, app_version: str | None = None, layout: int | None = None
 ) -> tuple[dict[str, Any], str]:
     """What the package would hold now, and the SHA-256 the owner approves.
 
-    ``app_version``: only for a package that was approved, see ``as_approved``.
+    ``app_version`` and ``layout`` (of its pages): only for a package that was approved, see
+    ``as_approved``.
 
     Every field is named here on purpose, so nothing new in the record can leave by itself. It has
     no date: the same record always gives the same manifest.
@@ -393,6 +395,8 @@ def build_manifest(
             m for m in compared.not_compared(snapshot) if m["file_id"] in (None, *included)
         ]),
     }
+    # Made from the rest of it. With their hashes in here, the approval is of the pages too (#450)
+    manifest["pages"] = readable.listed(manifest, layout)
     return manifest, hashlib.sha256(canonical_json(manifest)).hexdigest()
 
 
@@ -411,7 +415,10 @@ async def approved_manifest(db: record.DbTarget, now: Snapshot) -> dict[str, Any
 def as_approved(now: Snapshot, approved: dict[str, Any]) -> tuple[dict[str, Any], str]:
     """The package of now, with what describes the app as it was at the approval. It has the
     approved hash for as long as the contents are the approved ones, whatever version runs."""
-    return build_manifest(now, app_version=approved["app_version"])
+    return build_manifest(
+        now, app_version=approved["app_version"],
+        layout=approved["pages"]["layout"] if "pages" in approved else None,
+    )
 
 
 def _in_both(value: Any, other: Any) -> Any:
@@ -428,15 +435,19 @@ def changes(approved: dict[str, Any], manifest: dict[str, Any]) -> list[Row]:
 
     ``by_update``: all that is different is that a field was added or is gone, which only another
     version of the app can do. If it is false, a value is different: the partner or a check changed
-    it, or an update did, which cannot be told apart.
+    it, or an update did, which cannot be told apart. The pages are made from the other fields, so
+    they are named only if they are new, or if nothing else is different.
     """
-    return [
+    found = [
         {"field": field, "by_update": field not in approved or field not in manifest
          or _in_both(approved[field], manifest[field])
          == _in_both(manifest[field], approved[field])}
-        for field in sorted((approved.keys() | manifest.keys()) - {"app_version"})
+        for field in sorted((approved.keys() | manifest.keys()) - {"app_version", "pages"})
         if field not in approved or field not in manifest or approved[field] != manifest[field]
     ]
+    if "pages" not in approved or (not found and approved["pages"] != manifest.get("pages")):
+        found.append({"field": "pages", "by_update": True})
+    return found
 
 
 # --- Passwords and tokens in the text (#444) -----------------------------------------------------
@@ -820,10 +831,13 @@ async def _in_thread(work: Callable[..., _T], *args: Any) -> _T:
 async def _build_zip(
     content: BinaryIO, manifest: dict[str, Any], files: list[Row], read_private: PrivateReader
 ) -> None:
-    """The manifest and the files, each read again from the private volume and compared with its
-    hash. Stored, not compressed, and with no dates, so the same manifest gives the same bytes."""
+    """The manifest, its pages and the files, each file read again from the private volume and
+    compared with its hash. Stored, not compressed, and with no dates, so the same manifest gives
+    the same bytes."""
     with zipfile.ZipFile(content, "w", zipfile.ZIP_STORED) as archive:
         archive.writestr(_entry("manifest.json"), canonical_json(manifest))
+        for name, page in readable.render(manifest, manifest["pages"]["layout"]).items():
+            archive.writestr(_entry(name), page.encode())
         for file in files:
             entry = _entry(entry_name(file["file_id"], file["name"]))
             entry.file_size = file["size_bytes"]

@@ -2361,7 +2361,8 @@ def _check_validation_screens_379(
                 ]
                 (left_out,) = manifest["left_out_points"]
                 assert (left_out["read_as"][:16], left_out["start_s"]) == ("Runs a SQL query", 44)
-                assert len(package.namelist()) == 3  # the manifest, the demo and the diagram
+                # The manifest, its two pages (#450), the demo and the diagram
+                assert len(package.namelist()) == 5
             files_api.files.clear()
             other.close()
             page.get_by_role("link", name="All validations").click()
