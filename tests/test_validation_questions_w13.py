@@ -64,6 +64,7 @@ async def test_a_question_opens_a_check_with_everything_and_the_package_names_it
     docs = next(i for i in view.items if i.item_id == DOCS)
     said = [(e.words, e.from_check) for e in docs.evidence if e.source == "partner"]
     assert said == [("We have docs", 1)]
+    assert sum(o["source"] == "partner" for o in now.observations) == 1  # only what counted
     title = next(r.item.title for r in now.results if r.item.id == DOCS)
     assert [(q.words, q.title, q.answer) for q in view.questions] == [
         ("How do people sign in?", title, None), ("Which regions?", None, None)]
