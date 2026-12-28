@@ -23,6 +23,7 @@ from psycopg_pool import AsyncConnectionPool
 import codaf
 from codaf.validation import compared, package, record
 from codaf.validation.gateway import AuthExpired, PermanentFailure, TemporaryFailure
+from test_validation_file_checks_w7 import SECRETS
 
 OWNER = "owner@example.com"
 PRIVATE, OUTBOX = "/Volumes/main/pf/private", "/Volumes/main/pf/outbox"
@@ -680,6 +681,127 @@ async def test_a_file_that_may_not_leave_cannot_be_approved_or_sent(
         )
         await _refused("package_changed", volumes.send(pool, vid))
     assert volumes.writes == []
+
+
+# --- Passwords and tokens in what the partner typed (#444) -------------------------------------
+
+DOCS_ITEM = "connected.docs"
+
+
+async def _names(db: Any, vid: str, column: str, text: str) -> None:
+    await _run(db, f"UPDATE codaf.validations SET {column} = %s", text)  # noqa: S608
+
+
+async def _removed(db: Any, vid: str, name: str) -> None:
+    await _add_file(db, vid, "gone1", "other", name=name)
+    await _observe(db, vid, DOCS_ITEM, "document", "gone1", "contradicts")
+    await record.remove_file(db, vid, "gone1", owner=OWNER)
+
+
+# Every field of a package that holds words of the partner's, how a text gets there, and how the
+# refusal names it
+TYPED: dict[str, tuple[Callable[[Any, str, str], Awaitable[Any]], str]] = {
+    "partner_name": (lambda db, vid, t: _names(db, vid, "partner_name", t), "The partner name"),
+    "product_name": (lambda db, vid, t: _names(db, vid, "product_name", t), "The product name"),
+    "expectations": (
+        lambda db, vid, t: record.confirm_expectations(db, vid, t, owner=OWNER),
+        "Your description"),
+    "points.title": (
+        lambda db, vid, t: record.add_point(
+            db, vid, title=t, file_id="demo1", start_s=72.4, owner=OWNER),
+        "The point at 1:12 in your demo"),
+    "points.detail": (
+        lambda db, vid, t: record.add_point(db, vid, title="Writes", detail=t, owner=OWNER),
+        "A point that is not in a demo"),
+    "facts.reason": (
+        lambda db, vid, t: record.set_fact(db, vid, "uses_genie", False, t, owner=OWNER),
+        "Your answer to \u201cDoes the product show answers from Genie?\u201d"),
+    "claims.words": (
+        lambda db, vid, t: record.add_claim(db, vid, DOCS_ITEM, t, owner=OWNER),
+        "What you told us about \u201c"),
+    "files.name": (
+        lambda db, vid, t: _add_file(db, vid, "extra1", "other", name=t),
+        "The name of one of your files"),
+    "withdrawn_files.name": (_removed, "The name of a file you removed"),
+}
+
+
+@pytest.mark.parametrize("field", TYPED)
+async def test_a_secret_in_what_was_typed_stops_the_approval_and_names_the_field(
+    pool: AsyncConnectionPool, field: str
+) -> None:
+    put, where = TYPED[field]
+    vid = await _ready(pool)
+    secret = SECRETS["databricks_pat"]
+    await put(pool, vid, f"Try {secret} here")
+    assert secret in json.dumps((await _manifest(pool, vid))[0])
+    error = await _refused("secret_found", _approve(pool, vid))
+    assert isinstance(error, package.SecretFound)
+    assert error.words.startswith(where) and "a Databricks token" in error.words
+    assert secret not in error.words + repr(error) + str(error)
+    assert (await record.get_validation(pool, vid, owner=OWNER)).package is None
+
+
+async def test_every_text_of_the_manifest_is_looked_at_and_ordinary_words_pass(
+    pool: AsyncConnectionPool,
+) -> None:
+    """A field that is added later is looked at too, whatever it is called."""
+    vid = await _ready(pool)
+    await record.add_claim(pool, vid, DOCS_ITEM, "Set token=dapiXXXX or ${TOKEN}", owner=OWNER)
+    manifest, _ = await _manifest(pool, vid)
+    now = await record.get_validation(pool, vid, owner=OWNER)
+    package.refuse_secrets(manifest, now)
+    for name, secret in SECRETS.items():
+        with pytest.raises(package.SecretFound) as caught:
+            package.refuse_secrets({**manifest, "new": [{"deep": {"text": secret}}]}, now)
+        assert caught.value.kind == name
+
+
+async def test_an_approval_from_before_the_check_is_stopped_at_sending(
+    pool: AsyncConnectionPool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vid, volumes = await _ready(pool), Volumes()
+    await record.add_claim(pool, vid, DOCS_ITEM, SECRETS["github_token"], owner=OWNER)
+    with monkeypatch.context() as before:
+        before.setattr(package, "refuse_secrets", lambda *_: None)
+        await _approve(pool, vid)
+    await _refused("secret_found", volumes.send(pool, vid))
+    assert volumes.writes == []
+    # The way out: say it again without the token
+    await record.add_claim(pool, vid, DOCS_ITEM, "We use OAuth", owner=OWNER)
+    await _approve(pool, vid)
+    await volumes.send(pool, vid)
+    assert len(volumes.writes) == 1
+
+
+@pytest.mark.parametrize("name", ["notes.md", "NOTES.TXT"])
+async def test_a_text_file_from_before_the_check_is_stopped_at_sending(
+    pool: AsyncConnectionPool, name: str
+) -> None:
+    vid, volumes = await _ready(pool), Volumes()
+
+    async def add(file_id: str, text: str) -> None:
+        content = volumes.changed[file_id] = text.encode()
+        await record.receive_file(
+            pool, vid, file_id=file_id, kind="other", name=name, media_type=None,
+            size_bytes=len(content), sha256=hashlib.sha256(content).hexdigest(),
+            volume_path=f"{PRIVATE}/{vid}/{file_id}", owner=OWNER,
+        )
+        assert await record.mark_file_checked(pool, file_id, media_type="text/plain")
+
+    secret = SECRETS["databricks_pat"]
+    await add("old1", "x" * 690 + f" {secret}\n")  # across two of the chunks that are read
+    await _approve(pool, vid)
+    error = await _refused("secret_found", volumes.send(pool, vid))
+    assert isinstance(error, package.SecretFound)
+    assert name in error.words and secret not in error.words
+    assert volumes.writes == []
+    assert (await _package(pool, vid))["outbox_path"] is None  # nothing was about to go there
+    await record.remove_file(pool, vid, "old1", owner=OWNER)
+    await add("new1", "Ask your admin for a token\n")
+    await _approve(pool, vid)
+    await volumes.send(pool, vid)
+    assert len(volumes.writes) == 1
 
 
 async def test_a_stale_approval_is_refused(pool: AsyncConnectionPool) -> None:
