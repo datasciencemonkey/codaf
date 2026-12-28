@@ -1,9 +1,9 @@
-import { act, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi, type FakeApi } from "../api/fake";
 import { FloorShell } from "../floor/FloorShell";
-import { atAbout, stepRetriesAt, waitsOf } from "./waits";
+import { atAbout, gapsOf, stepRetriesAt, waitsOf } from "./waits";
 import { noEvidence, validationView } from "../api/fake/validations.fake";
 
 // What the background work waits for (#379), on the fake backend's words for each wait.
@@ -29,7 +29,11 @@ const desk = () => document.querySelector<HTMLElement>(".fp-val-desk")!;
 const panel = () => screen.queryByRole("region", { name: "Your checks" });
 const times = (words: RegExp) => (document.querySelector(".fp-val-page")!.textContent!.match(words) ?? []).length;
 
-beforeEach(() => window.localStorage.setItem("pf-view", "validation"));
+beforeEach(() => {
+  window.localStorage.setItem("pf-view", "validation");
+  // At noon: just before midnight, "in 5 minutes" is another day and the words name it
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 27, 12, 0) });
+});
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -92,6 +96,17 @@ describe("a pause", () => {
     await open("noRows");
     expect(desk().textContent).toMatch(/There is nothing from it in the logs yet\. The app looks again on \w+day/);
     expect(panel()).toBeNull();
+    // The server keeps its time: a press now would search nothing
+    expect(within(desk()).queryByRole("button", { name: "Check my logs" })).toBeNull();
+    // With nothing to press there, the other ways are no "or"
+    expect(within(desk()).getByRole("group", { name: "Other ways to show it" }).textContent).not.toMatch(/^Or/);
+  });
+
+  it("keeps the button for the logs when checking the rest again would bring nothing", async () => {
+    await open("noRows", (v) => Object.assign(v, { work: [], checkNote: "Nothing else changed since the last check, so checking again only searches your logs again." }));
+    expect(within(desk()).getByRole("button", { name: "Check my logs" })).toBeTruthy();
+    expect(within(desk()).queryByText(/^Nothing else changed/)).toBeNull();
+    expect(within(desk()).getByRole("group", { name: "Other ways to show it" }).textContent).toMatch(/^Or/);
   });
 
   it("reads the page again only when the server says so", async () => {
@@ -104,10 +119,13 @@ describe("a pause", () => {
     expect(reads()).toBe(before);
   });
 
-  it("is not promised while a check runs, or when the step asks to check again", () => {
+  it("is told by the panel when the step does not say it, and not when the step asks to check again", () => {
     expect(stepRetriesAt(view("paused"))).not.toBeNull();
-    const running = view("paused", (v) => v.work.push({ ...v.work[0], work_id: "w2", kind: "repo_review", file_id: null, state: "running", tries_again_at: null }));
-    expect(stepRetriesAt(running)).toBeNull();
+    // With something else running, the server's words are only about that
+    const quiet = view("paused", (v) => (v.says = ["app", "Your evidence is being compared with the checklist. 3 of 8 items done."]));
+    expect(stepRetriesAt(quiet)).toBeNull();
+    expect(waitsOf(quiet, "prove").retries).toHaveLength(1);
+    expect(waitsOf(view("paused"), "prove").retries).toEqual([]);
     const again = view("paused", (v) => Object.assign(v, { code: "check_again", says: ["you", "Start one, then check again."] }));
     expect(waitsOf(again, "prove").retries).toEqual([]);
   });
@@ -256,6 +274,154 @@ describe("items that could not be checked", () => {
   it("are not repeated while they are tried again", () => {
     expect(waitsOf(view("unchecked", (v) => (v.work[0].state = "running")), "prove").unchecked).toEqual([]);
   });
+});
+
+describe("evidence that was not compared", () => {
+  it("is named under the step, with why and the items, and one button in the step", async () => {
+    await open("gap");
+    const list = within(panel()!);
+    expect(list.getByText("acme-sync-demo.mp4.")).toBeTruthy();
+    expect(list.getByText("Your code.")).toBeTruthy();
+    expect(list.getByText(/The check did not finish because of an error\./)).toBeTruthy();
+    fireEvent.click(list.getByRole("button", { name: "Show the items: Your code" }));
+    expect(list.getAllByText(/User-Agent/).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("button", { name: "Check again" })).toHaveLength(1);
+    // The step has said how many
+    expect(panel()!.textContent).not.toMatch(/\d+ (checklist )?items/);
+  });
+
+  it("offers to check again beside the checklist, or says why that would bring nothing", async () => {
+    await open("gapBehind");
+    expect(within(panel()!).getByRole("button", { name: "Check again" })).toBeTruthy();
+    cleanup();
+    await open("gapVain");
+    expect(within(panel()!).getByText(/^Nothing changed since the last check/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+  });
+
+  it("shows the server's note in the step in place of the button", async () => {
+    await open("grant", (v) => (v.checkNote = "Nothing changed since the last check, so checking again would give the same answers."));
+    expect(within(desk()).getByText(/^Nothing changed since the last check/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+  });
+
+  it("is no problem while something works on it, or waits to", async () => {
+    await open("pending");
+    expect(panel()).toBeNull();
+    const code = (state: "running" | "waiting" | "failed") => view("gapBehind", (v) => {
+      v.work = [{ ...view("paused").work[0], kind: "repo_review", file_id: "bundle", state }];
+    });
+    expect(gapsOf(code("running")).map((g) => g.what)).toEqual(["acme-sync-demo.mp4"]);
+    expect(gapsOf(code("waiting"))).toHaveLength(1);
+    expect(gapsOf(code("failed"))).toHaveLength(2);
+  });
+
+  it("is still one while another file is compared", () => {
+    const other = view("gapBehind", (v) => {
+      v.files = [...v.files, { ...v.files.find((f) => f.file_id === "demo1")!, file_id: "second" }];
+      v.work = [{ ...view("comparing").work[0], file_id: "second" }];
+    });
+    expect(gapsOf(other).map((g) => g.what)).toEqual(["acme-sync-demo.mp4", "Your code"]);
+  });
+
+  it("has the only button while the step waits for the time of the logs", async () => {
+    await open("noRows", (v) => (v.notCompared = world(createFakeApi("validationWaits"), "gapBehind").notCompared));
+    expect(within(desk()).queryByRole("button", { name: /^Check/ })).toBeNull();
+    expect(within(panel()!).getByRole("button", { name: "Check again" })).toBeTruthy();
+  });
+
+  it("is beside the checklist, and not beside the files", async () => {
+    await open("gapBehind");
+    expect(panel()).toBeTruthy();
+    await act(async () => void fireEvent.click(within(screen.getByRole("navigation", { name: "Stages" })).getByRole("button", { name: /^Show/ })));
+    expect(screen.getByRole("region", { name: "Your files" })).toBeTruthy();
+    expect(panel()).toBeNull();
+  });
+
+  it("names no item by its id when the checklist has it no more, and does not leave it out", () => {
+    const old = view("gapBehind", (v) => (v.notCompared = [{ source: "demo", file_id: "demo1", why: "It was not compared yet.", item_ids: ["old.id.1"] }]));
+    expect(gapsOf(old).map((g) => g.titles)).toEqual([["an item that is no longer on the checklist"]]);
+  });
+
+  it("is not listed twice for logs that failed with their own reason", () => {
+    const v = view("unchecked");
+    const ids = v.work[0].failed_items!.map((f) => f.item_id);
+    expect(gapsOf({ ...v, not_compared: [{ source: "log", file_id: null, why: "Nothing was found in the logs so far.", item_ids: ids }] }).flatMap((g) => g.titles)).toEqual(v.items.filter((i) => ids.includes(i.item_id) && i.status === "verified").map((i) => i.title));
+  });
+
+  it("is in the package before it is approved, open", async () => {
+    await open("gapPackage");
+    await screen.findByRole("button", { name: "Approve this package" });
+    expect(document.querySelector<HTMLDetailsElement>("[data-part=uncompared]")!.open).toBe(true);
+    expect(document.querySelector("[data-part=uncompared]")!.textContent).toContain("acme-sync-demo.mp4. The check did not finish");
+  });
+});
+
+describe("a check before the package", () => {
+  const ORDER = /^Your package comes after this check, unless it finds something to fix\.$/;
+
+  it.each(["gap", "changed"])("says that the package comes after it, and shows none yet (%s)", async (id) => {
+    await open(id);
+    expect(within(desk()).getByText(ORDER)).toBeTruthy();
+    expect(within(desk()).getByRole("button", { name: "Check again" })).toBeTruthy();
+    expect(document.querySelector(".fp-val-package")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Approve this package" })).toBeNull();
+  });
+
+  it("says nothing of a package while items are still to be shown", async () => {
+    await open("changedBehind");
+    expect(within(desk()).getByText(/^Your description or a moment you added changed/, { selector: "h3" })).toBeTruthy();
+    expect(screen.queryByText(ORDER)).toBeNull();
+  });
+
+  it("promises no check that is not offered", async () => {
+    await open("changed", (v) => (v.checkNote = "Nothing changed since the last check, so checking again would give the same answers."));
+    expect(within(desk()).queryByRole("button", { name: "Check again" })).toBeNull();
+    expect(screen.queryByText(ORDER)).toBeNull();
+  });
+});
+
+it("shows a hidden character in the name of a file that was not compared as its code", async () => {
+  const name = (v: ReturnType<typeof world>) => v.files.forEach((f) => (f.name = `demo${String.fromCodePoint(0x202e)}4pm.exe`));
+  await open("gap", name);
+  expect(within(panel()!).getByText("demoU+202E4pm.exe.")).toBeTruthy();
+  cleanup();
+  await open("gapPackage", name);
+  await screen.findByRole("button", { name: "Approve this package" });
+  expect(document.querySelector("[data-part=uncompared]")!.textContent).toContain("demoU+202E4pm.exe. The check did not finish");
+});
+
+it("tells a pause once when the server adds it to another wait", async () => {
+  await open("alsoPaused");
+  expect(panel()).toBeNull();
+  expect(within(desk()).getByText(/^The next try is at about/)).toBeTruthy();
+  // The title has the count, so the line below it has not
+  expect(within(desk()).getByRole("progressbar").getAttribute("aria-valuetext")).toBe("3 of 8 items done");
+  expect(desk().textContent!.match(/3 of 8/g)).toHaveLength(1);
+});
+
+it.each([["alsoGrant", 1], ["alsoWarehouse", 0]])("asks once, with the button, when the server adds what a person has to do to another wait (%s)", async (id, needs) => {
+  await open(id);
+  for (const stage of [null, /^Prove/]) {
+    if (stage) await act(async () => void fireEvent.click(within(screen.getByRole("navigation", { name: "Stages" })).getByRole("button", { name: stage })));
+    expect(screen.getAllByRole("button", { name: "Check again" })).toHaveLength(1);
+    expect(within(desk()).getByRole("button", { name: "Check again" })).toBeTruthy();
+    expect(screen.queryAllByRole("group", { name: "What to ask an admin for" })).toHaveLength(needs);
+    expect(panel()).toBeNull();
+  }
+});
+
+it("offers to search the logs at once when they failed for an item, and only then before their time", async () => {
+  await open("logsPartly");
+  expect(within(desk()).getByText(/There is nothing from it in the logs yet/)).toBeTruthy();
+  expect(within(desk()).getByRole("button", { name: "Check my logs" })).toBeTruthy();
+  expect(within(desk()).getByRole("group", { name: "Other ways to show it" }).textContent).toMatch(/^Or/);
+  expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+});
+
+it("offers to reload when the server adds an expired sign-in to another wait", async () => {
+  await open("alsoPaused", (v) => (v.says = ["app", "Your files are being checked. Your sign-in to Databricks has expired, so this is paused. Reload the page to go on."]));
+  expect(within(desk()).getByRole("button", { name: "Reload the page" })).toBeTruthy();
 });
 
 it("offers to reload when the sign-in has expired, and says nothing about waiting", async () => {

@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:33a3f0a403776574a75cbd91fc9016e90a32a1b983953fae4b6fe58eb4b467be
+// shared/openapi.json sha256:0e58e2288243da315bf0ecd55929074820a4c3ab2a1f2f04987567c08bf2c44c
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -7127,6 +7127,30 @@ export interface components {
              */
             item_id: string | null;
         };
+        /**
+         * NotComparedView
+         * @description Evidence that could prove these items or speak against them, but was not compared with
+         *     them. They can be verified by something else all the same.
+         */
+        NotComparedView: {
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "repo" | "log" | "demo" | "diagram" | "document" | "partner";
+            /**
+             * File Id
+             * @description Null for the code and the logs
+             */
+            file_id: string | null;
+            /**
+             * Why
+             * @description In plain words, for the partner and for Databricks
+             */
+            why: string;
+            /** Item Ids */
+            item_ids: string[];
+        };
         /** OmniSessionLink */
         OmniSessionLink: {
             /**
@@ -7268,6 +7292,11 @@ export interface components {
              * @description Withdrawn files that had contradicted an item. Listed, not included
              */
             removed_files: components["schemas"]["PackageFileView"][];
+            /**
+             * Not Compared
+             * @description What the package says was not compared. Null: a package from before it did
+             */
+            not_compared: components["schemas"]["NotComparedView"][] | null;
             /** Points */
             points: components["schemas"]["PackagePointView"][];
             /** Facts */
@@ -8689,6 +8718,16 @@ export interface components {
             stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent")[];
             /** @description Null when nothing is being compared. It changes with every answer */
             comparison: components["schemas"]["ComparisonView"] | null;
+            /**
+             * Not Compared
+             * @description What was not compared yet, or could not be. The package says it too
+             */
+            not_compared: components["schemas"]["NotComparedView"][] | null;
+            /**
+             * Check Note
+             * @description Why Check would bring nothing new now. Null: it would, or work goes on
+             */
+            check_note: string | null;
             cycle: components["schemas"]["ValidationCycleView"];
             /**
              * Items

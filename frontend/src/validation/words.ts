@@ -135,6 +135,20 @@ export function secondsOf(text: string): number | null {
 
 export const megabytes = (bytes: number) => (bytes < 100_000 ? "under 0.1 MB" : `${(bytes / 1_000_000).toFixed(bytes < 10_000_000 ? 1 : 0)} MB`);
 
+/** Evidence that has no file name of its own to be called by. */
+export const NOT_A_FILE: Readonly<Record<ProofSource | "partner", string>> = {
+  demo: "A recording", document: "A file", diagram: "A diagram", repo: "Your code", log: "Your logs", partner: "Your answer",
+};
+
+/** The titles for these item ids, and never an id: an older package can name items a newer checklist has not. */
+export function titlesOf(ids: readonly string[], items: readonly { item_id: string; title: string }[]): string[] {
+  const gone = ids.filter((id) => !items.some((i) => i.item_id === id)).length;
+  return [
+    ...items.filter((i) => ids.includes(i.item_id)).map((i) => i.title),
+    ...(gone === 0 ? [] : [gone === 1 ? "an item that is no longer on the checklist" : `${gone} items that are no longer on the checklist`]),
+  ];
+}
+
 /** "a clip, a document or your logs". */
 export const either = (words: readonly string[]) =>
   words.length < 2 ? (words[0] ?? "") : `${words.slice(0, -1).join(", ")} or ${words[words.length - 1]}`;

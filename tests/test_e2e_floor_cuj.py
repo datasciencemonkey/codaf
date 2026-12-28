@@ -2143,15 +2143,30 @@ def _check_validation_screens_379(
                 ).fetchall() == [("confirmed",), ("dismissed",)]
                 facts = db.execute("SELECT value, reason FROM codaf.validation_facts").fetchall()
                 assert facts == [(False, "Our product does not do this.")]
-            _everything_was_shown(pg_dsn)
+            _everything_was_shown(pg_dsn, but_one=True)
             with psycopg.connect(pg_dsn, autocommit=True) as db:
                 db.execute(
                     "UPDATE codaf.validation_files SET name = kind || %s || right(name, 4)",
                     ("_customer_walkthrough_with_only_underscores_in_it_final_v2",),
                 )
             page.evaluate("window.dispatchEvent(new Event('focus'))")
+            # The readers gave no usable answer: one more try, and then the package says so
+            again = re.compile("not compared with .* Check again")
+            page.get_by_role("heading", name=again).wait_for()
+            gaps = page.get_by_role("region", name="Your checks")
+            assert "The reader looked at it and gave no usable answer." in gaps.inner_text()
+            assert "demo_customer_walkthrough" in gaps.inner_text()
+            _shot("uncompared")
+            page.get_by_role("button", name="Check again").click()
             _step("Read exactly what will be sent, then approve it.")
             page.get_by_role("button", name="Approve this package").wait_for()
+            missing = page.locator("[data-part=uncompared]")
+            assert "demo_customer_walkthrough" in missing.inner_text()
+            _shot("uncompared-package")
+            _everything_was_shown(pg_dsn)
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
+            page.get_by_role("button", name="Show what changed").click()
+            assert "nothing now" in missing.inner_text()
             _long_file_names_wrap(page)
             _shot("review")
             # Another tab changes it: this one never swaps what is being read, or approves it unseen

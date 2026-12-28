@@ -2,13 +2,31 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import builder from "../../../backend/codaf/validation/package.py?raw";
-import type { Manifest } from "../api/validations";
-import { PackageContents } from "./PackageContents";
+import compared from "../../../backend/codaf/validation/compared.py?raw";
+import routes from "../../../backend/codaf/api/validations.py?raw";
+import type { Manifest, ValidationView } from "../api/validations";
+import { changedParts, PackageContents } from "./PackageContents";
+import { asksToCheck, SIGNED_OUT, SUBJECT } from "./waits";
 
 // The owner approves the exact contents (#379), so the page is held to what the server's builder
 // writes. In node, because only there may a test read a file outside frontend/.
 
 const textOf = (manifest: Manifest) => renderToStaticMarkup(<PackageContents manifest={manifest} facts={[]} />).replace(/<[^>]*>/g, "");
+
+it("knows every way the server begins the words for a pause, or a pause would be told twice", () => {
+  const said = [...routes.matchAll(/_trying_again\(\s*"([^"]+)"/g)].map((m) => m[1]);
+  expect([...new Set(said)].sort()).toEqual([...new Set(Object.values(SUBJECT))].sort());
+  expect(routes).toContain('f"{what} hit a temporary problem.');
+  // The whole sentence: other messages of the server ask for a reload too
+  expect(/_SIGN_IN_AGAIN = \(\s*"you", "([^"]+)"\s*\)/.exec(routes)?.[1]).toBe(`${SIGNED_OUT} Reload the page to go on.`);
+});
+
+it("knows the end of the server's words that ask for a check, or its button would be missing", () => {
+  const why = /_NO_WAREHOUSE = \([\s\S]*?\n\}/.exec(routes)![0].replace(/"\s*\n\s*"/g, "");
+  const said = [...why.matchAll(/"you", "([^"]+)"/g)].map((m) => m[1]);
+  expect(said).toHaveLength(2);
+  for (const text of said) expect(asksToCheck({ next_step: { code: "wait_for_files", who: "app", text, item_id: null } } as unknown as ValidationView), text).toBe(true);
+});
 
 describe("what the package shows", () => {
   // A manifest with a value of its own in every field the server's builder writes, by its name there
@@ -19,6 +37,7 @@ describe("what the package shows", () => {
     start_s: "1:01", end_s: "1:09", facts: "fact.id.x", value: "No", reason: "Reason X", items: "Item X", must_pass: "Must have", status: "Partly shown",
     evidence: "Your demo", observation: "speaks against this", moments: "1:01 to 1:09", claims: "Claim X", item_id: "item.id.x", words: "Claim X", files: "file-x.mp4",
     name: "file-x.mp4", kind: "Demo", size_bytes: "7.7 MB", entry: "files/fid-1-file-x.mp4", withdrawn_files: "gone-x.png", contradicted: "It spoke against: Item X",
+    not_compared: "What was not compared", why: "Why X", item_ids: "Item X",
   };
   const file = { file_id: "fid-1", kind: "demo" as const, name: "file-x.mp4", size_bytes: 7_700_000, sha256: "sha-of-file" };
   const manifest = {
@@ -28,15 +47,14 @@ describe("what the package shows", () => {
     items: [{ item_id: "item.id.x", title: "Item X", must_pass: true, status: "partly" as const, claim: "Claim X",
       evidence: [{ source: "demo" as const, answer: "contradicts" as const, file_id: "fid-1", moments: [{ start_s: 61, end_s: 69 }] }] }],
     files: [{ ...file, contradicted: null, entry: "files/fid-1-file-x.mp4" }], removed_files: [{ ...file, file_id: "fid-2", kind: "diagram" as const, name: "gone-x.png", entry: null, contradicted: ["item.id.x"] }],
+    not_compared: [{ source: "demo" as const, file_id: "fid-1", why: "Why X", item_ids: ["item.id.x"] }],
   };
 
   it("has every field the server's builder writes, so a new one there fails here", () => {
-    const body = (name: string) => new RegExp(`\\ndef ${name}\\([\\s\\S]*?(?=\\n(?:def |async def |class |# ---))`).exec(builder)![0];
-    const keys = [...["build_manifest", "_withdrawn", "moment_times"].map(body).join("\n").matchAll(/"(\w+)": /g)].map((m) => m[1]);
+    const body = (name: string) => new RegExp(`\\ndef ${name}\\([\\s\\S]*?(?=\\n(?:def |async def |class |# ---))`).exec(name === "by_evidence" ? compared : builder)![0];
+    const keys = [...["build_manifest", "_withdrawn", "moment_times", "by_evidence"].map(body).join("\n").matchAll(/"(\w+)": /g)].map((m) => m[1]);
     const evidence = [...body("_evidence").matchAll(/entry(?:\["(\w+)"\]| = \{([^}]*)\})/g)].flatMap((m) => (m[1] ? [m[1]] : [...m[2].matchAll(/"(\w+)":/g)].map((k) => k[1])));
-    // The server's part lands first (#377). The next screens PR shows this field and removes the exception
-    const next = new Set(["not_compared"]);
-    expect([...new Set([...keys, ...evidence])].filter((k) => !next.has(k)).sort()).toEqual(Object.keys(FIELDS).sort());
+    expect([...new Set([...keys, ...evidence])].sort()).toEqual(Object.keys(FIELDS).sort());
     const shown = textOf(manifest);
     for (const [field, text] of Object.entries(FIELDS)) expect(shown, field).toContain(text);
   });
@@ -51,6 +69,29 @@ describe("what the package shows", () => {
     expect(at("fid-9", 61)).toContain("Your document shows this (a file that is not in this package).");
     expect(at(null, null)).toContain("Not in a demo");
     expect(at(null, null)).toContain("Your document shows this.");
+  });
+
+  it("says what was not compared, by file name and item title, before anything else it shows of the evidence", () => {
+    const of = (not_compared: Manifest["not_compared"]) => textOf({ ...manifest, not_compared });
+    expect(of(manifest.not_compared)).toContain("file-x.mp4. Why XItem X");
+    expect(of([{ source: "repo", file_id: null, why: "Why Y", item_ids: ["item.id.x"] }])).toContain("Your code. Why YItem X");
+    expect(of(manifest.not_compared).indexOf("What was not compared")).toBeLessThan(of(manifest.not_compared).indexOf("What your demo shows"));
+    const items = Array.from({ length: 40 }, (_, i) => ({ ...manifest.items[0], item_id: `i${i}`, title: `Item ${i}` }));
+    const all = { source: "log" as const, file_id: null, why: "Why Z", item_ids: items.map((i) => i.item_id) };
+    expect(textOf({ ...manifest, items, not_compared: [all] })).toContain("and 35 more items");
+    // A newer package that differs only in this says so
+    expect(changedParts({ ...manifest, not_compared: [] } as Manifest, manifest as Manifest)).toEqual(["uncompared"]);
+    // Older packages do not have it, and nothing is claimed for them
+    for (const none of [null, []]) expect(of(none)).not.toContain("not compared");
+  });
+
+  it("shows no id of an item that is not on the checklist, and leaves none out", () => {
+    const gone = (ids: string[]) => textOf({ ...manifest, not_compared: [{ ...manifest.not_compared[0], item_ids: ids }], removed_files: [{ ...manifest.removed_files[0], contradicted: ids }] });
+    const one = gone(["item.id.x", "old.id.1"]);
+    expect(one).toContain("Why XItem Xan item that is no longer on the checklist");
+    expect(one).toContain("It spoke against: Item X, an item that is no longer on the checklist");
+    expect(gone(["old.id.1", "old.id.2"])).toContain("Why X2 items that are no longer on the checklist");
+    expect(one).not.toContain("old.id");
   });
 
   it("never says why a check is repeated", () => {

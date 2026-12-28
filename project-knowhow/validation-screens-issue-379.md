@@ -59,4 +59,18 @@ Code: `frontend/src/validation/`, `frontend/src/api/validations.ts`. Tests: `scr
 - **`failed_items` has codes, not words.** A new code of the log checks gets the general sentence in
   `waits.ts` until it has its own line in `WHY`. Never show a code, and never log `needs`: it can name
   the owner.
+- **A pause is told once:** `SUBJECT` in `waits.ts` has the beginnings of the server's sentences for a pause,
+  because the server adds such a sentence to other waits too. A test compares them with the server's source.
+- **`not_compared` also has what is only not compared yet.** `gapsOf` leaves out what a row still works on or
+  waits for. In the package everything is shown, open, before the approval; null is an older package.
+- **`check_note` takes the place of "Check again"**: null shows the button, text shows the note. The server leaves it
+  null when a search of the logs failed. "Check my logs" at an item stays, because it only searches the logs.
+- **No package during `check_again` in the review stage.** The server's words can say "you can still send", so
+  the step adds that the package comes after the check. After a check that failed the step moves on by itself.
+- **The title can have the count already** ("3 of 8 items done."), also when the server adds a pause to it. `COUNT`
+  in `NextStepDesk.tsx` knows it, and the lines below then leave it out.
+- **Item ids can be older than the checklist:** `titlesOf` in `words.ts` gives titles, and says how many are gone.
+- **A test about a time runs at noon:** just before midnight "in 5 minutes" names the next day.
+- **A wait can end with "check again."** when a person has to start a warehouse or ask for access. `asksToCheck`
+  knows it by those words, a test holds them to the server's, and the step then has the button.
 - **To see every wait:** `npm run dev:fake`, then `#validations?fake=validationWaits`.
