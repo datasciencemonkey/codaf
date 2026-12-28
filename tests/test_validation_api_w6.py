@@ -496,13 +496,17 @@ def test_a_demo_that_never_names_the_product_is_asked_about_and_never_failed(
             now, validation={**now.validation, **names},
             points=[*({**p, **changed} for p in read), *more]))[1]
 
-    assert ("If it shows another product, remove it" in step().text) is asks
+    assert ("If a recording shows another product, remove it" in step().text) is asks
     assert step().code == "confirm_points" and product not in step().text
     # To confirm them is the answer: a product with two names goes on as any other
     assert step(state="confirmed").code == "confirm_track"
     # What was read in a clip that was removed says nothing about the one that is there
     left = {**read[0], "file_id": "gone", "title": product}
     assert ("another product" in step(left).text) is asks
+    # Asked once: neither for the next moment, nor for a clip that comes later
+    for state in ("confirmed", "dismissed"):
+        assert "another product" not in step({**read[0], "state": state}).text
+    assert ("another product" in step({**left, "state": "confirmed", "title": ""}).text) is asks
 
 
 NO_ACCESS = {"error_code": "needs_grant"}
