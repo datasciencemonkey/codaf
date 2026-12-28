@@ -715,7 +715,10 @@ class ValidationRunner:
                     f"""
                     UPDATE codaf.validation_work w
                     SET state = CASE WHEN {_LIVE} THEN 'running' ELSE 'cancelled' END,
-                        leader_epoch = %s, error_code = NULL, updated_at = NOW(),
+                        leader_epoch = %s, updated_at = NOW(),
+                        -- Kept for the length of a try, or the package would change with each one
+                        error_code = CASE WHEN w.error_code IN
+                          ('no_running_warehouse', 'warehouse_not_running') THEN w.error_code END,
                         input = w.input - 'again'
                     FROM codaf.validation_cycles c
                     WHERE c.cycle_id = w.cycle_id AND w.work_id = (
