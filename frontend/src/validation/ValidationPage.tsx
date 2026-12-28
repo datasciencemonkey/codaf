@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ValidationStage } from "../api/validations";
 import { ChecklistPanel } from "./Checklist";
 import { DescribePanel } from "./Describe";
@@ -110,6 +110,14 @@ function Body() {
     setPicked(null);
   }
   const shown = picked ?? view.stage;
+  // "Show more first" is far above what it opens, so the reader is taken there. Each press counts
+  const checklist = useRef<HTMLElement>(null);
+  const [asked, setAsked] = useState(0);
+  useEffect(() => {
+    if (asked === 0) return;
+    checklist.current?.focus({ preventScroll: true });
+    checklist.current?.scrollIntoView?.({ block: "start" });
+  }, [asked]);
   const step = view.next_step.code;
   return (
     <>
@@ -119,7 +127,7 @@ function Body() {
       </header>
       <Alerts />
       <StageTrack stage={view.stage} shown={shown} sent={view.sent_at !== null} onShow={setPicked} />
-      <NextStepDesk onShowAnswers={() => { setPicked("prove"); setAnswers(true); }} />
+      <NextStepDesk onShowAnswers={() => { setPicked("prove"); setAnswers(true); }} onShowMore={() => { setPicked("prove"); setAsked((n) => n + 1); }} />
       {shown === "describe" && step !== "describe_expectations" && <DescribePanel />}
       {shown === "show" && (
         <>
@@ -135,7 +143,7 @@ function Body() {
         <>
           <ChecksPanel part="prove" />
           <QuestionsPanel key={String(answers)} open={answers} />
-          <ChecklistPanel />
+          <ChecklistPanel ref={checklist} />
           <CodePanel />
         </>
       )}

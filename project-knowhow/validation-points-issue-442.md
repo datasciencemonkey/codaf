@@ -32,3 +32,11 @@ Code: `update_point`, `read_as` and `was_edited` in `backend/codaf/validation/re
   the agent or by you", never "Agent-written text". The fake's `review` has a reworded and a left-out point.
 - **The reader's text of a left-out point is sent.** The page says so where the partner decides. Who does not want
   that removes the clip.
+
+# Must-haves without evidence, above Approve (#443)
+
+- `MissingProof.tsx` reads the package on screen, not the validation, so it names what is being approved. It counts
+  `open` and `unclear`; `claimed` is apart. `partly` and `shown` have some evidence, so they are not in it: they
+  are in the checklist part.
+- "Show more first" opens the Prove stage below the package and moves the keyboard to the checklist. A new thing that
+  opens far from its button needs that too, or on a phone nothing seems to happen.

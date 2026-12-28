@@ -827,6 +827,14 @@ span.fp-val-time {
   margin-top: var(--space-6);
 }
 
+.fp-val-panel[tabindex] {
+  scroll-margin-top: calc(var(--bar-h) + var(--space-4));
+}
+
+.fp-val-panel[tabindex]:focus-visible {
+  outline: none;
+}
+
 .fp-val-panel-head {
   display: flex;
   flex-wrap: wrap;

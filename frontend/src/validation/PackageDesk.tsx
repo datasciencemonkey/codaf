@@ -3,6 +3,7 @@ import { useApi } from "../api/context";
 import { ApiError } from "../api/views";
 import { ALREADY_SENT, NOT_READY, type PackageView } from "../api/validations";
 import { HoldButton } from "../components/HoldButton";
+import { MissingProof } from "./MissingProof";
 import { NewCheck } from "./NewCheck";
 import { changedParts, PackageContents, Stops, type Part } from "./PackageContents";
 import { usePage } from "./page";
@@ -29,9 +30,10 @@ function usePackage() {
  * both name the hash of what is on screen, so nobody can send something they were not shown: another
  * tab may have changed and approved the package since, and this tab may not have heard of it.
  * `sent` is the package of this check once it went out: that stays true, whatever is read later.
+ * `onShowMore` opens the stage where more can be shown.
  * `onLate` hears that another one went out before this one: then there is nothing left to send here.
  */
-export function PackageDesk({ sent, onSent, onLate }: { sent: PackageView | null; onSent(sent: PackageView): void; onLate(error: ApiError): void }) {
+export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: PackageView | null; onShowMore(): void; onSent(sent: PackageView): void; onLate(error: ApiError): void }) {
   const { id, view, read } = usePage();
   const { validations } = useApi();
   const latest = usePackage();
@@ -171,6 +173,7 @@ export function PackageDesk({ sent, onSent, onLate }: { sent: PackageView | null
           First look through your pictures, PDFs and videos for visible passwords or tokens. The app checks only text, and cannot find every password.
         </p>
       )}
+      {!late && !stale && !approved && <MissingProof manifest={shown.manifest} onShowMore={onShowMore} />}
       {!late && !stale && !approved && (
         <div className="fp-val-row fp-val-actions">
           <Go type="button" primary busy={approving.busy} busyLabel="Approving" disabled={!now?.can_send} onClick={approve}>Approve this package</Go>

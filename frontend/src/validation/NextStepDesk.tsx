@@ -26,7 +26,7 @@ const PACKAGE: readonly NextStep["code"][] = ["review_package", "send_package"];
  * The one thing to do now, done right here (#379). The server says what it is, in its own words;
  * this gives it the one action. It is the page's only box and holds its only Lava fill.
  */
-export function NextStepDesk({ onShowAnswers }: { onShowAnswers(): void }) {
+export function NextStepDesk({ onShowAnswers, onShowMore }: { onShowAnswers(): void; onShowMore(): void }) {
   const { view } = usePage();
   const step = view.next_step;
   const desk = useRef<HTMLElement>(null);
@@ -66,7 +66,7 @@ export function NextStepDesk({ onShowAnswers }: { onShowAnswers(): void }) {
       </h3>
       <p className="fp-visually-hidden" role="status">{said}</p>
       {/* Approving and sending are about one package: what was on screen stays there between them */}
-      <Task key={packing ? `package:${view.cycle_number}` : key} step={step} onShowAnswers={onShowAnswers} sent={sent} onSent={setOut} onLate={(error) => setLate({ check: view.cycle_number, error })} />
+      <Task key={packing ? `package:${view.cycle_number}` : key} step={step} onShowAnswers={onShowAnswers} onShowMore={onShowMore} sent={sent} onSent={setOut} onLate={(error) => setLate({ check: view.cycle_number, error })} />
       {late?.check === view.cycle_number && <Outcome error={late.error} />}
     </section>
   );
@@ -114,12 +114,13 @@ function Waiting() {
 interface TaskProps {
   step: NextStep;
   onShowAnswers(): void;
+  onShowMore(): void;
   sent: PackageView | null;
   onSent(sent: PackageView): void;
   onLate(error: ApiError): void;
 }
 
-function Task({ step, onShowAnswers, sent, onSent, onLate }: TaskProps) {
+function Task({ step, onShowAnswers, onShowMore, sent, onSent, onLate }: TaskProps) {
   const { view, settings } = usePage();
   const item = view.items.find((i) => i.item_id === step.item_id);
   switch (step.code) {
@@ -207,7 +208,7 @@ function Task({ step, onShowAnswers, sent, onSent, onLate }: TaskProps) {
       return (
         <>
           {sent && <HandOver path={sent.package_path} />}
-          <PackageDesk sent={sent} onSent={onSent} onLate={onLate} />
+          <PackageDesk sent={sent} onShowMore={onShowMore} onSent={onSent} onLate={onLate} />
         </>
       );
     case "wait_for_databricks":

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { NOT_READY, type ValidationStage } from "../api/validations";
 import type { ApiError } from "../api/views";
 import { MarkShape, type MarkKind } from "../floor/StateMark";
@@ -116,9 +116,10 @@ export function StageTrack({ stage, shown, sent, onShow }: { stage: ValidationSt
 }
 
 /** A section of the page below the next step. */
-export function Panel({ title, note, action, children }: { title: string; note?: ReactNode; action?: ReactNode; children?: ReactNode }) {
+/** With a `ref` the page can bring the reader here, with the keyboard. */
+export function Panel({ title, note, action, ref, children }: { title: string; note?: ReactNode; action?: ReactNode; ref?: Ref<HTMLElement>; children?: ReactNode }) {
   return (
-    <section className="fp-val-panel" aria-label={title}>
+    <section className="fp-val-panel" aria-label={title} ref={ref} tabIndex={ref ? -1 : undefined}>
       <div className="fp-val-panel-head">
         <h3 className="fp-val-panel-title">{title}</h3>
         {action}

@@ -57,7 +57,7 @@ function Fold({ part, title, count, changed, open = false, children }: { part: P
 
 /** The first items by name, and the rest one press away. */
 const FIRST = 5;
-function Titles({ titles }: { titles: readonly string[] }) {
+export function Titles({ titles }: { titles: readonly string[] }) {
   const rest = titles.slice(FIRST);
   const list = (some: readonly string[]) => <ul className="fp-val-titles">{some.map((t) => <li key={t}>{t}</li>)}</ul>;
   return (
@@ -84,7 +84,7 @@ const earlierName = (e: Earlier) => (e.name ? nameText(e.name) : NOT_A_FILE[e.so
 
 const timesOf = (moments: Earlier["items"][number]["moments"]) => moments.map((t) => (t.end_s === null ? clock(t.start_s) : `${clock(t.start_s)} to ${clock(t.end_s)}`)).join(", ");
 
-const many = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
+export const many = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
 
 /** What a package holds, in plain words, part by part. `changed` parts open by themselves. */
 export function PackageContents({ manifest: m, facts, changed = [] }: { manifest: Manifest; facts: readonly Fact[]; changed?: readonly Part[] }) {
