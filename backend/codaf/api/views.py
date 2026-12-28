@@ -1590,11 +1590,16 @@ class PackageChangeView(View):
 
 
 class PackageApprovalEndedView(View):
-    """Why an approval no longer counts: the contents are others. A new version of the app alone
-    never ends one."""
+    """Why an approval no longer counts: the contents are others, or the outbox is. A new version
+    of the app alone never ends one."""
 
     app_version: str = Field(description="Of the app that ran when the owner approved")
-    changes: list[PackageChangeView]
+    outbox_changed: bool = Field(
+        description="A send that failed may have left it in the outbox used before"
+    )
+    changes: list[PackageChangeView] = Field(
+        description="Empty if only the outbox is another one"
+    )
 
 
 class PackageView(View):
