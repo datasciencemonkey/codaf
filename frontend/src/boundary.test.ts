@@ -23,6 +23,7 @@ const DEVELOPER = [
   "floor/",
   "runs/",
   "terminal/",
+  "motion/floorMotion.ts",
   "hooks/useAttentionNotifications.ts",
   "hooks/useAttentionTitle.ts",
   "state/approvalDecisions.ts",
@@ -64,6 +65,9 @@ const CORE_IN_FLOOR = [
   "floor/composerSpot.ts",
   "floor/connections.styles.css",
   "floor/connectionsText.ts",
+  "floor/developerPart.tsx",
+  "floor/firstRunMemory.ts",
+  "floor/lazyPart.ts",
   "floor/conversation.styles.css",
   "floor/earlier.styles.css",
   "floor/floor.css",
@@ -84,45 +88,10 @@ function partOf(path: string): "core" | "developer" | "validation" {
   return DEVELOPER.some((p) => path.startsWith(p)) ? "developer" : "core";
 }
 
-/** Today's exceptions. Never add one: this list only shrinks, and #394 is done when it is empty. */
-const ALLOWED: readonly Pair[] = [
-  "api/types.ts -> runs/evidence.ts",
-  "api/types.ts -> terminal/TerminalView.tsx",
-  "floor/AgentPanel.tsx -> floor/TurnApproval.tsx",
-  "floor/AgentPanel.tsx -> state/approvalDecisions.ts",
-  "floor/AgentPanel.tsx -> state/useApprovals.ts",
-  "floor/AgentSheet.tsx -> floor/AddSkill.tsx",
-  "floor/AgentSheet.tsx -> floor/AgentAdvanced.tsx",
-  "floor/AgentSheet.tsx -> floor/SandboxSettings.tsx",
-  "floor/AgentSheet.tsx -> floor/SkillReview.tsx",
-  "floor/AgentSheet.tsx -> floor/SkillsLocation.tsx",
-  "floor/AgentSheet.tsx -> floor/WorkSwitch.tsx",
-  "floor/EarlierConversations.tsx -> floor/TurnApproval.tsx",
-  "floor/EarlierConversations.tsx -> state/approvalDecisions.ts",
-  "floor/EarlierConversations.tsx -> state/useApprovals.ts",
-  "floor/FloorShell.tsx -> floor/ArchivePage.tsx",
-  "floor/FloorShell.tsx -> floor/FirstRun.tsx",
-  "floor/FloorShell.tsx -> floor/Floor.tsx",
-  "floor/FloorShell.tsx -> floor/GuardrailsSheet.tsx",
-  "floor/FloorShell.tsx -> floor/Home.tsx",
-  "floor/FloorShell.tsx -> floor/NeedsYou.tsx",
-  "floor/FloorShell.tsx -> floor/NextLine.tsx",
-  "floor/FloorShell.tsx -> floor/StatusChart.tsx",
-  "floor/FloorShell.tsx -> floor/floorModel.ts",
-  "floor/FloorShell.tsx -> floor/floorNotices.ts",
-  "floor/FloorShell.tsx -> floor/homeModel.ts",
-  "floor/FloorShell.tsx -> floor/nextLine.ts",
-  "floor/FloorShell.tsx -> floor/runsModel.ts",
-  "floor/FloorShell.tsx -> floor/statusChartModel.ts",
-  "floor/FloorShell.tsx -> floor/useFirstRun.ts",
-  "floor/FloorShell.tsx -> hooks/useAttentionNotifications.ts",
-  "floor/FloorShell.tsx -> hooks/useAttentionTitle.ts",
-  "floor/FloorShell.tsx -> state/useApprovals.ts",
-  "floor/FloorShell.tsx -> state/useFloorStatsView.ts",
-  "floor/FloorShell.tsx -> state/useRunsView.ts",
-  "floor/FloorShell.tsx -> validation/ValidationHome.tsx",
-  "floor/approvalText.ts -> state/approvalDecisions.ts",
-];
+/** Exceptions. There are none left (#394): never add one. */
+const ALLOWED: readonly Pair[] = [];
+/** The one file that may import both parts: it decides which of them loads. Only core imports it. */
+const CHOOSES_THE_PARTS = "editions.ts";
 /** How to fix a failure. */
 const HELP =
   "forbidden: move the shared piece to core, or list the new file in DEVELOPER, VALIDATION or CORE_IN_FLOOR " +
@@ -152,10 +121,13 @@ function importsOf(importer: string, sources: Record<string, string>): string[] 
 }
 
 function crossings(sources: Record<string, string>): Pair[] {
+  const crosses = (from: string, to: string) =>
+    to === CHOOSES_THE_PARTS ? partOf(from) !== "core" : partOf(to) !== "core" && partOf(to) !== partOf(from);
   return Object.keys(sources)
+    .filter((from) => from !== CHOOSES_THE_PARTS)
     .flatMap((from) =>
       importsOf(from, sources)
-        .filter((to) => partOf(to) !== "core" && partOf(to) !== partOf(from))
+        .filter((to) => crosses(from, to))
         .map((to) => `${from} -> ${to}`)
     )
     .sort();
@@ -197,9 +169,34 @@ const complaints = (found: readonly Pair[], allowed: readonly Pair[]) => ({
 });
 
 describe("the boundary between the validation and developer screens", () => {
-  it("has no import across it beyond today's exceptions", () => {
+  it("has no import across it", () => {
     expect(Object.keys(SOURCES).length).toBeGreaterThan(100);
     expect(complaints(crossings(SOURCES), ALLOWED), HELP).toEqual({ forbidden: [], stale: [] });
+  });
+
+  it("loads the developer screens with import() only, so they are a chunk a partner never asks for", () => {
+    const later = (text: string) => ts.preProcessFile(text.replace(/\bimport\s*\(\s*"[^"]+"\s*\)/g, "null"), true, true).importedFiles;
+    const now = later(SOURCES[CHOOSES_THE_PARTS]).map((f) => f.fileName);
+    const drawn = importsOf(CHOOSES_THE_PARTS, SOURCES).filter((f) => partOf(f) === "developer");
+    expect(drawn).toEqual(["floor/DeveloperView.tsx"]);
+    expect(importsOf("a.ts", { ...SOURCES, "a.ts": now.map((n) => `"${n}"`).join("\n") }).filter((f) => partOf(f) === "developer")).toEqual([]);
+    expect(later('import { x } from "./floor/Floor";').map((f) => f.fileName)).toEqual(["./floor/Floor"]);
+  });
+
+  it("draws no shared or validation screen with a class only a developer stylesheet has", () => {
+    // Such a class looks right until the developer sheets are not on the page: a partner never has them
+    const classes = (part: (file: string) => boolean, css: boolean) =>
+      new Set(
+        Object.entries(SOURCES)
+          .filter(([f]) => f.endsWith(".css") === css && part(f))
+          .flatMap(([, text]) => text.replace(/\/\*[\s\S]*?\*\/|(?<!:)\/\/.*/g, "").match(/\b(?:fp|codaf|pf)-[\w-]+/g) ?? [])
+      );
+    const isDeveloper = (f: string) => partOf(f) === "developer";
+    const theirs = classes(isDeveloper, true);
+    const shared = classes((f) => !isDeveloper(f), true);
+    const missing = [...classes((f) => !isDeveloper(f), false)].filter((c) => theirs.has(c) && !shared.has(c));
+    // The shell looks for the first-run composer to focus it; it does not draw it
+    expect(missing).toEqual(["fp-beam-input"]);
   });
 
   it("ships no import.meta.glob, import alias or built import() path: none can be followed", () => {
@@ -216,7 +213,7 @@ describe("the boundary between the validation and developer screens", () => {
   });
 
   it("lists only parts that exist, so a rename never turns a file into core unseen", () => {
-    const missing = [...VALIDATION, ...DEVELOPER, ...CORE_IN_FLOOR].filter((p) => !Object.keys(SOURCES).some((f) => f.startsWith(p)));
+    const missing = [...VALIDATION, ...DEVELOPER, ...CORE_IN_FLOOR, CHOOSES_THE_PARTS].filter((p) => !Object.keys(SOURCES).some((f) => f.startsWith(p)));
     expect(missing).toEqual([]);
   });
 
@@ -236,9 +233,10 @@ describe("the boundary between the validation and developer screens", () => {
     ["unquoted url()", "styles.css", "@import url(floor/row.styles.css);", "floor/row.styles.css"],
     ["core to validation", "main.tsx", 'import "./validation/Home";', "validation/Home.tsx"],
     ["validation to developer", "validation/Home.tsx", 'import "../cell/LiveCell";', "cell/LiveCell.tsx"],
+    ["a part to the chooser", "validation/Home.tsx", 'import "../editions";', "editions.ts"],
     ["developer to validation", "cell/LiveCell.tsx", 'import "../validation/Home";', "validation/Home.tsx"],
   ])("finds a crossing: %s", (_how, from, code, to) => {
-    const tree = { "main.tsx": "", "cell/LiveCell.tsx": "", "floor/row.styles.css": "", "validation/Home.tsx": "", "validation/index.ts": "" };
+    const tree = { "main.tsx": "", "cell/LiveCell.tsx": "", "floor/row.styles.css": "", "validation/Home.tsx": "", "validation/index.ts": "", "editions.ts": "" };
     expect(crossings({ ...tree, [from]: code })).toEqual([`${from} -> ${to}`]);
   });
 

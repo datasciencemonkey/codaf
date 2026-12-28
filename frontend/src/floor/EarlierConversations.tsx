@@ -1,26 +1,19 @@
 import { useEffect, useRef, useState } from "react";
-import type { EarlierConversationView, RunView } from "../api/types";
-import type { DecisionAction } from "../state/approvalDecisions";
-import type { ApprovalsState } from "../state/useApprovals";
+import type { EarlierConversationView } from "../api/types";
 import type { EarlierConversationsState } from "../state/useEarlierConversations";
 import { withoutRuns } from "./agentPanelModel";
-import { TurnApproval } from "./TurnApproval";
+import type { DeveloperTurns } from "./developerPart";
 import { TurnList } from "./TurnList";
 import "./earlier.styles.css";
 
 /** What the Agent sheet's conversation parts need from the Floor (FloorShell passes it). */
 export interface ConversationsContext {
   earlier: EarlierConversationsState;
-  /** For the run chips' bay numbers. */
-  runs: RunView[];
-  /** The Floor's approvals: an earlier turn's card or receipt resolves through them. */
-  approvals: ApprovalsState;
-  allowedHosts: readonly string[];
   workspaceHost: string;
   /** Show a run on the Floor (the sheet closes). */
   onFocusRun(runId: string): void;
-  /** False in the validation view (#378): turns show no run chip and no decision card. */
-  developer?: boolean;
+  /** Null in the validation view (#378): turns show no run chip and no decision card. */
+  developer: DeveloperTurns | null;
 }
 
 export const READ_ONLY = "Earlier conversations are read-only. Ask the agent in the panel.";
@@ -112,7 +105,7 @@ export function EarlierConversations({ context }: { context: ConversationsContex
 }
 
 function EarlierOpened({ context, focusOnOpen }: { context: ConversationsContext; focusOnOpen: boolean }) {
-  const { earlier, approvals, allowedHosts, runs, workspaceHost, onFocusRun } = context;
+  const { earlier, developer, workspaceHost, onFocusRun } = context;
   const opened = earlier.opened!;
   const summary = earlier.list?.conversations.find((c) => c.conversation_id === opened.conversationId) ?? null;
   const head = useRef<HTMLHeadingElement>(null);
@@ -121,15 +114,6 @@ function EarlierOpened({ context, focusOnOpen }: { context: ConversationsContext
   useEffect(() => {
     if (focusFirst.current) head.current?.focus();
   }, []);
-
-  const { decide } = approvals;
-  const { reloadOpened } = earlier;
-  const decideHere = async (action: DecisionAction) => {
-    const result = await decide(action);
-    // Only if the owner is still reading this one (`reloadOpened` checks)
-    void reloadOpened(opened.conversationId);
-    return result;
-  };
 
   return (
     <div className="fp-earlier-open">
@@ -157,10 +141,10 @@ function EarlierOpened({ context, focusOnOpen }: { context: ConversationsContext
       ) : (
         <div className="fp-earlier-turns">
           <TurnList
-            turns={context.developer === false ? opened.view.turns.map(withoutRuns) : opened.view.turns}
+            turns={developer ? opened.view.turns : opened.view.turns.map(withoutRuns)}
             now={Date.now()}
             workspaceHost={workspaceHost}
-            runs={runs}
+            runs={developer?.runs ?? []}
             readOnly
             hasOlder={opened.view.older_cursor !== null}
             loadingOlder={opened.loadingOlder}
@@ -169,9 +153,10 @@ function EarlierOpened({ context, focusOnOpen }: { context: ConversationsContext
             onRetry={() => {}}
             onAction={() => setSaid(READ_ONLY)}
             onUnavailable={() => setSaid(READ_ONLY)}
-            renderApproval={(id) => (
-              <TurnApproval id={id} approvals={approvals} allowedHosts={allowedHosts} onDecide={decideHere} onOpenRun={onFocusRun} />
-            )}
+            renderApproval={(id) =>
+              // Read again only if the owner is still on this one (`reloadOpened` checks)
+              developer?.renderApproval(id, { decided: () => void earlier.reloadOpened(opened.conversationId), openRun: onFocusRun })
+            }
           />
         </div>
       )}

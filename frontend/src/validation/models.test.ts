@@ -36,6 +36,15 @@ describe("the checklist, a few at a time", () => {
     expect(Math.max(...groups.map((g) => g.first))).toBe(3);
   });
 
+  it("holds nothing against an item while its question has no answer (#455)", () => {
+    const { items } = at("fix");
+    const [bad] = checklistGroups(items)[0].items;
+    const groups = checklistGroups(items, { unanswered: bad.applies_when });
+    expect(groups[0]).toMatchObject({ id: "ask", items: [{ item_id: bad.item_id }] });
+    expect(groups.some((g) => g.id === "fix")).toBe(false);
+    expect(groups.flatMap((g) => g.items).length).toBe(items.length);
+  });
+
   it("leaves out the item the next step is about, and puts items that may not apply later", () => {
     const view = at("prove");
     const { ask } = questionsFor(view);
@@ -58,7 +67,7 @@ describe("the checklist, a few at a time", () => {
 
 describe("which questions are asked", () => {
   it("asks only what could shorten the list, most first, and takes what was shown as a yes", () => {
-    const view = at("prove");
+    const view = validationView({ ...everyStage().find((v) => v.id === "prove")!, facts: {} });
     const { ask, mentioned } = questionsFor(view);
     const counts = ask.map((f) => itemsBehind(f.fact_id, view.items).length);
     expect(counts).toEqual([...counts].sort((a, b) => b - a));
@@ -107,7 +116,7 @@ describe("which questions are asked", () => {
     world.facts.uses_genie = { value: false, reason: "No.", at: "2026-12-27T15:00:00Z" };
     const view = validationView(world);
     const { ask, answered } = questionsFor(view);
-    expect(answered.map((f) => f.fact_id)).toEqual(["uses_genie"]);
+    expect(answered.map((f) => f.fact_id)).toContain("uses_genie");
     expect(ask.map((f) => f.fact_id)).not.toContain("uses_genie");
   });
 });
@@ -133,4 +142,10 @@ it("reads and writes moments, and never says a verdict", () => {
   expect(["0:06", "1:12", "72", "1:75", "soon"].map(words.secondsOf)).toEqual([6, 72, 72, null, null]);
   expect(words.clock(72.9)).toBe("1:12");
   expect([...Object.values(words.STATUS).map((s) => s.word), ...Object.values(words.WHO), ...Object.values(words.EVIDENCE_SAYS)].join(" ")).not.toMatch(/\bpass|certif|verified/i);
+});
+
+it("says what kind of secret a text file had, also for a kind it does not know", () => {
+  expect(words.rejectedWords("secret_github_token")).toMatch(/looks like a GitHub token\. Take it out and upload the file again/);
+  expect(words.rejectedWords("secret_new_kind")).toMatch(/looks like a password or a token\. Take it out/);
+  expect(words.rejectedWords("another")).toMatch(/could not be opened/);
 });

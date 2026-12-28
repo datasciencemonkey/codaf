@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { SAME_SOURCE, type ChecklistItem, type Evidence } from "../api/validations";
+import { SAME_SOURCE, type ChecklistItem, type Evidence, type Fact } from "../api/validations";
 import { askMessage, splitSupplier, withSupplier } from "./colleague";
 import { waysToShow, type Way } from "./checklistModel";
 import { DemoPlayer, type Cue } from "./DemoPlayer";
@@ -7,10 +7,11 @@ import { UserAgentForm } from "./Describe";
 import { NewCheck } from "./NewCheck";
 import { usePage } from "./page";
 import { Copy, Go, Mark, Outcome, Said } from "./parts";
+import { answerFirst } from "./questions";
 import { UploadBox } from "./UploadBox";
 import { useDoing, useDraft } from "./useValidation";
 import { atAbout, waitsOf, whyUnchecked } from "./waits";
-import { clock, either, EVIDENCE_FROM, EVIDENCE_SAYS, nameText, SOURCE, STATUS, WHO } from "./words";
+import { clock, either, EVIDENCE_FROM, EVIDENCE_SAYS, MAY_NOT_APPLY, nameText, SOURCE, STATUS, WHO } from "./words";
 
 // --- What was found ------------------------------------------------------------------------------
 
@@ -277,8 +278,11 @@ export function needs(item: ChecklistItem): string | null {
   return `It needs both: ${item.unmet.map((group) => either(group.map((s) => SOURCE[s]))).join(", and ")}.`;
 }
 
+/** What is said of an item: its status, unless nobody said yet whether it applies. */
+export const standing = (item: ChecklistItem, facts: readonly Fact[]) => (answerFirst(item, facts) ? MAY_NOT_APPLY : STATUS[item.status]);
+
 export function ItemStatusLine({ item, must = false }: { item: ChecklistItem; must?: boolean }) {
-  const { word, mark } = STATUS[item.status];
+  const { word, mark } = standing(item, usePage().view.facts);
   return (
     <p className="fp-val-status">
       <Mark kind={mark} size={14} />

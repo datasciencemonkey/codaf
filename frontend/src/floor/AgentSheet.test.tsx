@@ -132,6 +132,8 @@ describe("AgentSheet", () => {
     expect(within(memory).queryByRole("group")).toBeNull();
     expect(screen.getByRole("dialog", { name: "Agent" })).toBeTruthy();
     expect(starts()).toBe(0);
+    // Focus is back on the button that asked, before anything else is pressed
+    await waitFor(() => expect(document.activeElement).toBe(within(memory).getByRole("button", { name: "New conversation…" })));
 
     fireEvent.click(within(memory).getByRole("button", { name: "New conversation…" }));
     fireEvent.click(within(memory).getByRole("button", { name: "Start new conversation" }));

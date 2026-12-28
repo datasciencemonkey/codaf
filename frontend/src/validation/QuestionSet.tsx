@@ -1,20 +1,19 @@
 import { useEffect, useId, useRef, useState } from "react";
-import type { Fact } from "../api/validations";
+import type { ChecklistItem, Fact } from "../api/validations";
 import { usePage } from "./page";
 import { Go, Outcome, Panel } from "./parts";
-import { GROUP, itemsBehind, itemsLeft, questionsFor } from "./questions";
+import { answerFirst, becauseOf, GROUP, itemsBehind, itemsLeft, mention, questionsFor } from "./questions";
 import { useDoing } from "./useValidation";
-import { clock } from "./words";
 
 type Answers = Record<string, boolean>;
 
-function YesNo({ fact, value, because, saved, busy, onChange }: { fact: Fact; value: boolean | undefined; because?: string; saved: boolean; busy: boolean; onChange(value: boolean): void }) {
+function YesNo({ fact, value, because, said, saved, busy, onChange }: { fact: Fact; value: boolean | undefined; because?: string; said: boolean; saved: boolean; busy: boolean; onChange(value: boolean): void }) {
   // Taken from what they showed us, and not answered by them: chosen, but said to be ours
   const assumed = because !== undefined && value === undefined;
   const id = useId();
   return (
     <div className="fp-val-question" role="radiogroup" aria-labelledby={`${id}-q`}>
-      <p id={`${id}-q`}>{fact.question}</p>
+      {said ? <p>Your answer<span className="fp-visually-hidden" id={`${id}-q`}>{fact.question}</span></p> : <p id={`${id}-q`}>{fact.question}</p>}
       {(because || saved) && <p className="fp-val-note">{saved ? "Saved." : because}</p>}
       <div className="fp-val-yesno">
         {([true, false] as const).map((v) => (
@@ -36,22 +35,26 @@ function YesNo({ fact, value, because, saved, busy, onChange }: { fact: Fact; va
 
 /**
  * The questions of a group, held from the first answer until all are saved: each saved answer
- * changes which questions come next, and that must not take away the ones being worked on.
+ * changes which questions come next, and that must not take away the ones being worked on. Only one
+ * that the next step asked goes (`elsewhere`): a choice left here would replace the answer given there.
  */
-function useHeld(next: readonly Fact[]) {
+function useHeld(next: readonly Fact[], elsewhere: ReadonlySet<string>) {
   const { view } = usePage();
   const [held, setHeld] = useState<readonly string[] | null>(null);
   const ids = next.map((f) => f.fact_id);
-  const facts = held ? view.facts.filter((f) => held.includes(f.fact_id)).sort((a, b) => held.indexOf(a.fact_id) - held.indexOf(b.fact_id)) : next;
-  return { facts, hold: () => setHeld((now) => now ?? ids), release: () => setHeld(null) };
+  const kept = held ? view.facts.filter((f) => held.includes(f.fact_id) && !elsewhere.has(f.fact_id)).sort((a, b) => held.indexOf(a.fact_id) - held.indexOf(b.fact_id)) : [];
+  const holding = held !== null && kept.length > 0;
+  // `key` stays while a group is held, so the choices in it do too
+  return { facts: holding ? kept : next, key: (holding ? held : ids).join(), hold: () => setHeld(holding ? held : ids), release: () => setHeld(null) };
 }
 
 /**
  * Saves the answers of one group. A no needs a reason, asked once for all of them. They are saved
  * one by one, so some can be saved and the next refused: then it says so, and saves the rest. Nothing
- * can be changed while they are being saved, or the change would be lost.
+ * can be changed while they are being saved, or the change would be lost. `primary`: it is the next
+ * step, whose title has the question already.
  */
-function Group({ facts, because, onTouch, onSaved }: { facts: readonly Fact[]; because?: Readonly<Record<string, string>>; onTouch?(): void; onSaved?(tookOff: number): void }) {
+function Group({ facts, because, primary = false, note = "Not sure about one? Leave it empty: its items stay on your list.", onTouch, onSaved }: { facts: readonly Fact[]; primary?: boolean; note?: string; because?: Readonly<Record<string, string>>; onTouch?(): void; onSaved?(tookOff: number): void }) {
   const { view, write } = usePage();
   const [answers, setAnswers] = useState<Answers>(() => Object.fromEntries(facts.flatMap((f) => (f.value === null ? [] : [[f.fact_id, f.value]]))));
   const [reason, setReason] = useState(() => facts.find((f) => f.reason)?.reason ?? "");
@@ -97,7 +100,7 @@ function Group({ facts, because, onTouch, onSaved }: { facts: readonly Fact[]; b
     >
       <div className="fp-val-questions">
         {facts.map((f) => (
-          <YesNo key={f.fact_id} fact={f} value={answers[f.fact_id]} because={because?.[f.fact_id]} saved={partly && !changed.includes(f) && answers[f.fact_id] !== undefined} busy={busy} onChange={(v) => {
+          <YesNo key={f.fact_id} fact={f} value={answers[f.fact_id]} because={because?.[f.fact_id]} said={primary} saved={partly && !changed.includes(f) && answers[f.fact_id] !== undefined} busy={busy} onChange={(v) => {
             onTouch?.();
             setAnswers((a) => ({ ...a, [f.fact_id]: v }));
           }} />
@@ -113,12 +116,32 @@ function Group({ facts, because, onTouch, onSaved }: { facts: readonly Fact[]; b
         </div>
       )}
       <div className="fp-val-row fp-val-actions">
-        <Go primary={false} busy={busy} busyLabel="Saving" disabled={!ready}>{partly ? "Save the rest" : "Save answers"}</Go>
-        <p className="fp-val-note">{no && !reason.trim() ? "Say why not first." : "Not sure about one? Leave it empty: its items stay on your list."}</p>
+        <Go primary={primary} busy={busy} busyLabel="Saving" disabled={!ready}>{partly ? "Save the rest" : facts.length === 1 ? "Save my answer" : "Save answers"}</Go>
+        <p className="fp-val-note">{no && !reason.trim() ? "Say why not first." : note}</p>
       </div>
       <Outcome error={error} />
       {partly && <p className="fp-val-note" role="status">{saved.done} of {saved.of} answers saved. The rest are still here.</p>}
     </form>
+  );
+}
+
+/**
+ * The question an item depends on, where the item is (#455). Nothing is chosen for the partner here:
+ * the app took it as a yes, and that is said in words.
+ */
+export function ItemQuestion({ fact, item, primary = false }: { fact: Fact; item: ChecklistItem; primary?: boolean }) {
+  const { view } = usePage();
+  const said = mention(fact.fact_id, view);
+  const against = answerFirst(item, view.facts);
+  return (
+    <div className="fp-val-ask-first">
+      <p className="fp-val-note">
+        {said ? `${becauseOf(said)} So the app took it as a yes. You have not said so yourself.` : "Nobody answered this yet, so it counts as a yes for now."}
+        {against ? " Something you showed speaks against the item. That counts only if you say yes." : ""}
+      </p>
+      <Group key={fact.fact_id} facts={[fact]} primary={primary}
+        note={`A no takes the item off your list, and the partner engineer reads why.${against ? " The package still says what spoke against it." : ""}`} />
+    </div>
   );
 }
 
@@ -131,7 +154,14 @@ const off = (n: number) => `${n} ${n === 1 ? "item" : "items"}`;
  */
 export function QuestionsPanel({ open = false }: { open?: boolean }) {
   const { view, editable } = usePage();
-  const { ask, mentioned, answered } = questionsFor(view);
+  const all = questionsFor(view);
+  // The step above asks this one: not twice on one page
+  const inStep = view.next_step.fact_id;
+  const askedAbove = useRef(new Set<string>());
+  if (inStep) askedAbove.current.add(inStep);
+  const ask = all.ask.filter((f) => f.fact_id !== inStep);
+  const mentioned = all.mentioned.filter((m) => m.fact.fact_id !== inStep);
+  const { answered } = all;
   const [later, setLater] = useState<readonly string[]>([]);
   const [took, setTook] = useState<{ off: number } | null>(null);
   const said = useRef<HTMLParagraphElement>(null);
@@ -140,8 +170,8 @@ export function QuestionsPanel({ open = false }: { open?: boolean }) {
     if (took && document.activeElement === document.body) said.current?.focus();
   }, [took]);
   const waiting = ask.filter((f) => !later.includes(f.fact_id));
-  const asked = useHeld(waiting.slice(0, GROUP));
-  const taken = useHeld(mentioned.map((m) => m.fact));
+  const asked = useHeld(waiting.slice(0, GROUP), askedAbove.current);
+  const taken = useHeld(mentioned.map((m) => m.fact), askedAbove.current);
   const now = asked.facts;
   const done = (group: { release(): void }) => (off: number) => {
     group.release();
@@ -149,9 +179,10 @@ export function QuestionsPanel({ open = false }: { open?: boolean }) {
   };
   // The reason stays beside a question that was just answered, until its group is done
   const because = useRef<Record<string, string>>({});
-  for (const m of mentioned) because.current[m.fact.fact_id] = `“${m.word}” ${m.at === null ? "is in your description" : `is at ${clock(m.at)} in your demo`}.`;
+  for (const m of mentioned) because.current[m.fact.fact_id] = becauseOf(m);
   const most = new Set(now.flatMap((f) => itemsBehind(f.fact_id, view.items).map((i) => i.item_id))).size;
   if (view.facts.length === 0 || (!editable && answered.length === 0)) return null;
+  if (inStep && now.length + taken.facts.length + answered.length + later.length === 0) return null;
   return (
     <Panel
       title={now.length > 0 ? "Make your list shorter" : "Your answers"}
@@ -159,7 +190,7 @@ export function QuestionsPanel({ open = false }: { open?: boolean }) {
         !editable ? undefined
         : now.length > 0
           ? `Answering no here can take up to ${off(most)} off your list. ${waiting.some((f) => !now.includes(f)) ? "There may be a few more after these." : "These are the last ones."}`
-          : later.length > 0 ? "You skipped the rest, so their items stay on your list." : "Nothing more to ask."
+          : later.length > 0 ? "You skipped the rest, so their items stay on your list." : inStep ? "The next step above asks one more." : "Nothing more to ask."
       }
       action={
         now.length > 0 && editable ? (
@@ -170,11 +201,11 @@ export function QuestionsPanel({ open = false }: { open?: boolean }) {
       }
     >
       <p className="fp-val-took" role="status" tabIndex={-1} ref={said}>{took === null ? "" : took.off > 0 ? `Saved. That took ${off(took.off)} off your list.` : "Saved."}</p>
-      {editable && now.length > 0 && <Group key={now.map((f) => f.fact_id).join()} facts={now} onTouch={asked.hold} onSaved={done(asked)} />}
+      {editable && now.length > 0 && <Group key={asked.key} facts={now} onTouch={asked.hold} onSaved={done(asked)} />}
       {editable && taken.facts.length > 0 && (
         <details className="fp-val-fold">
           <summary>{taken.facts.length} taken as yes from what you showed us</summary>
-          <Group key={taken.facts.map((f) => f.fact_id).join()} facts={taken.facts} because={because.current} onTouch={taken.hold} onSaved={done(taken)} />
+          <Group key={taken.key} facts={taken.facts} because={because.current} onTouch={taken.hold} onSaved={done(taken)} />
         </details>
       )}
       {answered.length > 0 && (

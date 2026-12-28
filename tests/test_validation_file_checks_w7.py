@@ -8,6 +8,7 @@ import re
 import struct
 import subprocess
 import tarfile
+import time
 import zipfile
 import zlib
 from collections.abc import Callable
@@ -15,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from codaf.security.secret_patterns import SECRET_PATTERNS
 from codaf.validation import file_checks
 from codaf.validation.file_checks import MAX_BYTES, REFUSALS, CheckedFile, FileRefused
 from codaf.validation.gateway import TemporaryFailure
@@ -244,6 +246,114 @@ def test_every_refusal_says_what_to_do_next() -> None:
     assert "editor" in REFUSALS["no_duration"]  # the file may already be an mp4
     for text in REFUSALS.values():
         assert len(re.findall(r"[.](?: |$)", text)) >= 2, text  # what is wrong, then the next step
+
+
+# --- passwords and tokens in text (#444) -----------------------------------------------------
+
+# Made up, one for each shape, and split so that no scanner takes this file for a leak
+SECRETS = {
+    "databricks_pat": "da" + "pi" + "0123456789abcdef" * 2,
+    "github_token": "gh" + "p_" + "A1b2" * 9,
+    "github_fine_grained": "github_" + "pat_" + "A1b2_C3d4" * 3,
+    "aws_access_key": "AK" + "IA" + "ABCD1234" * 2,
+    "private_key_pem": "-----BEGIN " + "RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA7x",
+    "openai_or_anthropic_key": "sk-" + "ant-" + "a1B2" * 7,
+    "databricks_oauth_secret": "do" + "se" + "0123456789abcdef" * 2,
+    "signed_token": ".".join(("ey" + "JhbGciOiJSUzI1NiJ9", "ey" + "JzdWIiOiJhY21lIn0", "c2ln" * 9)),
+    "url_password": "postgresql://sync:" + "Tr0ub4dor" + "@db.example.com/main",
+    "labelled_password": "password = " + "'Tr0ub4dor&3'",
+}
+
+
+def test_there_is_a_made_up_secret_and_words_for_each_shape() -> None:
+    names = [name for name, _ in file_checks.SECRET_SHAPES]
+    assert sorted(names) == sorted(SECRETS) == sorted(file_checks.SECRET_WORDS)
+    assert {name for name, _ in SECRET_PATTERNS} < set(names)
+
+
+@pytest.mark.parametrize("name", SECRETS)
+@pytest.mark.parametrize("ending", ["md", "txt"])
+def test_a_text_file_with_a_secret_is_refused_by_its_kind(name: str, ending: str) -> None:
+    text = f"# Set-up\r\n\r\nCall the API with this: {SECRETS[name]}\r\nThen wait.\r\n"
+    for content in (text.encode(), b"\xef\xbb\xbf" + text.encode()):
+        assert refusal("other", f"notes.{ending}", content) == f"secret_{name}"
+    assert file_checks.SECRET_WORDS[name] in REFUSALS[f"secret_{name}"]
+
+
+@pytest.mark.parametrize("text", [
+    '"password": "Tr0ub4dor&3"', "**Password:** Tr0ub4dor", "DB_PASSWORD=Tr0ub4dor",
+    "client_secret: Tr0ub4dor", "Client secret = Tr0ub4dor", "api-key: Tr0ub4dor",
+    "aws_secret_access_key = wJa1rXUt/nFEMI+K7", "passphrase:Tr0ub4dor",
+], ids=lambda text: re.split("[:=]", text)[0])
+def test_a_password_is_known_by_its_label(text: str) -> None:
+    assert file_checks.secret_in(f"Use {text} here") == "labelled_password"
+
+
+@pytest.mark.parametrize("ending", ["\\n\"\n+ \"MIIEow", "\r\nProc-Type: 4,ENCRYPTED", ""])
+def test_a_private_key_is_one_in_any_quoting(ending: str) -> None:
+    assert file_checks.secret_in("-----BEGIN " + "PRIVATE KEY-----" + ending) == "private_key_pem"
+
+
+# What notes about an integration really hold: nothing of it is a secret. Some are in two parts, for
+# the scanners that run before a commit and a release.
+ORDINARY = [
+    "token = dapiXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX", "token: dapi" + "0" * 32,
+    "Set DATABRICKS_TOKEN=dapi... first", "Authorization: Bearer <your-token>",
+    "export TOKEN=${TOKEN}", "password: ${DB_PASSWORD_1}", "password: <your-password-1>",
+    "password = os.environ['DB_PASSWORD_1']", "password = config.db.password1",
+    "client_secret: {{secrets/scope1/key1}}", "PASSWORD=DB_PASSWORD_1", "api_key: YOUR_API_KEY_1",
+    "Secret key: AES-256-GCM", "API key: 32-character text", "password: ********1",
+    "Password: required since version 2", "The password is asked for once.",
+    "gh" + "p_" + "x" * 36, "gh" + "p_YourTokenGoesHereYourToken", "AK" + "IA" + "IOSFODNN7EXAMPLE",
+    "sk-" + "ant-your-key-goes-here-0123456789", "class sk-" + "estimator-doc-link-wrapper-fitted",
+    "postgresql://user:" + "password@localhost:5432/db", "jdbc://token:<token1>@host",
+    "https://x.example.com:8080/a@1", "postgresql://sync:" + "${PGPASSWORD1}@db/main",
+    "A key starts with -----BEGIN " + "PRIVATE KEY-----.",
+    "-----BEGIN " + "PRIVATE KEY-----\n<your key>\n-----END PRIVATE KEY-----",
+    "-----BEGIN " + "PRIVATE KEY-----\nXXXXXXXX", "-----BEGIN " + "PRIVATE KEY-----\\n...",
+    "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0", "-----BEGIN CERTIFICATE-----\nMIIBIjANB",
+    hashlib.sha256(b"a").hexdigest(),
+    "commit 0f3c2b1a0f3c2b1a0f3c2b1a0f3c2b1a0f3c2b1a", "sha256:" + "0123456789abcdef" * 4,
+    "warehouse 1a2b3c4d5e6f7a8b", "id 5f0c6d1e-8a43-4f1b-9c55-0d2f7f9a1b3c",
+    "User-Agent: PyDatabricksSqlConnector/3.1.0 (Acme_Sync/1.2)", "Acme_Sync/1.2",
+    "https://docs.databricks.com/aws/en/dev-tools/auth/oauth-m2m#step-1",
+]
+
+
+@pytest.mark.parametrize("text", ORDINARY, ids=lambda text: text[:30])
+def test_ordinary_notes_and_placeholders_pass(text: str) -> None:
+    assert check("other", "notes.md", f"# Notes\n\n{text}\n".encode()) == CheckedFile(
+        "text/markdown"
+    )
+
+
+def test_a_placeholder_does_not_hide_the_secret_after_it() -> None:
+    for name, secret in SECRETS.items():
+        text = "\n".join(("dapi" + "x" * 32, *ORDINARY, secret))
+        assert file_checks.secret_in(text) == name
+
+
+def test_a_secret_is_found_wherever_it_is_in_a_long_text() -> None:
+    edge = file_checks._SEARCH_CHARS
+    for name, secret in SECRETS.items():
+        for at in (edge - len(secret) - 1, edge - len(secret) // 2, edge, 2 * edge + 7):
+            assert file_checks.secret_in(" " * at + secret + " " * 50) == name
+
+
+@pytest.mark.parametrize("piece", [
+    "a", "eyJ", "-eyJ", ".eyJaaaaaaaaaa", "sk-", "dapi", "0", "a://", "a://b:", "password",
+    "password=", "-----BEGIN ", "-----BEGIN " + "PRIVATE KEY-----.", "ghp_a", " ",
+    "password: xx1xxxxx ", "dapi" + "0" * 24 + " ",
+], ids=lambda piece: piece[:16].strip() or "space")
+def test_looking_for_secrets_takes_time_in_step_with_the_size(piece: str) -> None:
+    """Hostile text cannot make it slow: ten times the text, never a hundred times the time."""
+    def seconds(size: int) -> float:
+        text = (piece * (size // len(piece) + 1))[:size]
+        began = time.process_time()
+        file_checks.secret_in(text)
+        return time.process_time() - began
+
+    assert seconds(1_000_000) < 30 * max(seconds(100_000), 0.005)
 
 
 # --- code and archives -----------------------------------------------------------------------

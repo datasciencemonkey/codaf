@@ -1,3 +1,4 @@
+import type { FirstRunMemory } from "./firstRunMemory";
 import type { ApprovalView, RunsView, RunView } from "../api/types";
 
 /**
@@ -123,9 +124,6 @@ function lineFor(
       return "Your first pull request is in Shipped.";
   }
 }
-
-/** What this browser remembers (`localStorage`): the tutorial began here, or it is over. */
-export type FirstRunMemory = "started" | "done" | null;
 
 /**
  * Whether the tutorial shows (§2.9): on an empty install, and through its own first run after
