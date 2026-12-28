@@ -576,6 +576,30 @@ def test_audit_pins_app_yaml_to_the_marketplace_build_variant(tmp_path: Path) ->
     assert any("app.yml" in e for e in audit_repo(root))
 
 
+def test_audit_requires_the_health_check_in_app_yaml(tmp_path: Path) -> None:
+    """#448: without it Databricks replaces a working app with one that never started."""
+    import yaml
+
+    root = _copy_minimal_repo(tmp_path)
+    original = yaml.safe_load((root / "app.yaml").read_text())
+    assert not [e for e in audit_repo(root) if "health_check" in e]
+    good = {"path": "/api/health", "timeout_seconds": 300}
+    for bad in (
+        None,
+        "/api/health",
+        {**good, "path": "/api/health/ready"},
+        {**good, "timeout_seconds": 60},
+        {**good, "timeout_seconds": "300"},
+        {"path": "/api/health"},
+        {**good, "timeout": 300},
+    ):
+        app = {k: v for k, v in original.items() if k != "health_check"}
+        if bad is not None:
+            app["health_check"] = bad
+        (root / "app.yaml").write_text(yaml.safe_dump(app, sort_keys=False))
+        assert any("health_check" in e and "app.yaml" in e for e in audit_repo(root)), bad
+
+
 def test_audit_rejects_target_level_app_config_without_env(tmp_path: Path) -> None:
     """If a target's config map replaced the base one, the env wiring would vanish with it."""
     root = _copy_minimal_repo(tmp_path)

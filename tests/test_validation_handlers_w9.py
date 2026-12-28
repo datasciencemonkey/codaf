@@ -46,7 +46,7 @@ from test_validation_runner_w9 import OWNER, Rig, rig  # noqa: F401 - rig is a f
 HOST = "https://workspace.example.com"
 PRIVATE = "/Volumes/main/pf/private"
 CLIP = mp4(track(b"vide"), track(b"soun"), header=mvhd(10_000))  # ten seconds, with sound
-MOMENT = {"start_s": 1, "end_s": 2, "what": "It syncs", "on_screen": "Sync\u202e done"}
+MOMENT = {"start": "0:01", "end": "0:02", "what": "It syncs", "on_screen": "Sync\u202e done"}
 SUPPORTS = {"answer": "supports", "moments": [MOMENT]}
 SQL, API = "connected.telemetry.sql", "connected.telemetry.api"
 
@@ -168,12 +168,13 @@ async def test_a_demo_goes_from_upload_to_answers(case: Case) -> None:
     fid = await case.upload("demo", "demo.mp4", CLIP)
 
     def model(prompt: str) -> Any:
-        if prompt.startswith(demo.POINTS_PROMPT):
-            return [{"start_s": 3, "what": "Writes a\u0000 table", "evidence": "orders"}]
+        if prompt.startswith("This is a recorded product demo. List"):
+            return [{"start": "0:03", "what": "Writes a\u0000 table", "evidence": "orders"}]
         if prompt.startswith("Choose the partner type"):
             assert "Writes a table" in prompt and "It syncs data" in prompt
             return {"track": "connected_isv", "reason": "It connects."}
-        assert "It syncs data" in prompt and "Writes a table" in prompt
+        assert "It syncs data" in prompt
+        assert '{"start": "0:03", "what": "Writes a table"}' in prompt
         return SUPPORTS
 
     case.fake.model = model
@@ -428,6 +429,35 @@ async def test_a_failed_model_call_keeps_the_answers_before_it(
         assert len(await case.answers()) == 2 and len(case.fake.asked) == 3
 
 
+async def test_times_after_the_end_twice_spoil_one_item_and_not_the_next(case: Case) -> None:
+    await case.open()
+    fid = await case.upload("demo", "demo.mp4", CLIP, checked=True)
+    await case.work("match_evidence", SQL, API, file_id=fid)
+    late = {"answer": "supports", "moments": [MOMENT, {**MOMENT, "start": "1:10", "end": "1:11"}]}
+    case.fake.model = lambda prompt: late if len(case.fake.asked) <= 2 else SUPPORTS
+    await case.run()
+    assert [a[3] for a in await case.answers()] == ["unusable", "supports"]
+    assert len(case.fake.asked) == 3 and (await case.rig.row())["state"] == "done"
+
+
+async def test_a_demo_read_with_wrong_times_stores_none_and_check_reads_it_again(
+    case: Case,
+) -> None:
+    await case.open()
+    await case.upload("demo", "demo.mp4", CLIP)
+    point = {"start": "0:03", "what": "Writes a table", "evidence": "orders"}
+    case.fake.model = lambda prompt: [point, {**point, "start": "1:10"}]
+    await case.run()
+    now = await case.now()
+    (read,) = [w for w in now.work if w["kind"] == "read_demo"]
+    assert (read["state"], read["error_code"], now.points) == ("failed", "invalid_reply", [])
+    assert len(case.fake.asked) == 2
+    case.fake.model = lambda prompt: [point]
+    await record.request_check(case.db, case.vid, owner=OWNER)
+    await case.run()
+    assert [p["start_s"] for p in (await case.now()).points] == [3]
+
+
 async def test_a_volume_the_owner_may_not_read_says_what_to_ask_for(case: Case) -> None:
     await case.open()
     await case.upload("demo", "demo.mp4", CLIP)
@@ -476,7 +506,7 @@ async def test_nothing_is_read_or_stored_for_a_cycle_that_was_sent(case: Case) -
 
     async def send() -> Any:
         await case.sql("UPDATE codaf.validation_cycles SET sent_at = NOW()")
-        return [{"start_s": 3, "what": "Writes a table", "evidence": "orders"}]
+        return [{"start": "0:03", "what": "Writes a table", "evidence": "orders"}]
 
     case.fake.model = lambda prompt: send()
     await case.run()
