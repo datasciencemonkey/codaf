@@ -9,6 +9,8 @@ Code: `_not_named` in `backend/codaf/api/validations.py`, `_against` in `backend
   already (the points read in a clip), so it costs no model call, and no answer about an item changes. A product can be
   renamed or have two names, so confirming the points is the answer. The step's words do not repeat the name: the agent
   reads them too, and a name is the partner's.
+- **It is asked once.** The first answer about a moment of a clip that is still there is the answer to it, so neither the
+  next moment nor a later clip asks again. Nothing is stored for this.
 - **It misses some wrong demos on purpose.** One clip that names the product or the partner is enough, so another product
   of the same partner, or a wrong second clip, is not asked about.
 - **The agent took back which file it was because its state never had the name.** Each item now has `against`: the files,
