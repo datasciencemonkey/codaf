@@ -44,7 +44,7 @@ from codaf.db.lakebase import (
     enforce_tls_conninfo,
     redact_dsn,
 )
-from codaf.db.migrations import run_migrations
+from codaf.db.migrations import refuse_schema_of_another_install, run_migrations
 from codaf.editions import load_parts
 from codaf.genie.client import GenieOneClient
 from codaf.interfaces.components import (
@@ -201,7 +201,9 @@ async def bootstrap_runtime(
     """Connect AsyncConnectionPool to Postgres, run migrations, and yield BootstrappedRuntime.
 
     Raises ``codaf.auth.cred_key.CredKeyUnavailableError`` before anything is served when no
-    credential-encryption key can be found or created (#195); ``codaf.server`` then boots locked.
+    credential-encryption key can be found or created (#195), and
+    ``codaf.db.migrations.SchemaOfAnotherInstallError`` when the database belongs to another
+    install (#448); ``codaf.server`` then boots locked.
     """
     ws_host = (
         workspace_host or os.environ.get("DATABRICKS_HOST") or f"https://{settings.app_host}"
@@ -260,6 +262,11 @@ async def bootstrap_runtime(
             "production to enforce Lakebase app-SP-only grants."
         )
     async with pool:
+        # #448: before the key, which cannot help on another install's database (run_migrations
+        # checks again under its lock). With no key and no database either, this ends the start
+        # with the database's message: a locked screen would pass the health check
+        async with pool.connection() as conn:
+            await refuse_schema_of_another_install(conn)
         # #195 / §6.5: the key lives in a secret scope (or the env), never in Lakebase; the pool
         # only serialises its first-boot creation across instances.
         resolved_key = await resolve_cred_key(
