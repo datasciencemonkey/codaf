@@ -528,7 +528,7 @@ type Route = [method: string, pattern: RegExp, handle: (m: RegExpMatchArray, bod
 
 /** `_start_again` in `record.py`: all that counts comes along, and the code and the logs are looked at again first. */
 function startAgain(v: FakeValidation, everything = false) {
-  if (everything) takeAway(v, v.sentAt ? "The package of that check was written, and a new check was started after this." : "A new check was started after this.", (e) => e.source !== "partner");
+  if (everything) takeAway(v, v.sentAt ? "The package of that check was written, and a new check was started after this." : "A new check was started after this.", (e) => !["partner", "repo", "log"].includes(e.source));
   const has = (source: Evidence["source"]) => Object.values(v.evidence).some((all) => all.some((e) => e.source === source));
   const again = [...(v.repo ? [work("repo_review", "running", null)] : []), ...(has("log") ? [work("log_check", "running", null)] : [])];
   const evidence = Object.fromEntries(Object.entries(v.evidence).map(([id, all]) => [id, all.map((e) => ({ ...e, from_check: e.from_check ?? v.cycle }))]));

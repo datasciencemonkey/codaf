@@ -508,7 +508,7 @@ it("compares everything again only when asked to, and says what that costs", asy
   await press("Check everything again");
   await waitFor(() => expect(world(api, "sent").cycle).toBe(2));
   const said = Object.values(world(api, "sent").evidence).flat();
-  expect(said.map((e) => e.source)).toEqual(["partner"]); // only the partner's words, which nobody can ask again
+  expect(said.map((e) => e.source).filter((s) => !["repo", "log"].includes(s))).toEqual(["partner"]); // what a new look at the code or the logs has not replaced yet stays too
 });
 
 describe("a new check on the page that sent the last one", () => {
