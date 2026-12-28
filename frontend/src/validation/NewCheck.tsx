@@ -54,7 +54,7 @@ export function NewCheck({ primary = false }: { primary?: boolean }) {
       <p className="fp-val-note">
         <Kept />
         {view.next_step.code === "send_package" && " The package you approved is not sent."}
-        {view.sent_at && " What you already sent is not changed."}
+        {view.sent_at && " The package in your outbox stays as it is."}
       </p>
       <div className="fp-val-row fp-val-actions">
         <button ref={cancel} type="button" className="fp-text-btn" disabled={busy} onClick={close}>Cancel</button>

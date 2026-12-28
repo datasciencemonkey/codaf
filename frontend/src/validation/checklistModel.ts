@@ -36,7 +36,7 @@ export function checklistGroups(
   const bad = is("failed", "conflict");
   const asks = (i: ChecklistItem) => bad(i) && i.applies_when.some((f) => unanswered.includes(f));
   return [
-    group("ask", "Answer first", "Something you showed speaks against these, but they may not apply to your product. Each has a question to answer before you can send.", FIRST, asks),
+    group("ask", "Answer first", "Something you showed speaks against these, but they may not apply to your product. Each has a question. For a must-have, you cannot send before you answer it.", FIRST, asks),
     group("fix", "Fix first", "Something you showed speaks against these. They stop you from sending.", FIRST, (i) => bad(i) && !asks(i)),
     group("todo", sent ? "Without evidence" : "Show next", sent ? "Nothing showed these when it was sent." : "Each one you show raises your score.", FIRST, is("open", "unclear", "shown", "partly")),
     group("told", "You told us", "Databricks will check these. They earn no points until something shows them.", 0, is("claimed")),

@@ -16,6 +16,10 @@ import { useDoing, useReading } from "./useValidation";
 /** A 5xx that says for sure that nothing was sent. Any other one leaves it open. */
 const REFUSED: readonly (string | undefined)[] = [NOT_READY, "storage_refused", "outside_outbox", "settings_missing"];
 
+/** The outbox is the partner's own: nothing here may read as if Databricks had it (#438). */
+const IN_OUTBOX = "A package of this check is already in your outbox. Start a new check to change anything.";
+const NOT_SURE = "We do not know yet if the package is in your outbox.";
+
 /** The package, read again whenever the validation was: anything in it may have changed. */
 function usePackage() {
   const { id, view } = usePage();
@@ -89,8 +93,10 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
   const failed = approving.error ?? sending.error;
   const late = failed?.code === ALREADY_SENT;
   const heard = (err: unknown) => {
-    if (err instanceof ApiError && err.code === ALREADY_SENT) onLate(err);
-    return err;
+    if (!(err instanceof ApiError) || err.code !== ALREADY_SENT) return err;
+    const late = new ApiError(err.status, IN_OUTBOX, ALREADY_SENT);
+    onLate(late);
+    return late;
   };
 
   const showNew = () => {
@@ -127,7 +133,7 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
       latest.put(before);
       if (before.state === "written") read(); // this page had not heard
       if (before.manifest_sha256 !== shown.manifest_sha256) {
-        if (before.state === "written") throw heard(new ApiError(409, "This was already sent. Start a new check to change anything.", ALREADY_SENT));
+        if (before.state === "written") throw heard(new ApiError(409, IN_OUTBOX, ALREADY_SENT));
         return;
       }
       if (before.state === "written") return;
@@ -195,7 +201,7 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
           {unchecked ? (
             <>
               <p className="fp-val-note">
-                {unsure ? "We do not know yet if it arrived. Check again to find out." : "We could not check that this is still the package you approved, so it cannot be sent now."}
+                {unsure ? `${NOT_SURE} Check again to find out.` : "We could not check that this is still the package you approved, so it cannot be sent now."}
               </p>
               <button type="button" className="fp-val-quiet fp-val-start" onClick={latest.read}>Check again</button>
             </>
@@ -207,7 +213,7 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
       )}
       {late || stale || (unsure && unchecked) ? null : unsure && approved ? (
         <p className="fp-val-soon" role="alert">
-          We do not know yet if it arrived. Send it again: it is the same package in the same place, so it can never be there twice.
+          {NOT_SURE} Send it again: it is the same package in the same place, so it can never be there twice.
         </p>
       ) : (
         <>

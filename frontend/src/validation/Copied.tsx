@@ -102,7 +102,7 @@ export function AskedPanel() {
       note="Copy their question in here. PartyFact has no link to Databricks and cannot see what they ask. A new check opens for you to answer it, and your next package has the question and your answer."
     >
       <CopyIn opens />
-      <p className="fp-val-note"><Kept /> What you already sent is not changed.{view.cycle.repo && ` If you changed ${view.cycle.repo} for this, push that first.`}</p>
+      <p className="fp-val-note"><Kept /> The package in your outbox stays as it is.{view.cycle.repo && ` If you changed ${view.cycle.repo} for this, push that first.`}</p>
     </Panel>
   );
 }

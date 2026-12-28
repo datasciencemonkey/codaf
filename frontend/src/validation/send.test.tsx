@@ -72,7 +72,7 @@ describe("reading and sending the package", () => {
     api.fake.world.failures["GET /api/validations/approved/package"] = BAD_GATEWAY;
     await hold();
     await screen.findByText(/could not check/);
-    expect(screen.queryByText(/do not know yet if it arrived/)).toBeNull();
+    expect(screen.queryByText(/do not know yet if the package is in your outbox/)).toBeNull();
     delete api.fake.world.failures["GET /api/validations/approved/package"];
     await press("Check again");
     await screen.findByRole("button", { name: "Hold to send" });
@@ -135,7 +135,7 @@ describe("reading and sending the package", () => {
     if (between) vi.spyOn(api.validations, "getPackage").mockResolvedValueOnce(shown);
     if (readsFail) Object.assign(api.fake.world.failures, { [PACKAGE]: BAD_GATEWAY, "GET /api/validations/approved": BAD_GATEWAY });
     await hold();
-    await screen.findByText("This was already sent. Start a new check to change anything.");
+    await screen.findByText("A package of this check is already in your outbox. Start a new check to change anything.");
     expect(screen.queryByRole("button", { name: /Hold to send|Approve this/ })).toBeNull();
     expect(screen.queryByText(/Send it again|It has not been sent yet|do not know yet/)).toBeNull();
     if (readsFail) {
@@ -146,7 +146,7 @@ describe("reading and sending the package", () => {
     const panel = await screen.findByRole("region", { name: "What is in your package" });
     await within(panel).findByText("Another tab wrote this.");
     // Why the press did not send is still there to read
-    expect(screen.getByText("This was already sent. Start a new check to change anything.")).toBeTruthy();
+    expect(screen.getByText("A package of this check is already in your outbox. Start a new check to change anything.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Hold to send|Approve this/ })).toBeNull();
     expect(sends(api, "approved")).toBe(between ? 1 : 0);
     expect(world(api, "approved").sent!.manifest_sha256).toBe(other.manifest_sha256);
@@ -313,7 +313,7 @@ describe("reading and sending the package", () => {
     api.fake.world.validations.sendAnswers = lost;
     const { unmount } = open(api, "approved");
     await hold();
-    expect((await screen.findByRole("alert")).textContent).toMatch(/do not know yet if it arrived.*never be there twice/);
+    expect((await screen.findByRole("alert")).textContent).toMatch(/do not know yet if the package is in your outbox.*never be there twice/);
     await hold();
     await sent();
     unmount();
@@ -358,7 +358,7 @@ describe("reading and sending the package", () => {
       return send(...a);
     });
     await hold();
-    await screen.findByText("We do not know yet if it arrived. Check again to find out.");
+    await screen.findByText("We do not know yet if the package is in your outbox. Check again to find out.");
     expect(screen.queryByText(/It has not been sent yet/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Hold to send" })).toBeNull();
     delete api.fake.world.failures["GET /api/validations/approved/package"];
@@ -487,7 +487,7 @@ describe("a new check", () => {
     await press("Check my latest code");
     const box = screen.getByRole("group", { name: "Start a new check" });
     expect(document.activeElement).toBe(within(box).getByRole("button", { name: "Cancel" }));
-    expect(box.textContent).toMatch(/newest commit in acme\/reports.*told us in words stay, and so does what we already compared\. We look at your newest code again first\. Until that is done, what was found there before still counts, and you cannot approve a package\. What you already sent is not changed/);
+    expect(box.textContent).toMatch(/newest commit in acme\/reports.*told us in words stay, and so does what we already compared\. We look at your newest code again first\. Until that is done, what was found there before still counts, and you cannot approve a package\. The package in your outbox stays as it is/);
     expect(count(api, "POST /api/validations/sent/cycles")).toBe(0);
     await act(async () => fireEvent.click(within(box).getByRole("button", { name: "Start a new check" })));
     await waitFor(() => expect(world(api, "sent")).toMatchObject({ cycle: 2, sentAt: null, commit: null }));
