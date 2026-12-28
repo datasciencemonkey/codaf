@@ -33,6 +33,6 @@ On the page (`ItemQuestion` in `QuestionSet.tsx`, `answerFirst` in `questions.ts
 - **A question is once on the page.** `QuestionsPanel` leaves out the one in the step, also from a group with unsaved
   choices: saved later, such a choice would replace the answer given in the step.
 - **Other such items are under "Answer first"**, not "Fix first", with the question in the row and no way to clear them yet.
-- **`PackageDesk` says before the approval** how many questions had no answer, because the package does not.
+- **`PackageDesk` says before the approval** how many questions had no answer. The package names them at each item (`unanswered`, #487).
 - **To see it:** `npm run dev:fake`, then `#validations/question?fake=validationWaits`. A fake validation that is stuck on
   an item with a question needs that answer in its `facts`, or the step asks for it.
