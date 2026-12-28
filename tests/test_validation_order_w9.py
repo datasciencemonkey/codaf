@@ -636,7 +636,7 @@ async def test_a_changed_question_makes_check_ask_again(
             await reader
     assert len(sent) == len(readers)
     digest = hashlib.sha256(json.dumps(sent, sort_keys=True).encode()).hexdigest()[:16]
-    assert (compared.READER_VERSION, digest) == (1, "6cd15cb1fc2ee165")
+    assert (compared.READER_VERSION, digest) == (2, "54b1c1ada62c3b5f")
 
 
 async def test_what_an_answer_was_asked_with(

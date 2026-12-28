@@ -242,9 +242,12 @@ function approvedOne(): FakeValidation {
   return v;
 }
 
+/** As `package.py` names it: ids only, directly in the outbox. */
+const outboxPath = (v: FakeValidation) => `${VOLUMES.outbox_volume}/${hex(`${v.id}-c${v.cycle}`).slice(0, 32)}-${hex(v.id).slice(0, 32)}.zip`;
+
 function sentOne(): FakeValidation {
   const v = ready("sent", "Acme Classic");
-  v.sent = { ...packageView(v), state: "written", can_send: false, stops: ["already_sent"], approved_at: "2026-12-20T09:58:00Z", written_at: "2026-12-20T10:00:00Z" };
+  v.sent = { ...packageView(v), state: "written", can_send: false, stops: ["already_sent"], approved_at: "2026-12-20T09:58:00Z", written_at: "2026-12-20T10:00:00Z", package_path: outboxPath(v) };
   v.sentAt = "2026-12-20T10:00:00Z";
   return v;
 }
@@ -281,7 +284,7 @@ function packageView(v: FakeValidation): PackageView {
   const approved = isApproved(v, sha);
   return {
     state: approved ? "approved" : "draft", manifest, manifest_sha256: sha, can_send: view.can_send, stops: view.stops,
-    approved_at: approved ? AT : null, written_at: null,
+    approved_at: approved ? AT : null, written_at: null, package_path: null,
   };
 }
 const isApproved = (v: FakeValidation, sha: string) => v.approved === sha;
@@ -337,7 +340,7 @@ const TEXT: Record<NextStep["code"], [NextStep["who"], string]> = {
   review_facts: ["you", "Your answers rule out every item, so nothing can be checked. Go over them again."],
   review_package: ["you", "Read exactly what will be sent, then approve it."],
   send_package: ["you", "Send the package you approved."],
-  wait_for_databricks: ["databricks", "Ready for Databricks to review. A partner engineer makes the final decision."],
+  wait_for_databricks: ["you", "Databricks does not have your package yet. Tell your Databricks partner contact, often your partner engineer, that it is ready."],
 };
 
 const UNPROVEN = new Set(["open", "unclear", "claimed", "shown", "partly"]);
@@ -394,7 +397,7 @@ export function validationView(v: FakeValidation): ValidationView {
       cycle_id: `${v.id}-c${v.cycle}`, number: v.cycle, origin: v.cycle > 1 ? "repeated" : "first", is_open: !v.sentAt, started_at: AT, checklist: v.track ? `${v.track}@1` : null,
       checklist_status: v.track ? "draft" : null, checklist_changed: false, repo: v.repo, source_file_id: null, commit_sha: v.commit,
     },
-    items, facts, points: v.points, files: v.files, work: v.work, alerts: v.alerts, outbox_leftover: v.leftover,
+    items, facts, points: v.points, files: v.files, work: v.work, alerts: v.alerts, package_path: v.sent?.package_path ?? null, outbox_leftover: v.leftover,
   };
 }
 
@@ -535,7 +538,7 @@ export function validationRoutes(world: ValidationsWorld, changed: (id: string) 
         return refuse(409, "package_changed", "Something changed since the package was approved. Review it and approve it again.");
       if (!told && now.state !== "approved") return refuse(409, "not_approved", "Review the package and approve it before you send it.");
       if (!told || told.anyway) {
-        v.sent = { ...now, state: "written", can_send: false, stops: ["already_sent"], written_at: AT };
+        v.sent = { ...now, state: "written", can_send: false, stops: ["already_sent"], written_at: AT, package_path: outboxPath(v) };
         v.sentAt = AT;
         changed(v.id);
       }

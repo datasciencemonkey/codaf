@@ -1997,7 +1997,7 @@ def _long_name_fits_the_step_card(page: Any, pg_dsn: str) -> None:
                 }"""
             )
             assert outside == [], (width, outside)
-            assert "Sent" in card.inner_text() and "makes the final decision." in card.inner_text()
+            assert "that it is ready." in card.inner_text()
     page.set_viewport_size(before)
 
 
@@ -2184,10 +2184,24 @@ def _check_validation_screens_379(
             assert files_api.within("/Volumes/main/partyfact/partyfact_outbox") == {}
             hold.hover()
             page.mouse.down()
-            ready = "Ready for Databricks to review. A partner engineer makes the final decision."
+            ready = (
+                "Databricks does not have your package yet. Tell your Databricks partner contact,"
+                " often your partner engineer, that it is ready."
+            )
             _step(ready)
             page.mouse.up()
             _step(ready, other)  # the other tab hears of it
+            # Where it is and whom to tell (#438), and nothing that only a receipt could prove
+            ((outbox_path, _),) = files_api.within(
+                "/Volumes/main/partyfact/partyfact_outbox"
+            ).items()
+            for tab in (page, other):
+                desk = tab.locator(".fp-val-desk")
+                desk.get_by_text(outbox_path, exact=True).wait_for()
+                desk.get_by_role("button", name="Copy the path").wait_for()
+                message = desk.get_by_role("group", name="A message to send").inner_text()
+                assert "Acme Sync" in message and outbox_path in message
+                assert "With Databricks now" not in tab.inner_text("body")
             _shot("sent")
             (sent,) = files_api.within("/Volumes/main/partyfact/partyfact_outbox").values()
             with zipfile.ZipFile(io.BytesIO(sent)) as package:
@@ -2195,6 +2209,14 @@ def _check_validation_screens_379(
                 assert len(package.namelist()) == 3  # the manifest, the demo and the diagram
             files_api.files.clear()
             other.close()
+            page.get_by_role("link", name="All validations").click()
+            row = page.get_by_role("list", name="Validations").get_by_role("article")
+            row.get_by_text("In your outbox", exact=True).wait_for()
+            assert ready in row.inner_text()
+            assert "With Databricks now" not in page.inner_text("body")
+            _shot("sent-list")
+            row.get_by_role("link", name="Acme Sync").click()
+            _step(ready)
             _long_name_fits_the_step_card(page, pg_dsn)
             seen.csp.extend(page.evaluate("window.__csp"))
             ctx.close()

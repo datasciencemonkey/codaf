@@ -330,7 +330,11 @@ def test_a_partner_reads_who_can_fix_it_and_how_on_the_marketplace_page() -> Non
                 "X-Forwarded-Access-Token": f"tok:{ME}",
             }
         ).new_page()
-        for words in (setup_help.NO_DATABASE, setup_help.CREATOR_NOT_A_PERSON):
+        for words in (
+            setup_help.NO_DATABASE,
+            setup_help.DATABASE_OF_ANOTHER_INSTALL,
+            setup_help.CREATOR_NOT_A_PERSON,
+        ):
             with _marketplace(
                 InstallOwnerBinding(unavailable_reason="detail", unavailable_help=words)
             ) as url:
