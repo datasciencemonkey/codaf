@@ -1539,6 +1539,18 @@ class PackageEarlierView(View):
     items: list[PackageEarlierItemView]
 
 
+class PackagePageHashView(View):
+    entry: str = Field(description="Its name inside the zip")
+    sha256: str
+
+
+class PackagePagesView(View):
+    """What the manifest says about the pages that a person reads."""
+
+    layout: int = Field(description="Which layout of the app they were made with")
+    files: list[PackagePageHashView]
+
+
 class PackageManifestView(View):
     """Exactly what is sent. A test puts the manifest together again from this view alone, so a
     field that is sent and not shown fails there."""
@@ -1574,8 +1586,41 @@ class PackageManifestView(View):
     )
     facts: list[PackageFactView]
     items: list[PackageItemView]
+    pages: PackagePagesView | None = Field(description="Null: a package from before it had any")
     commit_sha: str | None
-    app_version: str
+    app_version: str = Field(
+        description="Of the app that built it. Once approved, of the one that ran then: an update"
+        " changes nothing that was approved"
+    )
+
+
+class PackageChangeView(View):
+    field: str = Field(description="A field at the top of manifest.json, by its name there")
+    by_update: bool = Field(
+        description="An update of the app added or dropped something in it, and no value is"
+        " different. False: a value is different, whoever changed it"
+    )
+
+
+class PackageApprovalEndedView(View):
+    """Why an approval no longer counts: the contents are others, or the outbox is. A new version
+    of the app alone never ends one."""
+
+    app_version: str = Field(description="Of the app that ran when the owner approved")
+    outbox_changed: bool = Field(
+        description="A send that failed may have left it in the outbox used before"
+    )
+    changes: list[PackageChangeView] = Field(
+        description="Empty if only the outbox is another one"
+    )
+
+
+class PackagePageView(View):
+    entry: str = Field(description="Its name inside the zip, as in the manifest")
+    html: str = Field(
+        description="Exactly what is in the zip: a whole page with untrusted text in it, escaped."
+        " Show it only in a frame with an empty sandbox attribute"
+    )
 
 
 class PackageView(View):
@@ -1586,6 +1631,13 @@ class PackageView(View):
     manifest_sha256: str = Field(description="Approve sends this back, to approve what was shown")
     can_send: bool
     stops: list[ValidationStop]
+    approval_ended: PackageApprovalEndedView | None = Field(
+        description="Only for a draft that the owner approved before it changed"
+    )
+    pages: list[PackagePageView] | None = Field(
+        description="The pages a Databricks engineer reads, in the order to read them. Null: a"
+        " package from before it had any, or one whose pages this version cannot make again"
+    )
     approved_at: str | None
     written_at: str | None
     package_path: str | None = Field(description="As in ValidationView; null unless written")

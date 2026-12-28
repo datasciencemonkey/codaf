@@ -8488,6 +8488,58 @@
         ],
         "title": "OwnerView"
       },
+      "PackageApprovalEndedView": {
+        "properties": {
+          "app_version": {
+            "type": "string",
+            "title": "App Version",
+            "description": "Of the app that ran when the owner approved"
+          },
+          "outbox_changed": {
+            "type": "boolean",
+            "title": "Outbox Changed",
+            "description": "A send that failed may have left it in the outbox used before"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/PackageChangeView"
+            },
+            "type": "array",
+            "title": "Changes",
+            "description": "Empty if only the outbox is another one"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "app_version",
+          "outbox_changed",
+          "changes"
+        ],
+        "title": "PackageApprovalEndedView",
+        "description": "Why an approval no longer counts: the contents are others, or the outbox is. A new version\nof the app alone never ends one."
+      },
+      "PackageChangeView": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "title": "Field",
+            "description": "A field at the top of manifest.json, by its name there"
+          },
+          "by_update": {
+            "type": "boolean",
+            "title": "By Update",
+            "description": "An update of the app added or dropped something in it, and no value is different. False: a value is different, whoever changed it"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "field",
+          "by_update"
+        ],
+        "title": "PackageChangeView"
+      },
       "PackageEarlierItemView": {
         "properties": {
           "item_id": {
@@ -9126,6 +9178,17 @@
             "type": "array",
             "title": "Items"
           },
+          "pages": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PackagePagesView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null: a package from before it had any"
+          },
           "commit_sha": {
             "anyOf": [
               {
@@ -9139,7 +9202,8 @@
           },
           "app_version": {
             "type": "string",
-            "title": "App Version"
+            "title": "App Version",
+            "description": "Of the app that built it. Once approved, of the one that ran then: an update changes nothing that was approved"
           }
         },
         "additionalProperties": false,
@@ -9165,6 +9229,7 @@
           "left_out_points",
           "facts",
           "items",
+          "pages",
           "commit_sha",
           "app_version"
         ],
@@ -9196,6 +9261,71 @@
           "end_s"
         ],
         "title": "PackageMomentView"
+      },
+      "PackagePageHashView": {
+        "properties": {
+          "entry": {
+            "type": "string",
+            "title": "Entry",
+            "description": "Its name inside the zip"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "entry",
+          "sha256"
+        ],
+        "title": "PackagePageHashView"
+      },
+      "PackagePageView": {
+        "properties": {
+          "entry": {
+            "type": "string",
+            "title": "Entry",
+            "description": "Its name inside the zip, as in the manifest"
+          },
+          "html": {
+            "type": "string",
+            "title": "Html",
+            "description": "Exactly what is in the zip: a whole page with untrusted text in it, escaped. Show it only in a frame with an empty sandbox attribute"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "entry",
+          "html"
+        ],
+        "title": "PackagePageView"
+      },
+      "PackagePagesView": {
+        "properties": {
+          "layout": {
+            "type": "integer",
+            "title": "Layout",
+            "description": "Which layout of the app they were made with"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/PackagePageHashView"
+            },
+            "type": "array",
+            "title": "Files"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "layout",
+          "files"
+        ],
+        "title": "PackagePagesView",
+        "description": "What the manifest says about the pages that a person reads."
       },
       "PackagePointView": {
         "properties": {
@@ -9345,6 +9475,32 @@
             "type": "array",
             "title": "Stops"
           },
+          "approval_ended": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PackageApprovalEndedView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only for a draft that the owner approved before it changed"
+          },
+          "pages": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PackagePageView"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pages",
+            "description": "The pages a Databricks engineer reads, in the order to read them. Null: a package from before it had any, or one whose pages this version cannot make again"
+          },
           "approved_at": {
             "anyOf": [
               {
@@ -9388,6 +9544,8 @@
           "manifest_sha256",
           "can_send",
           "stops",
+          "approval_ended",
+          "pages",
           "approved_at",
           "written_at",
           "package_path"
