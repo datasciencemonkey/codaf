@@ -1,0 +1,23 @@
+---
+description: Items that apply only because nobody answered their question (#455) - what they may and may not do to the step, the send, the score and the package, and where each rule is
+---
+# A question nobody answered (#455)
+
+Code: `ItemResult.unanswered` and `can_send` in `backend/codaf/validation/status.py`, `_ask` and `_about` in
+`api/validations.py`, `_items` in `agent_state.py`.
+
+- **An unanswered question still counts as yes**, so no item is dropped. `unanswered` says that the item is here by
+  assumption. Its status is still what the evidence says ("failed"), so **a new use of `failed` or `conflict` must
+  look at `unanswered` too** before it says anything to or about the partner.
+- **Such an item stops a send as `question_unanswered`**, never as `must_pass_failed` or `must_pass_conflict`.
+  Once the answer is yes, the old rules apply. After a no, the item is `not_applicable`.
+- **The step asks one question, and only when it matters now**: something speaks against its item, or its item is the
+  next one to show. It comes before "your words changed, check again", because a no can save that check.
+- **An item that is only not shown never asks once the score is enough.** The package then holds the item with its
+  own status ("open"), counted in the score, and the question is missing from `facts`. The package has no field that
+  says "assumed": the reader has to compare `facts` with the checklist.
+- **A package never holds evidence against an assumed must-have.** Only must-haves have a question and proof today.
+  A checklist with such an item that is no must-have could be sent without the answer.
+- **After a no, what spoke against the item is still under the item**, as `not_applicable` with its evidence, and older
+  entries stay in `earlier_contradictions`. `compared.no_longer_counts` never looks at the answers: keep it so.
+- **The renewal alert "no longer holds"** (`runner.py`) does not look at `unanswered` yet.
