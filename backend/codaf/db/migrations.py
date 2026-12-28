@@ -1384,16 +1384,46 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
 )
 
 
+class SchemaOfAnotherInstallError(RuntimeError):
+    """The ``codaf`` schema exists, but this app's role does not own it (#448)."""
+
+    def __init__(self) -> None:
+        # Shown under "Details for support" to anyone who opens the app: no role or database name
+        super().__init__(
+            "The codaf schema in this database is owned by another Postgres role. PartyFact did "
+            "not read it, change it or give itself access."
+        )
+
+
+async def refuse_schema_of_another_install(conn: psycopg.AsyncConnection) -> None:
+    """Raise unless the ``codaf`` schema is missing or this role's own.
+
+    Ownership, not access: each app has its own service principal and creates the schema itself,
+    and an app that was merely granted access would share, and overwrite, another app's record.
+    """
+    cur = await conn.execute(
+        "SELECT 1 FROM pg_namespace WHERE nspname = 'codaf' "
+        "AND NOT pg_has_role(current_user, nspowner, 'USAGE')"
+    )
+    if await cur.fetchone() is not None:
+        raise SchemaOfAnotherInstallError
+
+
 async def run_migrations(
     conn: psycopg.AsyncConnection,
     *,
     app_sp_role: str | None = None,
     hmac_backfill: tuple[str, bytes] | None = None,
 ) -> None:
-    """Apply versioned schema migrations (per-version tx + lock_timeout) under advisory lock."""
+    """Apply versioned schema migrations (per-version tx + lock_timeout) under advisory lock.
+
+    Raises :class:`SchemaOfAnotherInstallError`, with nothing changed, when the schema belongs to
+    another install. Checked under the lock: two new installs may start on one database at once.
+    """
     validate_versioned_migrations(VERSIONED_MIGRATIONS)
     await conn.execute("SELECT pg_advisory_lock(%s)", (MIGRATION_ADVISORY_LOCK_KEY,))
     try:
+        await refuse_schema_of_another_install(conn)
         await conn.execute("CREATE SCHEMA IF NOT EXISTS codaf")
         await conn.execute(
             """

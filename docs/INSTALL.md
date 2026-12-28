@@ -36,7 +36,8 @@ private, and an outbox for the package. The app shows you the exact statements t
 For the install (ask your workspace admin if you can't do these yourself):
 
 1. **A Lakebase database** added to the app as a resource, with permission to connect and create.
-   The app keeps its records there. Without it the app stays locked.
+   The app keeps its records there. Without it the app stays locked. Use a **new, empty database
+   for each install**, a reinstall too: an install can't use a database that another one used.
 2. **Access to models.** You can use the `system.ai` models through Unity Gateway.
 3. **Only if needed: an encryption key.** On first start the app creates a secret scope named
    `partyfact-<app name>` and puts a key in it. If your workspace does not let the app create secret
@@ -79,8 +80,23 @@ If you see something else:
   use PartyFact" when that person has to install their own copy. Nobody can open the app until then.
 - **PartyFact is locked:** the encryption key is missing or changed. Put the original key back and
   restart. If the key is gone for good, "Details for support" in the box says how to accept the loss.
+- **This database belongs to another PartyFact install** (the first line under "This install can't
+  be claimed yet"): the box says how to give the app a new, empty one. The other install's data is
+  not touched.
 - **No PartyFact screen at all:** the app may not have started. If it can't reach its database, only
   the app's log says so. Open the app in Databricks and read its log.
+
+### Upgrade, reinstall or delete it
+
+- **Upgrade:** the app keeps its records. If the new version can't start, Databricks keeps the old
+  one running, as long as **Zero-downtime deployments** is on under *Settings → Compute*. New apps
+  have it on.
+- **Delete:** a new install can't open what this one saved: your validations, their results and
+  your conversation. Send what you need first. The database itself stays until someone deletes it,
+  and so do the files in your two volumes and any package in your outbox.
+- **Reinstall:** give the new app a new, empty database and a new name. An app with the old name
+  looks for the old app's encryption key, which it may not be allowed to read. Then claim it and
+  start again: upload your files once more.
 
 ### How a validation goes
 
