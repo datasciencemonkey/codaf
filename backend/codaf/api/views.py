@@ -1428,8 +1428,12 @@ class ValidationView(ValidationProgress):
     items: list[ChecklistItemView] = Field(description="Empty until a track is confirmed")
     facts: list[FactView]
     points: list[PointView]
-    questions: list[CopiedQuestionView] = Field(
-        description="What this check is to answer, oldest first"
+    questions: list[CopiedQuestionView] | None = Field(
+        description="What the partner copied in for this check to answer, oldest first"
+    )
+    last_sent_check: int | None = Field(
+        description="The number of the last check that was sent. Null: none was, so there is"
+        " nothing for Databricks to ask about yet"
     )
     files: list[FileView]
     demo_limit_s: int | None = Field(

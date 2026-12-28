@@ -733,6 +733,7 @@ def validation_view(
             )
             for q in now.questions
         ],
+        last_sent_check=cycle["last_sent"],
         files=[
             FileView(**{**{k: f[k] for k in FileView.model_fields},
                         "received_at": f["received_at"].isoformat()})

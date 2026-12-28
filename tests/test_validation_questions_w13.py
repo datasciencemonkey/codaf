@@ -50,6 +50,7 @@ async def test_a_question_opens_a_check_with_everything_and_the_package_names_it
     await record.add_claim(db_conn, vid, DOCS, "We have docs", owner=OWNER)
     await _refused("nothing_sent", _ask(db_conn, vid, ("Why?", None)))
     before = await _snap(db_conn, vid)
+    assert validation_view(before).last_sent_check is None
     assert "questions_copied_by_partner" not in build_manifest(before)[0]
     await _send(db_conn, vid)
 
@@ -61,6 +62,7 @@ async def test_a_question_opens_a_check_with_everything_and_the_package_names_it
             if old.status != r.status} <= of_logs
     assert {w["kind"] for w in now.work} <= {"log_check", "match_evidence", "read_diagram"}
     view = validation_view(now)
+    assert view.last_sent_check == 1
     docs = next(i for i in view.items if i.item_id == DOCS)
     said = [(e.words, e.from_check) for e in docs.evidence if e.source == "partner"]
     assert said == [("We have docs", 1)]

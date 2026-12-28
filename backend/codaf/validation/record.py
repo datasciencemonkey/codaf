@@ -611,11 +611,8 @@ async def add_questions(
         raise RecordError("question_empty")
     async with _tx(db) as conn:
         validation = await _lock(conn, validation_id, owner)
-        sent = await _one(
-            conn, "SELECT MAX(number) AS number FROM codaf.validation_cycles"
-            " WHERE validation_id = %s AND sent_at IS NOT NULL", validation_id,
-        )
-        if sent is None or sent["number"] is None:
+        last_sent = (await _snapshots(conn, [validation], evidence=False))[0].cycle["last_sent"]
+        if last_sent is None:
             raise RecordError("nothing_sent")
         cycle = await _newest_cycle(conn, validation_id)
         ref = cycle["checklist"]
@@ -637,7 +634,7 @@ async def add_questions(
             await _insert(
                 conn, "validation_questions", validation, question_id=_new_id(),
                 cycle_id=cycle_id, item_id=item_id, checklist=ref, words=words,
-                after_check=sent["number"],
+                after_check=last_sent,
             )
         return cycle_id
 
@@ -1206,7 +1203,8 @@ async def _snapshots(
         c["validation_id"]: c
         for c in await _all(
             conn,
-            "SELECT DISTINCT ON (validation_id) * FROM codaf.validation_cycles"
+            "SELECT DISTINCT ON (validation_id) *, MAX(number) FILTER (WHERE sent_at IS NOT NULL)"
+            " OVER (PARTITION BY validation_id) AS last_sent FROM codaf.validation_cycles"
             " WHERE validation_id = ANY(%s) ORDER BY validation_id, number DESC",
             ids,
         )

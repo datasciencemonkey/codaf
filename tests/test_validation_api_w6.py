@@ -74,7 +74,7 @@ def _snapshot(
             "cycle_id": "c", "number": 1, "checklist": REF if track else None,
             "checklist_sha256": load_ref(REF)[1] if track else None, "commit_sha": COMMIT,
             "repo": "acme/sync", "source_file_id": None,
-            "sent_at": NOW if sent else None, "closed_at": None,
+            "sent_at": NOW if sent else None, "closed_at": None, "last_sent": 1 if sent else None,
         },
         [{"fact_id": fact, "value": value} for fact, value in (facts or {}).items()],
         [{"file_id": kind, "kind": kind, "state": state} for kind, state in files.items()],
