@@ -50,8 +50,11 @@ TOKENS_PER_SECOND = 73
 # From this on, the sound was read too. It is under 73 + 32 because the 32 is only approximate.
 TOKENS_PER_SECOND_WITH_SOUND = 100
 # The frame count is the length rounded to a whole second (5.4 s is 5 frames, live), so a video
-# that was read in full can look up to half a second short. This allows twice that.
+# that was read in full can look up to half a second short. This allows twice that, or this part of
+# a long video, where a slightly lower cost a second adds up: at 72 tokens, 15 minutes look 12 s
+# short.
 READ_TOLERANCE_S = 1.0
+READ_TOLERANCE_PART = 0.02
 END_TOLERANCE_S = 1.0  # the model rounds the end of the last scene up to a whole second
 
 TIME_RULES = (
@@ -155,7 +158,7 @@ async def read_points(
     read_s = spent.count / TOKENS_PER_SECOND
     if read_s < _half(duration_s):
         raise UnusableAnswer("video_not_read")
-    if read_s + READ_TOLERANCE_S < duration_s:
+    if read_s + _tolerance(duration_s) < duration_s:
         raise UnusableAnswer("video_partly_read")
     points = [
         {
@@ -228,9 +231,9 @@ async def match(
     read_s = spent.count / TOKENS_PER_SECOND
     if read_s < _half(duration_s):
         return unusable
-    if answer.answer == "not_found" and read_s + READ_TOLERANCE_S < duration_s:
+    if answer.answer == "not_found" and read_s + _tolerance(duration_s) < duration_s:
         return unusable
-    end_s = min(duration_s, read_s + READ_TOLERANCE_S)
+    end_s = min(duration_s, read_s + _tolerance(duration_s))
     evidence = [
         {
             "start_s": m.start_s,
@@ -330,6 +333,11 @@ def _inside(moment: _Moment, end_s: float) -> bool:
 def _half(duration_s: float) -> float:
     """Less than this read means the video was dropped, not cut short. One frame at the least."""
     return max(duration_s, 1.0) / 2
+
+
+def _tolerance(duration_s: float) -> float:
+    """How much shorter than the video the part that was read may look, and still be all of it."""
+    return max(READ_TOLERANCE_S, duration_s * READ_TOLERANCE_PART)
 
 
 async def _sound(

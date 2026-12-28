@@ -34,6 +34,7 @@ from codaf.github.public_repo import repo_slug
 from codaf.validation import compared
 from codaf.validation.checklist import Checklist, Item, current_version, load_checklist, load_ref
 from codaf.validation.compared import FILE_SOURCE as FILE_SOURCE
+from codaf.validation.file_checks import CLIP_ENDINGS, MAX_DEMO_SECONDS
 from codaf.validation.status import Basis, ItemResult, Observation, can_send, evaluate, score
 
 Row = dict[str, Any]
@@ -101,6 +102,12 @@ class Snapshot:
             if r.item.proof and r.status not in ("not_applicable", "databricks")
         ]
         return counted.count("verified"), len(counted)
+
+    @property
+    def demo_seconds_left(self) -> float:
+        """How much longer the clips may get. Also 0 when they are over the limit already."""
+        used = sum(f["duration_s"] or 0 for f in self.files if f["state"] == "checked")
+        return max(MAX_DEMO_SECONDS - used, 0.0)
 
     @property
     def comparison(self) -> tuple[int, int] | None:
@@ -732,8 +739,12 @@ async def before_upload(
     async with _tx(db) as conn:
         async with _not_for_long(conn):
             await _hold_settings(conn)
-            validation, _ = await _lock_open(conn, validation_id, owner)
+            validation, cycle = await _lock_open(conn, validation_id, owner)
             private, _ = await volumes_in_use(conn, private_override, outbox_override)
+            # Only to answer sooner: how long a clip is shows once it is checked
+            is_clip = name.lower().endswith(tuple(CLIP_ENDINGS))
+            if is_clip and await _clip_seconds(conn, cycle["cycle_id"]) >= MAX_DEMO_SECONDS:
+                raise RecordError("no_demo_time_left")
             await _claim_role(conn, private, "private")
         return private, str(validation["validation_id"])
 
@@ -1504,6 +1515,18 @@ async def open_renewal(db: DbTarget, validation_id: str) -> str | None:
         return cycle_id
 
 
+async def _clip_seconds(conn: psycopg.AsyncConnection, cycle_id: str) -> float:
+    """How long the clips that count are together, whatever each was uploaded as."""
+    row = await _one(
+        conn,
+        "SELECT COALESCE(SUM(duration_s), 0) AS total FROM codaf.validation_files"
+        " WHERE cycle_id = %s AND state = 'checked'",
+        cycle_id,
+    )
+    assert row is not None
+    return float(row["total"])
+
+
 async def mark_file_checked(
     db: DbTarget,
     file_id: str,
@@ -1512,9 +1535,24 @@ async def mark_file_checked(
     duration_s: float | None = None,
     has_sound: bool | None = None,
 ) -> bool:
-    """False when the file is no longer waiting to be checked, such as after its removal."""
+    """False when the file is no longer waiting to be checked, such as after its removal, or when it
+    is a clip that would make the demo too long, and is rejected.
+
+    The validation is locked, so of two clips that only fit alone, the second is refused. Only whole
+    seconds count: an export of "15 minutes" is often a few hundredths longer.
+    """
     async with _tx(db) as conn:
         _, cycle, _ = await _lock_file(conn, file_id)
+        if duration_s is not None:
+            total = await _clip_seconds(conn, cycle["cycle_id"]) + duration_s
+            if total >= MAX_DEMO_SECONDS + 1:
+                await conn.execute(
+                    "UPDATE codaf.validation_files SET state = 'rejected', media_type = %s,"
+                    " duration_s = %s, reject_code = 'demos_too_long', checked_at = NOW()"
+                    " WHERE file_id = %s AND state = 'received'",
+                    (media_type, duration_s, file_id),
+                )
+                return False
         done = await conn.execute(
             "UPDATE codaf.validation_files SET state = 'checked', media_type = %s,"
             " duration_s = %s, checked_at = NOW() WHERE file_id = %s AND state = 'received'",

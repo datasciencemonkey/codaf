@@ -408,6 +408,24 @@ async def test_points_need_the_whole_video() -> None:
     assert len(points) == 1
 
 
+@pytest.mark.parametrize("duration_s", [300, 900])
+async def test_a_long_video_may_look_a_little_shorter_than_it_is(duration_s: int) -> None:
+    async def read(rate: float) -> tuple[str, bool]:
+        used = {"video_tokens": rate * duration_s, "tokens_per_byte": 0.28}
+        not_found = MeteredGateway({"answer": "not_found", "moments": []}, **used)
+        said, _ = await demo.match(b"video", duration_s, ITEM, "", [], **not_found.access)
+        try:
+            await demo.read_points(b"video", duration_s, **MeteredGateway([], **used).access)
+        except gateway.UnusableAnswer as error:
+            assert error.code == "video_partly_read"
+            return said, False
+        return said, True
+
+    for rate in (72, 72.97, 73):
+        assert await read(rate) == ("not_found", True)
+    assert await read(73 * 0.975) == ("unusable", False)  # more than 2% is missing
+
+
 PICTURE, SOUND = 73, 32  # tokens a second, live; the sound is approximate
 
 

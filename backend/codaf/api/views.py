@@ -1394,6 +1394,13 @@ class ValidationView(ValidationProgress):
     facts: list[FactView]
     points: list[PointView]
     files: list[FileView]
+    demo_limit_s: int | None = Field(
+        description="How long all recordings of one validation may be together, whatever each was"
+        " uploaded as"
+    )
+    demo_left_s: float | None = Field(
+        description="What is left of it. A recording that is still being checked is not in it"
+    )
     package_path: str | None = Field(
         description="The full path of the package that was sent, in the partner's own outbox."
         " Databricks is not told of it. Null: not sent"

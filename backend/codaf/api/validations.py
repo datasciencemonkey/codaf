@@ -87,7 +87,7 @@ from codaf.api.views import (
 from codaf.db.pool import DbTarget, request_db_connection
 from codaf.observability import emit_security_audit
 from codaf.validation import compared, log_checks, package, record, volumes
-from codaf.validation.file_checks import MAX_BYTES
+from codaf.validation.file_checks import MAX_BYTES, MAX_DEMO_SECONDS
 from codaf.validation.gateway import AuthExpired, GatewayError, TemporaryFailure
 from codaf.validation.log_checks import USER_AGENT_HELP
 from codaf.validation.record import RecordError, Row, Snapshot
@@ -620,6 +620,8 @@ def validation_view(
             NotComparedView(**n) for n in compared.by_evidence(compared.not_compared(now))
         ],
         check_note=_check_note(now),
+        demo_limit_s=MAX_DEMO_SECONDS,
+        demo_left_s=now.demo_seconds_left,
         package_path=sent_path(now),
         outbox_leftover=leftover,
         cycle=ValidationCycleView(
@@ -806,6 +808,10 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
     "track_not_confirmed": (409, "Confirm the partner type first."),
     "validation_exists": (
         409, "There is already a validation for this product and partner type. Open that one."
+    ),
+    "no_demo_time_left": (
+        409, f"Your recordings may be {MAX_DEMO_SECONDS // 60} minutes long together, and they are."
+        " Remove one to make room for another."
     ),
     "duplicate_file": (409, "This file is already here. Choose another one."),
     "volumes_not_set": (409, "Choose the private volume and the outbox volume in settings first."),

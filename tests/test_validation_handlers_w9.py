@@ -318,6 +318,63 @@ async def test_a_file_changed_after_its_check_is_never_read(case: Case) -> None:
     assert case.fake.asked == []
 
 
+def clip(seconds: float, brand: bytes = b"isom") -> bytes:
+    return mp4(track(b"vide"), header=mvhd(round(seconds * 1000)), brand=brand)
+
+
+async def test_all_clips_together_are_at_most_fifteen_minutes(case: Case) -> None:
+    await case.open()
+
+    async def add(kind: str, seconds: float, brand: bytes = b"isom") -> tuple[str, str | None]:
+        fid = await case.upload(kind, "a.mp4", clip(seconds, brand))
+        await case.run()
+        (file,) = [f for f in (await case.now()).files if f["file_id"] == fid]
+        assert file["duration_s"] == seconds  # also of a refused one, for the page to show
+        return file["state"], file["reject_code"]
+
+    refused = ("rejected", "demos_too_long")
+    assert await add("demo", 901) == refused
+    # A whole second is what counts: exports are often a little longer than they say
+    assert await add("demo", 900.9) == ("checked", None)
+    assert (await case.now()).demo_seconds_left == 0
+    await record.remove_file(case.db, case.vid, "f1", owner=OWNER)
+    assert (await case.now()).demo_seconds_left == 900
+    # A clip sent as another file is watched like a demo, so it counts like one
+    assert await add("other", 600) == ("checked", None)
+    assert (await case.now()).demo_seconds_left == 300
+    assert await add("demo", 301) == refused
+    assert await add("other", 301, b"mp42") == refused
+    assert await add("demo", 300) == ("checked", None)
+    await record.remove_file(case.db, case.vid, "f2", owner=OWNER)
+    assert await add("demo", 301) == ("checked", None)
+
+
+async def test_two_clips_checked_at_once_cannot_pass_the_limit_together(case: Case) -> None:
+    await case.open()
+    ids = [await case.upload("demo", f"{n}.mp4", clip(500 + n)) for n in range(4)]
+    kept = await asyncio.gather(*(
+        record.mark_file_checked(case.db, fid, media_type="video/mp4", duration_s=500 + n)
+        for n, fid in enumerate(ids)))
+    assert sum(kept) == 1
+    assert sorted(f["state"] for f in (await case.now()).files) == ["checked", *["rejected"] * 3]
+
+
+async def test_a_validation_over_the_limit_goes_on_as_before(case: Case) -> None:
+    """What was accepted under another limit is still read, compared and copied to a new check."""
+    await case.open()
+    fid = await case.upload("demo", "long.mp4", clip(1200), checked=True)
+    await case.sql("UPDATE codaf.validation_files SET media_type = 'video/mp4', duration_s = 1200")
+    await case.work("match_evidence", SQL, file_id=fid)
+    real = case.fake._reply
+    case.fake._reply = lambda text, tokens: real(text, tokens + 1200 * 73)  # type: ignore[method-assign]
+    await case.run()
+    assert await case.answers() == [(SQL, "demo", fid, "supports")]
+    now = await case.now()
+    assert (now.demo_seconds_left, now.files[0]["state"]) == (0, "checked")
+    await record.open_resubmit(case.db, case.vid, owner=OWNER)
+    assert [f["state"] for f in (await case.now()).files] == ["checked"]
+
+
 async def test_files_are_opened_one_at_a_time(
     case: Case, monkeypatch: pytest.MonkeyPatch
 ) -> None:
