@@ -347,11 +347,15 @@ def _sent_from(shown: dict[str, Any]) -> dict[str, Any]:
             {**{k: v for k, v in item.items() if k != "claim"}, "evidence": evidence}, item_id="id"
         ))
     plain = {k: v for k, v in shown.items() if k not in ("checklist_sha256", "removed_files")}
+    earlier = [{**renamed(e, check_number="check"),
+                "items": [renamed(i, item_id="id") for i in e["items"]]}
+               for e in shown["earlier_contradictions"]]
     return {
         **renamed(plain, format_version="format"),
         "checklist": {"id": shown["checklist"], "sha256": shown["checklist_sha256"]},
         "files": [without(f, "contradicted") for f in shown["files"]],
         "withdrawn_files": [without(f, "entry") for f in shown["removed_files"]],
+        "earlier_contradictions": earlier,
         "facts": [renamed(f, fact_id="id") for f in shown["facts"]],
         "items": items,
         "claims": sorted(claims, key=lambda claim: claim["item_id"]),
@@ -364,7 +368,8 @@ async def test_the_package_shown_is_the_one_that_is_sent(owner: Owner) -> None:
     now = await record.get_validation(owner.pool, owner.vid, owner=OWNER)
     await record.add_observation(
         owner.pool, cycle_id=now.cycle["cycle_id"], work_id="w", item_id="connected.demo",
-        source="demo", subject=gone, observation="contradicts", evidence={},
+        source="demo", subject=gone, observation="contradicts",
+        evidence={"moments": [{"start_s": 1, "end_s": None, "what": "secret"}]},
     )
     await owner.ok("DELETE", f"/files/{gone}")
     await owner.ok("PUT", "/source", {"repo": "acme/sync", "commit_sha": "c" * 40})
@@ -392,6 +397,9 @@ async def test_the_package_shown_is_the_one_that_is_sent(owner: Owner) -> None:
     assert [(f["file_id"], f["name"], f["contradicted"]) for f in shown["removed_files"]] == [
         (gone, "old.mp4", ["connected.demo"])
     ]
+    (earlier,) = shown["earlier_contradictions"]
+    assert (earlier["name"], earlier["why"]) == ("old.mp4", "The file was removed.")
+    assert earlier["items"][0]["moments"] == [{"start_s": 1.0, "end_s": None}]
     assert shown["facts"] == [{"fact_id": "uses_jdbc", "value": False, "reason": "Python only"}]
     assert [(p["title"], p["source"]) for p in shown["points"]] == [("Reads a table", "partner")]
     items = {i["item_id"]: i for i in shown["items"]}

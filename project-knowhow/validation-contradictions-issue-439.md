@@ -1,0 +1,26 @@
+---
+description: What spoke against an item earlier (#439) - where the package's `earlier_contradictions` come from, every way an answer stops counting, what clears an item, and what to keep when you add a new way
+---
+# Evidence that spoke against an item (#439)
+
+Code: `no_longer_counts` in `backend/codaf/validation/compared.py`, `_earlier_contradictions` in
+`package.py`, `_fix` in `api/validations.py`. Tests: `tests/test_validation_package_w7.py`.
+
+- **The rule: whatever ever spoke against an item is in the package.** It is under the item while it
+  counts, and in `earlier_contradictions` after that, never in both. The list blocks nothing.
+  `World.told` in `tests/test_validation_order_w9.py` holds random orders of changes to the rule. Run it
+  with more `SEEDS` after any change to what counts.
+- **Nothing extra is stored.** Answers are only ever added, so the list is worked out from them. If you
+  delete observations one day, or start to change them, the list loses entries without an error.
+- **A new way for an answer to stop counting needs its own words** in `_replaced`. Without them it says
+  "A new check was started after this", or the entry is missing for the newest check.
+- **Also checks that were sent are looked at.** A package in the outbox may never have reached Databricks.
+- **"The same evidence" is the file's bytes, the commit, or the User-Agent.** A new check copies files under
+  new ids, so an id is not enough.
+- **A type changed and changed back can leave no check of the other type.** `confirm_track` uses a check without
+  answers again. So the reason comes from `track_confirmed_at`, not from the checklists of the checks.
+- **An item keeps the title of the checklist it was judged by**, because this check's list may not have it.
+- **More proof never clears an item, so the step's words say what does:** a file counts until it is removed,
+  code needs a new check, and logs count for 14 days (`log_checks.WINDOW`), also those from before the fix.
+- **Saving the same source again is `source_unchanged` in the API.** `record.set_source` itself only answers
+  False, and still keeps the commit and the review.

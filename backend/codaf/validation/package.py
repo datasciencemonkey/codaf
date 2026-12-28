@@ -42,6 +42,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from codaf import __version__
 from codaf.validation import compared, record, volumes
+from codaf.validation.checklist import load_ref
 from codaf.validation.gateway import AuthExpired, GatewayError, PermanentFailure
 from codaf.validation.record import HeldForPackage, RecordError, Row, Snapshot, parse_volume
 from codaf.validation.status import FILE_SOURCES, Observation, _is_current
@@ -187,6 +188,47 @@ def _withdrawn(snapshot: Snapshot) -> list[Row]:
     ]
 
 
+def _item_of(checklist: str, item_id: str) -> dict[str, Any]:
+    """An item as its own checklist names it, which need not be the one of this check."""
+    with contextlib.suppress(LookupError):
+        for item in load_ref(checklist)[0].items:
+            if item.id == item_id:
+                return {"id": item_id, "title": item.title, "must_pass": item.must_pass}
+    return {"id": item_id, "title": None, "must_pass": None}
+
+
+def _earlier_contradictions(snapshot: Snapshot) -> list[Row]:
+    """Everything that spoke against an item and no longer counts, in any check, by evidence. It
+    blocks nothing: Databricks is told, and the owner sees it before they approve (#439)."""
+    here = {f["sha256"]: f for f in shareable_files(snapshot)}
+    grouped: dict[tuple[Any, ...], Row] = {}
+    for row, why in compared.no_longer_counts(snapshot):
+        source, is_file = row["source"], row["source"] in FILE_SOURCES
+        named = is_file and row["file_kind"] in SHAREABLE_KINDS
+        # A new check has a copy of each file, and the copy is what this package holds
+        copy = here.get(row["file_sha256"]) if row["check"] != snapshot.cycle["number"] else None
+        subject = "" if source == "log" else row["subject"]  # two searches are the same logs
+        entry = grouped.setdefault((row["check"], source, subject, why), {
+            "check": row["check"],
+            "source": source,
+            "file_id": (copy["file_id"] if copy else row["subject"]) if named else None,
+            "name": _last_part(row["file_name"]) if named else None,
+            "sha256": row["file_sha256"] if named else None,
+            "commit_sha": row["subject"] if source == "repo" else None,
+            "why": why,
+            "items": [],
+        })
+        if any(item["id"] == row["item_id"] for item in entry["items"]):
+            continue  # searches for two User-Agents, neither of them the one of now
+        entry["items"].append({
+            **_item_of(row["checklist"], row["item_id"]),
+            "moments": _moments(row["evidence"]) if source == "demo" else [],
+        })
+    for entry in grouped.values():
+        entry["items"].sort(key=lambda item: item["id"])
+    return [grouped[key] for key in sorted(grouped)]
+
+
 def canonical_json(manifest: dict[str, Any]) -> bytes:
     """The one spelling of a manifest: these bytes are what is hashed, approved and sent."""
     return json.dumps(
@@ -246,6 +288,7 @@ def build_manifest(
             for f in files
         ],
         "withdrawn_files": _withdrawn(snapshot),
+        "earlier_contradictions": _earlier_contradictions(snapshot),
         # Also when an item is verified by something else: this could have spoken against it
         "not_compared": compared.by_evidence([
             m for m in compared.not_compared(snapshot) if m["file_id"] in (None, *included)

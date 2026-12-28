@@ -200,6 +200,65 @@ def test_the_stage_and_the_one_next_step(
     assert (stage, step.code, step.item_id) == expected
 
 
+@pytest.mark.parametrize(("item", "answers", "words"), [
+    ("connected.demo", {"demo": "contradicts"}, "A file you uploaded speaks against this item: {}."
+     " It counts until you remove it."),
+    ("connected.public_apis", {"repo": "contradicts", "document": "supports"},
+     "Your code speaks against this item: {}. Fix it, then check your latest code."),
+    ("connected.ingest.bulk", {"log": "contradicts"}, "Your logs speak against this item: {}. Fix"
+     " it, run the product again, then check your logs. What it did in the last 14 days counts."),
+    ("connected.ingest.bulk", {"log": "contradicts", "demo": "contradicts", "repo": "not_found"},
+     "Your files and your logs speak against this item: {}. Each of them counts until you fix or"
+     " remove it."),
+])
+def test_an_item_to_fix_says_what_clears_it(
+    item: str, answers: dict[str, str], words: str
+) -> None:
+    now = _snapshot(answers={item: "contradicts"})
+    subjects = {"demo": "demo", "document": "other", "repo": COMMIT}
+    now = _again(now, [
+        {"observation_id": n, "item_id": item, "source": source, "observation": answer,
+         "subject": subjects.get(source, "1/2"), "evidence": {}}
+        # An older commit, and an answer that was replaced, are nothing to clear
+        for n, (source, answer) in enumerate(answers.items(), 9)] + [
+        {"observation_id": 1, "item_id": item, "source": "repo", "observation": "contradicts",
+         "subject": "d" * 40, "evidence": {}}])
+    _, step = stage_and_next_step(now)
+    title = next(i.title for i in load_ref(REF)[0].items if i.id == item)
+    assert (step.code, step.item_id, step.text) == ("fix_item", item, words.format(title))
+
+
+def test_an_uploaded_bundle_is_a_file_to_remove_and_two_files_are_two() -> None:
+    now = _snapshot(files={"demo": "checked", "diagram": "checked", "clip": "checked"})
+    now.cycle.update(repo=None, source_file_id="bundle")
+    against = [{"observation_id": n, "item_id": "connected.public_apis", "source": source,
+                "observation": "contradicts", "subject": subject, "evidence": {}}
+               for n, (source, subject) in enumerate((("repo", COMMIT), ("demo", "clip")))]
+    for answers, words in ((against[:1], "A file you uploaded speaks"),
+                           (against, "Files you uploaded speak")):
+        _, step = stage_and_next_step(_again(now, answers))
+        assert step.text.startswith(f"{words} against this item: ")
+
+
+def test_what_is_set_up_in_the_workspace_is_not_called_logs() -> None:
+    now = _snapshot()
+    ref = "delta_sharing@1"
+    now.cycle["checklist"] = ref
+    now = _again(now, [{"observation_id": 1, "item_id": "delta_sharing.grant", "source": "log",
+                        "observation": "contradicts", "subject": "1/2", "evidence": {}}])
+    _, step = stage_and_next_step(now)
+    assert step.text.startswith("What is set up in your workspace speaks against this item: ")
+    assert step.text.endswith(" Change it, then check your logs.") and "days" not in step.text
+
+
+def _again(now: record.Snapshot, observations: list[dict[str, Any]]) -> record.Snapshot:
+    """The same snapshot with these answers in place of its own."""
+    return record._snapshot(
+        now.validation, now.cycle, [], now.files, now.points,
+        sorted(observations, key=lambda o: o["observation_id"]), now.work, [],
+    )
+
+
 def test_after_a_send_databricks_does_not_have_it_and_the_partner_has_one_step() -> None:
     """Nothing tells Databricks (#438), so nobody there acts next until a receipt exists (#381)."""
     now = _snapshot(answers=MUST, sent=True)
@@ -827,6 +886,26 @@ def test_no_route_calls_a_function_that_checks_no_owner() -> None:
 def test_a_sent_cycle_cannot_be_sent_again() -> None:
     ready, sent = _progress(_snapshot(answers=MUST)), _progress(_snapshot(answers=MUST, sent=True))
     assert (ready["can_send"], sent["can_send"]) == (True, False)
+
+
+async def test_saving_the_same_repository_again_says_what_to_do(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    vid = await record.create_validation(
+        db_conn, partner_name="Acme", product_name="Sync", launched_by=OWNER
+    )
+    await record.confirm_track(db_conn, vid, "connected_isv", owner=OWNER)
+    async with _client(_app(db_conn)) as client:
+        await _ok(client, "PUT", f"/{vid}/source", {"repo": "acme/sync"})
+        before = await record.get_validation(db_conn, vid, owner=OWNER)
+        for same in ("acme/sync", "https://github.com/acme/sync"):
+            reply = await client.put(f"/api/validations/{vid}/source", json={"repo": same})
+            detail = reply.json()["detail"]
+            assert (reply.status_code, detail["code"]) == (409, "source_unchanged")
+            assert "Check my latest code" in detail["message"]
+        assert (await record.get_validation(db_conn, vid, owner=OWNER)).work == before.work
+        view = await _ok(client, "PUT", f"/{vid}/source", {"repo": "acme/other"})
+    assert view["cycle"]["repo"] == "acme/other"
 
 
 async def test_an_item_lists_only_the_evidence_its_status_rests_on(
