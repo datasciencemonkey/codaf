@@ -9,54 +9,10 @@ import {
   readinessLabel,
   type UgPhase,
 } from "./readiness";
+import type { TerminalTab, UgTerminalStatus } from "../api/types";
 
 export { derivePhase, type UgPhase } from "./readiness";
-
-export interface TerminalTab {
-  session_id: string;
-  ssh_command?: string | null;
-}
-
-export interface UgComponentStatus {
-  ready: boolean;
-  version?: string | null;
-}
-
-/** Terminal auth (#121): who `databricks` runs as in the PTY. Never carries token material. */
-export interface TerminalAuthStatus {
-  mode: string;
-  cli_auth?: string;
-  scopes?: string[];
-  ready?: boolean;
-  /** Where the served bearer came from ("obo", "broker", ...). */
-  origin?: string | null;
-  /** e.g. "default_profile": a ~/.databrickscfg default profile outranks this wiring. */
-  conflict?: string | null;
-}
-
-export interface UgTerminalStatus {
-  phase?: UgPhase;
-  /** #128: false when the app runs with enable_terminal=false (then phase is "disabled"). */
-  enabled?: boolean;
-  step?: string | null;
-  error?: string | null;
-  auto_provision?: boolean;
-  components?: Partial<
-    Record<"ug" | "databricks_cli" | "claude" | "codex" | "configured" | "bearer", UgComponentStatus>
-  >;
-  installed: boolean;
-  ug_path?: string | null;
-  ug_version?: string | null;
-  configured: boolean;
-  workspace_host?: string;
-  model_location?: string;
-  default_claude_model?: string;
-  default_codex_model?: string;
-  bearer_ready?: boolean;
-  installing?: boolean;
-  last_error?: string | null;
-  auth?: TerminalAuthStatus | null;
-}
+export type { TerminalTab, UgTerminalStatus } from "../api/types";
 
 export const DATABRICKS_CLI_CHIP = "databricks current-user me";
 

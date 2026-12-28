@@ -1837,6 +1837,7 @@ def _check_view_switch_378(
 def _check_partner_build_378(browser: Any, origin: str, seen: _Seen, shots: Path) -> None:
     """Developer mode off, with ``pf-view`` left at developer: no switch, error or refusal."""
     failed: list[str] = []
+    asked: list[str] = []
     for theme in THEMES:
         for name, size in views(VIEWS).items():
             ctx = browser.new_context(viewport={"width": size[0], "height": size[1]})
@@ -1844,6 +1845,7 @@ def _check_partner_build_378(browser: Any, origin: str, seen: _Seen, shots: Path
             ctx.add_init_script(f"window.localStorage.setItem('codaf-theme', '{theme}')")
             ctx.add_init_script(_CSP_PROBE)
             page = ctx.new_page()
+            page.on("request", lambda r: asked.append(r.url))
             page.on(
                 "response", lambda r: failed.append(r.url) if r.status >= 400 else None
             )
@@ -1872,6 +1874,9 @@ def _check_partner_build_378(browser: Any, origin: str, seen: _Seen, shots: Path
             page.screenshot(path=str(shots / f"378-partner-sheet-{name}-{theme}.png"))
             page.keyboard.press("Escape")
             assert failed == [], failed
+            # The developer screens are never downloaded (#394)
+            assert any("/assets/FloorRoot-" in url for url in asked), asked
+            assert [url for url in asked if "/assets/DeveloperView-" in url] == []
             seen.csp.extend(page.evaluate("window.__csp"))
             ctx.close()
 

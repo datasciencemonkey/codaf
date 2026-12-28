@@ -3,24 +3,10 @@ import type { ApprovalView, ConnectionsView, RunsView } from "../api/types";
 import type { LiveSlice, Session } from "../state/useSession";
 import { useView } from "../state/useView";
 import { handOffToAgent } from "./agentHandoff";
-import { firstRunGate, firstRunStep, type FirstRunMemory, type FirstRunStep } from "./firstRunStep";
-
-/** Spec §2.9: once the tutorial ends or is skipped it never returns in this browser. */
-export const FIRST_RUN_DONE_KEY = "pf-first-run-done";
-/** The tutorial began in this browser, so its own first run does not count as "already had runs". */
-export const FIRST_RUN_STARTED_KEY = "pf-first-run-started";
+import { FIRST_RUN_DONE_KEY, FIRST_RUN_STARTED_KEY, readFirstRunMemory } from "./firstRunMemory";
+import { firstRunGate, firstRunStep, type FirstRunStep } from "./firstRunStep";
 
 const SEND_FAILED = "Couldn't send that. Try again.";
-
-function readMemory(): FirstRunMemory {
-  try {
-    if (window.localStorage.getItem(FIRST_RUN_DONE_KEY)) return "done";
-    if (window.localStorage.getItem(FIRST_RUN_STARTED_KEY)) return "started";
-  } catch {
-    // Storage unavailable: the tutorial shows only while the install has no runs
-  }
-  return null;
-}
 
 function remember(memory: "started" | "done") {
   try {
@@ -84,7 +70,7 @@ export function useFirstRun(
   }
 ): FirstRunState {
   const { api, loadState } = session;
-  const [memory, setMemory] = useState(readMemory);
+  const [memory, setMemory] = useState(readFirstRunMemory);
   const conversation = useView(useCallback(() => api.views.getConversation(), [api]));
   const gate = firstRunGate(memory, runs);
   const showing = gate === "show";
@@ -106,7 +92,7 @@ export function useFirstRun(
   useEffect(() => {
     if (memory !== null || gate === "wait") return;
     const next = gate === "show" ? "started" : "done";
-    if (readMemory() === null) remember(next);
+    if (readFirstRunMemory() === null) remember(next);
     setMemory((now) => now ?? next);
   }, [gate, memory]);
 
