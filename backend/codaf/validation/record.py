@@ -560,38 +560,38 @@ async def _start_again(
         checklist_sha256=previous["checklist_sha256"],
     )
     after = (await _snapshots(conn, [validation], evidence=False))[0]
-    await _carry_answers(conn, before, after, everything=everything)
+    await _carry_answers(conn, before, after)
+    if everything:
+        await _ask_everything_again(conn, cycle_id)
     await create_work_for(conn, "cycle_copied", cycle_id=cycle_id)
     return cycle_id
 
 
 async def _carry_answers(
-    conn: psycopg.AsyncConnection, before: Snapshot, after: Snapshot, *, everything: bool
+    conn: psycopg.AsyncConnection, before: Snapshot, after: Snapshot, *, unchanged: bool = True
 ) -> None:
     """Copy the answers that count. ``from_check`` in the evidence says which check gave each
-    first. With ``everything`` those about files stay behind, so they are asked again. What the
-    logs and the code said comes along all the same: it stands until the new look, and the new look
-    may not be possible."""
-    paths = {f["volume_path"]: f["file_id"] for f in after.files}
-    copies = {f["file_id"]: paths[f["volume_path"]] for f in before.files
+    first. ``unchanged``: the partner changed nothing between the two checks, so what was up to
+    date still is."""
+    paths = {f["volume_path"]: f["file_id"] for f in after.files if f["state"] == "checked"}
+    copies = {f["file_id"]: paths.get(f["volume_path"]) for f in before.files
               if f["state"] == "checked"}
     commit = before.basis.commit_sha
     # The unusable ones only count how often it was tried
-    vain = [] if everything else [
+    vain = [
         o for o in before.observations if o["observation"] == "unusable"
         and (o["subject"] in copies or o["source"] == "repo" and o["subject"] == commit)
     ]
-    kept = [o for o in compared.counting(before)
-            if not everything or o["source"] not in FILE_SOURCE.values()]
-    for o in sorted([*kept, *vain], key=lambda o: o["observation_id"]):
+    items = {r.item.id for r in after.results}
+    for o in sorted([*compared.counting(before), *vain], key=lambda o: o["observation_id"]):
         source, subject = o["source"], o["subject"]
-        copy = copies[subject] if source in FILE_SOURCE.values() else subject
+        copy = copies.get(subject) if source in FILE_SOURCE.values() else subject
+        if copy is None or o["item_id"] not in items:
+            continue
         evidence = {"from_check": before.cycle["number"], **o["evidence"]}
         if source == "repo":
             evidence["code_of"] = _code_of(before.cycle, before.files)
-            if everything:
-                evidence["ask_again"] = True
-        if source != "log" and (asked := evidence.get("asked_with")):
+        if unchanged and source != "log" and (asked := evidence.get("asked_with")):
             evidence["asked_with"] = compared.asked_the_same(
                 asked, compared.asked_with(before, source, subject),
                 compared.asked_with(after, source, copy))
@@ -604,6 +604,49 @@ async def _carry_answers(
             (f"{after.cycle['cycle_id']}:{o['observation_id']}", after.cycle["cycle_id"], copy,
              Jsonb(evidence), o["observation_id"]),
         )
+
+
+async def _ask_everything_again(conn: psycopg.AsyncConnection, cycle_id: str) -> None:
+    """All that a check brought along is asked again, by "Check everything again" and by the yearly
+    check. Nothing is taken away for it: an answer stands until a new one replaces it, because the
+    new look may not be possible, and then a known failure must not be gone. Call it before
+    ``create_work_for``."""
+    await conn.execute(
+        "DELETE FROM codaf.validation_observations WHERE cycle_id = %s"
+        " AND observation = 'unusable' AND evidence ? 'from_check'", (cycle_id,))
+    await conn.execute(
+        "UPDATE codaf.validation_observations SET evidence = evidence || '{\"ask_again\": true}'"
+        " WHERE cycle_id = %s AND source <> 'partner' AND evidence ? 'from_check'", (cycle_id,))
+    # The looks that were made, or could not be, are not those of this fresh start
+    # (``compared.unfinished``)
+    await conn.execute(
+        "UPDATE codaf.validation_work SET state = 'cancelled', waiting_for = NULL, due_at = NULL"
+        " WHERE cycle_id = %s AND kind IN ('log_check', 'repo_review')"
+        " AND state IN ('done', 'failed', 'waiting')", (cycle_id,))
+
+
+async def _bring_back(
+    conn: psycopg.AsyncConnection, validation: Row, cycle_id: str, track: str
+) -> None:
+    """The partner type is again one that an earlier check had: what that one found counts again.
+    Otherwise two changes of the type would clear what spoke against an item. If the checklist has
+    a new version since, it is all asked again."""
+    old = await _one(
+        conn,
+        "SELECT cycle_id, checklist FROM codaf.validation_cycles c WHERE validation_id = %s"
+        " AND cycle_id <> %s AND split_part(checklist, '@', 1) = %s AND EXISTS (SELECT 1 FROM"
+        " codaf.validation_observations o WHERE o.cycle_id = c.cycle_id)"
+        " ORDER BY number DESC LIMIT 1",
+        validation["validation_id"], cycle_id, track,
+    )
+    if old is None:
+        return
+    before = (await _snapshots(conn, [validation], evidence=True, cycle_id=old["cycle_id"]))[0]
+    after = (await _snapshots(conn, [validation], evidence=False))[0]
+    # A moment can have been changed while the type was another one
+    await _carry_answers(conn, before, after, unchanged=False)
+    if old["checklist"] != after.cycle["checklist"]:
+        await _ask_everything_again(conn, cycle_id)
 
 
 def _code_of(cycle: Row, files: Sequence[Row]) -> str | None:
@@ -736,7 +779,8 @@ async def confirm_track(db: DbTarget, validation_id: str, track: str, *, owner: 
     """Confirm the partner type, and return the open cycle, which uses that type's checklist.
 
     Before anything was observed the open cycle just switches checklist. After that a change closes
-    it and opens a new one, so no answer is ever judged against another checklist.
+    it and opens a new one, so no answer is ever judged against another checklist. Going back to an
+    earlier type brings back what was found for it (``_bring_back``).
     """
     try:
         checklist, sha256 = load_checklist(track, current_version(track))
@@ -777,6 +821,7 @@ async def confirm_track(db: DbTarget, validation_id: str, track: str, *, owner: 
                 " WHERE cycle_id = %s AND NOT fact_id = ANY(%s)",
                 (cycle_id, [f.id for f in checklist.facts]),
             )
+            await _bring_back(conn, validation, cycle_id, track)
             await create_work_for(conn, "track_confirmed", cycle_id=cycle_id)
             return cycle_id
     except psycopg.errors.UniqueViolation:
@@ -1230,9 +1275,11 @@ ORDER BY c.number, o.observation_id
 
 
 async def _snapshots(
-    conn: psycopg.AsyncConnection, validations: Sequence[Row], *, evidence: bool
+    conn: psycopg.AsyncConnection, validations: Sequence[Row], *, evidence: bool,
+    cycle_id: str | None = None,
 ) -> list[Snapshot]:
-    """The same few queries for one validation as for all of them."""
+    """The same few queries for one validation as for all of them. ``cycle_id``: that cycle in
+    place of the newest."""
     ids = [v["validation_id"] for v in validations]
     cycles = {
         c["validation_id"]: c
@@ -1240,8 +1287,9 @@ async def _snapshots(
             conn,
             "SELECT DISTINCT ON (validation_id) *, MAX(number) FILTER (WHERE sent_at IS NOT NULL)"
             " OVER (PARTITION BY validation_id) AS last_sent FROM codaf.validation_cycles"
-            " WHERE validation_id = ANY(%s) ORDER BY validation_id, number DESC",
-            ids,
+            " WHERE validation_id = ANY(%s) AND (%s::text IS NULL OR cycle_id = %s)"
+            " ORDER BY validation_id, number DESC",
+            ids, cycle_id, cycle_id,
         )
     }
     cycle_ids = [c["cycle_id"] for c in cycles.values()]
@@ -1783,17 +1831,8 @@ async def open_renewal(db: DbTarget, validation_id: str) -> str | None:
             return None
         previous = await _newest_cycle(conn, validation_id)
         if previous["sent_at"] is None and previous["closed_at"] is None:
-            # Only copies: the check that gave an answer first still has it, so nothing that spoke
-            # against an item is lost
-            gone = await conn.execute(
-                "DELETE FROM codaf.validation_observations WHERE cycle_id = %s"
-                " AND source <> 'partner' AND evidence ? 'from_check'", (previous["cycle_id"],))
-            if gone.rowcount:
-                # The looks that were made are not those of this fresh start (``unfinished``)
-                await conn.execute(
-                    "UPDATE codaf.validation_work SET state = 'cancelled' WHERE cycle_id = %s"
-                    " AND kind IN ('log_check', 'repo_review') AND state IN ('done', 'failed')",
-                    (previous["cycle_id"],))
+            if (await _snapshots(conn, [validation], evidence=False))[0].brought_along:
+                await _ask_everything_again(conn, previous["cycle_id"])
                 await raise_alert(conn, previous["cycle_id"], "lapsed")
                 await create_work_for(conn, "cycle_copied", cycle_id=previous["cycle_id"])
             return None

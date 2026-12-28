@@ -436,11 +436,21 @@ async def test_a_check_with_brought_along_answers_never_counts_as_the_yearly_one
     now = await _snap(db_conn, vid)
     assert now.cycle["cycle_id"] == before.cycle["cycle_id"]
     assert [q["words"] for q in now.questions] == ["And how?"] and now.files == before.files
-    assert [o["source"] for o in now.observations] == ["partner"]
+    assert [(r.item.id, r.status) for r in now.results] == [
+        (r.item.id, r.status) for r in before.results]  # until each is asked again
     assert {w["kind"] for w in now.work if w["state"] == "ready"} == {
         "log_check", "read_diagram", "match_evidence"}
     said = json.dumps(validation_view(now).model_dump())
     assert "time_to_check_again" in said and "renewal" not in said and "lapsed" not in said
+    # Once each has its own answer, it is the full check, and only then does the date move
+    await db_conn.execute(
+        "INSERT INTO codaf.validation_observations (observation_key, cycle_id, team_id,"
+        " launched_by, item_id, source, subject, observation, work_id, evidence)"
+        " SELECT 'own:' || observation_key, cycle_id, team_id, launched_by, item_id, source,"
+        " subject, observation, work_id, evidence - 'from_check' - 'ask_again'"
+        " FROM codaf.validation_observations WHERE cycle_id = %s AND source <> 'partner'",
+        (now.cycle["cycle_id"],))
+    assert not (await _snap(db_conn, vid)).brought_along
     await _send(db_conn, vid)
     assert (await _dates(db_conn))[0] > dates[0]
 
@@ -478,7 +488,8 @@ async def test_check_everything_again_and_a_newer_reader_ask_what_they_say(
     assert world.calls == first + 1
     await record.open_resubmit(case.db, case.vid, everything=True, owner=OWNER)
     now = await case.now()
-    assert {o["source"] for o in now.observations} == {"partner", "log"}
+    assert {o["evidence"].get("ask_again") for o in now.observations
+            if o["source"] in ("demo", "log")} == {True}
     assert not now.can_send and "still_checking" in now.stops
     await world.settle()
     now = await case.now()
@@ -541,7 +552,7 @@ async def test_checking_everything_again_clears_nothing_if_the_new_look_cannot_b
     await record.open_resubmit(db_conn, vid, everything=True, owner=OWNER)
     await _row(db_conn, kind, state, error, waits)
     now = await _snap(db_conn, vid)
-    assert "must_pass_failed" in now.stops
+    assert "must_pass_conflict" in now.stops
     # And it is owed a new look, also if the commit turns out to be the same
     (row,) = [w for w in now.work if w["kind"] == kind]
     if source == "repo":
@@ -590,23 +601,81 @@ async def test_a_search_that_found_no_rows_replaces_what_the_logs_said_before(
     assert (logs[SQL], logs[API]) == ("supports", "not_found")
 
 
+@pytest.mark.parametrize("logs", ["done", "waiting", "failed"])
 async def test_the_yearly_check_waits_for_a_new_look_at_the_same_code(
-    db_conn: psycopg.AsyncConnection,
+    db_conn: psycopg.AsyncConnection, logs: str
 ) -> None:
+    """And at the logs, also if no warehouse was there to search them. What they are known to say
+    against a must-have stands, whatever comes of the new look."""
     vid = await _ready(db_conn)
+    await record.set_fact(db_conn, vid, "writes_data", True, owner=OWNER)
     await record.set_source(db_conn, vid, repo="acme/a", commit_sha=COMMIT, owner=OWNER)
     await _observe(db_conn, vid, CODE_ITEM, "repo", COMMIT)
+    await _observe(db_conn, vid, BULK_ITEM, "log", "1/2", "contradicts", user_agent=AGENT)
     await record.open_resubmit(db_conn, vid, owner=OWNER)
     await db_conn.execute("UPDATE codaf.validation_cycles SET commit_sha = %s WHERE number = 2",
                           (COMMIT,))
     await db_conn.execute("UPDATE codaf.validation_work SET input = input || %s"
                           " WHERE kind = 'repo_review'", (Jsonb({"commit_sha": COMMIT}),))
     await _looked_at(db_conn)
-    assert "still_checking" not in (await _snap(db_conn, vid)).stops
+    error = None if logs == "done" else "no_running_warehouse"
+    await _row(db_conn, "log_check", logs, error, "time" if logs == "waiting" else None)
+    before = await _snap(db_conn, vid)
+    assert before.stops == ["must_pass_conflict"]
     await db_conn.execute("UPDATE codaf.validations SET next_check_at = NOW()")
     await record.open_renewal(db_conn, vid)
-    assert {w["kind"] for w in compared.unfinished(await _snap(db_conn, vid))} == {
-        "log_check", "repo_review"}
+    now = await _snap(db_conn, vid)
+    assert {w["kind"] for w in compared.unfinished(now)} == {"log_check", "repo_review"}
+    assert now.stops == ["must_pass_conflict", "still_checking"]
+    # The code is asked about again although it is the same commit
+    (review,) = [w for w in now.work if w["kind"] == "repo_review" and w["state"] == "ready"]
+    assert CODE_ITEM in compared.owed(now, "repo_review", review["input"], review["work_id"])
+    await _looked_at(db_conn)
+    await _row(db_conn, "log_check", "failed", "no_running_warehouse")
+    assert (await _snap(db_conn, vid)).stops == ["must_pass_conflict"]
+
+
+async def test_a_type_changed_there_and_back_clears_nothing(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """Also when the type changed back before the other one had found anything."""
+    vid = await _ready(db_conn)
+    await _observe(db_conn, vid, CODE_ITEM, "document", "doc1", "contradicts")
+    await _observe(db_conn, vid, "connected.uc.namespace", "log", "1/2", user_agent=AGENT)
+    before = await _snap(db_conn, vid)
+    for observed in (False, True):
+        await record.confirm_track(db_conn, vid, "mcpm", owner=OWNER)
+        other = await _snap(db_conn, vid)
+        assert not other.observations
+        if observed:
+            await _observe(db_conn, vid, "mcpm.demo", "demo", other.files[0]["file_id"])
+        await record.confirm_track(db_conn, vid, "connected_isv", owner=OWNER)
+        now = await _snap(db_conn, vid)
+        assert [(r.item.id, r.status) for r in now.results] == [
+            (r.item.id, r.status) for r in before.results]
+        assert "must_pass_failed" in now.stops
+    assert {o["evidence"]["from_check"] for o in now.observations} == {1}
+
+
+async def test_a_moment_changed_under_another_type_is_compared_after_going_back(
+    case: Case, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    world = World(case, monkeypatch, _hashed)
+    await case.open("delta_sharing")
+    await world.upload("demo", "good")
+    await world.settle()
+    await world.confirm_points()
+    await world.settle()
+    await record.confirm_track(case.db, case.vid, "built_on", owner=OWNER)
+    (point,) = (await case.now()).points
+    await record.update_point(
+        case.db, case.vid, point["point_id"], state="confirmed", detail="new", owner=OWNER)
+    await world.settle()
+    await record.confirm_track(case.db, case.vid, "delta_sharing", owner=OWNER)
+    calls = world.calls
+    await world.settle()
+    await world.check()
+    assert world.calls > calls
 
 
 async def test_the_page_says_why_an_approval_ended_when_a_question_was_added(
