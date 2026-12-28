@@ -9034,6 +9034,18 @@
               }
             ],
             "title": "Written At"
+          },
+          "package_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Package Path",
+            "description": "As in ValidationView; null unless written"
           }
         },
         "additionalProperties": false,
@@ -9045,7 +9057,8 @@
           "can_send",
           "stops",
           "approved_at",
-          "written_at"
+          "written_at",
+          "package_path"
         ],
         "title": "PackageView",
         "description": "The package as it would be sent now."
@@ -12376,6 +12389,18 @@
             "type": "array",
             "title": "Files"
           },
+          "package_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Package Path",
+            "description": "The full path of the package that was sent, in the partner's own outbox. Databricks is not told of it. Null: not sent"
+          },
           "outbox_leftover": {
             "anyOf": [
               {
@@ -12435,6 +12460,7 @@
           "facts",
           "points",
           "files",
+          "package_path",
           "outbox_leftover",
           "work",
           "alerts"

@@ -200,6 +200,31 @@ def test_the_stage_and_the_one_next_step(
     assert (stage, step.code, step.item_id) == expected
 
 
+def test_after_a_send_databricks_does_not_have_it_and_the_partner_has_one_step() -> None:
+    """Nothing tells Databricks (#438), so nobody there acts next until a receipt exists (#381)."""
+    now = _snapshot(answers=MUST, sent=True)
+    step = stage_and_next_step(now)[1]
+    assert step.who == "you"
+    assert "Databricks does not have your package yet." in step.text
+    assert "Tell your Databricks partner contact, often your partner engineer" in step.text
+
+
+@pytest.mark.parametrize(("state", "shown"), [("written", True), ("approved", False)])
+def test_the_view_has_the_path_of_a_sent_package_only(state: str, shown: bool) -> None:
+    """From the row, so a package sent before #438 has it, also under its older name."""
+    path = f"{OUTBOX}/c.zip"  # a send that failed leaves its path on the approved row
+    now = dataclasses.replace(
+        _snapshot(answers=MUST, sent=shown), package={"state": state, "outbox_path": path}
+    )
+    now.validation.update(
+        proposed_track=None, proposed_track_reason=None, expectations="x",
+        track_confirmed_at=NOW,
+    )
+    now.cycle.update(origin="first", started_at=NOW)
+    now = dataclasses.replace(now, files=[], work=[], observations=[])
+    assert validations.validation_view(now).package_path == (path if shown else None)
+
+
 OWNER_WAITS = {"waiting_for": "owner", "error_code": "http_401"}
 TIME_WAITS = {"waiting_for": "time", "error_code": "http_503"}
 

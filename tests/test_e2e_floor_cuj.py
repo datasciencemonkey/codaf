@@ -1997,7 +1997,7 @@ def _long_name_fits_the_step_card(page: Any, pg_dsn: str) -> None:
                 }"""
             )
             assert outside == [], (width, outside)
-            assert "Sent" in card.inner_text() and "makes the final decision." in card.inner_text()
+            assert "that it is ready." in card.inner_text()
     page.set_viewport_size(before)
 
 
@@ -2184,7 +2184,10 @@ def _check_validation_screens_379(
             assert files_api.within("/Volumes/main/partyfact/partyfact_outbox") == {}
             hold.hover()
             page.mouse.down()
-            ready = "Ready for Databricks to review. A partner engineer makes the final decision."
+            ready = (
+                "Databricks does not have your package yet. Tell your Databricks partner contact,"
+                " often your partner engineer, that it is ready."
+            )
             _step(ready)
             page.mouse.up()
             _step(ready, other)  # the other tab hears of it
