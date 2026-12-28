@@ -54,7 +54,7 @@ export function PackageDesk({ sent, onSent, onLate }: { sent: PackageView | null
   if (written) {
     return (
       <div className="fp-val-review">
-        <p className="fp-val-lede">It was sent. This is what went out.</p>
+        <p className="fp-val-lede">This is what is in it.</p>
         <PackageContents manifest={written.manifest} facts={view.facts} />
       </div>
     );
@@ -201,7 +201,7 @@ export function SentPanel() {
   const { view } = usePage();
   const { view: sent, error } = usePackage();
   return (
-    <Panel title="What was sent" note={view.sent_at ? `Sent ${new Date(view.sent_at).toLocaleString(undefined, { dateStyle: "long", timeStyle: "short" })}.` : undefined}>
+    <Panel title="What is in your package" note={view.sent_at ? `Written to your outbox ${new Date(view.sent_at).toLocaleString(undefined, { dateStyle: "long", timeStyle: "short" })}.` : undefined}>
       {sent?.state === "written" && <PackageContents manifest={sent.manifest} facts={view.facts} />}
       <Outcome error={error} />
       <NewCheck />

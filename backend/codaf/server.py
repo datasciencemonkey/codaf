@@ -260,19 +260,36 @@ async def serve_app(
 
     Without a credential-encryption key (#195) the server still starts, but locked: every route
     except health and the claim screen answers 403, a configured owner included, and the claim
-    screen says what to do. It never serves without the key. A database that cannot be used stops
-    the boot, so there is no screen: the log says what to do, and the error goes on.
+    screen says what to do. It never serves without the key. The same goes for a database that
+    belongs to another install (#448). A database that cannot be used, or a migration that fails,
+    stops the boot, so there is no screen: the log says what to do, and the error goes on. Nothing
+    listens before the migrations are done, so the health check in app.yaml fails and Databricks
+    can keep the version that works.
     """
     import psycopg
 
     from codaf.auth.cred_key import CredKeyUnavailableError
-    from codaf.auth.setup_help import DATABASE_UNREACHABLE_LOG
+    from codaf.auth.setup_help import (
+        DATABASE_OF_ANOTHER_INSTALL,
+        DATABASE_UNREACHABLE_LOG,
+        SetupHelp,
+    )
+    from codaf.db.migrations import SchemaOfAnotherInstallError
     from codaf.runtime import bootstrap_runtime
 
     async def _serve(server: DualListenerServer) -> None:
         if on_server is not None:
             on_server(server)
         await server.serve()
+
+    async def _serve_locked(reason: str, words: SetupHelp) -> None:
+        logger.error("Install locked: %s", reason)
+        locked = InstallOwnerBinding.locked(reason, settings, words)
+        await _serve(
+            DualListenerServer(
+                settings=settings, jwks_verifier=jwks_verifier, install_owner=locked
+            )
+        )
 
     if not dsn:
         await _serve(DualListenerServer(settings=settings, jwks_verifier=jwks_verifier))
@@ -290,13 +307,10 @@ async def serve_app(
                 )
             )
         except CredKeyUnavailableError as exc:
-            logger.error("Install locked: %s", exc.reason)
-            locked = InstallOwnerBinding.locked(exc.reason, settings, exc.help)
-            await _serve(
-                DualListenerServer(
-                    settings=settings, jwks_verifier=jwks_verifier, install_owner=locked
-                )
-            )
+            await _serve_locked(exc.reason, exc.help)
+            return
+        except SchemaOfAnotherInstallError as exc:
+            await _serve_locked(str(exc), DATABASE_OF_ANOTHER_INSTALL)
             return
         except (psycopg.OperationalError, psycopg.errors.InsufficientPrivilege) as exc:
             logger.error("%s (%s)", DATABASE_UNREACHABLE_LOG, type(exc).__name__)

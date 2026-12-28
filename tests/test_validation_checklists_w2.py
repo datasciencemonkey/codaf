@@ -80,8 +80,8 @@ def test_the_loader_refuses_every_broken_checklist() -> None:
 
 
 def test_load_returns_the_file_with_its_hash_and_refuses_an_unknown_one() -> None:
+    assert {t: current_version(t) for t in TRACKS} == {**dict.fromkeys(TRACKS, 1), "mcpm": 2}
     for track in TRACKS:
-        assert current_version(track) == 1
         checklist, sha256 = load_checklist(track, 1)
         assert (checklist.id, checklist.version, checklist.status) == (track, 1, "draft")
         assert checklist.ref == f"{track}@1"
@@ -128,7 +128,7 @@ REQUIRED: dict[str, set[str]] = {
 def test_the_four_checklists_cover_their_guide_without_needing_code() -> None:
     facts: dict[str, str] = {}
     for track in TRACKS:
-        checklist, _ = load_checklist(track, 1)
+        checklist, _ = load_checklist(track, current_version(track))
         items = {i.id: i for i in checklist.items}
         assert REQUIRED[track] <= set(items), track
         prefix = {"connected_isv": "connected"}.get(track, track)
@@ -150,6 +150,19 @@ def test_the_four_checklists_cover_their_guide_without_needing_code() -> None:
 
 
 def test_the_mcp_tools_list_includes_the_planned_tools() -> None:
-    item = next(i for i in load_checklist("mcpm", 1)[0].items if i.id == "mcpm.tools_list")
+    item = next(i for i in load_checklist("mcpm", 2)[0].items if i.id == "mcpm.tools_list")
     assert "planned" in item.question and "plan" in item.ask
     assert item.proof == (("document",),)  # code cannot show what is only planned
+
+
+def test_mcpm_2_asks_for_a_live_demo_only_when_the_partner_engineer_does() -> None:
+    """The owner's rule (#438): the recorded demo is always needed. Validations keep mcpm@1."""
+    old, new = (load_checklist("mcpm", v)[0] for v in (1, 2))
+    review = next(i for i in new.items if i.id == "mcpm.review")
+    said = f"{review.title} {review.ask} {review.question}"
+    assert "a live demo only if your partner engineer asks for one" in said
+    assert "30 minute" not in said and said.count("live") == 1
+    assert next(i for i in new.items if i.id == "mcpm.demo").must_pass
+    # Nothing else changed
+    assert [i for i in new.items if i != review] == [i for i in old.items if i.id != review.id]
+    assert new.facts == old.facts

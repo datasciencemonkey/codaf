@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { NextStep, PackageView } from "../api/validations";
 import type { ApiError } from "../api/views";
 import { DescribeForm } from "./Describe";
+import { HandOver } from "./HandOver";
 import { CheckAgain, EvidenceList, ItemStatusLine, needs, Ways } from "./Item";
 import { usePage } from "./page";
 import { Go, Mark, Outcome } from "./parts";
@@ -12,7 +13,7 @@ import { UploadBox } from "./UploadBox";
 import { AskAdmin, ComparisonBar } from "./Waits";
 import { asksToCheck, atAbout, comparisonPaused, SIGNED_OUT, stepRetriesAt, waitsOf } from "./waits";
 import { againstOf, WayOut } from "./WayOut";
-import { SENT } from "./words";
+import { SENT, TURN } from "./words";
 
 /** How the server says how far the comparison is. */
 const COUNT = / \d+ of \d+ items? done\./;
@@ -49,7 +50,7 @@ export function NextStepDesk({ onShowAnswers }: { onShowAnswers(): void }) {
   const [late, setLate] = useState<{ check: number; error: ApiError } | null>(null);
   const packing = PACKAGE.includes(step.code);
   const sent = packing && out?.manifest.cycle_number === view.cycle_number ? out : null;
-  const [who, text] = sent ? (["databricks", SENT] as const) : [step.who, step.text];
+  const [who, text] = sent ? (["you", SENT] as const) : [step.who, step.text];
   const mine = who === "you";
   // Read out when the step changes, not at every item that is counted: the bar has the count
   const said = text.replace(COUNT, "");
@@ -57,7 +58,7 @@ export function NextStepDesk({ onShowAnswers }: { onShowAnswers(): void }) {
     <section className="fp-val-desk" ref={desk} aria-labelledby="val-next" data-who={who} onClickCapture={() => (acted.current = true)} onKeyDownCapture={() => (acted.current = true)}>
       <p className="fp-val-desk-who">
         <Mark kind={mine ? "waiting" : who === "app" ? "working" : "shipped"} />
-        {mine ? "Your next step" : who === "app" ? "PartyFact is working" : "With Databricks now"}
+        {TURN[who]}
       </p>
       <h3 className="fp-val-desk-title" id="val-next" tabIndex={-1} ref={title}>
         {text}
@@ -192,8 +193,13 @@ function Task({ step, onShowAnswers, sent, onSent, onLate }: TaskProps) {
       );
     case "review_package":
     case "send_package":
-      return <PackageDesk sent={sent} onSent={onSent} onLate={onLate} />;
+      return (
+        <>
+          {sent && <HandOver path={sent.package_path} />}
+          <PackageDesk sent={sent} onSent={onSent} onLate={onLate} />
+        </>
+      );
     case "wait_for_databricks":
-      return <p className="fp-val-lede">Nothing more to do for now. What you sent stays here to read.</p>;
+      return <HandOver path={view.package_path} />;
   }
 }

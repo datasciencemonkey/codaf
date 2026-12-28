@@ -38,7 +38,7 @@ Row = dict[str, Any]
 
 # Raise it when what a reader sends to its model changes, so that "Check again" asks again. A test
 # fails until it is raised.
-READER_VERSION: Final = 1
+READER_VERSION: Final = 2
 # How often one question may end in an answer that cannot be used before it is not asked again
 MAX_UNUSABLE: Final = 3
 # The proof source each kind of file is evidence for (a repo bundle is read as `repo`)

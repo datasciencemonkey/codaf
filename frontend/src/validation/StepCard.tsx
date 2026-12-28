@@ -1,7 +1,7 @@
 import { useEffect, type ReactNode } from "react";
 import { A2UISurface, type A2UIEnvelope } from "../a2ui/A2UISurface";
 import type { ValidationView } from "../api/validations";
-import { nameText, STAGES } from "./words";
+import { nameText, stageName } from "./words";
 
 /** The open validation as a card of the chat's own catalog: its product, its stage, its one next step. */
 function envelopeOf(product: string, stage: string, step: string): A2UIEnvelope {
@@ -49,7 +49,7 @@ export function StepCard({ product, stage, step, href }: { product: string; stag
  */
 export function useStepCard(view: ValidationView | null, href: string, onCard: (card: ReactNode) => void) {
   const product = view ? nameText(view.product_name) : null;
-  const stage = view ? (view.sent_at ? "Sent" : (STAGES.find((s) => s.id === view.stage)?.name ?? "")) : "";
+  const stage = view ? stageName(view) : "";
   const step = view?.next_step.text ?? "";
   useEffect(() => {
     onCard(product === null ? null : <StepCard product={product} stage={stage} step={step} href={href} />);

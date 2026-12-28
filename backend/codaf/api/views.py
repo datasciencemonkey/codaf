@@ -1394,6 +1394,10 @@ class ValidationView(ValidationProgress):
     facts: list[FactView]
     points: list[PointView]
     files: list[FileView]
+    package_path: str | None = Field(
+        description="The full path of the package that was sent, in the partner's own outbox."
+        " Databricks is not told of it. Null: not sent"
+    )
     outbox_leftover: str | None = Field(
         description="A failed send may have left this package in the outbox, and it is no longer"
         " what was approved. The app tries to remove it after every change and send, and shows it"
@@ -1525,6 +1529,7 @@ class PackageView(View):
     stops: list[ValidationStop]
     approved_at: str | None
     written_at: str | None
+    package_path: str | None = Field(description="As in ValidationView; null unless written")
 
 
 class ValidationChangedView(View):
