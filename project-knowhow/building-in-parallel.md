@@ -22,7 +22,7 @@ Look for these before you ask for a review.
 - **The app says "working on it" when nothing is running.** A wait needs live work behind it. If that work failed, tell the owner what to do (#389).
 - **A list of what is forbidden misses something.** A list of source suffixes missed `.pyc`, `.so` and `bin/run`, so now every unread file blocks unless it is known not to (#384). A list of generic User-Agents was not enough, so only a name in the partner's form counts (#388).
 - **A parser of hostile files reads something other than what an ordinary reader shows.** Finding a pdf stream by its keyword also matched the word inside a string. Follow the format's own structure, and limit the work done as well as the output (#392). Decide early which hidden content is an accepted limit, and write it down, or the hardening never ends.
-- **A task that ignores cancel keeps a lock or a lease.** `await` on a cancelled task lasts as long as the task does. Wait for a fixed time, leave the task behind, and make sure it can no longer write (#395, still open when this was written).
+- **A task that ignores cancel keeps a lock or a lease.** `await` on a cancelled task lasts as long as the task does. Wait for a fixed time, leave the task behind, and make sure it can no longer write (#395).
 - **A fact is recorded after the step that depends on it.** A crash in between loses it. #390 saves the outbox path before it writes there, so a retry replaces the file instead of adding one.
 
 ## Unstable tests
