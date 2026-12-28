@@ -3,9 +3,11 @@ import { useApi } from "../api/context";
 import { ApiError } from "../api/views";
 import { ALREADY_SENT, NOT_READY, type PackageView } from "../api/validations";
 import { HoldButton } from "../components/HoldButton";
+import { ApprovalEnded, partsSince } from "./ApprovalEnded";
 import { MissingProof } from "./MissingProof";
 import { NewCheck } from "./NewCheck";
 import { changedParts, PackageContents, Stops, type Part } from "./PackageContents";
+import { PackagePages } from "./PackagePages";
 import { usePage } from "./page";
 import { Go, Outcome, Panel } from "./parts";
 import { itemsBehind } from "./questions";
@@ -59,6 +61,7 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
       <div className="fp-val-review">
         <p className="fp-val-lede">This is what is in it.</p>
         <PackageContents manifest={written.manifest} facts={view.facts} />
+        <PackagePages pages={written.pages} />
       </div>
     );
   }
@@ -75,6 +78,8 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
   const stale = now !== null && now.manifest_sha256 !== shown.manifest_sha256;
   // Approved counts only for what is on screen, and only while the server says so
   const approved = !stale && now?.state === "approved";
+  // Approved once, and then the contents became others
+  const ended = !stale && !approved ? shown.approval_ended : null;
   // What was read last is not what is true now: with no newer answer, nothing can be sent
   const unchecked = latest.error !== null && !sending.busy;
 
@@ -160,7 +165,9 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
         </div>
       )}
       {changed.length > 0 && !stale && <p className="fp-val-took" role="status">This is the new version. The parts that changed are open and marked.</p>}
-      <PackageContents key={shown.manifest_sha256} manifest={shown.manifest} facts={view.facts} changed={changed} />
+      {ended && <ApprovalEnded ended={ended} version={shown.manifest.app_version} />}
+      <PackageContents key={shown.manifest_sha256} manifest={shown.manifest} facts={view.facts} changed={[...changed, ...partsSince(ended)]} />
+      <PackagePages pages={shown.pages} />
       {/* Sent already, and what was sent could not be read yet: all there is to do is to read it */}
       {late && <button type="button" className="fp-val-quiet fp-val-start" onClick={() => { latest.read(); read(); }}>Check again</button>}
       {!late && !stale && !approved && open > 0 && (
@@ -219,7 +226,7 @@ export function SentPanel() {
   const { view: sent, error } = usePackage();
   return (
     <Panel title="What is in your package" note={view.sent_at ? `Written to your outbox ${new Date(view.sent_at).toLocaleString(undefined, { dateStyle: "long", timeStyle: "short" })}.` : undefined}>
-      {sent?.state === "written" && <PackageContents manifest={sent.manifest} facts={view.facts} />}
+      {sent?.state === "written" && <><PackageContents manifest={sent.manifest} facts={view.facts} /><PackagePages pages={sent.pages} /></>}
       <Outcome error={error} />
       <NewCheck />
     </Panel>

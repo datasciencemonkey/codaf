@@ -1516,6 +1516,25 @@ span.fp-val-time {
   color: var(--ink-secondary);
 }
 
+/* A page of the package. It is a document of its own: always dark on white, as it prints */
+.fp-val-page {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: min(70vh, 640px);
+  margin-bottom: var(--space-4);
+  border: 1px solid var(--rule);
+  background: #fff;
+}
+
+.fp-val-ended {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+}
+
 /* Said in a word and drawn in ink: the amber is for things that are wrong */
 .fp-val-changed {
   padding: 0 var(--space-2);

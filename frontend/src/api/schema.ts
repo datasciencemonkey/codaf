@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:960d81344a641a14bacae4bd8e2f4f24e415f0c2e3aafa8180e118808780413e
+// shared/openapi.json sha256:ff1e28a5aff13b2b9a29ad3b09add3f033f191a711ec2da4e244446b8d7cf1b0
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -4521,7 +4521,10 @@ export interface paths {
         put?: never;
         post: {
             parameters: {
-                query?: never;
+                query?: {
+                    /** @description Compare all evidence again, also what did not change */
+                    everything?: boolean;
+                };
                 header?: never;
                 path: {
                     validation_id: string;
@@ -7480,6 +7483,33 @@ export interface components {
             /** Display Name */
             display_name: string | null;
         };
+        /**
+         * PackageApprovalEndedView
+         * @description Why an approval no longer counts: the contents are others. A new version of the app alone
+         *     never ends one.
+         */
+        PackageApprovalEndedView: {
+            /**
+             * App Version
+             * @description Of the app that ran when the owner approved
+             */
+            app_version: string;
+            /** Changes */
+            changes: components["schemas"]["PackageChangeView"][];
+        };
+        /** PackageChangeView */
+        PackageChangeView: {
+            /**
+             * Field
+             * @description A field at the top of manifest.json, by its name there
+             */
+            field: string;
+            /**
+             * By Update
+             * @description An update of the app added or dropped something in it, and no value is different. False: a value is different, whoever changed it
+             */
+            by_update: boolean;
+        };
         /** PackageEarlierItemView */
         PackageEarlierItemView: {
             /** Item Id */
@@ -7559,6 +7589,11 @@ export interface components {
             file_id: string | null;
             /** Moments */
             moments: components["schemas"]["PackageMomentView"][];
+            /**
+             * From Check
+             * @description The earlier check that found it, if this one did not look again. Null: it did
+             */
+            from_check: number | null;
         };
         /** PackageFactView */
         PackageFactView: {
@@ -7613,6 +7648,11 @@ export interface components {
              * @description The partner's words. Databricks will check it
              */
             claim: string | null;
+            /**
+             * Claim From Check
+             * @description The earlier check in which they said it. Null: in this one
+             */
+            claim_from_check: number | null;
             /** Evidence */
             evidence: components["schemas"]["PackageEvidenceView"][];
             /**
@@ -7724,9 +7764,14 @@ export interface components {
             facts: components["schemas"]["PackageFactView"][];
             /** Items */
             items: components["schemas"]["PackageItemView"][];
+            /** @description Null: a package from before it had any */
+            pages: components["schemas"]["PackagePagesView"] | null;
             /** Commit Sha */
             commit_sha: string | null;
-            /** App Version */
+            /**
+             * App Version
+             * @description Of the app that built it. Once approved, of the one that ran then: an update changes nothing that was approved
+             */
             app_version: string;
         };
         /** PackageMomentView */
@@ -7735,6 +7780,42 @@ export interface components {
             start_s: number;
             /** End S */
             end_s: number | null;
+        };
+        /** PackagePageHashView */
+        PackagePageHashView: {
+            /**
+             * Entry
+             * @description Its name inside the zip
+             */
+            entry: string;
+            /** Sha256 */
+            sha256: string;
+        };
+        /** PackagePageView */
+        PackagePageView: {
+            /**
+             * Entry
+             * @description Its name inside the zip, as in the manifest
+             */
+            entry: string;
+            /**
+             * Html
+             * @description Exactly what is in the zip: a whole page with untrusted text in it, escaped. Show it only in a frame with an empty sandbox attribute
+             */
+            html: string;
+        };
+        /**
+         * PackagePagesView
+         * @description What the manifest says about the pages that a person reads.
+         */
+        PackagePagesView: {
+            /**
+             * Layout
+             * @description Which layout of the app they were made with
+             */
+            layout: number;
+            /** Files */
+            files: components["schemas"]["PackagePageHashView"][];
         };
         /** PackagePointView */
         PackagePointView: {
@@ -7814,7 +7895,14 @@ export interface components {
             /** Can Send */
             can_send: boolean;
             /** Stops */
-            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent" | "question_unanswered" | "points_not_confirmed")[];
+            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent" | "question_unanswered" | "points_not_confirmed" | "still_checking")[];
+            /** @description Only for a draft that the owner approved before it changed */
+            approval_ended: components["schemas"]["PackageApprovalEndedView"] | null;
+            /**
+             * Pages
+             * @description The pages a Databricks engineer reads, in the order to read them. Null: a package from before it had any, or one whose pages this version cannot make again
+             */
+            pages: components["schemas"]["PackagePageView"][] | null;
             /** Approved At */
             approved_at: string | null;
             /** Written At */
@@ -9026,7 +9114,7 @@ export interface components {
              * @description Only with cannot_send: everything that keeps can_send false
              * @default []
              */
-            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent" | "question_unanswered" | "points_not_confirmed")[];
+            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent" | "question_unanswered" | "points_not_confirmed" | "still_checking")[];
         };
         /**
          * ValidationErrorView
@@ -9202,7 +9290,7 @@ export interface components {
              * Stops
              * @description Everything that keeps can_send false
              */
-            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent" | "question_unanswered" | "points_not_confirmed")[];
+            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent" | "question_unanswered" | "points_not_confirmed" | "still_checking")[];
             /** @description Null when nothing is being compared. It changes with every answer */
             comparison: components["schemas"]["ComparisonView"] | null;
             /**
