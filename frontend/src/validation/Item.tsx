@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { SAME_SOURCE, type ChecklistItem, type Evidence, type Fact } from "../api/validations";
+import { SAME_SOURCE, type ChecklistItem, type Evidence, type Fact, type ValidationView } from "../api/validations";
 import { askMessage, splitSupplier, withSupplier } from "./colleague";
 import { waysToShow, type Way } from "./checklistModel";
 import { DemoPlayer, type Cue } from "./DemoPlayer";
@@ -229,10 +229,23 @@ function Logs({ item, primary }: { item: ChecklistItem; primary: boolean }) {
   );
 }
 
+/**
+ * The ways to show an item, easiest first. The logs come last once two searches in a row failed:
+ * the step then asks for another way, and that one has to be open.
+ */
+export function waysFor(view: ValidationView, item: ChecklistItem): Way[] {
+  const ways = waysToShow(item);
+  const last = view.work.filter((w) => w.kind === "log_check" && w.state !== "cancelled").slice(-2);
+  const against = item.evidence.some((e) => e.source === "log" && e.answer === "contradicts");
+  if (against || last.length < 2 || last.some((w) => w.state !== "failed") || !ways.includes("log")) return ways;
+  const others = ways.filter((w) => w !== "log" && w !== "tell");
+  return [...others, "log", ...ways.filter((w) => w === "tell")];
+}
+
 /** The easiest way is open; the others are one press away. */
 export function Ways({ item, primary, startOpen }: { item: ChecklistItem; primary: boolean; startOpen: boolean }) {
   const { view } = usePage();
-  const proofs = waysToShow(item);
+  const proofs = waysFor(view, item);
   // A colleague can help with anything that is still the partner's to answer, shown already or not
   const ways: (Way | "ask")[] = ["databricks", "not_applicable"].includes(item.status) ? [] : [...proofs, "ask"];
   const [picked, setPicked] = useState<Way | "ask" | null>(startOpen ? (ways[0] ?? null) : null);

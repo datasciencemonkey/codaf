@@ -12,8 +12,10 @@ import { Stops } from "./PackageContents";
 import { PartnerTypePanel } from "./PartnerType";
 import { DemoPanel } from "./Points";
 import { QuestionsPanel } from "./QuestionSet";
+import { ReviewedAgainst } from "./ReviewedAgainst";
 import { useStepCard } from "./StepCard";
 import { ChecksPanel } from "./Waits";
+import { RecordMore } from "./WhatToRecord";
 import { useDoing, useSettings, useValidation } from "./useValidation";
 import { ALERT, nameText, typeName } from "./words";
 
@@ -124,6 +126,7 @@ function Body() {
       <header className="fp-val-top">
         <h2 className="fp-val-name-big" id="val-name">{nameText(view.product_name)}</h2>
         <p className="fp-val-sub">{nameText(view.partner_name)}, {typeName(view.track).toLowerCase()}</p>
+        {(step === "describe_expectations" || step === "upload_demo") && <ReviewedAgainst type={view.track} />}
       </header>
       <Alerts />
       <StageTrack stage={view.stage} shown={shown} sent={view.sent_at !== null} onShow={setPicked} />
@@ -135,6 +138,7 @@ function Body() {
           <DemoPanel player={step !== "confirm_points"} />
           <ChecksPanel part="show" />
           <PartnerTypePanel />
+          {step !== "upload_demo" && <RecordMore />}
           <FilesPanel />
           {view.files.every((f) => f.state === "removed") && step !== "upload_demo" && <Panel title="Your demo" note="Your demo and your diagram go here, once you have described what they show." />}
         </>

@@ -154,7 +154,7 @@ export const STOP: Readonly<Record<Stop, string>> = {
   question_unanswered: "Something you showed speaks against an item that may not apply. Its question needs your answer first.",
   points_not_confirmed: "A moment of your demo still needs your answer: yes, other words, or leave it out.",
   score_too_low: "The score is under 60.",
-  already_sent: "This was already sent.",
+  already_sent: "The package of this check is already in your outbox.",
 };
 
 /** "1:12": a moment in a clip. */

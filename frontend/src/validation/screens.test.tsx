@@ -117,7 +117,7 @@ describe("from nothing to a demo", () => {
 });
 
 describe("one validation", () => {
-  const STEPS = ["describe", "upload", "diagram", "points", "type", "prove", "fix", "sent"];
+  const STEPS = ["describe", "upload", "record", "diagram", "points", "type", "prove", "fix", "sent"];
   it("shows the server's next step on every stage, with one action, and never a verdict", async () => {
     const api = createFakeApi("validations");
     for (const { id } of api.fake.world.validations.list) {
@@ -477,7 +477,7 @@ describe("staying current", () => {
     const api = createFakeApi("validations");
     app(api);
     expect((await screen.findByRole("link", { name: "Continue with Acme Sync" })).getAttribute("href")).toBe("#validations/describe");
-    expect(within(screen.getByRole("list", { name: "Validations" })).getAllByRole("article").length).toBe(11);
+    expect(within(screen.getByRole("list", { name: "Validations" })).getAllByRole("article").length).toBe(12);
     const reads = count(api, "GET /api/validations");
     world(api, "describe").expectations = "Now described.";
     await act(async () => void window.dispatchEvent(new Event("focus")));

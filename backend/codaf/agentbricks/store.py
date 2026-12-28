@@ -35,7 +35,7 @@ from agents.extensions.memory.sqlalchemy_session import SQLAlchemySession
 from databricks_agentkit.runtime.durability.lakebase_runtime_store import (
     LakebaseDurableRuntimeStore,
 )
-from databricks_agentkit.runtime.types import Invocation, JsonValue
+from databricks_agentkit.runtime.types import Invocation
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
@@ -105,11 +105,10 @@ class QuietRuntimeStore(LakebaseDurableRuntimeStore):
         self._reasons += 1
         self._look.set()
 
-    async def accept(
-        self, invocation_id: str, request: JsonValue, session_id: str | None = None
-    ) -> Invocation:
+    async def accept(self, *args: Any, **given: Any) -> Invocation:
+        """With whatever the runtime passes: an option that an update adds is not ours to refuse."""
         try:
-            return await super().accept(invocation_id, request, session_id)
+            return await super().accept(*args, **given)
         finally:  # after its commit, so a look that began before it cannot be the last one
             self._wake()
 
@@ -128,7 +127,9 @@ class QuietRuntimeStore(LakebaseDurableRuntimeStore):
             unfinished = await connection.scalar(
                 text(
                     f"SELECT EXISTS (SELECT 1 FROM {AGENTBRICKS_SCHEMA}.invocations"  # noqa: S608
-                    " WHERE status IN ('QUEUED', 'ACTIVE'))"
+                    # Not finished, whatever it is called: a status that an update adds keeps the
+                    # looks going, where a list of the known ones would leave its turn behind
+                    " WHERE status NOT IN ('COMPLETED', 'FAILED'))"
                 )
             )
         if unfinished:
