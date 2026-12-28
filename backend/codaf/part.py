@@ -45,6 +45,13 @@ class AgentPart:
         there is nothing to ask. The awaitable never raises; an empty line adds nothing."""
         return None
 
+    async def turn_context(self, turn: MainAgentTurn, *, notes: dict[str, Any]) -> str:
+        """What the model must know before it reads this message, read once a turn; empty: nothing.
+        It is sent as untrusted data and never stored. Core stops waiting after a few seconds and
+        then tells the model that the state is unknown. Set ``notes["quiet_if_unread"]`` before
+        reading when that would only disturb a turn about something else."""
+        return ""
+
     async def closing_blocks(self, notes: Mapping[str, Any]) -> list[dict[str, Any]]:
         """Server-built blocks for the end of the turn's final card."""
         return []
