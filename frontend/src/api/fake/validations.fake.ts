@@ -316,6 +316,7 @@ function takeAway(v: FakeValidation, why: string, gone: (e: Evidence) => boolean
 
 /** `package.build_manifest`, as the screen gets it. */
 function manifestOf(v: FakeValidation, view: ValidationView): Manifest {
+  const gone = (id: string | null) => v.files.some((f) => f.file_id === id && f.state === "removed");
   const files = (state: ValidationFile["state"]) =>
     v.files.filter((f) => f.kind !== "repo_bundle" && f.state === state)
       .map((f) => ({ file_id: f.file_id, kind: f.kind, name: f.name, size_bytes: f.size_bytes, sha256: hex(f.file_id) }));
@@ -323,9 +324,13 @@ function manifestOf(v: FakeValidation, view: ValidationView): Manifest {
     partner_name: v.partner, product_name: v.product, track: v.track ?? "connected_isv", cycle_number: v.cycle, checklist: `${v.track}@1`,
     checklist_sha256: hex("checklist"), score: view.score, expectations: v.expectations ?? "", files: files("checked").map((f) => ({ ...f, contradicted: null, entry: `files/${f.file_id}-${f.name}` })),
     removed_files: files("removed").map((f) => ({ ...f, entry: null, contradicted: ["connected.uc.managed_tables"] })),
-    points: v.points.filter((p) => p.state === "confirmed").map(({ title, detail, source, edited, read_as, file_id, start_s }) => ({ title, detail, source, edited, read_as: edited ? read_as : null, file_id, start_s })),
-    left_out_points: v.points.filter((p) => p.state === "dismissed" && p.source === "demo" && v.files.some((f) => f.file_id === p.file_id && f.state === "checked"))
-      .map(({ title, read_as, file_id, start_s }) => ({ title: read_as === null ? title : null, read_as, file_id, start_s })),
+    points: v.points.filter((p) => p.state === "confirmed").map(({ title, detail, source, edited, read_as, file_id, start_s }) => ({
+      title, detail, source, edited, read_as: edited ? read_as : null, file_id: gone(file_id) ? null : file_id, clip_withdrawn: gone(file_id), start_s,
+    })),
+    left_out_points: v.points.filter((p) => p.state === "dismissed" && p.source === "demo" && (!gone(p.file_id) || v.points.some((q) => q.state === "confirmed" && q.file_id === p.file_id)))
+      .map(({ title, read_as, file_id, start_s }) => ({
+        title: read_as === null ? title : null, read_as, answered: true, file_id: gone(file_id) ? null : file_id, clip_withdrawn: gone(file_id), start_s,
+      })),
     facts: Object.entries(v.facts).map(([fact_id, f]) => ({ fact_id, value: f.value, reason: f.value ? null : f.reason })),
     items: view.items.map((i) => ({
       item_id: i.item_id, title: i.title, must_pass: i.must_pass, status: i.status, claim: i.evidence.find((e) => e.source === "partner")?.words ?? null,
@@ -438,6 +443,7 @@ export function validationView(v: FakeValidation): ValidationView {
   if (must.some((i) => i.status === "failed" && !open(i))) stops.push("must_pass_failed");
   if (must.some((i) => i.status === "conflict" && !open(i))) stops.push("must_pass_conflict");
   if (must.some((i) => isBad(i) && open(i))) stops.push("question_unanswered");
+  if (v.points.some((p) => p.state === "proposed")) stops.push("points_not_confirmed");
   if (score < 60) stops.push("score_too_low");
   if (v.sentAt) stops.push("already_sent");
   const busy = v.work.some((w) => w.state === "ready" || w.state === "running");
@@ -562,10 +568,13 @@ export function validationRoutes(world: ValidationsWorld, changed: (id: string) 
     ["PUT", on("/points/([^/]+)"), write((v, m, body) => {
       const point = v.points.find((p) => p.point_id === m[2]);
       if (!point) return GONE;
-      if (point.source === "demo" && point.state === "proposed") point.read_as = point.title;
+      if (point.source === "demo" && point.state === "proposed") point.read_as = point.detail || point.title;
       point.state = body.state as Point["state"];
-      if (typeof body.title === "string") point.title = body.title.trim();
-      if (point.source === "demo" && point.edited !== null) point.edited = point.title !== point.read_as;
+      if (typeof body.title === "string") {
+        point.title = body.title.trim();
+        point.detail = typeof body.detail === "string" ? body.detail.trim() : null;
+      }
+      if (point.source === "demo" && point.edited !== null) point.edited = (point.detail || point.title) !== point.read_as;
     })],
     ["PUT", on("/source"), write((v, _m, body) => {
       if (!/^(https:\/\/github\.com\/)?[\w.-]+\/[\w.-]+$/.test(String(body.repo)))

@@ -152,6 +152,7 @@ export const STOP: Readonly<Record<Stop, string>> = {
   must_pass_failed: "Something you showed speaks against a must-have item.",
   must_pass_conflict: "Your evidence disagrees about a must-have item.",
   question_unanswered: "Something you showed speaks against an item that may not apply. Its question needs your answer first.",
+  points_not_confirmed: "A moment of your demo still needs your answer: yes, other words, or leave it out.",
   score_too_low: "The score is under 60.",
   already_sent: "This was already sent.",
 };

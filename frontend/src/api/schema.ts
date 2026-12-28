@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:03d9cb3abfe9e9d38a1f21455cd25e8399d9298738503e03302bf90fba6b5e2e
+// shared/openapi.json sha256:3828b6ffeff068d9e8acaa2ab47b586254f12b73ece78db5d8b000e06804261c
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -7318,7 +7318,8 @@ export interface components {
         };
         /**
          * PackageLeftOutPointView
-         * @description What the reader saw in a demo of this package, and the partner left out. It stops nothing.
+         * @description What the reader saw in a demo and is not among the points. Of a demo in this package, or of a
+         *     withdrawn one that a point is from. It stops nothing.
          */
         PackageLeftOutPointView: {
             /**
@@ -7331,8 +7332,18 @@ export interface components {
              * @description Untrusted: only without read_as. The words as they were when it was left out, by the reader or by the partner
              */
             title: string | null;
+            /**
+             * Answered
+             * @description False: the partner withdrew the clip before answering this. Null: not known
+             */
+            answered: boolean | null;
             /** File Id */
             file_id: string | null;
+            /**
+             * Clip Withdrawn
+             * @description Its clip was withdrawn, so it is not in this package. Null: not said
+             */
+            clip_withdrawn: boolean | null;
             /** Start S */
             start_s: number | null;
         };
@@ -7438,6 +7449,11 @@ export interface components {
             read_as: string | null;
             /** File Id */
             file_id: string | null;
+            /**
+             * Clip Withdrawn
+             * @description Its clip was withdrawn, so it is not in this package. Null: not said
+             */
+            clip_withdrawn: boolean | null;
             /** Start S */
             start_s: number | null;
         };
@@ -7460,7 +7476,7 @@ export interface components {
             /** Can Send */
             can_send: boolean;
             /** Stops */
-            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent" | "question_unanswered")[];
+            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent" | "question_unanswered" | "points_not_confirmed")[];
             /** Approved At */
             approved_at: string | null;
             /** Written At */
@@ -8664,7 +8680,7 @@ export interface components {
              * @description Only with cannot_send: everything that keeps can_send false
              * @default []
              */
-            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent" | "question_unanswered")[];
+            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent" | "question_unanswered" | "points_not_confirmed")[];
         };
         /**
          * ValidationErrorView
@@ -8840,7 +8856,7 @@ export interface components {
              * Stops
              * @description Everything that keeps can_send false
              */
-            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent" | "question_unanswered")[];
+            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent" | "question_unanswered" | "points_not_confirmed")[];
             /** @description Null when nothing is being compared. It changes with every answer */
             comparison: components["schemas"]["ComparisonView"] | null;
             /**
