@@ -2293,7 +2293,17 @@ def _check_validation_screens_379(
             page.locator("[data-part=items] > summary").click()
             page.locator("[data-part=items]").get_by_text("You did not answer: ").first.wait_for()
             page.locator("[data-part=items] > summary").click()
+            # What the demo and the logs could not show is named right above Approve (#443)
+            missing_proof = page.get_by_role("region", name="Must-haves without evidence")
+            assert re.search(r"\d+ must-haves? ha(s|ve) no evidence\.", missing_proof.inner_text())
+            assert page.get_by_role("button", name="Approve this package").is_enabled()
             _shot("uncompared-package")
+            missing_proof.get_by_role("button", name="Show more first").click()
+            page.wait_for_function(
+                "() => document.activeElement.getAttribute('aria-label') === 'Your checklist'"
+                " && document.activeElement.getBoundingClientRect().top < innerHeight / 2"
+            )
+            page.get_by_role("button", name=re.compile("^Review")).click()
             _everything_was_shown(pg_dsn)
             page.evaluate("window.dispatchEvent(new Event('focus'))")
             page.get_by_role("button", name="Show what changed").click()

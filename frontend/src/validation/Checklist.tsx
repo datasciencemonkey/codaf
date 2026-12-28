@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useState, type Ref } from "react";
 import type { ChecklistItem } from "../api/validations";
 import { checklistGroups, type ItemGroup } from "./checklistModel";
 import { EvidenceList, ItemStatusLine, needs, standing, Ways } from "./Item";
@@ -80,13 +80,13 @@ function Group({ group }: { group: ItemGroup }) {
 }
 
 /** The checklist: what needs attention first, three at a time, the rest folded with a count. */
-export function ChecklistPanel() {
+export function ChecklistPanel({ ref }: { ref?: Ref<HTMLElement> }) {
   const { view, editable } = usePage();
   if (view.items.length === 0) {
     return <Panel title="Your checklist" note="It opens once your partner type is confirmed. It is chosen for your type, and only what applies to your product is on it." />;
   }
   return (
-    <Panel title="Your checklist" note={`${view.items_verified} of ${view.items_total} items have the evidence they need.`} action={view.cycle.checklist_status === "draft" && <span className="fp-tag">Draft checklist</span>}>
+    <Panel ref={ref} title="Your checklist" note={`${view.items_verified} of ${view.items_total} items have the evidence they need.`} action={view.cycle.checklist_status === "draft" && <span className="fp-tag">Draft checklist</span>}>
       <Score score={view.score} />
       {checklistGroups(view.items, { current: view.next_step.item_id, sent: !editable, doubtful: questionsFor(view).ask.map((f) => f.fact_id), unanswered: view.facts.filter((f) => f.value === null).map((f) => f.fact_id) }).map((g) => <Group key={g.id} group={g} />)}
     </Panel>
