@@ -47,11 +47,14 @@ export type Way = ProofSource | "tell";
 /** The easiest for a partner first: a clip shows the most and needs no access to anything. */
 const EASIEST: readonly ProofSource[] = ["demo", "document", "diagram", "log", "repo"];
 
-/** The ways to show what this item still needs, easiest first. */
+/**
+ * The ways to show what this item still needs, easiest first. What speaks against it comes before
+ * those: a new version of that is what it needs, whatever else shows it (#439).
+ */
 export function waysToShow(item: ChecklistItem): Way[] {
   if (item.who === "databricks" || item.status === "not_applicable" || item.status === "verified") return [];
   if (item.who === "partner_confirms") return ["tell"];
-  // With every group met and something against it, a newer clip or a document settles it
-  const missing = new Set<ProofSource>(item.unmet.length ? item.unmet.flat() : ["demo", "document"]);
-  return [...EASIEST.filter((s) => missing.has(s)), "tell"];
+  const against = EASIEST.filter((s) => item.evidence.some((e) => e.answer === "contradicts" && e.source === s));
+  const missing = new Set<ProofSource>(item.unmet.flat());
+  return [...against, ...EASIEST.filter((s) => missing.has(s) && !against.includes(s)), "tell"];
 }

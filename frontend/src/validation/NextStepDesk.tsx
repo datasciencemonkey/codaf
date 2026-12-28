@@ -11,6 +11,7 @@ import { PointReview } from "./Points";
 import { UploadBox } from "./UploadBox";
 import { AskAdmin, ComparisonBar } from "./Waits";
 import { asksToCheck, atAbout, comparisonPaused, SIGNED_OUT, stepRetriesAt, waitsOf } from "./waits";
+import { againstOf, WayOut } from "./WayOut";
 import { SENT } from "./words";
 
 /** How the server says how far the comparison is. */
@@ -159,18 +160,22 @@ function Task({ step, onShowAnswers, sent, onSent, onLate }: TaskProps) {
     case "confirm_track":
       return <PartnerTypeForm primary />;
     case "fix_item":
-    case "prove_item":
+    case "prove_item": {
       if (!item) return null;
+      const { main } = againstOf(view, item);
+      const other = main === "remove" || main === "code"; // what clears it is no upload
       return (
         <>
-          <p className="fp-val-lede">{item.ask}</p>
+          {!other && <p className="fp-val-lede">{item.ask}</p>}
           <p className="fp-val-note">{item.why}</p>
           <ItemStatusLine item={item} must />
           <EvidenceList item={item} />
           {needs(item) && <p className="fp-val-note">{needs(item)}</p>}
-          <Ways item={item} primary startOpen />
+          <WayOut item={item} primary />
+          <Ways key={String(other)} item={item} primary={!other} startOpen={!other} />
         </>
       );
+    }
     case "check_again":
       return (
         <>

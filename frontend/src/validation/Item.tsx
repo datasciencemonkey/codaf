@@ -1,15 +1,16 @@
 import { useEffect, useId, useRef, useState } from "react";
-import type { ChecklistItem, Evidence } from "../api/validations";
+import { SAME_SOURCE, type ChecklistItem, type Evidence } from "../api/validations";
 import { askMessage, splitSupplier, withSupplier } from "./colleague";
 import { waysToShow, type Way } from "./checklistModel";
 import { DemoPlayer, type Cue } from "./DemoPlayer";
 import { UserAgentForm } from "./Describe";
+import { NewCheck } from "./NewCheck";
 import { usePage } from "./page";
 import { Copy, Go, Mark, Outcome, Said } from "./parts";
 import { UploadBox } from "./UploadBox";
 import { useDoing, useDraft } from "./useValidation";
 import { atAbout, waitsOf, whyUnchecked } from "./waits";
-import { clock, either, EVIDENCE_FROM, EVIDENCE_SAYS, SOURCE, STATUS, WHO } from "./words";
+import { clock, either, EVIDENCE_FROM, EVIDENCE_SAYS, nameText, SOURCE, STATUS, WHO } from "./words";
 
 // --- What was found ------------------------------------------------------------------------------
 
@@ -17,7 +18,7 @@ import { clock, either, EVIDENCE_FROM, EVIDENCE_SAYS, SOURCE, STATUS, WHO } from
 const UNREAD = 5;
 
 /** One answer an item's status rests on. A moment opens the demo right there. */
-function EvidenceRow({ evidence, onPlay }: { evidence: Evidence; onPlay: ((at: number) => void) | null }) {
+function EvidenceRow({ evidence, file, onPlay }: { evidence: Evidence; file: string | null; onPlay: ((at: number) => void) | null }) {
   const { source, answer, moments, citations, labels, words, reasoning, not_read, log_rows } = evidence;
   if (source === "partner") {
     return (
@@ -27,13 +28,15 @@ function EvidenceRow({ evidence, onPlay }: { evidence: Evidence; onPlay: ((at: n
       </li>
     );
   }
+  // With two diagrams, "your diagram" is not enough to know which one is meant
+  const where = [file, evidence.page !== null && `page ${evidence.page}`].filter(Boolean).join(", ");
   const said = moments.length > 0 || citations.length > 0 || labels.length > 0 || Boolean(reasoning);
   return (
     <li className="fp-val-evidence">
       <p className="fp-val-evidence-head">
         {EVIDENCE_FROM[source]} {EVIDENCE_SAYS[answer]}
         {source === "log" && log_rows !== null && ` (${log_rows} ${log_rows === 1 ? "row" : "rows"})`}
-        {evidence.page !== null && ` (page ${evidence.page})`}.
+        {where && ` (${where})`}.
       </p>
       {said && (
         <Said by="agent">
@@ -78,6 +81,10 @@ export function EvidenceList({ item }: { item: ChecklistItem }) {
   const note = unchecked && <p className="fp-val-note" data-tone="warn">Not checked in your logs. {unchecked}</p>;
   if (item.evidence.length === 0) return note;
   const file = open && view.files.find((f) => f.file_id === open.fileId);
+  const nameOf = (id: string | null) => {
+    const named = view.files.find((f) => f.file_id === id);
+    return named ? nameText(named.name) : null;
+  };
   return (
     <div className="fp-val-evidences">
       {note}
@@ -89,7 +96,7 @@ export function EvidenceList({ item }: { item: ChecklistItem }) {
       )}
       <ul className="fp-val-evidence-list" aria-label="What we have for this">
         {item.evidence.map((e, i) => (
-          <EvidenceRow key={i} evidence={e}
+          <EvidenceRow key={i} evidence={e} file={nameOf(e.file_id)}
             onPlay={e.source === "demo" && view.files.some((f) => f.file_id === e.file_id) ? (at) => setOpen({ fileId: e.file_id!, cue: { at, play: true } }) : null} />
         ))}
       </ul>
@@ -140,6 +147,8 @@ function Repo({ primary }: { primary: boolean }) {
       </div>
       <div className="fp-val-row fp-val-actions"><Go primary={primary} busy={busy} busyLabel="Saving" disabled={!repo.trim()}>Save the repository</Go></div>
       <Outcome error={error} />
+      {/* Its newest commit is read in a new check only, and this is where to start one */}
+      {error?.code === SAME_SOURCE && <NewCheck />}
     </form>
   );
 }
@@ -204,13 +213,15 @@ function Ask({ item, onNote }: { item: ChecklistItem; onNote(): void }) {
   );
 }
 
-function Logs({ primary }: { primary: boolean }) {
+function Logs({ item, primary }: { item: ChecklistItem; primary: boolean }) {
   const { view } = usePage();
   const { logsAt, logsHeld } = waitsOf(view, "prove");
-  if (!view.user_agent_product) return <UserAgentForm primary={primary} />;
+  // Some searches need no User-Agent, and what one of those found is cleared by another search
+  const found = item.evidence.some((e) => e.source === "log" && e.answer === "contradicts");
+  if (!view.user_agent_product && !found) return <UserAgentForm primary={primary} />;
   return (
     <>
-      <p className="fp-val-note">We look for <span className="fp-val-mono">{view.user_agent_product}</span>. {logsAt ? `There is nothing from it in the logs yet. The app looks again ${atAbout(logsAt)}.` : "New log lines can take a few hours to arrive."}</p>
+      {view.user_agent_product && <p className="fp-val-note">We look for <span className="fp-val-mono">{view.user_agent_product}</span>. {logsAt ? `There is nothing from it in the logs yet. The app looks again ${atAbout(logsAt)}.` : "New log lines can take a few hours to arrive."}</p>}
       {/* The server keeps the time it has set: a press before it would search nothing */}
       {!logsHeld && <CheckAgain primary={primary} label="Check my logs" />}
     </>
@@ -242,7 +253,7 @@ export function Ways({ item, primary, startOpen }: { item: ChecklistItem; primar
       {way === "demo" && <UploadBox key="demo" kind="demo" primary={primary} />}
       {way === "document" && <UploadBox key="other" kind="other" primary={primary} />}
       {way === "diagram" && <UploadBox key="diagram" kind="diagram" primary={primary} />}
-      {way === "log" && <Logs primary={primary} />}
+      {way === "log" && <Logs item={item} primary={primary} />}
       {way === "repo" && <Repo primary={primary} />}
       {way === "tell" && <Tell item={item} primary={primary} onDone={() => setPicked(null)} />}
       {way === "ask" && <Ask item={item} onNote={() => setPicked("tell")} />}
