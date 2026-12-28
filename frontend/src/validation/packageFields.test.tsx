@@ -40,13 +40,18 @@ describe("what the package shows", () => {
     name: "file-x.mp4", kind: "Demo", size_bytes: "7.7 MB", entry: "files/fid-1-file-x.mp4", withdrawn_files: "gone-x.png", contradicted: "It spoke against: Item X",
     not_compared: "What was not compared", why: "Why X", item_ids: "Item X",
     earlier_contradictions: "What spoke against an item before", check: "in check 41",
+    edited: "You changed the words here", read_as: "Read X", left_out_points: "You left these out", clip_withdrawn: "in a clip that you withdrew", answered: "You withdrew the clip before you answered these", unanswered: "You did not answer: fact.open.x",
   };
   const file = { file_id: "fid-1", kind: "demo" as const, name: "file-x.mp4", size_bytes: 7_700_000, sha256: "sha-of-file" };
   const manifest = {
     format_version: "format-x@9", app_version: "9.8.7", validation_id: "vid-1", cycle_id: "cid-1", cycle_number: 42, origin: "first" as const, partner_name: "Partner X",
     product_name: "Product X", track: "mcpm" as const, checklist: "mcpm@7", checklist_sha256: "sha-of-list", score: 77, commit_sha: "c0ffee", expectations: "Expect X",
-    points: [{ title: "Point X", detail: "Detail X", source: "demo" as const, file_id: "fid-1", start_s: 61 }], facts: [{ fact_id: "fact.id.x", value: false, reason: "Reason X" }],
-    items: [{ item_id: "item.id.x", title: "Item X", must_pass: true, status: "partly" as const, claim: "Claim X",
+    points: [{ title: "Point X", detail: "Detail X", source: "demo" as const, edited: false, read_as: null, file_id: "fid-1", clip_withdrawn: false, start_s: 61 },
+      { title: "Mine X", detail: null, source: "demo" as const, edited: true, read_as: "Read X", file_id: "fid-1", clip_withdrawn: false, start_s: 62 }],
+    left_out_points: [
+      { title: null, read_as: "Left X", answered: true, file_id: "fid-1", clip_withdrawn: false, start_s: 63 },
+      { title: null, read_as: "Asked X", answered: false, file_id: null, clip_withdrawn: true, start_s: 65 }], facts: [{ fact_id: "fact.id.x", value: false, reason: "Reason X" }],
+    items: [{ item_id: "item.id.x", title: "Item X", must_pass: true, status: "partly" as const, claim: "Claim X", unanswered: ["fact.open.x"],
       evidence: [{ source: "demo" as const, answer: "contradicts" as const, file_id: "fid-1", moments: [{ start_s: 61, end_s: 69 }] }] }],
     files: [{ ...file, contradicted: null, entry: "files/fid-1-file-x.mp4" }], removed_files: [{ ...file, file_id: "fid-2", kind: "diagram" as const, name: "gone-x.png", entry: null, contradicted: ["item.id.x"] }],
     not_compared: [{ source: "demo" as const, file_id: "fid-1", why: "Why X", item_ids: ["item.id.x"] }],
@@ -60,9 +65,7 @@ describe("what the package shows", () => {
     const body = (name: string) => new RegExp(`\\ndef ${name}\\([\\s\\S]*?(?=\\n(?:def |async def |class |# ---))`).exec(name === "by_evidence" ? compared : builder)![0];
     const keys = [...["build_manifest", "_withdrawn", "_item_of", "_earlier_contradictions", "moment_times", "by_evidence"].map(body).join("\n").matchAll(/"(\w+)": /g)].map((m) => m[1]);
     const evidence = [...body("_evidence").matchAll(/entry(?:\["(\w+)"\]| = \{([^}]*)\})/g)].flatMap((m) => (m[1] ? [m[1]] : [...m[2].matchAll(/"(\w+)":/g)].map((k) => k[1])));
-    // The server writes these before the page can show them (#442, #455). The page's own change takes this line out
-    const COMING = ["edited", "read_as", "left_out_points", "unanswered", "clip_withdrawn", "answered"];
-    expect([...new Set([...keys, ...evidence])].filter((k) => !COMING.includes(k)).sort()).toEqual(Object.keys(FIELDS).sort());
+    expect([...new Set([...keys, ...evidence])].sort()).toEqual(Object.keys(FIELDS).sort());
     const shown = textOf(manifest);
     for (const [field, text] of Object.entries(FIELDS)) expect(shown, field).toContain(text);
   });
@@ -77,6 +80,36 @@ describe("what the package shows", () => {
     expect(at("fid-9", 61)).toContain("Your document shows this (a file that is not in this package).");
     expect(at(null, null)).toContain("Not in a demo");
     expect(at(null, null)).toContain("Your document shows this.");
+  });
+
+  it("says at an item which questions about it were not answered, in their words (#455)", () => {
+    const of = (unanswered: string[] | null) => {
+      const items = [{ ...manifest.items[0], unanswered }];
+      const facts = [{ fact_id: "fact.open.x", question: "Do people sign in?", value: null, reason: null, answered_at: null }];
+      return renderToStaticMarkup(<PackageContents manifest={{ ...manifest, items }} facts={facts} />).replace(/<[^>]*>/g, "");
+    };
+    expect(of(["fact.open.x"])).toContain("Partly shownYou did not answer: Do people sign in?");
+    expect(of(["fact.open.x"])).toContain("Do people sign in?fact.open.x"); // the id, under the technical details
+    for (const none of [null, []]) expect(of(none)).not.toMatch(/You did not answer|fact\.open/);
+  });
+
+  it("shows each point as what it is: the reader's, reworded with both texts, or left out with its time (#442)", () => {
+    const shown = textOf(manifest);
+    expect(shown).toContain("2 points, 1 reworded, 1 left out, 1 not answered");
+    expect(shown).toMatch(/before you answered these.*Asked XAt 1:05 in a clip that you withdrewAgent-written text/);
+    expect(shown).toContain("Point XDetail XAt 1:01 in file-x.mp4Agent-written text");
+    expect(shown).toContain("Mine XAt 1:02 in file-x.mp4Your wordsRead XAgent-written text");
+    expect(shown).toContain("Left XAt 1:03 in file-x.mp4Agent-written text");
+    expect(changedParts({ ...manifest, left_out_points: [] }, manifest)).toEqual(["points"]);
+    // Answered before the app kept its own text, or a package from before: never guessed
+    const old = textOf({ ...manifest, points: [{ ...manifest.points[0], edited: null }], left_out_points: [{ title: "Gone X", read_as: null, answered: null, file_id: null, clip_withdrawn: true, start_s: 64 }] });
+    expect(old).toContain("we cannot say if you changed the words.Point XDetail XAt 1:01 in file-x.mp4Written by the agent or by you");
+    expect(old).toContain("the words can be ours or yours.Gone XAt 1:04 in a clip that you withdrewWritten by the agent or by you");
+    expect(old).toContain("We did not keep which.");
+    expect(textOf({ ...manifest, points: [{ ...manifest.points[0], file_id: null, clip_withdrawn: true }] })).toContain("Point XDetail XAt 1:01 in a clip that you withdrew");
+    const plain = textOf({ ...manifest, points: [manifest.points[0], { ...manifest.points[0], title: "Added X", source: "partner", edited: null }], left_out_points: null });
+    expect(plain).not.toMatch(/You left these|changed the words|reworded/);
+    expect(plain).toMatch(/Added X.*Your words/);
   });
 
   it("says what was not compared, by file name and item title, before anything else it shows of the evidence", () => {

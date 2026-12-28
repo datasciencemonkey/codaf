@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:0e0d657850e7c82b1e62245c0531de85f878e9a7c171ca1c791efbd08d142c7e
+// shared/openapi.json sha256:3828b6ffeff068d9e8acaa2ab47b586254f12b73ece78db5d8b000e06804261c
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -7310,6 +7310,42 @@ export interface components {
             claim: string | null;
             /** Evidence */
             evidence: components["schemas"]["PackageEvidenceView"][];
+            /**
+             * Unanswered
+             * @description The questions (fact ids) that nobody answered and that decide whether this item applies: it is here by assumption. Null: a package from before it said so
+             */
+            unanswered: string[] | null;
+        };
+        /**
+         * PackageLeftOutPointView
+         * @description What the reader saw in a demo and is not among the points. Of a demo in this package, or of a
+         *     withdrawn one that a point is from. It stops nothing.
+         */
+        PackageLeftOutPointView: {
+            /**
+             * Read As
+             * @description Untrusted: what the reader wrote. Null: it was not kept, see title
+             */
+            read_as: string | null;
+            /**
+             * Title
+             * @description Untrusted: only without read_as. The words as they were when it was left out, by the reader or by the partner
+             */
+            title: string | null;
+            /**
+             * Answered
+             * @description False: the partner withdrew the clip before answering this. Null: not known
+             */
+            answered: boolean | null;
+            /** File Id */
+            file_id: string | null;
+            /**
+             * Clip Withdrawn
+             * @description Its clip was withdrawn, so it is not in this package. Null: not said
+             */
+            clip_withdrawn: boolean | null;
+            /** Start S */
+            start_s: number | null;
         };
         /**
          * PackageManifestView
@@ -7369,6 +7405,11 @@ export interface components {
             earlier_contradictions: components["schemas"]["PackageEarlierView"][] | null;
             /** Points */
             points: components["schemas"]["PackagePointView"][];
+            /**
+             * Left Out Points
+             * @description Null: a package from before it said so
+             */
+            left_out_points: components["schemas"]["PackageLeftOutPointView"][] | null;
             /** Facts */
             facts: components["schemas"]["PackageFactView"][];
             /** Items */
@@ -7396,8 +7437,23 @@ export interface components {
              * @description demo: read from the recording; partner: added by hand
              */
             source: ("demo" | "partner") | null;
+            /**
+             * Edited
+             * @description The partner replaced the words of the demo's reader. Null: not known, the reader's text was not kept
+             */
+            edited: boolean | null;
+            /**
+             * Read As
+             * @description Untrusted: what the reader had written. Only when edited
+             */
+            read_as: string | null;
             /** File Id */
             file_id: string | null;
+            /**
+             * Clip Withdrawn
+             * @description Its clip was withdrawn, so it is not in this package. Null: not said
+             */
+            clip_withdrawn: boolean | null;
             /** Start S */
             start_s: number | null;
         };
@@ -7420,7 +7476,7 @@ export interface components {
             /** Can Send */
             can_send: boolean;
             /** Stops */
-            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent" | "question_unanswered")[];
+            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent" | "question_unanswered" | "points_not_confirmed")[];
             /** Approved At */
             approved_at: string | null;
             /** Written At */
@@ -7445,7 +7501,7 @@ export interface components {
             title?: string | null;
             /**
              * Detail
-             * @description Left out: unchanged
+             * @description Left out: unchanged, but a new title for what a demo shows also replaces the longer text of the demo's reader
              */
             detail?: string | null;
         };
@@ -7508,6 +7564,16 @@ export interface components {
              * @description Untrusted: what was seen or said
              */
             evidence_text: string | null;
+            /**
+             * Edited
+             * @description demo: the partner replaced the reader's words. Null: it was answered before the app kept the reader's text, so it is not known whose words these are
+             */
+            edited: boolean | null;
+            /**
+             * Read As
+             * @description Untrusted: all that the demo's reader wrote, once the point is answered. Null: there is none, or it was not kept
+             */
+            read_as: string | null;
         };
         /**
          * PrUpdatedView
@@ -8614,7 +8680,7 @@ export interface components {
              * @description Only with cannot_send: everything that keeps can_send false
              * @default []
              */
-            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent" | "question_unanswered")[];
+            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent" | "question_unanswered" | "points_not_confirmed")[];
         };
         /**
          * ValidationErrorView
@@ -8790,7 +8856,7 @@ export interface components {
              * Stops
              * @description Everything that keeps can_send false
              */
-            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent" | "question_unanswered")[];
+            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent" | "question_unanswered" | "points_not_confirmed")[];
             /** @description Null when nothing is being compared. It changes with every answer */
             comparison: components["schemas"]["ComparisonView"] | null;
             /**

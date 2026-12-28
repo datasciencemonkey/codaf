@@ -96,7 +96,7 @@ const POINTS: readonly [number, string, string][] = [
 const points = (state: Point["state"], from = 0): Point[] =>
   POINTS.map(([start_s, title, seen], i) => ({
     point_id: `p${i + 1}`, title, detail: null, source: "demo", state: i < from ? "confirmed" : state,
-    file_id: "demo1", start_s, evidence_text: seen,
+    file_id: "demo1", start_s, evidence_text: seen, edited: false, read_as: null,
   }));
 
 const EXPECTATIONS =
@@ -248,10 +248,17 @@ export function everyWait(now: number): FakeValidation[] {
   ];
 }
 
+/** The demo's four points, one with the partner's words, and a fifth that they left out (#442). */
+const answered = (): Point[] => {
+  const [first, listed, ...rest] = points("confirmed").map((p) => ({ ...p, read_as: p.title }));
+  return [first, { ...listed, title: "Lists only the tables the person picked", edited: true }, ...rest,
+    { ...first, point_id: "p5", state: "dismissed", start_s: 83, title: "Shows a customer's name in the results", read_as: "Shows a customer's name in the results", evidence_text: null }];
+};
+
 /** Everything shown, with something in every part of the package. */
 function ready(id: string, product: string): FakeValidation {
   return blank(id, product, {
-      ...base,
+      ...base, points: answered(),
       repo: "acme/reports", commit: "4f1c2a90b7de3318c05a6f2e9d714b8860aa3c55",
       files: [
         ...base.files, file("guide", "other", "setup-guide.pdf", { size_bytes: 2_100_000, media_type: "application/pdf" }),
@@ -309,6 +316,7 @@ function takeAway(v: FakeValidation, why: string, gone: (e: Evidence) => boolean
 
 /** `package.build_manifest`, as the screen gets it. */
 function manifestOf(v: FakeValidation, view: ValidationView): Manifest {
+  const gone = (id: string | null) => v.files.some((f) => f.file_id === id && f.state === "removed");
   const files = (state: ValidationFile["state"]) =>
     v.files.filter((f) => f.kind !== "repo_bundle" && f.state === state)
       .map((f) => ({ file_id: f.file_id, kind: f.kind, name: f.name, size_bytes: f.size_bytes, sha256: hex(f.file_id) }));
@@ -316,10 +324,17 @@ function manifestOf(v: FakeValidation, view: ValidationView): Manifest {
     partner_name: v.partner, product_name: v.product, track: v.track ?? "connected_isv", cycle_number: v.cycle, checklist: `${v.track}@1`,
     checklist_sha256: hex("checklist"), score: view.score, expectations: v.expectations ?? "", files: files("checked").map((f) => ({ ...f, contradicted: null, entry: `files/${f.file_id}-${f.name}` })),
     removed_files: files("removed").map((f) => ({ ...f, entry: null, contradicted: ["connected.uc.managed_tables"] })),
-    points: v.points.filter((p) => p.state === "confirmed").map(({ title, detail, source, file_id, start_s }) => ({ title, detail, source, file_id, start_s })),
+    points: v.points.filter((p) => p.state === "confirmed").map(({ title, detail, source, edited, read_as, file_id, start_s }) => ({
+      title, detail, source, edited, read_as: edited ? read_as : null, file_id: gone(file_id) ? null : file_id, clip_withdrawn: gone(file_id), start_s,
+    })),
+    left_out_points: v.points.filter((p) => p.state === "dismissed" && p.source === "demo" && (!gone(p.file_id) || v.points.some((q) => q.state === "confirmed" && q.file_id === p.file_id)))
+      .map(({ title, read_as, file_id, start_s }) => ({
+        title: read_as === null ? title : null, read_as, answered: true, file_id: gone(file_id) ? null : file_id, clip_withdrawn: gone(file_id), start_s,
+      })),
     facts: Object.entries(v.facts).map(([fact_id, f]) => ({ fact_id, value: f.value, reason: f.value ? null : f.reason })),
     items: view.items.map((i) => ({
       item_id: i.item_id, title: i.title, must_pass: i.must_pass, status: i.status, claim: i.evidence.find((e) => e.source === "partner")?.words ?? null,
+      unanswered: i.status === "not_applicable" ? [] : i.applies_when.filter((f) => !(f in v.facts)),
       evidence: i.evidence.filter((e) => e.source !== "partner").map((e) => ({
         source: e.source, answer: e.answer, file_id: e.file_id, moments: e.moments.map(({ start_s, end_s }) => ({ start_s, end_s })),
       })),
@@ -428,6 +443,7 @@ export function validationView(v: FakeValidation): ValidationView {
   if (must.some((i) => i.status === "failed" && !open(i))) stops.push("must_pass_failed");
   if (must.some((i) => i.status === "conflict" && !open(i))) stops.push("must_pass_conflict");
   if (must.some((i) => isBad(i) && open(i))) stops.push("question_unanswered");
+  if (v.points.some((p) => p.state === "proposed")) stops.push("points_not_confirmed");
   if (score < 60) stops.push("score_too_low");
   if (v.sentAt) stops.push("already_sent");
   const busy = v.work.some((w) => w.state === "ready" || w.state === "running");
@@ -546,14 +562,19 @@ export function validationRoutes(world: ValidationsWorld, changed: (id: string) 
     ["POST", on("/points"), write((v, _m, body) => {
       v.points.push({
         point_id: nextId("p"), title: String(body.title), detail: (body.detail as string) ?? null, source: "partner", state: "confirmed",
-        file_id: (body.file_id as string) ?? null, start_s: (body.start_s as number) ?? null, evidence_text: null,
+        file_id: (body.file_id as string) ?? null, start_s: (body.start_s as number) ?? null, evidence_text: null, edited: false, read_as: null,
       });
     }, 201)],
     ["PUT", on("/points/([^/]+)"), write((v, m, body) => {
       const point = v.points.find((p) => p.point_id === m[2]);
       if (!point) return GONE;
+      if (point.source === "demo" && point.state === "proposed") point.read_as = point.detail || point.title;
       point.state = body.state as Point["state"];
-      if (typeof body.title === "string") point.title = body.title;
+      if (typeof body.title === "string") {
+        point.title = body.title.trim();
+        point.detail = typeof body.detail === "string" ? body.detail.trim() : null;
+      }
+      if (point.source === "demo" && point.edited !== null) point.edited = (point.detail || point.title) !== point.read_as;
     })],
     ["PUT", on("/source"), write((v, _m, body) => {
       if (!/^(https:\/\/github\.com\/)?[\w.-]+\/[\w.-]+$/.test(String(body.repo)))
@@ -586,7 +607,7 @@ export function validationRoutes(world: ValidationsWorld, changed: (id: string) 
       if (!v.track) return refuse(409, "track_not_confirmed", "Confirm the partner type first.");
       takeAway(v, v.sentAt ? "The package of that check was written, and a new check was started after this." : "A new check was started after this.", () => true);
       const files = v.files.filter((f) => f.state === "checked");
-      Object.assign(v, { cycle: v.cycle + 1, sentAt: null, sent: null, approved: null, commit: null, files, evidence: {}, points: v.points.filter((p) => p.state === "confirmed"), work: [] });
+      Object.assign(v, { cycle: v.cycle + 1, sentAt: null, sent: null, approved: null, commit: null, files, evidence: {}, points: v.points.filter((p) => p.state === "confirmed" || p.source === "demo"), work: [] });
       changed(v.id);
       return { status: 201, body: validationView(v) };
     }],

@@ -1287,6 +1287,24 @@ span.fp-val-time {
   overflow-wrap: anywhere;
 }
 
+/* A reworded point: the partner's words, and what they replaced one step in */
+.fp-val-pairs > li {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.fp-val-pairs > li + li {
+  margin-top: var(--space-2);
+}
+
+.fp-val-pairs .fp-val-said + .fp-val-said {
+  margin-left: var(--space-3);
+}
+
+.fp-val-point .fp-val-said + .fp-val-said {
+  margin: var(--space-2) 0 0 var(--space-3);
+}
+
 .fp-val-plain[hidden] {
   display: none;
 }

@@ -1927,7 +1927,10 @@ class _Readers:
     async def _points(self, video: bytes, length: float, **given: Any) -> Any:
         assert (video, length, given["token"]) == (_CLIP, 60, VOLUME_TOKEN)
         await asyncio.to_thread(self.read.wait, 60)
-        seen = ((6, "Signs in <img src=x onerror=window.__xss=1>"), (44, "Runs a SQL query"))
+        seen = (
+            (6, "Signs in <img src=x onerror=window.__xss=1>"), (21, "Lists all tables"),
+            (44, "Runs a SQL query <img src=x onerror=window.__xss=1>"),
+        )
         return [{"start_s": s, "what": what, "evidence": ""} for s, what in seen], {}
 
     async def _track(self, *_: Any, **__: Any) -> Any:
@@ -2196,7 +2199,11 @@ def _check_validation_screens_379(
             _shot("points")
             _one_clip_too_many(page, _shot)
             page.get_by_role("button", name="Yes, that is right").click()
-            page.get_by_text("2 of 2, at 0:44").wait_for()
+            page.get_by_text("2 of 3, at 0:21").wait_for()
+            page.get_by_role("button", name="Change the words").click()
+            page.get_by_role("textbox", name="What it really does here").fill("Lists my tables")
+            page.get_by_role("button", name="Save and confirm").click()
+            page.get_by_text("3 of 3, at 0:44").wait_for()
             page.get_by_role("button", name="No, leave it out").click()
             _step("Confirm the partner type. It decides which checklist applies.")
             page.get_by_role("radio", name=re.compile("^Connected product")).check()
@@ -2246,7 +2253,7 @@ def _check_validation_screens_379(
                 ]
                 assert db.execute(
                     "SELECT state FROM codaf.validation_points ORDER BY start_s"
-                ).fetchall() == [("confirmed",), ("dismissed",)]
+                ).fetchall() == [("confirmed",), ("confirmed",), ("dismissed",)]
                 facts = db.execute("SELECT value, reason FROM codaf.validation_facts").fetchall()
                 assert facts == [(False, "Our product does not do this.")]
             _clear_what_speaks_against_an_item(page, pg_dsn, _shot)
@@ -2275,6 +2282,17 @@ def _check_validation_screens_379(
             before = page.locator("[data-part=earlier]")
             before.get_by_text("The file was removed.").wait_for()
             assert "An architecture diagram" in before.inner_text()
+            # Each point as what it is: kept, reworded with both texts, or left out (#442)
+            points = page.locator("[data-part=points]")
+            assert points.get_attribute("open") is not None
+            told = points.inner_text()
+            assert "2 points, 1 reworded, 1 left out" in told
+            for text in ("Lists my tables", "Lists all tables", "Runs a SQL query <img", "At 0:44"):
+                assert text in told
+            # An item that applies only because its question was not answered says so (#455)
+            page.locator("[data-part=items] > summary").click()
+            page.locator("[data-part=items]").get_by_text("You did not answer: ").first.wait_for()
+            page.locator("[data-part=items] > summary").click()
             _shot("uncompared-package")
             _everything_was_shown(pg_dsn)
             page.evaluate("window.dispatchEvent(new Event('focus'))")
@@ -2328,6 +2346,11 @@ def _check_validation_screens_379(
                 assert "contradicts" in [e["observation"] for e in signs_in["evidence"]]
                 (no,) = [f for f in manifest["facts"] if f["id"] == "has_users"]
                 assert (no["value"], no["reason"]) == (False, "Only a service signs in.")
+                assert [(p["edited"], p["read_as"]) for p in manifest["points"]] == [
+                    (False, None), (True, "Lists all tables"),
+                ]
+                (left_out,) = manifest["left_out_points"]
+                assert (left_out["read_as"][:16], left_out["start_s"]) == ("Runs a SQL query", 44)
                 assert len(package.namelist()) == 3  # the manifest, the demo and the diagram
             files_api.files.clear()
             other.close()

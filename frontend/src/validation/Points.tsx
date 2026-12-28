@@ -8,6 +8,25 @@ import { clock, nameText, secondsOf } from "./words";
 
 export const demosOf = (view: ValidationView): ValidationFile[] => view.files.filter((f) => f.kind === "demo" && f.state === "checked");
 
+const TITLE = 200;
+/** As much as the server keeps of a point. */
+const DETAIL = 2000;
+
+/** All that a point says. A long text is in `detail`, and its beginning is the title. */
+const fullText = (p: Point) => (p.detail && p.detail.startsWith(p.title) ? p.detail : p.title);
+/** What it says besides, when somebody wrote that apart from the title. */
+const besides = (p: Point) => (p.detail && !p.detail.startsWith(p.title) ? p.detail : null);
+
+/**
+ * A text as the server keeps it: one longer than a title goes in whole as the detail. A short one
+ * takes the place of the old detail, or a shortened text would still have its end.
+ */
+function pointWords(text: string, old: Point): { title: string; detail?: string } {
+  const all = text.trim();
+  const chars = [...all];
+  return chars.length <= TITLE ? { title: all, ...(old.detail && { detail: "" }) } : { title: chars.slice(0, TITLE).join("").trim(), detail: all };
+}
+
 const inOrder = (a: Point, b: Point) => (a.start_s ?? Infinity) - (b.start_s ?? Infinity);
 
 const marksOf = (points: readonly Point[], file: ValidationFile, now: string | null): RulerMark[] =>
@@ -36,8 +55,8 @@ export function PointReview() {
   if (!point) return null;
   const file = demos.find((f) => f.file_id === point.file_id);
   const words = edited?.id === point.point_id ? edited.text : null;
-  const answer = (state: "confirmed" | "dismissed", title?: string) =>
-    void run(() => write((api, id) => api.answerPoint(id, point.point_id, title === undefined ? { state } : { state, title }))).then((ok) => {
+  const answer = (state: "confirmed" | "dismissed", text?: string) =>
+    void run(() => write((api, id) => api.answerPoint(id, point.point_id, text === undefined ? { state } : { state, ...pointWords(text, point) }))).then((ok) => {
       if (!ok) return;
       setEdited(null);
       setPicked(null);
@@ -63,20 +82,21 @@ export function PointReview() {
       </h4>
       {words === null ? (
         <Said by="agent">
-          <p>{point.title}</p>
+          <p>{fullText(point)}</p>
+          {besides(point) && <p className="fp-val-seen">{besides(point)}</p>}
           {point.evidence_text && <p className="fp-val-seen">On screen: {point.evidence_text}</p>}
         </Said>
       ) : (
         <div className="fp-val-field">
           <label htmlFor={field}>What it really does here</label>
-          <textarea id={field} className="fp-val-input fp-val-area" rows={2} maxLength={200} autoFocus value={words} onChange={(e) => setEdited({ id: point.point_id, text: e.target.value })} />
+          <textarea id={field} className="fp-val-input fp-val-area" rows={words.length > TITLE ? 6 : 2} maxLength={DETAIL} autoFocus value={words} onChange={(e) => setEdited({ id: point.point_id, text: e.target.value })} />
         </div>
       )}
       <div className="fp-val-row fp-val-actions">
         {words === null ? (
           <>
             <Go type="button" primary busy={busy} busyLabel="Saving" onClick={() => answer("confirmed")}>Yes, that is right</Go>
-            <button type="button" className="fp-val-quiet" disabled={busy} onClick={() => setEdited({ id: point.point_id, text: point.title })}>Change the words</button>
+            <button type="button" className="fp-val-quiet" disabled={busy} onClick={() => setEdited({ id: point.point_id, text: [fullText(point), besides(point)].filter(Boolean).join("\n") })}>Change the words</button>
             <button type="button" className="fp-val-quiet" disabled={busy} onClick={() => answer("dismissed")}>No, leave it out</button>
             {at !== null && file && <button type="button" className="fp-text-btn" onClick={() => setReplay({ at, play: true })}>Play it</button>}
           </>
@@ -87,6 +107,7 @@ export function PointReview() {
           </>
         )}
       </div>
+      <p className="fp-val-note">If you change this or leave it out, the package says so and shows what we wrote. It does not stop you from sending.</p>
       <Outcome error={error} />
     </div>
   );
@@ -147,7 +168,8 @@ function PointRow({ point, onPlay }: { point: Point; onPlay: (() => void) | null
         </span>
       )}
       <div>
-        <Said by={point.source === "partner" ? "partner" : "agent"}>{point.title}</Said>
+        <Said by={point.source === "partner" || point.edited ? "partner" : point.edited === null ? "either" : "agent"}><p>{fullText(point)}</p>{besides(point) && <p className="fp-val-seen">{besides(point)}</p>}</Said>
+        {point.edited && point.read_as && <Said by="agent"><p className="fp-val-seen">{point.read_as}</p></Said>}
         {point.start_s === null && !out && <p className="fp-val-note">Not in a demo yet. Add a short clip that shows it.</p>}
         <Outcome error={error} />
       </div>
@@ -203,6 +225,7 @@ export function DemoPanel({ player = true }: { player?: boolean }) {
       {out.length > 0 && (
         <details className="fp-val-fold">
           <summary>{out.length} left out</summary>
+          <p className="fp-val-note">The package lists what we saw in a clip and you left out, as long as it has the clip, or another point of it.</p>
           <ul className="fp-val-points">{out.map(row)}</ul>
         </details>
       )}

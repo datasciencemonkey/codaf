@@ -163,7 +163,7 @@ export function PackageDesk({ sent, onSent, onLate }: { sent: PackageView | null
       {late && <button type="button" className="fp-val-quiet fp-val-start" onClick={() => { latest.read(); read(); }}>Check again</button>}
       {!late && !stale && !approved && open > 0 && (
         <p className="fp-val-note">
-          {open === 1 ? "One question has no answer, so it counts as a yes. Its items are" : `${open} questions have no answer, so each counts as a yes. Their items are`} in this package with what we found for them. The package lists only the questions you answered. To take items off, answer no under Prove first.
+          {open === 1 ? "One question has no answer, so it counts as a yes. Its items are" : `${open} questions have no answer, so each counts as a yes. Their items are`} in this package with what we found for them. The package says so at each of them. To take items off, answer no under Prove first.
         </p>
       )}
       {!late && !stale && !approved && (
