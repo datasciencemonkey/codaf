@@ -7,6 +7,7 @@ import routes from "../../../backend/codaf/api/validations.py?raw";
 import type { Manifest, ValidationView } from "../api/validations";
 import { changedParts, PackageContents } from "./PackageContents";
 import { asksToCheck, SIGNED_OUT, SUBJECT } from "./waits";
+import { SENT } from "./words";
 
 // The owner approves the exact contents (#379), so the page is held to what the server's builder
 // writes. In node, because only there may a test read a file outside frontend/.
@@ -99,4 +100,8 @@ describe("what the package shows", () => {
     expect(shown).toContain("Repeated check");
     expect(shown).not.toMatch(/renew|resubmit|year/i);
   });
+});
+
+it("says after a send what the server says (#438)", () => {
+  expect(routes.replace(/"\n\s*"/g, "")).toContain(`"${SENT}"`);
 });

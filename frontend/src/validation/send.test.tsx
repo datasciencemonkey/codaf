@@ -5,6 +5,7 @@ import { createFakeApi, type FakeApi } from "../api/fake";
 import { ApiError } from "../api/views";
 import { FloorShell } from "../floor/FloorShell";
 import { splitSupplier, withSupplier } from "./colleague";
+import { SENT } from "./words";
 
 // Review, send, a new check and asking a colleague (#379), through the real client on the fake.
 
@@ -23,7 +24,7 @@ const press = async (name: string | RegExp) => {
 const world = (api: FakeApi, id: string) => api.fake.world.validations.list.find((v) => v.id === id)!;
 const count = (api: FakeApi, request: string) => api.fake.requests.filter((r) => r === request).length;
 const part = (name: string) => document.querySelector<HTMLDetailsElement>(`details[data-part="${name}"]`)!;
-const sent = () => screen.findByRole("heading", { level: 3, name: "Ready for Databricks to review. A partner engineer makes the final decision." });
+const sent = () => screen.findByRole("heading", { level: 3, name: SENT });
 /** The two-step path of the held button: a press, then a second one. */
 const hold = async () => {
   await press("Hold to send");
@@ -142,7 +143,7 @@ describe("reading and sending the package", () => {
       await press("Check again");
     }
     await sent();
-    const panel = await screen.findByRole("region", { name: "What was sent" });
+    const panel = await screen.findByRole("region", { name: "What is in your package" });
     await within(panel).findByText("Another tab wrote this.");
     // Why the press did not send is still there to read
     expect(screen.getByText("This was already sent. Start a new check to change anything.")).toBeTruthy();
@@ -183,7 +184,7 @@ describe("reading and sending the package", () => {
     api.fake.world.failures["GET /api/validations/approved"] = BAD_GATEWAY;
     await hold();
     await sent();
-    expect(screen.getByText("It was sent. This is what went out.")).toBeTruthy();
+    expect(screen.getByText("This is what is in it.")).toBeTruthy();
     expect(screen.queryByText(/You approved this package|do not know yet/)).toBeNull();
     expect(screen.queryByRole("button", { name: /Approve this|Hold to send/ })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Send the package you approved." })).toBeNull();
@@ -212,7 +213,7 @@ describe("reading and sending the package", () => {
     await hold();
     await sent();
     expect(count(api, "POST /api/validations/review/package/send")).toBe(1);
-    const panel = await screen.findByRole("region", { name: "What was sent" });
+    const panel = await screen.findByRole("region", { name: "What is in your package" });
     await within(panel).findByText("setup-guide.pdf", { exact: false, selector: "li" });
     expect(within(panel).queryByRole("button", { name: /send|approve/i })).toBeNull();
   });
@@ -336,6 +337,77 @@ describe("reading and sending the package", () => {
   });
 });
 
+describe("after a send", () => {
+  const PATH = "/Volumes/main/partyfact/outbox/";
+  const main = () => screen.getByRole("main");
+  const desk = () => document.querySelector<HTMLElement>(".fp-val-desk")!;
+  /** Where it is and whom to tell, and nothing that only a receipt could prove (#381). */
+  const told = async () => {
+    await sent();
+    expect(desk().querySelector(".fp-val-desk-who")!.textContent).toBe("Your next step");
+    expect(desk().textContent).toContain(PATH);
+    expect(within(desk()).getByRole("button", { name: "Copy the path" })).toBeTruthy();
+    expect(document.querySelectorAll(".fp-next-action, .fp-val-lava").length).toBe(1);
+    expect(document.body.textContent).not.toMatch(/With Databricks now|Ready for Databricks|Waiting for Databricks/);
+  };
+
+  it("shows the path and one step to take, and copies both", async () => {
+    const copied: string[] = [];
+    vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { writeText: async (t: string) => void copied.push(t) } }));
+    const api = createFakeApi("validations");
+    const { package_path } = await api.validations.get("sent");
+    open(api, "sent");
+    await told();
+    await press("Copy the path");
+    await press("Copy the message");
+    vi.unstubAllGlobals();
+    expect(copied[0]).toBe(package_path);
+    expect(copied[1]).toContain("Acme Classic");
+    expect(copied[1]).toContain(package_path!);
+    // What is copied is what was read
+    expect(within(desk()).getByRole("group", { name: "A message to send" }).textContent).toBe(copied[1]);
+    expect(await screen.findByText(/^Written to your outbox December 20, 2026/)).toBeTruthy();
+    expect(main().textContent).not.toMatch(/It was sent|What was sent/);
+  });
+
+  it("says the same right after the send, while the page cannot be read again", async () => {
+    const api = createFakeApi("validations");
+    open(api, "approved");
+    await screen.findByRole("button", { name: "Hold to send" });
+    api.fake.world.failures["GET /api/validations/approved"] = BAD_GATEWAY;
+    await hold();
+    await told();
+  });
+
+  it("keeps the step without a path that it does not have", async () => {
+    const api = createFakeApi("validations");
+    world(api, "sent").sent!.package_path = null;
+    open(api, "sent");
+    await sent();
+    expect(screen.queryByRole("button", { name: "Copy the path" })).toBeNull();
+    expect(within(desk()).getByRole("group", { name: "A message to send" }).textContent).not.toMatch(/null|undefined/);
+  });
+
+  it("is one state on the list too, after what is still open", async () => {
+    const api = createFakeApi("validations");
+    const { unmount } = open(api, "");
+    const row = async () => (await screen.findByRole("link", { name: "Acme Classic" })).closest("article")!;
+    expect((await row()).textContent).toContain("In your outbox");
+    expect((await row()).textContent).toContain(SENT);
+    unmount();
+    // Newest first, but an open one still comes before it
+    const { list } = api.fake.world.validations;
+    api.fake.world.validations.list = [world(api, "sent"), ...list.filter((v) => v.id === "prove")];
+    const again = open(api, "");
+    await screen.findByRole("link", { name: "Continue with Acme Pipeline" });
+    again.unmount();
+    api.fake.world.validations.list = [world(api, "sent")];
+    open(api, "");
+    await screen.findByRole("link", { name: "Continue with Acme Classic" });
+    expect(screen.queryByText("Nothing needs you now")).toBeNull();
+  });
+});
+
 describe("a new check", () => {
   it("says what stays and what goes before it starts, from the code and after sending", async () => {
     const api = createFakeApi("validations");
@@ -360,7 +432,7 @@ describe("a new check on the page that sent the last one", () => {
     expect(next_step.code).toBe(code);
     await waitFor(() => expect(document.querySelector(".fp-val-desk-title")!.textContent).toBe(next_step.text));
     expect(document.querySelector(".fp-val-desk-who")!.textContent).toBe("Your next step");
-    expect(screen.queryByText(/It was sent/)).toBeNull();
+    expect(screen.queryByText(SENT)).toBeNull();
   };
   /** The checks of the new round are done, and nothing is missing. */
   const checked = (api: FakeApi, before: Pick<ReturnType<typeof world>, "evidence" | "commit">) =>
@@ -406,7 +478,7 @@ describe("a new check on the page that sent the last one", () => {
     // Another tab starts the next check, and it is ready for review before this page can read again
     await act(async () => void (await api.validations.startNewCheck(ID)));
     await checked(api, { evidence, commit });
-    expect(screen.getByText("It was sent. This is what went out.")).toBeTruthy();
+    expect(screen.getByText("This is what is in it.")).toBeTruthy();
     delete api.fake.world.failures[`GET /api/validations/${ID}`];
     await press("Read it again");
     await screen.findByRole("button", { name: "Approve this package" });
