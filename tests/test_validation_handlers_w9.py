@@ -465,7 +465,7 @@ async def test_a_killed_app_asks_only_about_the_item_it_was_on(case: Case) -> No
     case.passes = 1
     await case.run()
     row = await case.rig.row()
-    assert (row["state"], row["attempt"]) == ("done", 1)
+    assert (row["state"], row["attempt"]) == ("done", 0)
     assert len(await case.answers()) == 2 and len(case.fake.asked) == 3
 
 

@@ -66,7 +66,9 @@ Lakebase, to look up who created the app, and to create and read its encryption 
 ### Install and claim it
 
 1. Install the listing. There are no settings to fill in.
-2. Add the Lakebase database to the app, then restart the app.
+2. Add the Lakebase database to the app, then restart the app. In the database's compute settings,
+   set **Scale to zero** to 5 minutes. The default is a day. The app sends nothing while nobody uses
+   it, so the database can sleep, and it wakes up by itself with the next click.
 3. Open the app and press **Claim this install**. You are now its only owner.
 4. Press **Open PartyFact**.
 

@@ -3,6 +3,7 @@
 ``ValidationRunner`` runs the rows of ``codaf.validation_work``. It has no interval: a pass starts
 from ``kick(reason)``, from one in-memory timer set for the earliest stored date, or once at boot.
 Between passes it holds no lease and no connection, so an idle app sends the database nothing.
+A pass that could not finish always leaves a timer: a row may be ready or running (#446).
 
 What each row state waits for:
 
@@ -55,7 +56,7 @@ R = TypeVar("R")
 
 _TABLE: Final[LeaderTable] = "validation_leader"
 AT_ONCE = 2
-MAX_ATTEMPTS = 5  # crashes one row may be part of
+MAX_ATTEMPTS = 5  # crashes one row may be part of without a new answer
 MAX_POLLS = 24
 POLL_SECONDS = 3600.0
 # A row's temporary errors. Most are over in seconds (a dropped connection, a busy model). A limit
@@ -75,8 +76,14 @@ STOP_SECONDS = 4.5
 ABORT_SECONDS = 1.0
 # For moving a row on. Nothing holds one for long, so a longer wait is a fault of the pass.
 MOVE_LOCK_SECONDS = 5.0
-# When a pass gave up, or a date could not be handled, and no later date would bring a new try
+# When a pass gave up, or a date could not be handled, and no later date would bring a new try.
+# After a pass that gave up it doubles twice, to an hour, and goes on until a pass finishes.
 LATE_RETRY_SECONDS = 900.0
+# While a handler runs, which can be minutes without a statement, the lock's connection is used
+# this often: the shortest time after which a database can go to sleep is a minute.
+LOCK_ALIVE_SECONDS = 30.0
+# A connection that was cut without a word never answers
+LOCK_ANSWER_SECONDS = 10.0
 # A date the database says is not quite due yet must not be asked about in a tight loop
 MIN_TIMER_SECONDS = 1.0
 
@@ -155,14 +162,22 @@ class _Fence:
     epoch: int
     taken_back: set[psycopg.AsyncConnection] = field(default_factory=set)
 
+    async def check_lock(self) -> None:
+        try:
+            async with asyncio.timeout(LOCK_ANSWER_SECONDS):
+                alive = await self.lease.is_alive()
+        except TimeoutError:
+            alive = False
+        if not alive:
+            raise FencingLostError("The validation runner's lock connection is gone")
+
     @contextlib.asynccontextmanager
     async def tx(
         self, *, lock_seconds: float | None = None
     ) -> AsyncIterator[psycopg.AsyncConnection]:
         """A transaction that may write; with ``lock_seconds``, one that waits no longer than that
         for a lock on what it writes (``psycopg.errors.LockNotAvailable``)."""
-        if not await self.lease.is_alive():
-            raise FencingLostError("The validation runner's lock connection is gone")
+        await self.check_lock()
         conn = await self.pool.getconn()
         try:
             async with (
@@ -322,6 +337,7 @@ class Store:
         self._closed = False
         self._open: set[psycopg.AsyncConnection] = set()
         self.retries = work.retries
+        self.answered = False  # whether this run stored a new answer
 
     def close(self) -> None:
         """Nothing may be stored from here on: the handler was told to stop."""
@@ -365,14 +381,15 @@ class Store:
                 tx, cycle_id=self._work.cycle_id, work_id=self._work.work_id, item_id=item_id,
                 source=source, subject=subject, observation=observation, evidence=evidence,
             )
-            # Only a new answer resets the count. Resetting on any write would let a handler that
-            # writes and then fails, every time, be retried for ever.
+            # Only a new answer resets the counts. Resetting on any write would let a handler that
+            # writes and then fails, or crashes the app, every time, be tried for ever.
             await tx.execute(
-                "UPDATE codaf.validation_work SET retries = 0, updated_at = NOW()"
+                "UPDATE codaf.validation_work SET retries = 0, attempt = 0, updated_at = NOW()"
                 " WHERE work_id = %s",
                 (self._work.work_id,),
             )
         self.retries = 0
+        self.answered = True
         self._seen[item_id, source, subject] = asked
         self._changed(self._work.validation_id)
 
@@ -440,7 +457,8 @@ class ValidationRunner:
         self._main: asyncio.Task[None] | None = None
         self._timer: asyncio.Task[None] | None = None
         self._date_at = self._clock.now()  # the next date, once a pass has read it
-        self._late = False  # this try is itself the late one
+        self._late_tries = 0  # late tries since the last other reason for a pass
+        self._answered = False  # whether this pass stored a new answer
         self._busy = False
         self._stale_dates = 0  # passes in a row that could not handle a date
         self._left: set[asyncio.Task[None]] = set()
@@ -477,8 +495,8 @@ class ValidationRunner:
 
     def _begin(self, reason: str, late: bool) -> None:
         logger.info("validation work: %s", reason)
-        # A late timer that ends while something newer is being tried must not take its late try
-        self._late = late and not self._busy and not self._wake.is_set()
+        if not late:
+            self._late_tries = 0
         self._wake.set()
 
     async def stop(self) -> None:
@@ -509,6 +527,7 @@ class ValidationRunner:
         errors = held = 0
         while True:
             self._wake.clear()
+            self._answered = False
             try:
                 next_date = await self._pass()
             except LeaderAcquisitionError:
@@ -523,6 +542,8 @@ class ValidationRunner:
                     raise
                 # The type only: a database error can quote a row
                 logger.warning("validation work: a pass failed (%s)", type(exc).__name__)
+                if self._answered:
+                    errors = 0  # as many lost connections as it takes, while answers come in
                 if errors == len(PASS_RETRY_SECONDS):
                     self._give_up()
                     return
@@ -553,16 +574,18 @@ class ValidationRunner:
         self._set_timer(wait, "a date came")
 
     def _give_up(self) -> None:
-        """Set one late try, or the next known date if that is sooner.
+        """Set a late try, or the next known date if that is sooner.
 
-        What started this pass, such as a row the owner just added, would otherwise wait for the
-        owner to come back after a short outage. A late try gets no other: then only the date.
+        Never no timer: the database may hold a row that is ready or running, and nothing else
+        would bring that one on before the owner comes back.
         """
         ahead = self._date_at - self._clock.now()
-        if 0 < ahead < float("inf") and (self._late or ahead <= LATE_RETRY_SECONDS):
+        late = LATE_RETRY_SECONDS * 2 ** min(self._late_tries, 2)
+        if 0 < ahead <= late:
             self._set_timer(ahead, "a date came")
-        elif not self._late:
-            self._set_timer(LATE_RETRY_SECONDS, "one late try", late=True)
+        else:
+            self._late_tries += 1
+            self._set_timer(late, "a late try", late=True)
 
     def _set_timer(self, seconds: float | None, reason: str, *, late: bool = False) -> None:
         if self._timer is not None:
@@ -633,6 +656,7 @@ class ValidationRunner:
         running: set[asyncio.Task[None]] = set()
         kicked = asyncio.create_task(self._wake.wait())
         due: asyncio.Task[None] | None = None
+        lock: asyncio.Task[None] | None = None
         again = False
         try:
             while True:
@@ -640,6 +664,8 @@ class ValidationRunner:
                     running.add(asyncio.create_task(self._run_row(fence, work)))
                 if not running:
                     return
+                if lock is None:
+                    lock = asyncio.create_task(self._keep_lock(fence), name="validation-lock")
                 if due is not None:
                     due.cancel()
                     due = None
@@ -648,10 +674,10 @@ class ValidationRunner:
                     due = asyncio.create_task(self._clock.sleep(max(wait, MIN_TIMER_SECONDS)))
                 timers = {kicked} if due is None else {kicked, due}
                 done, _ = await asyncio.wait(
-                    {*running, *timers}, return_when=asyncio.FIRST_COMPLETED
+                    {*running, *timers, lock}, return_when=asyncio.FIRST_COMPLETED
                 )
                 running -= done
-                for task in done - timers:
+                for task in done - timers:  # the lock's too: it ends only when the lock is lost
                     task.result()
                 if kicked in done:
                     self._wake.clear()
@@ -664,9 +690,19 @@ class ValidationRunner:
                 due.cancel()
             if again:
                 self._wake.set()  # it still is one more pass
-            for task in running:
+            tasks = [*running] if lock is None else [*running, lock]
+            for task in tasks:
                 task.cancel()
-            await asyncio.gather(*running, return_exceptions=True)
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _keep_lock(self, fence: _Fence) -> None:
+        """Use the lock's connection now and then, or it is dropped as idle in a long model call.
+
+        When it is lost, the pass ends at once: nothing its handlers find could be stored.
+        """
+        while True:
+            await asyncio.sleep(LOCK_ALIVE_SECONDS)
+            await fence.check_lock()
 
     async def _claim(self, fence: _Fence) -> Work | None:
         """Take the oldest ready row; one whose work no longer counts is cancelled instead."""
@@ -773,6 +809,7 @@ class ValidationRunner:
                 return task.result()
             grace = LIMIT_GRACE_SECONDS
         finally:
+            self._answered |= store.answered
             if not task.done():
                 store.close()
                 self._left.add(task)  # the loop itself keeps only a weak reference
