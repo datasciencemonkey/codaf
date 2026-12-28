@@ -223,6 +223,8 @@ class World:
         """What is known to speak against an item of this checklist counts until there is a reason
         for the opposite: a look that was made after it (a copy of an answer is none), or a source
         that is gone. So a known failure never turns into "can send" by itself."""
+        if now.checklist is None:
+            return
         manifest, _ = build_manifest(now)
         mine = {i["id"] for i in manifest["items"]}
         shas = {f["sha256"] for f in now.files if f["state"] == "checked"}
@@ -884,8 +886,8 @@ async def test_any_order_ends_like_comparing_everything_at_once(
             now = await case.now()
             what = roll.choice(
                 ("answer",) * 6 + ("upload",) * 3 + ("moment",) * 2
-                + ("remove", "type", "code", "logs", "points", "check", "words", "new check",
-                   "yearly"))
+                + ("type",) * 3 + ("remove", "code", "logs", "points", "check", "words",
+                                      "new check", "yearly"))
             did.append(what)
             with contextlib.suppress(record.RecordError):  # such as an answer before a type
                 if what == "answer" and now.checklist and now.checklist.facts:
@@ -948,10 +950,15 @@ async def test_any_order_ends_like_comparing_everything_at_once(
             case.db, case.vid, roll.choice(("delta_sharing", "built_on")), owner=OWNER)
         await world.upload("demo", f"first {seed}")
         world.during = between
-        for _ in range(6):
-            await change()
-            if roll.random() < 0.6:
-                await world.settle()
+        try:
+            for _ in range(6):
+                await change()
+                await world.known(await case.now())  # also before anything was looked at again
+                if roll.random() < 0.6:
+                    await world.settle()
+                    await world.known(await case.now())
+        except AssertionError as error:
+            raise AssertionError(f"seed {seed}: {did}\n{error}") from error
         await world.settle()
         await world.confirm_points()
         await world.settle()

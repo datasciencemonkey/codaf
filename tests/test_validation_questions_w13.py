@@ -28,7 +28,9 @@ from test_validation_package_w7 import (
     BULK_ITEM,
     CODE_ITEM,
     COMMIT,
+    OUTBOX,
     OWNER,
+    PRIVATE,
     _add_file,
     _looked_at,
     _observe,
@@ -703,3 +705,27 @@ async def test_the_page_says_why_an_approval_ended_when_a_question_was_added(
         ended = (await shown())["approval_ended"]
         assert (ended["outbox_changed"], ended["changes"]) == (
             True, [{"field": FIELD, "by_update": False}])
+
+
+async def test_going_back_to_a_type_with_a_newer_checklist_asks_all_of_it_again(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """What was found stands until then. An item that the newer checklist has not is listed."""
+    await db_conn.execute("UPDATE codaf.validation_settings SET private_volume = %s,"
+                          " outbox_volume = %s", (PRIVATE, OUTBOX))
+    vid = await record.create_validation(
+        db_conn, partner_name="Acme", product_name="Server", launched_by=OWNER)
+    await record.confirm_track(db_conn, vid, "mcpm", owner=OWNER)
+    await db_conn.execute("UPDATE codaf.validation_cycles SET checklist = 'mcpm@1'")
+    await _add_file(db_conn, vid, "demo1", "demo")
+    for item in ("mcpm.demo", "mcpm.gone"):
+        await _observe(db_conn, vid, item, "demo", "demo1", "contradicts")
+    await record.confirm_track(db_conn, vid, "built_on", owner=OWNER)
+    await record.confirm_track(db_conn, vid, "mcpm", owner=OWNER)
+    now = await _snap(db_conn, vid)
+    assert now.cycle["checklist"] == "mcpm@2"
+    assert [(o["item_id"], o["evidence"]["ask_again"]) for o in now.observations] == [
+        ("mcpm.demo", True)]
+    assert next(r.status for r in now.results if r.item.id == "mcpm.demo") == "failed"
+    left = build_manifest(now)[0]["earlier_contradictions"]
+    assert [i["id"] for e in left for i in e["items"]] == ["mcpm.gone"]

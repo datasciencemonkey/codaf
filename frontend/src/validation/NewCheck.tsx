@@ -61,7 +61,7 @@ export function NewCheck({ primary = false }: { primary?: boolean }) {
         <Go type="button" primary={primary} busy={busy} busyLabel={all ? "Start a new check" : "Starting"} onClick={() => start(false)}>Start a new check</Go>
         <button type="button" className="fp-val-quiet" disabled={busy} onClick={() => start(true)}>{busy && all ? "Starting" : "Check everything again"}</button>
       </div>
-      <p className="fp-val-note">“Check everything again” also compares again what did not change. It takes longer, and the score starts over. Your files and words stay.</p>
+      <p className="fp-val-note">“Check everything again” also compares again what did not change. It takes longer. What was found before counts until it is compared again.</p>
       <Outcome error={error} />
     </div>
   );

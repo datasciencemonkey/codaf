@@ -553,11 +553,14 @@ it("compares everything again only when asked to, and says what that costs", asy
   open(api, "sent");
   await sent();
   await press("Check my latest code");
-  expect(screen.getByRole("group", { name: "Start a new check" }).textContent).toMatch(/also compares again what did not change\. It takes longer, and the score starts over\./);
+  expect(screen.getByRole("group", { name: "Start a new check" }).textContent).toMatch(/also compares again what did not change\. It takes longer\. What was found before counts until it is compared again\./);
   await press("Check everything again");
   await waitFor(() => expect(world(api, "sent").cycle).toBe(2));
-  const said = Object.values(world(api, "sent").evidence).flat();
-  expect(said.map((e) => e.source).filter((s) => !["repo", "log"].includes(s))).toEqual(["partner"]); // what a new look at the code or the logs has not replaced yet stays too
+  // Nothing is taken away for it, and each answer is one of this check once it was asked again
+  const from = () => [...new Set(Object.values(world(api, "sent").evidence).flat().filter((e) => e.source !== "partner" && e.source !== "repo").map((e) => e.from_check))];
+  expect(from()).toEqual([1]);
+  await act(async () => api.fake.advance(1000));
+  expect(from()).toEqual([null]);
 });
 
 describe("a new check on the page that sent the last one", () => {

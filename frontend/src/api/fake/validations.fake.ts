@@ -526,11 +526,10 @@ const VOLUME = /^\/Volumes(\/[A-Za-z0-9_-]+){3}$/;
 
 type Route = [method: string, pattern: RegExp, handle: (m: RegExpMatchArray, body: Body, query: URLSearchParams) => Answer];
 
-/** `_start_again` in `record.py`: all that counts comes along, and the code and the logs are looked at again first. */
+/** `_start_again` in `record.py`: all that counts comes along, and the code and the logs are looked at again first; with `everything` the files too. */
 function startAgain(v: FakeValidation, everything = false) {
-  if (everything) takeAway(v, v.sentAt ? "The package of that check was written, and a new check was started after this." : "A new check was started after this.", (e) => !["partner", "repo", "log"].includes(e.source));
   const has = (source: Evidence["source"]) => Object.values(v.evidence).some((all) => all.some((e) => e.source === source));
-  const again = [...(v.repo ? [work("repo_review", "running", null)] : []), ...(has("log") ? [work("log_check", "running", null)] : [])];
+  const again = [...(everything ? [work("match_evidence", "running", "demo1")] : []), ...(v.repo ? [work("repo_review", "running", null)] : []), ...(has("log") ? [work("log_check", "running", null)] : [])];
   const evidence = Object.fromEntries(Object.entries(v.evidence).map(([id, all]) => [id, all.map((e) => ({ ...e, from_check: e.from_check ?? v.cycle }))]));
   Object.assign(v, {
     cycle: v.cycle + 1, questions: v.sentAt ? [] : v.questions, sentAt: null, sent: null, approved: null, commit: null, evidence, work: again,
@@ -729,8 +728,9 @@ export function stepValidations(world: ValidationsWorld, changed: (id: string) =
         // The partner pushed a fix since: there is a newer commit, and nothing in it speaks against anything
         takeAway(v, "That code is no longer the code under review.", (e) => e.source === "repo");
         v.commit = hex(`${v.id}-${v.cycle}`).slice(0, 40);
-      } else if (w.kind === "log_check" && v.cycle > 1) {
-        v.evidence = Object.fromEntries(Object.entries(v.evidence).map(([id, all]) => [id, all.map((e) => (e.source === "log" ? { ...e, from_check: null } : e))]));
+      } else if ((w.kind === "log_check" || w.kind === "match_evidence") && v.cycle > 1) {
+        const looked = w.kind === "log_check" ? ["log"] : ["demo", "diagram", "document"];
+        v.evidence = Object.fromEntries(Object.entries(v.evidence).map(([id, all]) => [id, all.map((e) => (looked.includes(e.source) ? { ...e, from_check: null } : e))]));
       } else if (w.kind === "read_demo" && found) {
         v.points.push(...points("proposed").map((p) => ({ ...p, point_id: `${found.file_id}-${p.point_id}`, file_id: found.file_id })));
       }
