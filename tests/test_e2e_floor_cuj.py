@@ -1937,7 +1937,7 @@ class _Readers:
 
 
 def _everything_was_shown(pg_dsn: str) -> None:
-    """The readers' answers, as the background runner stores them: evidence for every item."""
+    """The readers' answers, as the background runner will store them: evidence for every item."""
     with psycopg.connect(pg_dsn, autocommit=True) as db:
         files = dict(db.execute("SELECT kind, file_id FROM codaf.validation_files").fetchall())
         for item in load_checklist("connected_isv", 1)[0].items:
@@ -2096,6 +2096,13 @@ def _check_validation_screens_379(
             page.get_by_role("button", name="Confirm Connected product").click()
             _step("Your evidence is being compared with the checklist.")
             _shot("waiting")
+            bar = page.locator(".fp-val-desk").get_by_role(
+                "progressbar", name="Comparing your evidence"
+            )
+            bar.wait_for()
+            done, total = (int(bar.get_attribute(f"aria-value{v}") or -1) for v in ("now", "max"))
+            assert 0 <= done < total
+            page.get_by_role("heading", name=f"{done} of {total} items done").wait_for()
             readers.compare.set()
             page.get_by_role("heading", name=re.compile("^Show more for this item")).wait_for()
             asked = page.get_by_role("region", name="Make your list shorter")
@@ -2293,7 +2300,8 @@ def test_floor_agent_panel_in_real_chrome(
         monkeypatch.setattr(volumes, "_client", lambda token, _: client(token, files_api))
         monkeypatch.setenv("DATABRICKS_HOST", "workspace.example.com")
         _check_validation_screens_379(
-            browser, origin, seen, shots, pg_dsn, files_api, readers)
+            browser, origin, seen, shots, pg_dsn, files_api, readers
+        )
         browser.close()
     seen.assert_clean()
 

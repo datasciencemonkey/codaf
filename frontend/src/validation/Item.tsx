@@ -8,6 +8,7 @@ import { usePage } from "./page";
 import { Copy, Go, Mark, Outcome, Said } from "./parts";
 import { UploadBox } from "./UploadBox";
 import { useDoing, useDraft } from "./useValidation";
+import { atAbout, waitsOf, whyUnchecked } from "./waits";
 import { clock, either, EVIDENCE_FROM, EVIDENCE_SAYS, SOURCE, STATUS, WHO } from "./words";
 
 // --- What was found ------------------------------------------------------------------------------
@@ -73,10 +74,13 @@ function EvidenceRow({ evidence, onPlay }: { evidence: Evidence; onPlay: ((at: n
 export function EvidenceList({ item }: { item: ChecklistItem }) {
   const { id, view } = usePage();
   const [open, setOpen] = useState<{ fileId: string; cue: Cue } | null>(null);
-  if (item.evidence.length === 0) return null;
+  const unchecked = whyUnchecked(view, item);
+  const note = unchecked && <p className="fp-val-note" data-tone="warn">Not checked in your logs. {unchecked}</p>;
+  if (item.evidence.length === 0) return note;
   const file = open && view.files.find((f) => f.file_id === open.fileId);
   return (
     <div className="fp-val-evidences">
+      {note}
       {open && file && (
         <div className="fp-val-deck">
           <DemoPlayer key={file.file_id} id={id} file={file} cue={open.cue} />
@@ -199,10 +203,11 @@ function Ask({ item, onNote }: { item: ChecklistItem; onNote(): void }) {
 
 function Logs({ primary }: { primary: boolean }) {
   const { view } = usePage();
+  const { logsAt } = waitsOf(view, "prove");
   if (!view.user_agent_product) return <UserAgentForm primary={primary} />;
   return (
     <>
-      <p className="fp-val-note">We look for <span className="fp-val-mono">{view.user_agent_product}</span>. New log lines can take a few hours to arrive.</p>
+      <p className="fp-val-note">We look for <span className="fp-val-mono">{view.user_agent_product}</span>. {logsAt ? `There is nothing from it in the logs yet. The app looks again ${atAbout(logsAt)}.` : "New log lines can take a few hours to arrive."}</p>
       <CheckAgain primary={primary} label="Check my logs" />
     </>
   );

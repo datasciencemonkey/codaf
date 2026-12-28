@@ -9,6 +9,8 @@ import { PackageDesk } from "./PackageDesk";
 import { PartnerTypeForm } from "./PartnerType";
 import { PointReview } from "./Points";
 import { UploadBox } from "./UploadBox";
+import { AskAdmin, ComparisonBar } from "./Waits";
+import { atAbout, stepRetriesAt, waitsOf } from "./waits";
 import { SENT } from "./words";
 
 /** The steps that are about one package. */
@@ -45,6 +47,8 @@ export function NextStepDesk({ onShowAnswers }: { onShowAnswers(): void }) {
   const sent = packing && out?.manifest.cycle_number === view.cycle_number ? out : null;
   const [who, text] = sent ? (["databricks", SENT] as const) : [step.who, step.text];
   const mine = who === "you";
+  // Read out when the step changes, not at every item that is counted: the bar has the count
+  const said = text.replace(/ \d+ of \d+ items? done\./, "");
   return (
     <section className="fp-val-desk" ref={desk} aria-labelledby="val-next" data-who={who} onClickCapture={() => (acted.current = true)} onKeyDownCapture={() => (acted.current = true)}>
       <p className="fp-val-desk-who">
@@ -54,7 +58,7 @@ export function NextStepDesk({ onShowAnswers }: { onShowAnswers(): void }) {
       <h3 className="fp-val-desk-title" id="val-next" tabIndex={-1} ref={title}>
         {text}
       </h3>
-      <p className="fp-visually-hidden" role="status">{text}</p>
+      <p className="fp-visually-hidden" role="status">{said}</p>
       {/* Approving and sending are about one package: what was on screen stays there between them */}
       <Task key={packing ? `package:${view.cycle_number}` : key} step={step} onShowAnswers={onShowAnswers} sent={sent} onSent={setOut} onLate={(error) => setLate({ check: view.cycle_number, error })} />
       {late?.check === view.cycle_number && <Outcome error={late.error} />}
@@ -72,6 +76,19 @@ function Shots() {
         <li>Use it the way a customer would.</li>
         <li>Show the result in Databricks.</li>
       </ol>
+    </>
+  );
+}
+
+function Waiting() {
+  const { view } = usePage();
+  const at = stepRetriesAt(view);
+  const comparison = view.next_step.code === "wait_for_checks" ? view.comparison : null;
+  return (
+    <>
+      {comparison && <ComparisonBar comparison={comparison} paused={at !== null} />}
+      {at && <p className="fp-val-lede">The next try is {atAbout(at)}.{comparison && ` ${comparison.items_compared} of ${comparison.items_to_compare} items are done.`}</p>}
+      <p className="fp-val-lede">{comparison && !at && "This is the longest step. "}This page updates by itself. You can leave it and come back.</p>
     </>
   );
 }
@@ -108,7 +125,15 @@ function Task({ step, onShowAnswers, sent, onSent, onLate }: TaskProps) {
     case "wait_for_files":
     case "wait_for_demo":
     case "wait_for_checks":
-      return <p className="fp-val-lede">This page updates by itself. You can leave it and come back.</p>;
+      // Paused until the owner is signed in again
+      if (step.who === "you") {
+        return (
+          <div className="fp-val-row fp-val-actions">
+            <Go type="button" primary onClick={() => window.location.reload()}>Reload the page</Go>
+          </div>
+        );
+      }
+      return <Waiting />;
     case "confirm_points":
       return <PointReview />;
     case "confirm_track":
@@ -127,7 +152,12 @@ function Task({ step, onShowAnswers, sent, onSent, onLate }: TaskProps) {
         </>
       );
     case "check_again":
-      return <CheckAgain primary />;
+      return (
+        <>
+          <AskAdmin needs={[...new Set([...waitsOf(view, "show").needs, ...waitsOf(view, "prove").needs])]} />
+          <CheckAgain primary />
+        </>
+      );
     case "review_facts":
       return (
         <div className="fp-val-row fp-val-actions">

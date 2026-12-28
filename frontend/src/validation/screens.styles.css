@@ -1118,6 +1118,7 @@ span.fp-val-time {
 }
 
 .fp-val-check-title {
+  overflow-wrap: anywhere;
   font-size: 15px;
   line-height: 24px;
 }
@@ -1223,6 +1224,18 @@ span.fp-val-time {
   padding: 0;
   list-style: none;
   overflow-wrap: anywhere;
+}
+
+.fp-val-plain[hidden] {
+  display: none;
+}
+
+.fp-val-unchecked {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 var(--space-3);
 }
 
 .fp-val-package {
@@ -1338,6 +1351,11 @@ span.fp-val-time {
   line-height: 20px;
   white-space: pre-line;
   overflow-wrap: anywhere;
+}
+
+.fp-val-needs {
+  max-height: 240px;
+  overflow-y: auto;
 }
 
 .fp-val-unread {
@@ -1469,6 +1487,7 @@ span.fp-val-time {
 
 .fp-val-stepcard .codaf-a2ui-surface {
   width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .fp-val-stepcard .codaf-card-head > span {
