@@ -26,7 +26,7 @@ Details are in the note of each issue.
   The step names what clears the item, because more proof never does (#470).
 
 ## Tests that fail now and then
-- **Find the cause before you run it again.** One test failed on pull requests that had no frontend change.
+- **Do not rerun one only to get a green check.** One test failed on pull requests that had no frontend change.
   The cause was a real bug: the page took back a stage that was pressed while it loaded (#463). In 300
   repeats it failed 10 times before the fix and never after.
 - **Do not reset in an effect what a person picked.** It runs after the buttons are on screen (#463).
