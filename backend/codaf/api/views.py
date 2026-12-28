@@ -1119,7 +1119,7 @@ ValidationStatus = Literal[
 ValidationStop = Literal[
     "track_not_confirmed", "expectations_not_confirmed", "no_demo", "no_diagram",
     "must_pass_failed", "must_pass_conflict", "score_too_low", "already_sent",
-    "question_unanswered",
+    "question_unanswered", "points_not_confirmed",
 ]
 ValidationFileKind = Literal["demo", "diagram", "repo_bundle", "other"]
 EvidenceSource = Literal["repo", "log", "demo", "diagram", "document", "partner"]
@@ -1302,6 +1302,14 @@ class PointView(View):
     file_id: str | None
     start_s: float | None = Field(description="Where the demo shows it")
     evidence_text: str | None = Field(description="Untrusted: what was seen or said")
+    edited: bool | None = Field(
+        description="demo: the partner replaced the reader's words. Null: it was answered before"
+        " the app kept the reader's text, so it is not known whose words these are"
+    )
+    read_as: str | None = Field(
+        description="Untrusted: all that the demo's reader wrote, once the point is answered."
+        " Null: there is none, or it was not kept"
+    )
 
 
 class FileView(View):
@@ -1441,7 +1449,38 @@ class PackagePointView(View):
     source: Literal["demo", "partner"] | None = Field(
         description="demo: read from the recording; partner: added by hand"
     )
+    edited: bool | None = Field(
+        description="The partner replaced the words of the demo's reader. Null: not known, the"
+        " reader's text was not kept"
+    )
+    read_as: str | None = Field(
+        description="Untrusted: what the reader had written. Only when edited"
+    )
     file_id: str | None
+    clip_withdrawn: bool | None = Field(
+        description="Its clip was withdrawn, so it is not in this package. Null: not said"
+    )
+    start_s: float | None
+
+
+class PackageLeftOutPointView(View):
+    """What the reader saw in a demo and is not among the points. Of a demo in this package, or of a
+    withdrawn one that a point is from. It stops nothing."""
+
+    read_as: str | None = Field(
+        description="Untrusted: what the reader wrote. Null: it was not kept, see title"
+    )
+    title: str | None = Field(
+        description="Untrusted: only without read_as. The words as they were when it was left out,"
+        " by the reader or by the partner"
+    )
+    answered: bool | None = Field(
+        description="False: the partner withdrew the clip before answering this. Null: not known"
+    )
+    file_id: str | None
+    clip_withdrawn: bool | None = Field(
+        description="Its clip was withdrawn, so it is not in this package. Null: not said"
+    )
     start_s: float | None
 
 
@@ -1472,6 +1511,10 @@ class PackageItemView(View):
     status: ValidationStatus
     claim: str | None = Field(description="The partner's words. Databricks will check it")
     evidence: list[PackageEvidenceView]
+    unanswered: list[str] | None = Field(
+        description="The questions (fact ids) that nobody answered and that decide whether this"
+        " item applies: it is here by assumption. Null: a package from before it said so"
+    )
 
 
 class PackageEarlierItemView(View):
@@ -1526,6 +1569,9 @@ class PackageManifestView(View):
         " counts. Null: a package from before it did"
     )
     points: list[PackagePointView]
+    left_out_points: list[PackageLeftOutPointView] | None = Field(
+        description="Null: a package from before it said so"
+    )
     facts: list[PackageFactView]
     items: list[PackageItemView]
     commit_sha: str | None

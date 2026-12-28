@@ -393,6 +393,29 @@ async def test_the_package_shown_is_the_one_that_is_sent(owner: Owner) -> None:
     await owner.ok("POST", "/items/connected.docs/claim", {"words": "We do"})
     await owner.ok("PUT", "/facts/uses_jdbc", {"value": False, "reason": "Python only"})
     await owner.ok("POST", "/points", {"title": "Reads a table", "start_s": 2.5})
+    demo = next(f["file_id"] for f in (await owner.ok("GET", ""))["files"] if f["kind"] == "demo")
+    await record.propose_points(owner.pool, demo, [
+        {"start_s": 1, "what": "Signs in", "evidence": "secret"},
+        {"start_s": 2, "what": "Shows a name", "evidence": "secret"},
+    ])
+    first, second = [
+        p for p in (await owner.ok("GET", ""))["points"] if p["state"] == "proposed"
+    ]
+    assert (first["edited"], first["read_as"]) == (False, None)
+    now = await owner.ok("GET", "/package")
+    assert not now["can_send"] and "points_not_confirmed" in now["stops"]
+    reply = await owner.client.post(
+        f"{ROOT}/{owner.vid}/package/approve", json={"manifest_sha256": now["manifest_sha256"]})
+    assert reply.status_code == 409
+    assert "Confirm what the demo shows, or correct it" in reply.json()["detail"]["message"]
+    await owner.ok(
+        "PUT", f"/points/{first['point_id']}", {"state": "confirmed", "title": "Uses OAuth"}
+    )
+    view = await owner.ok("PUT", f"/points/{second['point_id']}", {"state": "dismissed"})
+    assert [(p["title"], p["edited"], p["read_as"]) for p in view["points"]] == [
+        ("Uses OAuth", True, "Signs in"), ("Shows a name", False, "Shows a name"),
+        ("Reads a table", False, None),
+    ]
 
     shown = (await owner.ok("GET", "/package"))["manifest"]
     manifest, _ = package.build_manifest(
@@ -414,7 +437,13 @@ async def test_the_package_shown_is_the_one_that_is_sent(owner: Owner) -> None:
     assert (earlier["name"], earlier["why"]) == ("old.mp4", "The file was removed.")
     assert earlier["items"][0]["moments"] == [{"start_s": 1.0, "end_s": None}]
     assert shown["facts"] == [{"fact_id": "uses_jdbc", "value": False, "reason": "Python only"}]
-    assert [(p["title"], p["source"]) for p in shown["points"]] == [("Reads a table", "partner")]
+    assert [
+        (p["title"], p["source"], p["edited"], p["read_as"]) for p in shown["points"]
+    ] == [("Uses OAuth", "demo", True, "Signs in"), ("Reads a table", "partner", False, None)]
+    assert shown["left_out_points"] == [
+        {"title": None, "read_as": "Shows a name", "answered": True, "file_id": demo,
+         "clip_withdrawn": False, "start_s": 2.0}
+    ]
     items = {i["item_id"]: i for i in shown["items"]}
     assert items["connected.docs"]["claim"] == "We do"
     assert {i: r["status"] for i, r in items.items()} == {

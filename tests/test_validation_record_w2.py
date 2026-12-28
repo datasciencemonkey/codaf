@@ -112,6 +112,8 @@ BAD: list[tuple[str, dict[str, Any], type[Exception]]] = [
     ("validation_points", {"evidence_text": "x" * 501}, CHECK),
     ("validation_points", {"start_s": -1}, CHECK),
     ("validation_points", {"detail": "x" * 2001}, CHECK),
+    ("validation_points", {"reader_title": "x" * 201}, CHECK),
+    ("validation_points", {"reader_detail": "x" * 2001}, CHECK),
     ("validation_work", {"kind": "other"}, CHECK),
     ("validation_work", {"state": "paused"}, CHECK),
     ("validation_work", {"state": "waiting"}, CHECK),

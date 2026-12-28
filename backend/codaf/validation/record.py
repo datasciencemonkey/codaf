@@ -437,7 +437,9 @@ async def _next_cycle(
     checklist: str,
     checklist_sha256: str,
 ) -> str:
-    """Open the next cycle. A resubmit also takes the confirmed points and every checked file.
+    """Open the next cycle. A resubmit also takes every checked file and the confirmed points. What
+    was left out, or is still to be answered, comes along with its demo, which is not read again.
+    Of a clip that was withdrawn, what was left out stays as long as a confirmed point does.
 
     Observations, claims, the commit and packages are never copied: everything is checked again.
     """
@@ -468,16 +470,21 @@ async def _next_cycle(
             conn, "validation_files", None,
             **{**file, "file_id": copies[file["file_id"]], "cycle_id": cycle_id},
         )
-    for point in await _all(
-        conn,
-        "SELECT * FROM codaf.validation_points WHERE cycle_id = %s AND state = 'confirmed'"
-        " ORDER BY created_at",
+    points = await _all(
+        conn, "SELECT * FROM codaf.validation_points WHERE cycle_id = %s ORDER BY created_at",
         previous["cycle_id"],
-    ):
+    )
+    stays = {*copies, *(clip_of(p) for p in points if p["state"] == "confirmed")}
+    for point in points:
+        if point["state"] != "confirmed" and (
+            point["source"] != "demo" or clip_of(point) not in stays
+        ):
+            continue
+        copy = copies.get(point["file_id"])
         await _insert(
             conn, "validation_points", None,
-            **{**point, "point_id": _new_id(), "cycle_id": cycle_id,
-               "file_id": copies.get(point["file_id"])},
+            **{**point, "point_id": _new_id(), "cycle_id": cycle_id, "file_id": copy,
+               "withdrawn_file_id": clip_of(point) if copy is None else None},
         )
     bundle = copies.get(previous["source_file_id"])
     if bundle is not None:
@@ -841,7 +848,8 @@ async def remove_file(db: DbTarget, validation_id: str, file_id: str, *, owner: 
             (cycle_id, file_id),
         )
         await conn.execute(
-            "UPDATE codaf.validation_points SET state = 'dismissed'"
+            "UPDATE codaf.validation_points SET state = 'dismissed',"
+            " reader_title = title, reader_detail = detail, never_answered = TRUE"
             " WHERE file_id = %s AND state = 'proposed'",
             (file_id,),
         )
@@ -884,6 +892,46 @@ async def add_point(
         return point_id
 
 
+def _same_words(one: str | None, other: str | None) -> bool:
+    """The same but for spaces and line breaks, which a text field changes by itself."""
+    return (one or "").split() == (other or "").split()
+
+
+def read_as(point: Row) -> str | None:
+    """All the demo's reader wrote for a point that was answered. None: a point of the partner's
+    own, one still to be answered, or one answered before this was kept (#442)."""
+    return point["reader_detail"] or point["reader_title"]
+
+
+def was_edited(point: Row) -> bool | None:
+    """Whether a point has the partner's words in place of the reader's. None: it was answered
+    before the reader's text was kept, so nobody can tell."""
+    if point["source"] == "partner" or point["state"] == "proposed":
+        return False
+    if point["reader_title"] is None:
+        return None
+    return not (
+        _same_words(point["title"], point["reader_title"])
+        and _same_words(point["detail"], point["reader_detail"])
+    )
+
+
+def clip_of(point: Row) -> str | None:
+    """The clip a point is from, also one of an earlier check that was withdrawn. None: no clip, or
+    not known any more."""
+    return point["file_id"] or point["withdrawn_file_id"]
+
+
+def was_answered(point: Row) -> bool | None:
+    """Whether the partner answered a point. None: it was dismissed before it was noted whether
+    the partner did that, or the withdrawal of its clip."""
+    if point["state"] == "proposed" or point["never_answered"]:
+        return False
+    if point["state"] == "dismissed" and point["source"] == "demo" and not point["reader_title"]:
+        return None
+    return True
+
+
 async def update_point(
     db: DbTarget,
     validation_id: str,
@@ -894,7 +942,11 @@ async def update_point(
     detail: str | None = None,
     owner: str,
 ) -> None:
-    """Confirm (with or without an edit) or dismiss a point. None leaves a text as it is."""
+    """Confirm (with or without an edit) or dismiss a point. None leaves a text as it is, but a new
+    title for what a demo shows also replaces the reader's detail, which is the longer form of the
+    old one; a detail of the partner's stays. The reader's own text is kept, and typing it again
+    brings all of it back.
+    """
     title = _text("title", title, 200) if title is not None else None
     if detail is not None:
         detail = _text("detail", detail, 2000) if detail.strip() else ""
@@ -902,14 +954,32 @@ async def update_point(
         _, cycle = await _lock_open(conn, validation_id, owner)
         point = await _one(
             conn,
-            "UPDATE codaf.validation_points SET state = %s, title = COALESCE(%s, title),"
-            " detail = COALESCE(%s, detail) WHERE point_id = %s AND cycle_id = %s"
-            " RETURNING file_id",
-            state, title, detail, point_id,
-            cycle["cycle_id"],
+            "SELECT * FROM codaf.validation_points WHERE point_id = %s AND cycle_id = %s",
+            point_id, cycle["cycle_id"],
         )
         if point is None:
             raise RecordError("not_found")
+        reader = point["reader_title"], point["reader_detail"]
+        if point["state"] == "proposed":  # nobody but the reader has written in it yet
+            reader = point["title"], point["detail"]
+        words = point["title"], point["detail"]
+        if title is not None and not _same_words(title, point["title"]):
+            again = _same_words(title, reader[0])
+            # With no text of the reader's to compare with, only the longer form of the title is
+            longer = reader[1] if reader[0] is not None else (
+                point["detail"] if _same_words(point["title"], (point["detail"] or "")[:200])
+                else None)
+            if point["source"] == "partner" or (
+                point["detail"] and not _same_words(point["detail"], longer)
+            ):
+                words = reader[0] if again else title, point["detail"]
+            else:
+                words = reader if again else (title, None)
+        await conn.execute(
+            "UPDATE codaf.validation_points SET state = %s, title = %s, detail = %s,"
+            " reader_title = %s, reader_detail = %s, never_answered = FALSE WHERE point_id = %s",
+            (state, words[0], words[1] if detail is None else detail, *reader, point_id),
+        )
         await create_work_for(
             conn, "points_confirmed", cycle_id=cycle["cycle_id"], file_id=point["file_id"]
         )
@@ -1091,6 +1161,7 @@ def _snapshot(
         checked_kinds={f["kind"] for f in checked},
         track_confirmed=validation["track_confirmed_at"] is not None,
         expectations_confirmed=validation["expectations_confirmed_at"] is not None,
+        points_answered=all(p["state"] != "proposed" for p in points),
     )
     return Snapshot(
         validation=validation, cycle=cycle, checklist=checklist,
@@ -1478,7 +1549,10 @@ def _plan(
     if event not in ("track_confirmed", "cycle_copied", "check", "items_count_again"):
         return []
 
-    plan = [row for fid in checked for row in read_file(fid, False)]
+    # A new check asks again what was not answered yet, and that clip is compared after it
+    waiting = {p["file_id"] for p in now.points if p["state"] == "proposed"} \
+        if event == "cycle_copied" else set()
+    plan = [row for fid in checked if fid not in waiting for row in read_file(fid, False)]
     plan += review(False) + search_logs(False)
     if event == "check":
         plan += [one_file("check_file", f["file_id"])

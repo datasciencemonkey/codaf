@@ -43,7 +43,13 @@ from psycopg_pool import AsyncConnectionPool
 from codaf import __version__
 from codaf.validation import compared, record, volumes
 from codaf.validation.checklist import load_ref
-from codaf.validation.file_checks import SECRET_WORDS, is_text, secret_in
+from codaf.validation.file_checks import (
+    SECRET_SHAPES,
+    SECRET_WORDS,
+    _is_placeholder,
+    is_text,
+    secret_in,
+)
 from codaf.validation.gateway import AuthExpired, GatewayError, PermanentFailure
 from codaf.validation.record import HeldForPackage, RecordError, Row, Snapshot, parse_volume
 from codaf.validation.status import FILE_SOURCES, Observation, _is_current
@@ -243,6 +249,43 @@ def _earlier_contradictions(snapshot: Snapshot) -> list[Row]:
     return [grouped[key] for key in sorted(grouped)]
 
 
+TAKEN_OUT = "[a password or token was removed]"
+_REST_OF_TOKEN = re.compile(r"[A-Za-z0-9_+/=-]*")
+_REST_OF_PASSWORD = re.compile(r"[^\s\"'`,;@]*")
+_TO_THE_QUOTE = {q: re.compile(rf"(?:\\.|[^{q}\\])*", re.DOTALL) for q in "\"'`"}
+_END_OF_KEY = re.compile(r"-----END [A-Z0-9 ]{0,40}-----")
+
+
+def without_secrets(text: str | None) -> str | None:
+    """``text`` with fixed words for all that ``refuse_secrets`` would find in it.
+
+    For text that the partner can neither edit nor take back: the reader's words for a point that
+    was reworded or left out. The reader may have copied a token from the screen, and refusing it
+    there would leave no way out. A point that stands is refused, like all that was typed.
+    """
+    if text is None:
+        return None
+    for name, pattern in SECRET_SHAPES:
+        kept, at = [], 0
+        for match in pattern.finditer(text):
+            if match.start() < at or _is_placeholder(name, match):
+                continue
+            labelled = "value" in pattern.groupindex
+            start, end = match.span("value" if labelled else 0)
+            if name == "private_key_pem":  # the pattern is only its first line
+                last = _END_OF_KEY.search(text, end)
+                end = last.end() if last else len(text)
+            else:  # a pattern can stop before the token does
+                rest = _REST_OF_PASSWORD if labelled else _REST_OF_TOKEN
+                if labelled and text[start - 1] in _TO_THE_QUOTE:  # it can have spaces
+                    rest, end = _TO_THE_QUOTE[text[start - 1]], start
+                end = max(end, found.end()) if (found := rest.match(text, end)) else end
+            kept += text[at:start], TAKEN_OUT
+            at = end
+        text = "".join(kept) + text[at:]
+    return TAKEN_OUT if secret_in(text) else text
+
+
 def canonical_json(manifest: dict[str, Any]) -> bytes:
     """The one spelling of a manifest: these bytes are what is hashed, approved and sent."""
     return json.dumps(
@@ -262,6 +305,22 @@ def build_manifest(
     evidence, claims = _evidence(snapshot)
     files = shareable_files(snapshot)
     included = {f["file_id"] for f in files}
+    withdrawn = {f["file_id"] for f in snapshot.files if f["state"] == "removed"}
+    # The clips that the confirmed points are from: also one that was withdrawn, or is not known
+    spoken_for = {
+        record.clip_of(p) for p in snapshot.points
+        if p["state"] == "confirmed" and (record.clip_of(p) or p["source"] == "demo")
+    }
+
+    def is_gone(point: Row) -> bool | None:
+        """The clip of a point was withdrawn. A point of the reader's always had one. None: a time
+        without a clip, which can be from before the withdrawn clips of earlier checks were kept."""
+        if point["file_id"] is not None:
+            return point["file_id"] in withdrawn
+        if point["withdrawn_file_id"] is not None or point["source"] == "demo":
+            return True
+        return None if point["start_s"] is not None else False
+
     manifest = {
         "format": "partyfact-package@1",
         "app_version": app_version,
@@ -281,9 +340,26 @@ def build_manifest(
         "expectations": validation["expectations"],
         "points": [
             {"title": p["title"], "detail": p["detail"], "source": p["source"],
+             # By the partner; null: answered before the app kept the reader's text (#442)
+             "edited": record.was_edited(p),
+             "read_as": without_secrets(record.read_as(p)) if record.was_edited(p) else None,
              "file_id": p["file_id"] if p["file_id"] in included else None,
-             "start_s": p["start_s"]}
+             "clip_withdrawn": is_gone(p), "start_s": p["start_s"]}
             for p in snapshot.points if p["state"] == "confirmed"
+        ],
+        # Of the demos in this package, and of a withdrawn one as long as a confirmed point of it is
+        # here. It stops nothing: there are good reasons to leave one out
+        "left_out_points": [
+            {"read_as": without_secrets(record.read_as(p)),
+             # Only if the reader's text was not kept: these may be the partner's own words
+             "title": None if record.read_as(p) else without_secrets(p["detail"] or p["title"]),
+             # False: the clip was withdrawn first. Null: not known which of the two it was
+             "answered": record.was_answered(p) if is_gone(p) else True,
+             "file_id": p["file_id"] if p["file_id"] in included else None,
+             "clip_withdrawn": is_gone(p), "start_s": p["start_s"]}
+            for p in snapshot.points
+            if p["state"] == "dismissed" and p["source"] == "demo"
+            and (p["file_id"] in included or record.clip_of(p) in spoken_for)
         ],
         "facts": [
             {"id": fact_id, "value": f["value"], "reason": None if f["value"] else f["reason"]}
@@ -291,7 +367,9 @@ def build_manifest(
         ],
         "items": [
             {"id": r.item.id, "title": r.item.title, "must_pass": r.item.must_pass,
-             "status": r.status, "evidence": evidence.get(r.item.id, [])}
+             "status": r.status, "evidence": evidence.get(r.item.id, []),
+             # No answer counts as yes, so the item is here only by assumption (#455)
+             "unanswered": list(r.unanswered)}
             for r in snapshot.results
         ],
         "claims": [{"item_id": i, "words": words} for i, words in sorted(claims.items())],

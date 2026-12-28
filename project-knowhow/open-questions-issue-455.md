@@ -14,8 +14,8 @@ Code: `ItemResult.unanswered` and `can_send` in `backend/codaf/validation/status
 - **The step asks one question, and only when it matters now**: something speaks against its item, or its item is the
   next one to show. It comes before "your words changed, check again", because a no can save that check.
 - **An item that is only not shown never asks once the score is enough.** The package then holds the item with its
-  own status ("open"), counted in the score, and the question is missing from `facts`. The package has no field that
-  says "assumed": the reader has to compare `facts` with the checklist.
+  own status ("open"), counted in the score, and the question is missing from `facts`. The item's
+  `unanswered` in the package names it, so that the reader need not compare `facts` with the checklist.
 - **A package never holds evidence against an assumed must-have.** Only must-haves have a question and proof today.
   A checklist with such an item that is no must-have could be sent without the answer.
 - **After a no, what spoke against the item is still under the item**, as `not_applicable` with its evidence, and older
