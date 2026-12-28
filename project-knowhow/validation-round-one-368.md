@@ -20,8 +20,9 @@ From pull requests #402 to #433, merged on 2026-12-27 and 2026-12-28 (UTC; #424 
   too, so it moves when `main` changed one of those. Compare the added and removed lines
   (`git diff origin/main...HEAD | grep '^[-+]'`). If they are the same, the review still holds. If not,
   ask for a new review of what differs. Seen on #395, and reproduced in a small repository.
-- **In zsh, write `"${SHA}:refs/heads/<branch>"`.** In `$SHA:refs`, zsh reads `:r` as a modifier, so the
-  push gets a wrong name. bash does not do this.
+- **In zsh, write `"${SHA}:refs/heads/<branch>"`.** In `$SHA:refs`, zsh reads `:r` as a modifier and
+  changes the name, so the push fails with an unclear error. `$SHA:path` in `git show` can break the same
+  way. bash does not do this.
 - **To move code safely, run the old and the new code side by side.** #419 compared 3,084 requests and
   #423 compared 2,196 results from hostile repositories. None differed.
 
@@ -61,9 +62,6 @@ From pull requests #402 to #433, merged on 2026-12-27 and 2026-12-28 (UTC; #424 
 - **One lock order for all.** Files dropped together deadlocked in #402. The order is in `record.py`.
 
 ## Owner decisions
-- **An MCP partner always needs a recorded demo. A live demo is optional**, when the partner engineer
-  asks for one (2026-12-28). `mcpm.v1.json` still asks for a 30 minute live session: change it with
-  the next checklist change.
 - **One Marketplace package holds both apps** (2026-12-27). So with developer mode off, a start must load
   no developer code beyond the short list in `tests/test_module_boundary.py`.
 
