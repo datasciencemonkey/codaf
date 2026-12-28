@@ -1,0 +1,25 @@
+---
+description: The two pages of a package that a person reads (#450) - what is on which one and why, how the approved hash covers them, what to do when you change their words or add a field, and how hostile text is kept text
+---
+# The pages a person reads in a package (#450)
+
+Code: `backend/codaf/validation/readable.py`, `build_manifest` in `package.py`. Tests:
+`tests/test_validation_readable_450.py`.
+
+- **Two pages, in an order.** `read-first.html` has the evidence and the partner's words. The app's statuses and
+  score are only in `app-results.html`, so that they do not steer the reviewer's first look. Two things on the first
+  page still come from the app's answers, because the reviewer must not miss them: the must-haves without
+  proof, and what spoke against an item.
+- **The approved hash covers them through the manifest:** `pages` has the SHA-256 of each. The pages are not stored.
+  They are made again from the manifest, at every read and when the package is sent.
+- **So a layout that was approved must stay in `LAYOUTS`.** If you only change words or style, add a layout under the
+  next number and keep the old one: otherwise the update ends approvals (#485). A test pins each layout's bytes. If the
+  same version also adds a field to every manifest, the approvals end anyway and you may replace the layout.
+  Storing the approved pages would remove this rule, but needs a new column.
+- **A new field in the manifest is not on a page until you name it there**, and the test that every value is on a page
+  only knows the fields in its own `MANIFEST`. Add the field to that too.
+- **Only `_text` puts a value on a page.** The test puts the same hostile text in every field and compares the tags with
+  those for plain words. There are no links, not even to the files in the zip: in the app they would lead nowhere.
+- **In the app the page is untrusted.** Show `pages[].html` only in a frame with an empty `sandbox`.
+- **Questions are shown by their id**, because the manifest does not have their words.
+- **`pages` is made from the other fields**, so `changes` names it only when nothing else is different.

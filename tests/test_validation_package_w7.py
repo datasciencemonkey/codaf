@@ -22,7 +22,7 @@ from psycopg_pool import AsyncConnectionPool
 
 import codaf
 from codaf.api.validations import stage_and_next_step
-from codaf.validation import compared, package, record
+from codaf.validation import compared, package, readable, record
 from codaf.validation.demo import MAX_POINTS
 from codaf.validation.gateway import AuthExpired, PermanentFailure, TemporaryFailure
 from test_validation_file_checks_w7 import SECRETS
@@ -148,6 +148,12 @@ async def test_the_manifest_holds_what_the_design_lists_and_nothing_private(
     assert (await _manifest(db_conn, vid))[1] == sha256
     assert b"leak" not in text.lower() and OWNER.encode() not in text
     assert b"/Volumes" not in text
+    # Nor on the pages (#450), which have the same rule: no code, no path of it, no reasoning
+    pages = readable.render(manifest)
+    for page in pages.values():
+        assert "leak" not in page.lower() and OWNER not in page and "/Volumes" not in page
+        assert "src/" not in page
+    assert "We use OAuth" in pages["read-first.html"] and "Older words" not in str(pages)
     for word in (b"passed", b"certified"):
         assert word not in text.lower()
 
@@ -203,15 +209,14 @@ async def test_a_package_says_only_that_a_check_was_repeated(
     await _run(pool, "UPDATE codaf.validation_cycles SET origin = %s, number = 2", origin)
     build = package.build_manifest
 
-    def older(now: record.Snapshot) -> tuple[dict[str, Any], str]:
-        manifest = {**build(now)[0], "origin": now.cycle["origin"]}
+    def older(now: record.Snapshot, **given: Any) -> tuple[dict[str, Any], str]:
+        manifest = {**build(now, **given)[0], "origin": now.cycle["origin"]}
         return manifest, hashlib.sha256(package.canonical_json(manifest)).hexdigest()
 
     with monkeypatch.context() as before:
         before.setattr(package, "build_manifest", older)
         await _approve(pool, vid)
-    now = await record.get_validation(pool, vid, owner=OWNER)
-    assert not package.is_approved(now, OUTBOX)
+    assert not await _stands(pool, vid)
     await _refused("package_changed", volumes.send(pool, vid))
     assert volumes.writes == []
 
@@ -451,9 +456,8 @@ async def test_an_earlier_contradiction_blocks_nothing_and_the_approval_covers_i
     await _said_again(pool, vid, "contradicts")
     assert not (await _snap(pool, vid)).can_send
     await _observe(pool, vid, DEMO_ITEM, "demo", "demo1", "supports")
-    now = await _snap(pool, vid)
     # Nothing else is different from what was approved
-    assert now.can_send and not package.is_approved(now, OUTBOX)
+    assert (await _snap(pool, vid)).can_send and not await _stands(pool, vid)
     await _refused("package_changed", volumes.send(pool, vid))
     await _approve(pool, vid)
     await volumes.send(pool, vid)
@@ -558,7 +562,7 @@ async def test_an_item_that_applies_only_by_assumption_names_its_unanswered_ques
         await record.set_fact(pool, vid, "uses_jdbc", value, reason, owner=OWNER)
         item = _items((await _manifest(pool, vid))[0])["connected.jdbc.driver"]
         assert (item["status"], item["unanswered"]) == (status, [])
-        assert not package.is_approved(await _snap(pool, vid), OUTBOX)
+        assert not await _stands(pool, vid)
 
 
 # --- Points the partner reworded or left out (#442) -------------------------------------------
@@ -895,6 +899,12 @@ async def _refused(code: str, change: Awaitable[Any]) -> record.RecordError:
     return caught.value
 
 
+async def _stands(db: AsyncConnectionPool, vid: str) -> bool:
+    """The approval still counts."""
+    now = await _snap(db, vid)
+    return package.is_approved(now, OUTBOX, await package.approved_manifest(db, now))
+
+
 async def _package(db: AsyncConnectionPool, vid: str) -> dict[str, Any]:
     row = (await record.get_validation(db, vid, owner=OWNER)).package
     assert row is not None
@@ -922,7 +932,11 @@ async def test_an_approved_package_is_sent_once(pool: AsyncConnectionPool) -> No
     assert snap.cycle["sent_at"] is not None and snap.validation["next_check_at"] is not None
     with zipfile.ZipFile(io.BytesIO(body)) as sent:
         assert sent.testzip() is None
-        assert sent.namelist() == ["manifest.json", *(f["entry"] for f in manifest["files"])]
+        pages = {p["entry"]: p["sha256"] for p in manifest["pages"]["files"]}
+        assert sent.namelist() == [
+            "manifest.json", "read-first.html", "app-results.html",
+            *(f["entry"] for f in manifest["files"])]
+        assert {n: hashlib.sha256(sent.read(n)).hexdigest() for n in pages} == pages
         assert hashlib.sha256(sent.read("manifest.json")).hexdigest() == sha256
         for file in manifest["files"]:
             assert sent.read(file["entry"]) == _bytes(file["file_id"])
@@ -1166,6 +1180,83 @@ async def test_a_stale_approval_is_refused(pool: AsyncConnectionPool) -> None:
     await _refused("package_changed", package.approve(pool, vid, old, owner=OWNER))
     assert await _approve(pool, vid) != first
     assert volumes.writes == []
+
+
+async def test_an_update_of_the_app_takes_back_no_approval(
+    pool: AsyncConnectionPool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#485. A send that failed before the update and the one after it write the same bytes."""
+    vid, volumes = await _ready(pool), Volumes()
+    manifest, sha256 = await _manifest(pool, vid)
+    package_id = await _approve(pool, vid)
+    volumes.on_write = _raise
+    with pytest.raises(ConnectionError):
+        await volumes.send(pool, vid)
+
+    monkeypatch.setattr(package, "__version__", "99.0.0")
+    monkeypatch.setitem(readable.LAYOUTS, 2, lambda manifest: {"read-first.html": "Other words"})
+    monkeypatch.setattr(readable, "LAYOUT", 2)
+    now = (await _manifest(pool, vid))[0]
+    assert (now["app_version"], now["pages"]["layout"]) == ("99.0.0", 2)  # what is new says so
+    assert await _stands(pool, vid)
+    assert await package.approve(pool, vid, sha256, owner=OWNER) == package_id
+    volumes.on_write = None
+    assert await volumes.send(pool, vid) == package_id
+    before, after = volumes.writes
+    assert before == after
+    with zipfile.ZipFile(io.BytesIO(after[1])) as sent:
+        assert sent.read("manifest.json") == package.canonical_json(manifest)
+
+
+async def test_a_change_after_an_update_still_ends_the_approval(
+    pool: AsyncConnectionPool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vid, volumes = await _ready(pool), Volumes()
+    await _approve(pool, vid)
+    monkeypatch.setattr(package, "__version__", "99.0.0")
+    await record.add_claim(pool, vid, "connected.docs", "One more thing", owner=OWNER)
+    assert not await _stands(pool, vid)
+    await _refused("package_changed", volumes.send(pool, vid))
+    assert volumes.writes == []
+
+
+@pytest.mark.parametrize("approved_before", ["there were pages", "the layout was dropped"])
+async def test_an_approval_of_other_pages_is_asked_for_again(
+    pool: AsyncConnectionPool, monkeypatch: pytest.MonkeyPatch, approved_before: str
+) -> None:
+    """#450: the partner approves the very pages, so ones they never saw end the approval."""
+    vid, build = await _ready(pool), package.build_manifest
+
+    def without_pages(now: record.Snapshot, **given: Any) -> tuple[dict[str, Any], str]:
+        manifest = {k: v for k, v in build(now, **given)[0].items() if k != "pages"}
+        return manifest, hashlib.sha256(package.canonical_json(manifest)).hexdigest()
+
+    with monkeypatch.context() as before:
+        if approved_before == "there were pages":
+            before.setattr(package, "build_manifest", without_pages)
+        await _approve(pool, vid)
+    if approved_before == "the layout was dropped":
+        monkeypatch.setattr(readable, "LAYOUTS", {2: lambda manifest: {"a.html": "Other"}})
+        monkeypatch.setattr(readable, "LAYOUT", 2)
+    now = await _snap(pool, vid)
+    approved = await package.approved_manifest(pool, now)
+    assert approved is not None and not await _stands(pool, vid)
+    assert package.changes(approved, package.build_manifest(now)[0]) == [
+        {"field": "pages", "by_update": True}]
+
+
+def test_a_change_is_the_updates_only_if_no_value_is_different() -> None:
+    approved = {"app_version": "1", "pages": 1, "score": 60, "gone": 1,
+                "items": [{"id": "a", "old": 1}]}
+    assert package.changes(approved, {**approved, "app_version": "2"}) == []
+    now = {"app_version": "2", "pages": 2, "score": 61, "new": [], "items": [{"id": "a", "new": 1}]}
+    assert package.changes(approved, now) == [
+        {"field": "gone", "by_update": True}, {"field": "items", "by_update": True},
+        {"field": "new", "by_update": True}, {"field": "score", "by_update": False},
+    ]
+    for items in ([{"id": "b", "new": 1}], [{"id": "a", "old": 1}] * 2, []):
+        assert package.changes(approved, {**approved, "items": items}) == [
+            {"field": "items", "by_update": False}]
 
 
 def _before_check(

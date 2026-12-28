@@ -233,7 +233,7 @@ async def test_a_question_ends_an_approval_and_an_update_of_the_app_does_not(
         "format", "app_version", "validation_id", "cycle_id", "cycle_number", "origin",
         "partner_name", "product_name", "track", "checklist", "score", "commit_sha",
         "expectations", "points", "left_out_points", "facts", "items", "claims", "files",
-        "withdrawn_files", "earlier_contradictions", "not_compared",
+        "withdrawn_files", "earlier_contradictions", "not_compared", "pages",
     }
     assert old == set(build_manifest(await _snap(db_conn, vid))[0])
     await _send(db_conn, vid)

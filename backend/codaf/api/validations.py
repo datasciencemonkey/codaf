@@ -63,6 +63,8 @@ from codaf.api.views import (
     MomentView,
     NextStepView,
     NotComparedView,
+    PackageApprovalEndedView,
+    PackageChangeView,
     PackageEarlierItemView,
     PackageEarlierView,
     PackageEvidenceView,
@@ -71,6 +73,8 @@ from codaf.api.views import (
     PackageItemView,
     PackageLeftOutPointView,
     PackageManifestView,
+    PackagePagesView,
+    PackagePageView,
     PackagePointView,
     PackageQuestionView,
     PackageView,
@@ -91,7 +95,7 @@ from codaf.api.views import (
 )
 from codaf.db.pool import DbTarget, request_db_connection
 from codaf.observability import emit_security_audit
-from codaf.validation import compared, log_checks, package, record, volumes
+from codaf.validation import compared, log_checks, package, readable, record, volumes
 from codaf.validation.file_checks import MAX_BYTES, MAX_DEMO_SECONDS, secret_in
 from codaf.validation.gateway import AuthExpired, GatewayError, TemporaryFailure
 from codaf.validation.log_checks import USER_AGENT_HELP
@@ -811,6 +815,7 @@ def _manifest_view(manifest: dict[str, Any]) -> PackageManifestView:
         questions=[
             PackageQuestionView(**q) for q in manifest["questions_copied_by_partner"]
         ] if "questions_copied_by_partner" in manifest else None,
+        pages=PackagePagesView(**manifest["pages"]) if "pages" in manifest else None,
         facts=[
             PackageFactView(fact_id=f["id"], value=f["value"], reason=f["reason"])
             for f in manifest["facts"]
@@ -1220,13 +1225,17 @@ async def _package_approved(db: DbTarget, now: Snapshot, request: Request) -> bo
     """For ``stage_and_next_step``. ``now`` must hold what each observation cites."""
     if now.package is None or now.package["state"] != "approved":
         return False
-    return package.is_approved(now, await _outbox(db, request))
+    return package.is_approved(
+        now, await _outbox(db, request), await package.approved_manifest(db, now)
+    )
 
 
 async def _view(db: DbTarget, validation_id: str, request: Request) -> ValidationView:
     now = await record.get_validation(db, validation_id, owner=_owner(request))
     unsent = await record.unsent_packages(db, validation_id, owner=_owner(request))
-    left = package.leftover_packages(now, unsent, await _outbox(db, request)) if unsent else []
+    left = package.leftover_packages(
+        now, unsent, await _outbox(db, request), await package.approved_manifest(db, now)
+    ) if unsent else []
     return validation_view(
         now, package_approved=await _package_approved(db, now, request),
         leftover=left[0]["outbox_path"] if left else None,
@@ -1643,7 +1652,7 @@ async def check(validation_id: Id, request: Request) -> ValidationView:
 async def _package_view(db: DbTarget, validation_id: str, request: Request) -> PackageView:
     owner = _owner(request)
     now = await record.get_validation(db, validation_id, owner=owner)
-    row, state = now.package, "draft"
+    row, state, ended = now.package, "draft", None
     if row is not None and row["state"] == "written":
         state = "written"
         manifest = await record.get_manifest(db, row["package_id"], owner=owner)
@@ -1652,8 +1661,15 @@ async def _package_view(db: DbTarget, validation_id: str, request: Request) -> P
         if now.checklist is None or now.validation["expectations"] is None:
             raise package.CannotSend(now.stops)
         manifest, sha256 = package.build_manifest(now)
-        if await _package_approved(db, now, request):
+        approved = await package.approved_manifest(db, now)
+        if approved is not None and await _package_approved(db, now, request):
             state = "approved"
+            manifest, sha256 = package.as_approved(now, approved)
+        elif approved is not None and (changed := package.changes(approved, manifest)):
+            ended = PackageApprovalEndedView(
+                app_version=approved["app_version"],
+                changes=[PackageChangeView(**change) for change in changed],
+            )
     settled = row if row is not None and state != "draft" else {}
     return PackageView(
         state=state,  # type: ignore[arg-type]
@@ -1661,6 +1677,9 @@ async def _package_view(db: DbTarget, validation_id: str, request: Request) -> P
         manifest_sha256=sha256,
         can_send=now.can_send and now.is_open,
         stops=_stops(now),
+        approval_ended=ended,
+        pages=[PackagePageView(entry=name, html=page) for name, page in pages.items()]
+        if (pages := readable.of(manifest)) is not None else None,
         approved_at=_at(settled.get("approved_at")),
         # On an approved row it is when a write began that did not end well
         written_at=_at(settled.get("written_at")) if state == "written" else None,
