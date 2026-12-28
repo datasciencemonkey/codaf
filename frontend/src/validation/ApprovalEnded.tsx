@@ -20,7 +20,7 @@ export const partsSince = (ended: PackageView["approval_ended"]): Part[] =>
   [...new Set((ended?.changes ?? []).flatMap((c) => partOf(c.field)[0] ?? []))];
 
 /**
- * Why the package needs an approval again (#485). An update alone never ends one, and it is only
+ * Why the package needs an approval again (#485): other contents, or another outbox. An update alone never ends one, and it is only
  * blamed for what the server knows that an update did.
  */
 export function ApprovalEnded({ ended, version }: { ended: Ended; version: string }) {
@@ -28,7 +28,8 @@ export function ApprovalEnded({ ended, version }: { ended: Ended; version: strin
   const [updated, other] = [names(true), names(false)];
   return (
     <div className="fp-val-ended" role="status">
-      <p>You approved this package before, and it was not sent. It is different now, so it needs your approval again.</p>
+      <p>You approved this package before, and it was not sent. {ended.changes.length > 0 ? "It is different now, so it" : "It"} needs your approval again.</p>
+      {ended.outbox_changed && <p className="fp-val-note">The volume for approved packages is another one now, and the last try to send may have left the package in the old one.{ended.changes.length === 0 && " What is in the package is the same."}</p>}
       {updated.length > 0 && <p className="fp-val-note">An update of the app changed what these parts hold. You changed nothing there: {updated.join(", ")}.</p>}
       {other.length > 0 && (
         <p className="fp-val-note">

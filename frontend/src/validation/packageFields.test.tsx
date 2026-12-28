@@ -67,8 +67,8 @@ describe("what the package shows", () => {
   };
 
   it("has every field the server's builder writes, so a new one there fails here", () => {
-    const body = (name: string) => new RegExp(`\\ndef ${name}\\([\\s\\S]*?(?=\\n(?:def |async def |class |# ---))`).exec({ by_evidence: compared, listed: readable }[name] ?? builder)![0];
-    const keys = [...["build_manifest", "_withdrawn", "_item_of", "_earlier_contradictions", "moment_times", "by_evidence", "listed"].map(body).join("\n").matchAll(/"(\w+)": |manifest\["(\w+)"\] = /g)].map((m) => m[1] ?? m[2]);
+    const body = (name: string) => new RegExp(`\\ndef ${name}\\([\\s\\S]*?(?=\\n(?:def |async def |class |# ---))`).exec({ by_evidence: compared, listed: readable, _hashes: readable }[name] ?? builder)![0];
+    const keys = [...["build_manifest", "_withdrawn", "_item_of", "_earlier_contradictions", "moment_times", "by_evidence", "listed", "_hashes"].map(body).join("\n").matchAll(/"(\w+)": |manifest\["(\w+)"\] = /g)].map((m) => m[1] ?? m[2]);
     const evidence = [...body("_evidence").matchAll(/entry(?:\["(\w+)"\]| = \{([^}]*)\})/g)].flatMap((m) => (m[1] ? [m[1]] : [...m[2].matchAll(/"(\w+)":/g)].map((k) => k[1])));
     expect([...new Set([...keys, ...evidence])].sort()).toEqual(Object.keys(FIELDS).sort());
     const shown = textOf(manifest);

@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:ff1e28a5aff13b2b9a29ad3b09add3f033f191a711ec2da4e244446b8d7cf1b0
+// shared/openapi.json sha256:621076502c94dd096f14d84d3b0bb5c6287e0971cf0757ee3c3ffb2334b55eb3
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -7485,8 +7485,8 @@ export interface components {
         };
         /**
          * PackageApprovalEndedView
-         * @description Why an approval no longer counts: the contents are others. A new version of the app alone
-         *     never ends one.
+         * @description Why an approval no longer counts: the contents are others, or the outbox is. A new version
+         *     of the app alone never ends one.
          */
         PackageApprovalEndedView: {
             /**
@@ -7494,7 +7494,15 @@ export interface components {
              * @description Of the app that ran when the owner approved
              */
             app_version: string;
-            /** Changes */
+            /**
+             * Outbox Changed
+             * @description A send that failed may have left it in the outbox used before
+             */
+            outbox_changed: boolean;
+            /**
+             * Changes
+             * @description Empty if only the outbox is another one
+             */
             changes: components["schemas"]["PackageChangeView"][];
         };
         /** PackageChangeView */

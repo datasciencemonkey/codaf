@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi, type FakeApi } from "../api/fake";
@@ -237,11 +237,14 @@ describe("reading and sending the package", () => {
     const { pages } = await api.validations.getPackage("review");
     const same = async () => {
       const region = await screen.findByRole("region", { name: "The pages Databricks reads" });
-      const frames = [...region.querySelectorAll("iframe")];
-      expect(frames.map((f) => f.getAttribute("srcdoc"))).toEqual(pages!.map((p) => p.html));
-      expect(frames.map((f) => f.getAttribute("sandbox"))).toEqual(["", ""]);
+      const frames = () => [...region.querySelectorAll("iframe")];
       // The evidence is there to read. The app's results are one press away, as for the engineer
       expect([...region.querySelectorAll("details")].map((d) => d.open)).toEqual([true, false]);
+      const results = within(region).getByText("app-results.html");
+      fireEvent.click(results);
+      expect(frames().map((f) => f.getAttribute("srcdoc"))).toEqual(pages!.map((p) => p.html));
+      expect(frames().map((f) => f.getAttribute("sandbox"))).toEqual(["", ""]);
+      fireEvent.click(results);
       expect(region.compareDocumentPosition(document.querySelector(".fp-val-package")!)).toBe(Node.DOCUMENT_POSITION_PRECEDING);
     };
     await same();
@@ -254,7 +257,7 @@ describe("reading and sending the package", () => {
   it("says why an approval no longer counts, and blames an update only for what it did (#485)", async () => {
     const api = createFakeApi("validations");
     const review = world(api, "review");
-    review.ended = { app_version: "0.0.9", changes: [{ field: "items", by_update: true }, { field: "pages", by_update: true }, { field: "a_new_field", by_update: true }] };
+    review.ended = { app_version: "0.0.9", outbox_changed: false, changes: [{ field: "items", by_update: true }, { field: "pages", by_update: true }, { field: "a_new_field", by_update: true }] };
     const { unmount } = open(api, "review");
     const said = async () => (await screen.findByText(/You approved this package before/)).closest("[role=status]")!.textContent!;
     expect(await said()).toContain("You changed nothing there: The checklist, The pages Databricks reads, Technical details.");
@@ -263,13 +266,59 @@ describe("reading and sending the package", () => {
     expect(part("description").textContent).not.toContain("Changed");
     unmount();
 
-    review.ended = { app_version: "0.0.9", changes: [{ field: "expectations", by_update: false }, { field: "track", by_update: false }, { field: "questions_copied_by_partner", by_update: false }] };
+    review.ended = { app_version: "0.0.9", outbox_changed: false, changes: [{ field: "expectations", by_update: false }, { field: "track", by_update: false }, { field: "questions_copied_by_partner", by_update: false }] };
     open(api, "review");
     expect(await said()).toContain("Not as you approved it: Your description, Questions you copied in. The app was also updated since, from version 0.0.9 to 0.1.0, and that can be a reason too.");
     expect(await said()).not.toContain("You changed nothing");
     await press("Approve this package");
     await screen.findByRole("button", { name: "Hold to send" });
     expect(screen.queryByText(/You approved this package before/)).toBeNull();
+  });
+
+  it("names the outbox, and no update, when only the outbox ended the approval (#485)", async () => {
+    const api = createFakeApi("validations");
+    world(api, "review").ended = { app_version: "0.0.9", outbox_changed: true, changes: [] };
+    open(api, "review");
+    const said = (await screen.findByText(/You approved this package before/)).closest("[role=status]")!.textContent!;
+    expect(said).toContain("The volume for approved packages is another one now");
+    expect(said).toContain("What is in the package is the same.");
+    expect(said).not.toMatch(/update|different now|0\.0\.9/);
+  });
+
+  it("has a frame only for a page that is open, folds with the press itself, and opens the whole page (#450)", async () => {
+    const api = createFakeApi("validations");
+    open(api, "review");
+    const region = await screen.findByRole("region", { name: "The pages Databricks reads" });
+    const frames = () => [...document.querySelectorAll("iframe")].map((f) => f.title);
+    const [first, second] = ["To read first: the evidence", "To open after that: the app's own results"];
+    expect(frames()).toEqual([first]);
+    const fold = (title: string) => fireEvent.click(within(region).getByText(title));
+    fold(second);
+    expect(frames()).toEqual([first, second]);
+    fold(second); // no waiting: what is under the closed fold can be pressed at once
+    fold(first);
+    expect(frames()).toEqual([]);
+    fold(first);
+    await press("Open the whole page");
+    const whole = screen.getByRole("dialog", { name: first });
+    expect(whole.querySelector("iframe")!.getAttribute("sandbox")).toBe("");
+    fireEvent.click(within(whole).getByRole("button", { name: `Close ${first}` }));
+    expect(frames()).toEqual([first]);
+  });
+
+  it("says that a sent package has pages this version can no longer show, and nothing for one that never had any", async () => {
+    for (const [pages, said] of [[{ layout: 9, files: [] }, true], [null, false]] as const) {
+      cleanup();
+      const api = createFakeApi("validations");
+      const read = api.validations.getPackage;
+      vi.spyOn(api.validations, "getPackage").mockImplementation(async (id) => {
+        const now = await read(id);
+        return { ...now, state: "written", pages: null, manifest: { ...now.manifest, pages: pages && { ...pages, files: [] } } };
+      });
+      open(api, "approved");
+      await screen.findByText("This is what is in it.");
+      expect(screen.queryByText(/this version of the app can no longer show them/) !== null).toBe(said);
+    }
   });
 
   it("never swaps the package under the reader, or approves one that was not shown", async () => {
