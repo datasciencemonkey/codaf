@@ -39,6 +39,9 @@ export const STATUS: Readonly<Record<ItemStatus, { word: string; mark: MarkKind 
   databricks: { word: "Later, with Databricks", mark: "queued" },
 };
 
+/** In place of `failed` and `conflict` while nobody said whether the item applies: nothing counts against it yet (#455). */
+export const MAY_NOT_APPLY: { word: string; mark: MarkKind } = { word: "It may not apply: its question has no answer yet", mark: "waiting" };
+
 export const WHO: Readonly<Record<ChecklistItem["who"], string>> = {
   app: "PartyFact checks this",
   partner_proof: "You show this",
@@ -96,10 +99,28 @@ const REJECTED: Readonly<Record<string, string>> = {
   no_duration: "The video does not say how long it is. Export it again as mp4.",
   no_video: "The file has sound but no picture. Upload a screen recording.",
 };
-export const rejectedWords = (code: string | null, limit: number | null) =>
-  code === "demos_too_long"
-    ? `With it, your clips would be longer than ${limit === null ? "they may be" : lengthInWords(limit)} together. Upload a shorter one, or remove another clip and upload this one again.`
-    : REJECTED[code ?? ""] ?? "This file could not be opened. Export it again and upload the new one.";
+/** What a text file had in it (#444). The server says only the kind, never the text. */
+const SECRET: Readonly<Record<string, string>> = {
+  secret_databricks_pat: "a Databricks token",
+  secret_databricks_oauth_secret: "a Databricks OAuth secret",
+  secret_github_token: "a GitHub token",
+  secret_github_fine_grained: "a GitHub token",
+  secret_aws_access_key: "an AWS access key",
+  secret_private_key_pem: "a private key",
+  secret_openai_or_anthropic_key: "an OpenAI or Anthropic key",
+  secret_signed_token: "a sign-in token",
+  secret_url_password: "a web or database address with a password in it",
+  secret_labelled_password: "a password or a secret key",
+};
+export function rejectedWords(code: string | null, limit: number | null = null): string {
+  if (code === "demos_too_long") {
+    return `With it, your clips would be longer than ${limit === null ? "they may be" : lengthInWords(limit)} together. Upload a shorter one, or remove another clip and upload this one again.`;
+  }
+  if (code?.startsWith("secret_")) {
+    return `The text has what looks like ${SECRET[code] ?? "a password or a token"}. Take it out and upload the file again. If it is not a real one, write <your-token> in its place.`;
+  }
+  return REJECTED[code ?? ""] ?? "This file could not be opened. Export it again and upload the new one.";
+}
 
 export const ALERT: Readonly<Record<ValidationView["alerts"][number]["kind"], string>> = {
   new_check_started: "A new check has started.",
@@ -130,6 +151,7 @@ export const STOP: Readonly<Record<Stop, string>> = {
   no_diagram: "There is no diagram that could be opened yet.",
   must_pass_failed: "Something you showed speaks against a must-have item.",
   must_pass_conflict: "Your evidence disagrees about a must-have item.",
+  question_unanswered: "Something you showed speaks against an item that may not apply. Its question needs your answer first.",
   score_too_low: "The score is under 60.",
   already_sent: "This was already sent.",
 };

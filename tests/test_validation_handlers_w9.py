@@ -33,6 +33,7 @@ from codaf.validation.log_checks import CHECKS
 from codaf.validation.repo_source import RepoSourceError
 from codaf.validation.runner import Work, WorkEnded
 from test_validation_file_checks_w7 import (  # noqa: F401 - bundles is a fixture
+    SECRETS,
     bundles,
     mp4,
     mvhd,
@@ -288,8 +289,9 @@ async def test_points_that_cannot_be_stored_are_dropped(
         ("demo", "demo.mp4", CLIP, b"another file", "file_changed"),
         ("demo", "demo.mp4", CLIP, b"x" * 24_000_001, "file_changed"),
         ("repo_bundle", "code.bundle", b"not git", None, None),
+        ("other", "notes.md", SECRETS["databricks_pat"].encode(), None, "secret_databricks_pat"),
     ],
-    ids=["refused", "changed", "grown", "bundle"],
+    ids=["refused", "changed", "grown", "bundle", "secret"],
 )
 async def test_a_refused_file_is_rejected_and_is_no_longer_the_source(
     case: Case, kind: str, name: str, content: bytes, stored: bytes | None, code: str | None

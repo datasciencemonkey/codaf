@@ -49,14 +49,19 @@ export type {
 export { ApiError } from "./views";
 
 export type { A2UIEnvelope } from "../a2ui/A2UISurface";
-export type { TerminalTab, UgTerminalStatus } from "../terminal/TerminalView";
 
 import type { A2UIEnvelope } from "../a2ui/A2UISurface";
-import type { JudgeFlag } from "../runs/evidence";
-import type { TerminalTab } from "../terminal/TerminalView";
 
 /* The legacy routes' shapes, as the old screens declared them (moved here when S9 retired those
    screens, #249). */
+
+/** One output the injection judge scored (`runs/evidence.ts` says what the two kinds are). */
+export interface JudgeFlag {
+  tool: string | null;
+  probability: number | null;
+  /** true: the judge blocked the output. false: it flagged it and let it through. */
+  blocked: boolean;
+}
 
 export type KnownAttentionKind =
   | "needs_human"
@@ -338,6 +343,62 @@ export type PromptMode = "ask_genie" | "plan_coding";
 export type TurnReply =
   | A2UIEnvelope
   | { status: string; conversation_id?: string; surface_id: string; stream_url: string };
+
+/** How far the Browser Terminal's coding agents are (#126). */
+export type UgPhase =
+  | "idle"
+  | "provisioning"
+  | "awaiting_bearer"
+  | "awaiting_session"
+  | "ready"
+  | "error"
+  | "disabled";
+
+export interface TerminalTab {
+  session_id: string;
+  ssh_command?: string | null;
+}
+
+export interface UgComponentStatus {
+  ready: boolean;
+  version?: string | null;
+}
+
+/** Terminal auth (#121): who `databricks` runs as in the PTY. Never carries token material. */
+export interface TerminalAuthStatus {
+  mode: string;
+  cli_auth?: string;
+  scopes?: string[];
+  ready?: boolean;
+  /** Where the served bearer came from ("obo", "broker", ...). */
+  origin?: string | null;
+  /** e.g. "default_profile": a ~/.databrickscfg default profile outranks this wiring. */
+  conflict?: string | null;
+}
+
+export interface UgTerminalStatus {
+  phase?: UgPhase;
+  /** #128: false when the app runs with enable_terminal=false (then phase is "disabled"). */
+  enabled?: boolean;
+  step?: string | null;
+  error?: string | null;
+  auto_provision?: boolean;
+  components?: Partial<
+    Record<"ug" | "databricks_cli" | "claude" | "codex" | "configured" | "bearer", UgComponentStatus>
+  >;
+  installed: boolean;
+  ug_path?: string | null;
+  ug_version?: string | null;
+  configured: boolean;
+  workspace_host?: string;
+  model_location?: string;
+  default_claude_model?: string;
+  default_codex_model?: string;
+  bearer_ready?: boolean;
+  installing?: boolean;
+  last_error?: string | null;
+  auth?: TerminalAuthStatus | null;
+}
 
 /** `GET /api/terminal/sessions`. */
 export interface TerminalSessions {

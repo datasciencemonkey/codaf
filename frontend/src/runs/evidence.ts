@@ -9,13 +9,9 @@
  * the published commit) and served from Lakebase. Its links must be this run's evidence
  * downloads (`/api/runs/<run>/evidence/<n>` or `.zip`); anything else is dropped.
  */
+import type { JudgeFlag } from "../api/types";
 
-export interface JudgeFlag {
-  tool: string | null;
-  probability: number | null;
-  /** true: the judge blocked the output. false: it flagged it and let it through. */
-  blocked: boolean;
-}
+export type { JudgeFlag };
 
 export interface EvidenceFileLink {
   name: string;

@@ -64,6 +64,8 @@ _STATUS: Final[dict[str, str]] = {
     "partly": "partly shown",
     "claimed": "only claimed",
 }
+# In place of the first two, while nobody said whether the item applies at all (#455)
+_MAY_NOT_APPLY = "may not apply, so nothing counts against it yet"
 _ANSWERS = {"supports": "shown", "contradicts": "spoken_against", "not_found": "not_found"}
 _ALERTS: Final[dict[str, str]] = {
     "renewal_started": "It is time to check this again.",
@@ -321,6 +323,7 @@ def _failure(work: Row) -> str:
 def _items(now: Snapshot) -> Iterator[dict[str, Any]]:
     """What stops or lowers the evidence, worst and must-pass first."""
     order = list(_STATUS)
+    questions = {f.id: f.question for f in now.checklist.facts} if now.checklist else {}
     for r in sorted(
         (r for r in now.results if r.status in _STATUS),
         key=lambda r: (r.status not in ("failed", "conflict"), not r.item.must_pass,
@@ -328,7 +331,11 @@ def _items(now: Snapshot) -> Iterator[dict[str, Any]]:
     )[:MAX_ROWS]:
         yield {
             "item_id": r.item.id, "title": r.item.title, "must_pass": r.item.must_pass,
-            "now": _STATUS[r.status], "ask": r.item.ask, "guidance": r.item.source_url,
+            "now": _MAY_NOT_APPLY if r.unanswered and r.status in ("failed", "conflict")
+            else _STATUS[r.status],
+            "ask": r.item.ask, "guidance": r.item.source_url,
+            **({"applies_only_if_the_owner_says_yes_to": questions[r.unanswered[0]]}
+               if r.unanswered else {}),
         }
 
 

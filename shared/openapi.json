@@ -8312,7 +8312,8 @@
               "review_facts",
               "review_package",
               "send_package",
-              "wait_for_databricks"
+              "wait_for_databricks",
+              "answer_question"
             ],
             "title": "Code",
             "description": "check_again: a check failed or never ran, and only the owner's Check starts it"
@@ -8341,7 +8342,19 @@
               }
             ],
             "title": "Item Id",
-            "description": "The checklist item, for fix_item and prove_item"
+            "description": "The checklist item, for fix_item, prove_item and answer_question"
+          },
+          "fact_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fact Id",
+            "description": "The question to answer, for answer_question. item_id applies only if it is yes"
           }
         },
         "additionalProperties": false,
@@ -8350,7 +8363,8 @@
           "code",
           "text",
           "who",
-          "item_id"
+          "item_id",
+          "fact_id"
         ],
         "title": "NextStepView",
         "description": "The one thing to do now, computed together with the stage."
@@ -9166,7 +9180,8 @@
                 "must_pass_failed",
                 "must_pass_conflict",
                 "score_too_low",
-                "already_sent"
+                "already_sent",
+                "question_unanswered"
               ]
             },
             "type": "array",
@@ -12058,7 +12073,8 @@
                 "must_pass_failed",
                 "must_pass_conflict",
                 "score_too_low",
-                "already_sent"
+                "already_sent",
+                "question_unanswered"
               ]
             },
             "type": "array",
@@ -12471,7 +12487,8 @@
                 "must_pass_failed",
                 "must_pass_conflict",
                 "score_too_low",
-                "already_sent"
+                "already_sent",
+                "question_unanswered"
               ]
             },
             "type": "array",

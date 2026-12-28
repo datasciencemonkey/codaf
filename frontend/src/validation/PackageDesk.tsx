@@ -7,6 +7,7 @@ import { NewCheck } from "./NewCheck";
 import { changedParts, PackageContents, Stops, type Part } from "./PackageContents";
 import { usePage } from "./page";
 import { Go, Outcome, Panel } from "./parts";
+import { itemsBehind } from "./questions";
 import { useDoing, useReading } from "./useValidation";
 
 /** A 5xx that says for sure that nothing was sent. Any other one leaves it open. */
@@ -74,6 +75,9 @@ export function PackageDesk({ sent, onSent, onLate }: { sent: PackageView | null
   const approved = !stale && now?.state === "approved";
   // What was read last is not what is true now: with no newer answer, nothing can be sent
   const unchecked = latest.error !== null && !sending.busy;
+
+  // Said before the approval, because the package itself does not say what was only assumed (#455)
+  const open = view.facts.filter((f) => f.value === null && itemsBehind(f.fact_id, view.items).length > 0).length;
 
   const failed = approving.error ?? sending.error;
   const late = failed?.code === ALREADY_SENT;
@@ -157,6 +161,16 @@ export function PackageDesk({ sent, onSent, onLate }: { sent: PackageView | null
       <PackageContents key={shown.manifest_sha256} manifest={shown.manifest} facts={view.facts} changed={changed} />
       {/* Sent already, and what was sent could not be read yet: all there is to do is to read it */}
       {late && <button type="button" className="fp-val-quiet fp-val-start" onClick={() => { latest.read(); read(); }}>Check again</button>}
+      {!late && !stale && !approved && open > 0 && (
+        <p className="fp-val-note">
+          {open === 1 ? "One question has no answer, so it counts as a yes. Its items are" : `${open} questions have no answer, so each counts as a yes. Their items are`} in this package with what we found for them. The package lists only the questions you answered. To take items off, answer no under Prove first.
+        </p>
+      )}
+      {!late && !stale && !approved && (
+        <p className="fp-val-note">
+          First look through your pictures, PDFs and videos for visible passwords or tokens. The app checks only text, and cannot find every password.
+        </p>
+      )}
       {!late && !stale && !approved && (
         <div className="fp-val-row fp-val-actions">
           <Go type="button" primary busy={approving.busy} busyLabel="Approving" disabled={!now?.can_send} onClick={approve}>Approve this package</Go>

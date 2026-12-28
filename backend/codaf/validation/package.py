@@ -33,7 +33,7 @@ import math
 import re
 import tempfile
 import zipfile
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator
 from typing import Any, BinaryIO, Protocol, TypeVar
 
 import httpx
@@ -43,6 +43,7 @@ from psycopg_pool import AsyncConnectionPool
 from codaf import __version__
 from codaf.validation import compared, record, volumes
 from codaf.validation.checklist import load_ref
+from codaf.validation.file_checks import SECRET_WORDS, is_text, secret_in
 from codaf.validation.gateway import AuthExpired, GatewayError, PermanentFailure
 from codaf.validation.record import HeldForPackage, RecordError, Row, Snapshot, parse_volume
 from codaf.validation.status import FILE_SOURCES, Observation, _is_current
@@ -86,6 +87,19 @@ class CannotSend(RecordError):
     def __init__(self, stops: list[str]) -> None:
         super().__init__("cannot_send")
         self.stops = stops
+
+
+class SecretFound(RecordError):
+    """What would be sent holds what looks like a password or a token (#444). It keeps which kind
+    and where, never the text, so nothing that logs or shows this error can repeat it."""
+
+    def __init__(self, kind: str, where: str, fix: str) -> None:
+        super().__init__("secret_found")
+        self.kind = kind
+        self.words = (
+            f"{where} has what looks like {SECRET_WORDS[kind]}, so this cannot be sent. {fix}"
+            " If it is not a real one, write it another way, such as <your-token>."
+        )
 
 
 # --- The manifest -----------------------------------------------------------------------------
@@ -297,6 +311,60 @@ def build_manifest(
     return manifest, hashlib.sha256(canonical_json(manifest)).hexdigest()
 
 
+# --- Passwords and tokens in the text (#444) -----------------------------------------------------
+
+
+def _texts(value: Any, *path: Any) -> Iterator[tuple[tuple[Any, ...], str]]:
+    """Every text in the manifest with the way to it, so that a new field is never left out."""
+    if isinstance(value, str):
+        yield path, value
+    elif isinstance(value, dict | list):
+        for key, inner in value.items() if isinstance(value, dict) else enumerate(value):
+            yield from _texts(inner, *path, key)
+
+
+def refuse_secrets(manifest: dict[str, Any], now: Snapshot) -> None:
+    for path, text in _texts(manifest):
+        if kind := secret_in(text):
+            raise SecretFound(kind, *_where(path, manifest, now))
+
+
+def _where(path: tuple[Any, ...], manifest: dict[str, Any], now: Snapshot) -> tuple[str, str]:
+    """What the owner calls the field, and how to change it. Never a text that they typed."""
+    part = path[0]
+    if part in ("partner_name", "product_name"):
+        what = "partner" if part == "partner_name" else "product"
+        return f"The {what} name", "It cannot be changed, so start a new validation without it."
+    if part == "expectations":
+        return "Your description", "Take it out of the text, then approve again."
+    if part == "points":
+        at = manifest["points"][path[1]]["start_s"]
+        return (
+            "A point that is not in a demo" if at is None
+            else f"The point at {int(at) // 60}:{int(at) % 60:02} in your demo",
+            "Leave that point out, and add it again without it.",
+        )
+    if part == "facts":
+        asked = {f.id: f.question for f in (now.checklist.facts if now.checklist else ())}
+        question = asked.get(manifest["facts"][path[1]]["id"], "a question")
+        return f"Your answer to \u201c{question}\u201d", "Give the reason again without it."
+    if part == "claims":
+        title = _item_of(now.cycle["checklist"], manifest["claims"][path[1]]["item_id"])["title"]
+        return f"What you told us about \u201c{title}\u201d", "Tell us again without it."
+    if part == "files":
+        return (
+            "The name of one of your files",
+            "Remove that file, rename it and upload it again.",
+        )
+    if part in ("withdrawn_files", "earlier_contradictions"):
+        return (
+            "The name of a file you removed",
+            "That name stays on the record, so start a new validation, with a product name that is"
+            " a little different.",
+        )
+    return "The package", "Go over what you typed, and take it out."
+
+
 # --- Approving and sending --------------------------------------------------------------------
 
 
@@ -317,6 +385,7 @@ def _check(now: Snapshot, approved_sha256: str) -> dict[str, Any]:
     manifest, sha256 = build_manifest(now)
     if sha256 != approved_sha256:
         raise RecordError("package_changed")
+    refuse_secrets(manifest, now)
     return manifest
 
 
@@ -615,6 +684,7 @@ async def _build_zip(
             entry = _entry(entry_name(file["file_id"], file["name"]))
             entry.file_size = file["size_bytes"]
             size, digest = 0, hashlib.sha256()
+            text = bytearray() if is_text(file["name"]) else None
             with archive.open(entry, "w") as out:
                 async with contextlib.aclosing(
                     read_private(file["volume_path"], cap=MAX_FILE_BYTES)
@@ -624,9 +694,17 @@ async def _build_zip(
                         if size > file["size_bytes"]:
                             raise RecordError("file_changed")
                         digest.update(chunk)
+                        if text is not None:
+                            text += chunk
                         await _in_thread(out.write, chunk)
             if size != file["size_bytes"] or digest.hexdigest() != file["sha256"]:
                 raise RecordError("file_changed")
+            # Again, for a file that was checked by a version that did not look for this (#444)
+            if text and (kind := await _in_thread(secret_in, text.decode("utf-8", "replace"))):
+                raise SecretFound(
+                    kind, f"Your file \u201c{_last_part(file['name'])}\u201d",
+                    "Remove the file, take it out of the text and upload it again.",
+                )
 
 
 def _entry(name: str) -> zipfile.ZipInfo:

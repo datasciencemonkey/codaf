@@ -7,7 +7,7 @@ description: The validation view and the view switch (#378). Which view shows, w
   `/api/me` `developer_mode: true` makes "developer" possible. It is null until `/api/me` answers.
 - **What is requested:** `useLiveSync` takes a list, or a function of the edition. FloorShell
   passes the function, so the first refresh reads `/api/me` alone, then only that view's slices.
-  A new developer read goes in the developer list, never beside `agent.slice`.
+  A new developer read goes in `own` in `DeveloperView` (#394), never beside `agent.slice`.
 - **The developer hooks stay mounted** in the validation view (the agent panel needs their state in
   one place in the tree). Any timer or request a developer hook makes by itself needs a `paused`
   flag, as `useConnectionFlows` and `useFirstRun` have. `ValidationView.test.tsx` fails if an hour
