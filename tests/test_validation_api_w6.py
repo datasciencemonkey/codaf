@@ -385,9 +385,27 @@ def _paused(seconds: int, *, since: int = 0) -> dict[str, Any]:
         ({"answers": {"connected.demo": "supports"},
           "work": (("match_evidence", "waiting", MATCH, _paused(300)),)},
          "prove_item", "you", "Show more"),  # it can no longer change what is missing
-        ({"work": (("log_check", "waiting", LOGS,
-                    {**_paused(60), "error_code": "no_running_warehouse"}),)},
-         "check_again", "you", "Start one"),
+        # No warehouse holds nobody: many cannot start one (#480)
+        *(({"answers": FIRST_TWO, "facts": {"uses_sql": True}, "work": (
+            ("log_check", state, LOGS, {**_paused(60), "error_code": "no_running_warehouse"}),)},
+           "prove_item", "you", "Start one, then check your logs, or show this item another way")
+          for state in ("waiting", "ready", "running", "failed")),
+        # An older failure of another kind and a first pause are not two failures
+        ({"answers": FIRST_TWO, "facts": {"uses_sql": True}, "work": (
+            ("log_check", "failed", LOGS, {"error_code": "statement_failed"}),
+            ("log_check", "waiting", LOGS, {**_paused(60), "error_code": "needs_grant"}))},
+         "check_again", "you", "If that is not possible, check again anyway"),
+        # Both ways failed, so there is no other one to send the partner to
+        ({"answers": FIRST_TWO, "facts": {"uses_sql": True, "uses_api": False}, "only": True,
+          "work": (("log_check", "failed", LOGS, {"error_code": "http_503"}),) * 2
+          + (("repo_review", "failed", REVIEW, {"error_code": "repo_not_found"}),) * 2},
+         "prove_item", "you", "What can help: check your logs again later, or point to another"
+         " public repository."),
+        ({"answers": FIRST_TWO, "facts": {"uses_sql": True}, "only": True,
+          "work": (("log_check", "waiting", LOGS,
+                    {**_paused(60), "error_code": "no_running_warehouse"}),)
+          + (("repo_review", "failed", REVIEW, {"error_code": "needs_grant"}),) * 2},
+         "prove_item", "you", "start a SQL warehouse and check your logs, or ask an admin"),
         ({"work": (("log_check", "waiting", LOGS, {**_paused(3600), "error_code": None}),)},
          "prove_item", "you", "Show more"),
         ({"work": (("match_evidence", "running", MATCH),)},
@@ -403,8 +421,6 @@ def _paused(seconds: int, *, since: int = 0) -> dict[str, Any]:
          "wait_for_checks", "you", "Reload the page"),
         ({"work": (("match_evidence", "failed", MATCH, {"error_code": "needs_grant"}),)},
          "check_again", "you", "Ask an admin"),
-        ({"work": (("log_check", "failed", LOGS, {"error_code": "no_running_warehouse"}),)},
-         "check_again", "you", "Start one"),
         ({"work": (("log_check", "failed", LOGS, {"error_code": "statement_failed"}),)},
          "check_again", "you", "show it another way"),
         ({"answers": MUST, "not_yet": ("document", "repo")},
@@ -440,7 +456,14 @@ def _paused(seconds: int, *, since: int = 0) -> dict[str, Any]:
 def test_a_wait_or_a_failure_says_why(
     given: dict[str, Any], code: str, who: str, words: str
 ) -> None:
-    _, step = stage_and_next_step(_snapshot(**given))
+    given = dict(given)
+    only = given.pop("only", False)  # the item both checks are about is the only one left
+    now = _snapshot(**given)
+    if only:
+        now = dataclasses.replace(now, results=[
+            r if r.item.id == LOGS["item_ids"][0] or r.status not in validations._UNPROVEN
+            else dataclasses.replace(r, status="not_applicable") for r in now.results])
+    _, step = stage_and_next_step(now)
     assert (step.code, step.who) == (code, who) and words in step.text
     if any(why in step.text for _, why in validations._WHY_FAILED.values()):
         assert "don't need to do anything" not in step.text
@@ -485,7 +508,34 @@ def test_a_demo_that_never_names_the_product_is_asked_about_and_never_failed(
 NO_ACCESS = {"error_code": "needs_grant"}
 
 
-@pytest.mark.parametrize("error", ["needs_grant", "no_running_warehouse", "statement_failed"])
+@pytest.mark.parametrize("state", ["waiting", "ready", "running", "failed"])
+def test_a_partner_who_cannot_start_a_warehouse_is_never_held(state: str) -> None:
+    """To the send, with the row as it is from its first pause to its last try (#480)."""
+    logs = [i.id for i in load_ref(REF)[0].items if any("log" in g for g in i.proof)]
+    row = ("log_check", state, {**LOGS, "item_ids": logs},
+           {**(_paused(900) if state == "waiting" else {}), "error_code": "no_running_warehouse"})
+    answers, asked = dict(FIRST_TWO), []
+    facts = {f.id: True for f in load_ref(REF)[0].facts}
+    for _ in range(100):
+        now = _snapshot(answers=answers, facts=facts, work=(row,), not_yet=("log",))
+        stage, step = stage_and_next_step(now)
+        if stage == "review":
+            break
+        assert step.code == "prove_item" and step.item_id not in answers
+        assert ("no SQL warehouse is running" in step.text) is (step.item_id in logs)
+        asked.append(step.item_id)
+        answers[step.item_id or ""] = "supports"
+    assert stage == "review" and step.code == "review_package" and logs[0] in asked
+    assert "Your logs were not searched, because no SQL warehouse is running." in step.text
+    how = "check again under Prove" if state == "failed" else "searches them by itself"
+    assert how in step.text and "Or go on: the package says" in step.text
+    # The package does say it, and in the same words in each state, so an approval lasts
+    whys = {m["why"] for m in compared.not_compared(now) if m["item_id"] in logs}
+    assert whys == {"No SQL warehouse was running."}
+    assert stage_and_next_step(now, package_approved=True)[1].code == "send_package"
+
+
+@pytest.mark.parametrize("error", ["needs_grant", "statement_failed"])
 def test_a_check_that_can_never_work_lets_the_partner_go_on(error: str) -> None:
     """Follow the step to the end, as a partner whose logs can never be searched (#480)."""
     failed = ("log_check", "failed", {**LOGS, "item_ids": [
@@ -500,7 +550,7 @@ def test_a_check_that_can_never_work_lets_the_partner_go_on(error: str) -> None:
         if stage == "review" and step.code == "review_package":
             break
         if step.code == "check_again":
-            assert "another way" in step.text or "still send" in step.text
+            assert "goes on without it" in step.text or "another way" in step.text
             tries += 1
         elif step.code == "answer_question":
             assert step.fact_id in questions[step.item_id or ""]
