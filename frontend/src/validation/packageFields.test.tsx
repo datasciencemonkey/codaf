@@ -42,7 +42,7 @@ describe("what the package shows", () => {
     not_compared: "What was not compared", why: "Why X", item_ids: "Item X",
     earlier_contradictions: "What spoke against an item before", check: "in check 41",
     edited: "You changed the words here", read_as: "Read X", left_out_points: "You left these out", clip_withdrawn: "in a clip that you withdrew", answered: "You withdrew the clip before you answered these", unanswered: "You did not answer: fact.open.x",
-    pages: "page-x.html", layout: "Layout 71", fact_questions: "Question X", question: "Question X",
+    pages: "page-x.html", layout: "Layout 71",
   };
   const file = { file_id: "fid-1", kind: "demo" as const, name: "file-x.mp4", size_bytes: 7_700_000, sha256: "sha-of-file" };
   const manifest = {
@@ -56,7 +56,6 @@ describe("what the package shows", () => {
     items: [{ item_id: "item.id.x", title: "Item X", must_pass: true, status: "partly" as const, claim: "Claim X", unanswered: ["fact.open.x"],
       evidence: [{ source: "demo" as const, answer: "contradicts" as const, file_id: "fid-1", moments: [{ start_s: 61, end_s: 69 }] }] }],
     files: [{ ...file, contradicted: null, entry: "files/fid-1-file-x.mp4" }], removed_files: [{ ...file, file_id: "fid-2", kind: "diagram" as const, name: "gone-x.png", entry: null, contradicted: ["item.id.x"] }],
-    fact_questions: [{ fact_id: "fact.id.x", question: "Question X" }],
     pages: { layout: 71, files: [{ entry: "page-x.html", sha256: "sha-of-page" }] },
     not_compared: [{ source: "demo" as const, file_id: "fid-1", why: "Why X", item_ids: ["item.id.x"] }],
     earlier_contradictions: [
@@ -67,7 +66,7 @@ describe("what the package shows", () => {
 
   it("has every field the server's builder writes, so a new one there fails here", () => {
     const body = (name: string) => new RegExp(`\\ndef ${name}\\([\\s\\S]*?(?=\\n(?:def |async def |class |# ---))`).exec({ by_evidence: compared, listed: readable, _hashes: readable }[name] ?? builder)![0];
-    const keys = [...["build_manifest", "_withdrawn", "_item_of", "_earlier_contradictions", "moment_times", "by_evidence", "listed", "_hashes", "_fact_questions"].map(body).join("\n").matchAll(/"(\w+)": |manifest\["(\w+)"\] = /g)].map((m) => m[1] ?? m[2]);
+    const keys = [...["build_manifest", "_withdrawn", "_item_of", "_earlier_contradictions", "moment_times", "by_evidence", "listed", "_hashes"].map(body).join("\n").matchAll(/"(\w+)": |manifest\["(\w+)"\] = /g)].map((m) => m[1] ?? m[2]);
     const evidence = [...body("_evidence").matchAll(/entry(?:\["(\w+)"\]| = \{([^}]*)\})/g)].flatMap((m) => (m[1] ? [m[1]] : [...m[2].matchAll(/"(\w+)":/g)].map((k) => k[1])));
     expect([...new Set([...keys, ...evidence])].sort()).toEqual(Object.keys(FIELDS).sort());
     const shown = textOf(manifest);
@@ -90,7 +89,7 @@ describe("what the package shows", () => {
     const of = (unanswered: string[] | null) => {
       const items = [{ ...manifest.items[0], unanswered }];
       const facts = [{ fact_id: "fact.open.x", question: "Do people sign in?", value: null, reason: null, answered_at: null }];
-      return renderToStaticMarkup(<PackageContents manifest={{ ...manifest, items, fact_questions: null }} facts={facts} />).replace(/<[^>]*>/g, "");
+      return renderToStaticMarkup(<PackageContents manifest={{ ...manifest, items }} facts={facts} />).replace(/<[^>]*>/g, "");
     };
     expect(of(["fact.open.x"])).toContain("Partly shownYou did not answer: Do people sign in?");
     expect(of(["fact.open.x"])).toContain("Do people sign in?fact.open.x"); // the id, under the technical details

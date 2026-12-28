@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:9e9208c07ce68e9e1f4dc36a18a2afcfe8356e6134d2ee0631f9d91e7fb77d1e
+// shared/openapi.json sha256:d93aafa12e340ef68ade78668e5a0545919458d9932183610e1d72347e55e7b9
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -7451,11 +7451,6 @@ export interface components {
             items: components["schemas"]["PackageItemView"][];
             /** @description Null: a package from before it had any */
             pages: components["schemas"]["PackagePagesView"] | null;
-            /**
-             * Fact Questions
-             * @description The words of the questions that facts and items name by id. Null: a package from before it had them
-             */
-            fact_questions: components["schemas"]["PackageQuestionView"][] | null;
             /** Commit Sha */
             commit_sha: string | null;
             /**
@@ -7537,16 +7532,6 @@ export interface components {
             clip_withdrawn: boolean | null;
             /** Start S */
             start_s: number | null;
-        };
-        /** PackageQuestionView */
-        PackageQuestionView: {
-            /** Fact Id */
-            fact_id: string;
-            /**
-             * Question
-             * @description As the checklist of this check has it
-             */
-            question: string;
         };
         /**
          * PackageView

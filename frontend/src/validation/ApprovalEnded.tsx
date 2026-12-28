@@ -6,7 +6,7 @@ const DETAILS = ["details", "Technical details"] as const;
 const PART: Readonly<Record<string, readonly [Part | null, string]>> = {
   expectations: ["description", "Your description"], partner_name: ["description", "Your description"], product_name: ["description", "Your description"],
   track: ["description", "Your description"], files: ["files", "Your files"], points: ["points", "What your demo shows"], left_out_points: ["points", "What your demo shows"],
-  facts: ["facts", "Your answers"], fact_questions: ["facts", "Your answers"], items: ["items", "The checklist"], score: ["items", "The checklist"], claims: ["told", "What you told us"],
+  facts: ["facts", "Your answers"], items: ["items", "The checklist"], score: ["items", "The checklist"], claims: ["told", "What you told us"],
   withdrawn_files: ["withdrawn", "Files you withdrew"], earlier_contradictions: ["earlier", "What spoke against an item before"],
   not_compared: ["uncompared", "What was not compared"], pages: [null, "The pages Databricks reads"],
 };

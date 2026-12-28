@@ -344,7 +344,6 @@ function manifestOf(v: FakeValidation, view: ValidationView): Manifest {
     })),
     not_compared: v.notCompared, earlier_contradictions: structuredClone(v.earlier), commit_sha: v.commit, app_version: "0.1.0", format_version: "partyfact-package@1", validation_id: v.id, cycle_id: `${v.id}-c${v.cycle}`,
     origin: v.cycle > 1 ? "repeated" : "first", pages: null,
-    fact_questions: (v.track === "connected_isv" ? CONNECTED_FACTS : []).map((f) => ({ fact_id: f.id, question: f.question })),
   };
   return { ...manifest, pages: { layout: 1, files: pagesOf(manifest).map((p) => ({ entry: p.entry, sha256: hex(p.html) })) } };
 }
