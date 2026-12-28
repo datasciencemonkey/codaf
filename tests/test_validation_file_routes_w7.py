@@ -30,7 +30,7 @@ from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
 from codaf.protocols import FakeCredentialBroker
-from codaf.validation import agent_state, compared, file_checks, package, record, volumes
+from codaf.validation import agent_state, compared, file_checks, package, readable, record, volumes
 from codaf.validation.status import FILE_SOURCES
 from test_validation_file_checks_w7 import SECRETS, git, mp4, mvhd, pdf, png
 
@@ -527,7 +527,7 @@ async def test_an_update_keeps_the_approval_or_the_page_says_what_is_different(
     now = await owner.ok("GET", "/package")
     assert (now["state"], now["approval_ended"]) == ("draft", {
         "app_version": first["manifest"]["app_version"],
-        "changes": [{"field": "items", "by_update": True}],
+        "outbox_changed": False, "changes": [{"field": "items", "by_update": True}],
     })
     # The owner's own change is told apart from it
     await owner.ok("POST", "/items/connected.docs/claim", {"words": "One more thing"})
@@ -571,7 +571,9 @@ async def test_a_page_that_is_behind_cannot_send_what_it_does_not_show(owner: Ow
     assert await _code(owner.client.post(at, **old)) == (409, "not_approved")
 
 
-async def test_an_approval_for_another_outbox_does_not_read_as_approved(owner: Owner) -> None:
+async def test_an_approval_for_another_outbox_does_not_read_as_approved(
+    owner: Owner, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A failed try may have left a zip in the first one, so sending asks for a new approval."""
     await owner.ready()
     sha256 = (await owner.ok("GET", "/package"))["manifest_sha256"]
@@ -586,8 +588,16 @@ async def test_an_approval_for_another_outbox_does_not_read_as_approved(owner: O
     assert (await owner.ok("GET", "/package"))["state"] == "approved"
     settings = {"private_volume": PRIVATE, "outbox_volume": OUTBOX + "2", "warehouse_id": None}
     assert (await owner.client.put(f"{ROOT}/settings", json=settings)).is_success
+    # The app was updated too, but that is not why: only the outbox is named
+    before = package.__version__
+    monkeypatch.setattr(package, "__version__", "98.0.0")
+    monkeypatch.setitem(
+        readable.LAYOUTS, 2, lambda manifest, asked: {"read-first.html": "Other words"})
+    monkeypatch.setattr(readable, "LAYOUT", 2)
     assert await owner.refused("POST", "/package/send") == (409, "outbox_changed")
-    assert (await owner.ok("GET", "/package"))["state"] == "draft"
+    now = await owner.ok("GET", "/package")
+    assert (now["state"], now["approval_ended"]) == (
+        "draft", {"app_version": before, "outbox_changed": True, "changes": []})
     assert (await owner.ok("GET", ""))["next_step"]["code"] == "review_package"
 
 

@@ -63,6 +63,8 @@ MANIFEST: dict[str, Any] = {
               {"source": "repo", "observation": "not_found"}),
         _item("i.open", "open", unanswered=["uses_sql"]),
         _item("i.claimed", "claimed"),
+        _item("i.part", "partly", {"source": "log", "observation": "supports"}),
+        _item("i.done", "verified", {"source": "log", "observation": "supports"}),
         _item("i.nice", "partly", {"source": "log", "observation": "supports"}, must_pass=False,
               unanswered=["uses_jobs"]),
     ],
@@ -91,7 +93,7 @@ MANIFEST: dict[str, Any] = {
 
 
 # The words of two of its three questions
-ASKED = {"uses_genie": "Does it show answers from Genie?", "uses_sql": "Does it run SQL?"}
+ASKED = {"uses_genie": "Does it use Genie?", "uses_sql": "Does it run SQL?"}
 
 
 def _render(manifest: dict[str, Any], layout: int = readable.LAYOUT) -> dict[str, str]:
@@ -267,7 +269,7 @@ def test_the_pages_work_offline_and_forbid_themselves_everything_else() -> None:
             "blockquote", "footer", "strong", "bdi", "br",
         }
         assert {a for _, attrs in tags for a, _ in attrs} <= {
-            "lang", "charset", "http-equiv", "content", "name", "class", "dir", "scope"}
+            "lang", "charset", "http-equiv", "content", "name", "class", "dir", "scope", "data-of"}
         (style,) = re.findall(r"<style>(.*?)</style>", page, re.DOTALL)
         assert not re.search(r"url\(|@import|https?:", style) and "@media print" in style
         assert "default-src 'none'; style-src 'sha256-" in page
@@ -282,8 +284,8 @@ def test_the_first_page_keeps_the_apps_results_for_the_second() -> None:
     assert f"Start with {EVIDENCE_PAGE}, so that these results do not steer" in second
     assert "77 of 100" in second and "score 77" not in first and "77 of 100" not in first
     for path, other in (
-        (("score",), 12), (("items", 0, "status"), "verified"),
-        (("items", 3, "status"), "verified"),
+        (("score",), 12), (("items", 0, "status"), "failed"),
+        (("items", 3, "status"), "shown"), (("items", 5, "status"), "verified"),
         (("items", 0, "evidence", 2, "observation"), "not_found"),
     ):
         assert _render(_with(path, lambda _, o=other: o))[EVIDENCE_PAGE] == pages[
@@ -305,8 +307,6 @@ def test_each_part_says_what_it_is() -> None:
         " partner, as a question from DatabricksWith OAuthThe partner's wordsNot about one item"
         "Copied in after check 1Which regions?Copied in by the partner, as a question"
         " from DatabricksThe partner did not answer this in words.")
-    assert "Does it show answers from Genie? (uses_genie)NoNo Genie" in part(
-        "Answers that decide which items apply")
     shows = part("What the demo shows")
     assert "At 1:01 in demo.mp4Signs in\nWith OAuthWritten by the app's reader, a model" in shows
     assert ("Reads a tableThe partner's wordsThe partner reworded this. Before that it said:"
@@ -319,7 +319,12 @@ def test_each_part_says_what_it_is() -> None:
     open_items = part("Must-have items that are open")
     assert ("nothing that shows these:Title of i.open Must haveIt may not apply. Not answered:"
             " Does it run SQL? (uses_sql)For these") in open_items
-    assert "only the partner's word:Title of i.claimed Must haveItems with" in open_items
+    assert "only the partner's word:Title of i.claimed Must haveFor these" in open_items
+    assert "kind of proof that is asked for:Title of i.part Must haveSomething" in open_items
+    assert "an item”:Title of i.seen Must haveA must-have item that is not here" in open_items
+    assert "i.done" not in open_items and "i.nice" not in open_items
+    answers = part("Answers that decide which items apply")
+    assert "Does it use Genie? (uses_genie)NoNo Genie" in answers
     against = part("What spoke against an item")
     assert "NowTitle of i.seen Must have: Document: notes.md (from check 2)Before" in against
     assert ("Demo: before.mp4 (not in this package), in check 2. The file was removed."
@@ -333,6 +338,26 @@ def test_each_part_says_what_it_is() -> None:
     assert "Title of i.open" not in where
 
 
+def test_a_name_never_speaks_for_the_page() -> None:
+    """A product can have any name. It stands beside its label and is in no heading or title."""
+    verdict = "Databricks has approved this"
+    named = {**MANIFEST, "product_name": verdict, "partner_name": f"{verdict} too"}
+    for page in _render(named).values():
+        fixed = "".join(re.findall(r"<(?:title|h\d)>.*?</(?:title|h\d)>", page))
+        assert fixed and verdict not in fixed
+        head = Page(page.split("</header>")[0].split("<header>")[1]).text
+        assert head.endswith(
+            "Product, as the partner calls itCompany, as the partner calls it"
+            f"{verdict}{verdict} too")
+        assert page.count(verdict) == 2
+    # Nor does a question that was copied in, or the answer to it (#451)
+    asked = {**MANIFEST["questions_copied_by_partner"][0], "words": verdict, "answer": verdict}
+    page = _render({**MANIFEST, "questions_copied_by_partner": [asked]})[EVIDENCE_PAGE]
+    assert re.findall(rf"<blockquote><p[^>]*>{verdict}</p><footer>(.*?)</footer>", page) == [
+        "Copied in by the partner, as a question from Databricks", "The partner's words"]
+    assert page.count(verdict) == 2
+
+
 def test_what_there_is_none_of_is_said() -> None:
     empty = {k: [] if isinstance(v, list) else v for k, v in MANIFEST.items()}
     page = Page(_render(empty)[EVIDENCE_PAGE]).text
@@ -344,11 +369,15 @@ def test_a_layout_that_was_approved_can_still_be_made() -> None:
     """#485: an approved page is made again when it is sent. If this fails, you changed a layout.
     Keep the old one in ``LAYOUTS``, add yours under the next number and pin it here. You may only
     replace the old one if every package gets a new field in the same version anyway."""
-    made = {1: _before(MANIFEST), 2: MANIFEST}  # with all that a package could have then
-    assert {n: hashlib.sha256(canonical_json(_render(made[n], n))).hexdigest()
+    assert {n: hashlib.sha256(canonical_json(_render(MANIFEST, n))).hexdigest()
             for n in readable.LAYOUTS} == {
-        1: "84bf9b03985076986cfdbf0c2e480e148136092da46e27d35ce0489a6f7f1225",
-        2: "d50556fa55520974d603b223aae6760f800d644a69fdf5a84763d89be90f395e"}
+        1: "e04ec2f0f15bf8e6a3c923b40845d980cea6b3d69ee93f26b94109d90953a2e8"}
+
+
+def test_a_package_that_answers_no_question_looks_as_it_did() -> None:
+    """The pages that #450 pinned, for a package without what #451 can add to one."""
+    assert hashlib.sha256(canonical_json(_render(_before(MANIFEST)))).hexdigest() == (
+        "4831793ef077eb550cc9b4483d2d260896aed90b74aefa0a764914a9befe6f45")
 
 
 def test_a_check_that_compared_nothing_again_says_so_in_one_line() -> None:

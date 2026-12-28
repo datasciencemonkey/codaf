@@ -32,6 +32,8 @@ Code: `backend/codaf/validation/package.py`, and "Packages" in `record.py`. Test
   Any other new field is new contents: the approval ends, and `approval_ended` in the view says which
   fields are different. `by_update` is true only if a field was added or dropped, which only an update can
   do. A changed value can have either cause, so do not blame the update for it, nor the partner.
+  A changed outbox ends an approval too (`outbox_changed`), with the same contents: then `changes` is empty.
+  Compare with `as_approved`, not with a package built as new, or the update is named for nothing.
 - **The write to the outbox holds the validation's row** (at most `WRITE_SECONDS`), so the
   owner's changes, and the runner's that take that lock, wait until it is recorded. Reads are not
   blocked. **`add_observation` takes no lock**: a reader's answer can be stored between the last check

@@ -1865,11 +1865,15 @@ async def _package_view(db: DbTarget, validation_id: str, request: Request) -> P
         if approved is not None and await _package_approved(db, now, request):
             state = "approved"
             manifest, sha256 = package.as_approved(now, approved)
-        elif approved is not None and (changed := package.changes(approved, manifest)):
-            ended = PackageApprovalEndedView(
-                app_version=approved["app_version"],
-                changes=[PackageChangeView(**change) for change in changed],
-            )
+        elif approved is not None:
+            # With what describes the app as it was, or an update would be named for nothing
+            changed = package.changes(approved, package.as_approved(now, approved)[0])
+            moved = package.outbox_changed(now, await _outbox(db, request))
+            if changed or moved:
+                ended = PackageApprovalEndedView(
+                    app_version=approved["app_version"], outbox_changed=moved,
+                    changes=[PackageChangeView(**change) for change in changed],
+                )
     settled = row if row is not None and state != "draft" else {}
     return PackageView(
         state=state,  # type: ignore[arg-type]

@@ -415,8 +415,8 @@ def build_manifest(
 
 
 def _asked_in(manifest: dict[str, Any]) -> dict[str, str]:
-    """The words of the questions, by their ids, from the manifest's own checklist. They are not in
-    the manifest: that would end the approvals from before they were on the pages."""
+    """The words of the questions, by their ids, from the manifest's own checklist. That version is
+    never edited, so an update does not change the pages of an approved package."""
     with contextlib.suppress(LookupError, TypeError):
         return {f.id: f.question for f in load_ref(manifest["checklist"]["id"])[0].facts}
     return {}
@@ -584,9 +584,16 @@ def is_approved(now: Snapshot, outbox: str | None, approved: dict[str, Any] | No
         and package["state"] == "approved"
         and now.is_open
         and now.can_send
-        and package["outbox_path"] in (None, _path_in(outbox, package))
+        and not outbox_changed(now, outbox)
         and package["manifest_sha256"] == as_approved(now, approved)[1]
     )
+
+
+def outbox_changed(now: Snapshot, outbox: str | None) -> bool:
+    """The approved package may have a zip in another outbox than the one in use, so it cannot be
+    sent any more, though its contents are the approved ones."""
+    package = now.package
+    return package is not None and package["outbox_path"] not in (None, _path_in(outbox, package))
 
 
 async def approve(
@@ -874,9 +881,11 @@ async def _build_zip(
     """The manifest, its pages and the files, each file read again from the private volume and
     compared with its hash. Stored, not compressed, and with no dates, so the same manifest gives
     the same bytes."""
+    pages = pages_of(manifest)
+    if pages is None:  # not the ones that were approved
+        raise RecordError("package_changed")
     with zipfile.ZipFile(content, "w", zipfile.ZIP_STORED) as archive:
         archive.writestr(_entry("manifest.json"), canonical_json(manifest))
-        pages = readable.render(manifest, _asked_in(manifest), manifest["pages"]["layout"])
         for name, page in pages.items():
             archive.writestr(_entry(name), page.encode())
         for file in files:
