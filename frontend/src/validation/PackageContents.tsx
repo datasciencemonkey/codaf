@@ -15,7 +15,7 @@ export function Stops({ stops }: { stops: readonly string[] }) {
   );
 }
 
-export type Part = "description" | "files" | "points" | "facts" | "uncompared" | "items" | "told" | "withdrawn" | "details";
+export type Part = "description" | "files" | "points" | "facts" | "uncompared" | "earlier" | "items" | "told" | "withdrawn" | "details";
 
 /** The package in the parts the screen shows, so that what changed can be named. */
 const partsOf = (m: Manifest): Record<Part, unknown> => ({
@@ -24,6 +24,7 @@ const partsOf = (m: Manifest): Record<Part, unknown> => ({
   points: m.points,
   facts: m.facts,
   uncompared: m.not_compared ?? [],
+  earlier: m.earlier_contradictions ?? [],
   items: [m.score, m.items.map(({ claim: _, ...i }) => i)],
   told: m.items.map((i) => i.claim),
   withdrawn: m.removed_files,
@@ -71,6 +72,12 @@ function Titles({ titles }: { titles: readonly string[] }) {
 const whereIs = (at: number | null, file: string | null) =>
   at === null ? (file ? `In ${file}` : "Not in a demo") : `At ${clock(at)}${file ? ` in ${file}` : ""}`;
 
+type Earlier = NonNullable<Manifest["earlier_contradictions"]>[number];
+
+const earlierName = (e: Earlier) => (e.name ? nameText(e.name) : NOT_A_FILE[e.source]);
+
+const timesOf = (moments: Earlier["items"][number]["moments"]) => moments.map((t) => (t.end_s === null ? clock(t.start_s) : `${clock(t.start_s)} to ${clock(t.end_s)}`)).join(", ");
+
 const many = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
 
 /** What a package holds, in plain words, part by part. `changed` parts open by themselves. */
@@ -82,6 +89,7 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
     return file ? nameText(file.name) : gone ? `${nameText(gone.name)}, which you withdrew` : "a file that is not in this package";
   };
   const uncompared = m.not_compared ?? [];
+  const earlier = m.earlier_contradictions ?? [];
   const told = m.items.filter((i) => i.claim !== null);
   const size = m.files.reduce((sum, f) => sum + f.size_bytes, 0);
   return (
@@ -101,6 +109,20 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
               <li key={`${n.source}:${n.file_id}:${n.why}`}>
                 <strong>{n.file_id ? nameOf(n.file_id) : NOT_A_FILE[n.source]}.</strong> {n.why}
                 <Titles titles={titlesOf(n.item_ids, m.items)} />
+              </li>
+            ))}
+          </ul>
+        </Fold>
+      ) : null}
+      {earlier.length > 0 || changed.includes("earlier") ? (
+        <Fold part="earlier" title="What spoke against an item before" count={earlier.length === 0 ? "nothing now" : undefined} changed={changed} open>
+          <p className="fp-val-note">This spoke against the items under it, and no longer counts. Databricks will see this too. It does not stop you from sending.</p>
+          <ul className="fp-val-plain">
+            {earlier.map((e, i) => (
+              <li key={i}>
+                <strong>{earlierName(e)}</strong>
+                {e.name && !m.files.some((f) => f.file_id === e.file_id) && " (not in this package)"}, in check {e.check_number}. {e.why}
+                <Titles titles={e.items.map((item) => `${item.title ?? "An item that is no longer on the checklist"}${item.must_pass ? " (must have)" : ""}${item.moments.length > 0 ? `, at ${timesOf(item.moments)}` : ""}`)} />
               </li>
             ))}
           </ul>
@@ -135,7 +157,7 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
                 <span className="fp-val-seen" key={n}>
                   {EVIDENCE_FROM[e.source]} {EVIDENCE_SAYS[e.answer]}
                   {e.file_id && ` (${nameOf(e.file_id)})`}
-                  {e.moments.length > 0 && `, at ${e.moments.map((t) => (t.end_s === null ? clock(t.start_s) : `${clock(t.start_s)} to ${clock(t.end_s)}`)).join(", ")}`}.
+                  {e.moments.length > 0 && `, at ${timesOf(e.moments)}`}.
                 </span>
               ))}
             </li>
@@ -189,10 +211,18 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
               <dd className="fp-val-mono">{f.entry ? <>{nameText(f.entry)}<br /></> : null}{f.file_id}<br />{f.sha256}</dd>
             </Fragment>
           ))}
+          {earlier.filter((e) => e.commit_sha || e.sha256).map((e, i) => (
+            <Fragment key={i}>
+              <dt>{earlierName(e)}, in check {e.check_number}</dt>
+              <dd className="fp-val-mono">{e.file_id && <>{e.file_id}<br /></>}{e.commit_sha ?? e.sha256}</dd>
+            </Fragment>
+          ))}
         </dl>
         <details className="fp-val-fold">
           <summary>Ids of the items and questions</summary>
           <dl className="fp-val-facts">
+            {earlier.flatMap((e) => e.items).filter((i, n, all) => !m.items.some((now) => now.item_id === i.item_id) && all.findIndex((x) => x.item_id === i.item_id) === n)
+              .map((i) => <Fragment key={i.item_id}><dt>{i.title ?? "An item of an earlier checklist"}</dt><dd className="fp-val-mono">{i.item_id}</dd></Fragment>)}
             {m.items.map((i) => <Fragment key={i.item_id}><dt>{i.title}</dt><dd className="fp-val-mono">{i.item_id}</dd></Fragment>)}
             {m.facts.map((f) => <Fragment key={f.fact_id}><dt>{facts.find((q) => q.fact_id === f.fact_id)?.question ?? "Question"}</dt><dd className="fp-val-mono">{f.fact_id}</dd></Fragment>)}
           </dl>

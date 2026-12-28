@@ -1196,6 +1196,48 @@ span.fp-val-time {
   font-weight: 500;
 }
 
+/* What speaks against an item, with the button that clears it */
+.fp-val-outs,
+.fp-val-out-list {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fp-val-out {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--rule-strong);
+}
+
+.fp-val-out-text {
+  flex: 1 1 260px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.fp-val-page .fp-val-out-act .fp-confirm:not([data-armed]) .fp-confirm-btn {
+  --fp-btn-border: var(--rule-strong);
+}
+
+/* The next step itself: the page's one Lava fill, until it asks to confirm */
+.fp-val-page .fp-val-out-act[data-main] .fp-confirm:not([data-armed]) .fp-confirm-btn {
+  min-height: 40px;
+  padding: 0 var(--space-4);
+  --fp-btn-bg: var(--accent);
+  --fp-btn-border: var(--accent);
+  --fp-btn-ink: var(--on-accent);
+  --fp-btn-ink-hover: var(--on-accent);
+  --fp-btn-bg-hover: var(--accent-hover);
+  --fp-btn-border-hover: var(--accent-hover);
+}
+
 .fp-val-moment {
   display: flex;
   align-items: flex-start;

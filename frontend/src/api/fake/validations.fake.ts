@@ -28,6 +28,8 @@ export interface FakeValidation {
   points: Point[];
   files: ValidationFile[];
   evidence: Record<string, Evidence[]>;
+  /** What spoke against an item and no longer counts. */
+  earlier: NonNullable<Manifest["earlier_contradictions"]>;
   work: ValidationView["work"];
   /** How far the comparison is; the step's words count along, as the server's do. */
   comparison: ValidationView["comparison"];
@@ -100,7 +102,7 @@ const EXPECTATIONS =
 
 const blank = (id: string, product: string, over: Partial<FakeValidation> = {}): FakeValidation => ({
   id, partner: "Acme", product, createdAt: AT, track: null, proposed: null, expectations: null, userAgent: null, repo: null,
-  facts: {}, points: [], files: [], evidence: {}, work: [], alerts: [], sentAt: null, cycle: 1, commit: null, approved: null, sent: null, leftover: null, comparison: null, notCompared: [], checkNote: null, says: null, code: null, ...over,
+  facts: {}, points: [], files: [], evidence: {}, earlier: [], work: [], alerts: [], sentAt: null, cycle: 1, commit: null, approved: null, sent: null, leftover: null, comparison: null, notCompared: [], checkNote: null, says: null, code: null, ...over,
 });
 
 const moment = (start_s: number, what: string, on_screen: string | null = null) => ({ start_s, end_s: start_s + 5, what, on_screen });
@@ -164,6 +166,23 @@ const GAPS = (items: string[]): NonNullable<ValidationView["not_compared"]> => [
 const CHANGED = (items: number) =>
   `Your description or a moment you added changed after your evidence was compared, so the answer for ${items} checklist item${items === 1 ? "" : "s"} could be different now. Check again.`;
 
+/** What speaks against an item, one validation for each way to clear it (#439). `fix` above is a clip. */
+function everyWayOut(): FakeValidation[] {
+  const commit = "4f1c2a90b7de3318c05a6f2e9d714b8860aa3c55";
+  const against = (over: Partial<Evidence>) => noEvidence({ answer: "contradicts", ...over });
+  return [
+    blank("fixDiagram", "Acme Plans", {
+      ...base, files: [base.files[0], file("diagram1", "diagram", "old-plan.png"), file("diagram2", "diagram", "new-plan.png")],
+      evidence: { ...PROVED, "connected.diagram": [against({ source: "diagram", file_id: "diagram1", labels: ["Personal access token"] }), noEvidence({ source: "diagram", file_id: "diagram2", labels: ["OAuth"], page: 2 })] },
+    }),
+    blank("fixCode", "Acme Code", {
+      ...base, repo: "acme/vault", commit,
+      evidence: { ...PROVED, "connected.uc.managed_tables": [against({ source: "repo", commit_sha: commit, reasoning: "It creates external tables.", citations: [{ path: "src/save.py", line: 12, text: "USING DELTA LOCATION" }] })] },
+    }),
+    blank("fixLogs", "Acme Rows", { ...base, evidence: { ...PROVED, "connected.uc.managed_tables": [against({ source: "log", log_rows: 412 })] } }),
+  ];
+}
+
 /** One validation for every reason to wait (#377), and what went wrong behind the next step. */
 export function everyWait(now: number): FakeValidation[] {
   const at = (minutes: number) => new Date(now + minutes * 60_000).toISOString();
@@ -174,6 +193,7 @@ export function everyWait(now: number): FakeValidation[] {
   const against = { "connected.uc.managed_tables": [noEvidence({ answer: "contradicts", file_id: "demo1", moments: [moment(73, "The save screen says External table.")] })] };
   const failed = logs.map((item_id, i) => ({ item_id, error_code: ["permission_denied", "statement_timeout", "http_500"][i % 3] }));
   return [
+    ...everyWayOut(),
     one("comparing", "Acme Compare", { work: [work("match_evidence", "running", "demo1")], comparison: { items_compared: 3, items_to_compare: 8 } }),
     one("behind", "Acme Behind", { work: [work("match_evidence", "running", "demo1")], comparison: { items_compared: 12, items_to_compare: 40 }, evidence: { ...PROVED, ...against } }),
     one("paused", "Acme Pause", {
@@ -227,6 +247,10 @@ function ready(id: string, product: string): FakeValidation {
         ...base.files, file("guide", "other", "setup-guide.pdf", { size_bytes: 2_100_000, media_type: "application/pdf" }),
         file("old", "demo", "first-try.mp4", { state: "removed" }),
       ],
+      earlier: [{
+        check_number: 1, source: "demo", file_id: "old", name: "first-try.mp4", sha256: hex("old"), commit_sha: null, why: REMOVED,
+        items: [{ item_id: "connected.uc.managed_tables", title: "Writes to managed tables by default", must_pass: true, moments: [{ start_s: 73, end_s: 78 }] }],
+      }],
       facts: Object.fromEntries(CONNECTED_FACTS.map((f) => [f.id, { value: false, reason: "The product does not do this.", at: AT }])),
       evidence: {
         ...Object.fromEntries(CONNECTED_ITEMS.filter((i) => i.proof.length).map((i) => [i.id, i.proof.map(([source]) => noEvidence({ source, file_id: source === "document" ? "guide" : source === "diagram" ? "diagram1" : "demo1" }))])),
@@ -254,6 +278,25 @@ function sentOne(): FakeValidation {
 
 const hex = (text: string) => [...sha256Bytes(new TextEncoder().encode(text))].map((b) => b.toString(16).padStart(2, "0")).join("");
 
+const REMOVED = "The file was removed.";
+
+/** `compared.no_longer_counts`: the evidence that `gone` picks is taken away, and what it said against an item is kept. */
+function takeAway(v: FakeValidation, why: string, gone: (e: Evidence) => boolean) {
+  for (const { item_id, title, must_pass, evidence } of validationView(v).items) {
+    for (const e of evidence.filter((e) => gone(e) && e.answer === "contradicts")) {
+      const from = v.files.find((f) => f.file_id === e.file_id);
+      const entry = {
+        check_number: v.cycle, source: e.source, file_id: e.file_id, name: from?.name ?? null, sha256: from ? hex(from.file_id) : null, commit_sha: e.source === "repo" ? v.commit : null, why,
+      };
+      const same = v.earlier.find((x) => JSON.stringify({ ...x, items: 0 }) === JSON.stringify({ ...entry, items: 0 }));
+      const row = same ?? { ...entry, items: [] };
+      if (!same) v.earlier.push(row);
+      row.items.push({ item_id, title, must_pass, moments: e.moments.map(({ start_s, end_s }) => ({ start_s, end_s })) });
+    }
+  }
+  v.evidence = Object.fromEntries(Object.entries(v.evidence).map(([id, all]) => [id, all.filter((e) => !gone(e))]));
+}
+
 /** `package.build_manifest`, as the screen gets it. */
 function manifestOf(v: FakeValidation, view: ValidationView): Manifest {
   const files = (state: ValidationFile["state"]) =>
@@ -271,7 +314,7 @@ function manifestOf(v: FakeValidation, view: ValidationView): Manifest {
         source: e.source, answer: e.answer, file_id: e.file_id, moments: e.moments.map(({ start_s, end_s }) => ({ start_s, end_s })),
       })),
     })),
-    not_compared: v.notCompared, commit_sha: v.commit, app_version: "0.1.0", format_version: "partyfact-package@1", validation_id: v.id, cycle_id: `${v.id}-c${v.cycle}`,
+    not_compared: v.notCompared, earlier_contradictions: structuredClone(v.earlier), commit_sha: v.commit, app_version: "0.1.0", format_version: "partyfact-package@1", validation_id: v.id, cycle_id: `${v.id}-c${v.cycle}`,
     origin: v.cycle > 1 ? "repeated" : "first",
   };
 }
@@ -333,7 +376,7 @@ const TEXT: Record<NextStep["code"], [NextStep["who"], string]> = {
   wait_for_demo: ["app", "Your demo is being read."],
   confirm_points: ["you", "Confirm what the demo shows, or correct it."],
   confirm_track: ["you", "Confirm the partner type. It decides which checklist applies."],
-  fix_item: ["you", "The evidence speaks against this item: {title}. Fix it or show more."],
+  fix_item: ["you", "The evidence speaks against this item: {title}. It counts until you fix or remove it."],
   prove_item: ["you", "Show more for this item: {title}."],
   wait_for_checks: ["app", "Your evidence is being compared with the checklist."],
   check_again: ["you", "A check did not finish. Check again. If that does not help, show it another way."],
@@ -342,6 +385,16 @@ const TEXT: Record<NextStep["code"], [NextStep["who"], string]> = {
   send_package: ["you", "Send the package you approved."],
   wait_for_databricks: ["you", "Databricks does not have your package yet. Tell your Databricks partner contact, often your partner engineer, that it is ready."],
 };
+
+/** `_fix` in `api/validations.py`: what clears the item depends on what speaks against it. */
+function fixWords(item: ChecklistItem): string {
+  const against = item.evidence.filter((e) => e.answer === "contradicts").map((e) => (e.source === "repo" || e.source === "log" ? e.source : "file"));
+  const kinds = [...new Set(against)];
+  if (kinds.length > 1) return `Your ${kinds.map((k) => ({ file: "files", repo: "code", log: "logs" })[k]).join(" and your ")} speak against this item: {title}. Each of them counts until you fix or remove it.`;
+  if (kinds[0] === "repo") return "Your code speaks against this item: {title}. Fix it, then check your latest code.";
+  if (kinds[0] === "log") return "Your logs speak against this item: {title}. Fix it, run the product again, then check your logs. What it did in the last 14 days counts.";
+  return against.length > 1 ? "Files you uploaded speak against this item: {title}. They count until you remove them." : "A file you uploaded speaks against this item: {title}. It counts until you remove it.";
+}
 
 const UNPROVEN = new Set(["open", "unclear", "claimed", "shown", "partly"]);
 
@@ -381,7 +434,7 @@ export function validationView(v: FakeValidation): ValidationView {
     : ["review", "review_package"];
   const code = v.code ?? worked;
   const done = v.comparison && code === "wait_for_checks" ? ` ${v.comparison.items_compared} of ${v.comparison.items_to_compare} items done.` : "";
-  const [who, text] = v.says ?? [TEXT[code][0], TEXT[code][1] + done];
+  const [who, text] = v.says ?? [TEXT[code][0], (code === "fix_item" && about ? fixWords(about) : TEXT[code][1]) + done];
   const facts: Fact[] = (v.track === "connected_isv" ? CONNECTED_FACTS : []).map((f) => {
     const said = v.facts[f.id];
     return { fact_id: f.id, question: f.question, value: said?.value ?? null, reason: said?.reason ?? null, answered_at: said?.at ?? null };
@@ -489,7 +542,11 @@ export function validationRoutes(world: ValidationsWorld, changed: (id: string) 
     ["PUT", on("/source"), write((v, _m, body) => {
       if (!/^(https:\/\/github\.com\/)?[\w.-]+\/[\w.-]+$/.test(String(body.repo)))
         return refuse(422, "bad_repo", "Give a public GitHub repository, such as owner/name.");
-      v.repo = String(body.repo).replace("https://github.com/", "");
+      const repo = String(body.repo).replace("https://github.com/", "");
+      if (repo === v.repo)
+        return refuse(409, "source_unchanged", 'This code is saved already, so nothing changed, and newer commits are not looked at. To have your newest code read, choose "Check my latest code". It starts a new check.');
+      takeAway(v, "That code is no longer the code under review.", (e) => e.source === "repo");
+      Object.assign(v, { repo, commit: null });
     })],
     ["POST", on("/items/([^/]+)/claim"), write((v, m, body) => {
       v.evidence[m[2]] = [...(v.evidence[m[2]] ?? []).filter((e) => e.source !== "partner"), noEvidence({ source: "partner", words: String(body.words) })];
@@ -509,6 +566,7 @@ export function validationRoutes(world: ValidationsWorld, changed: (id: string) 
       const v = world.list.find((x) => x.id === decodeURIComponent(m[1]));
       if (!v) return GONE;
       if (!v.track) return refuse(409, "track_not_confirmed", "Confirm the partner type first.");
+      takeAway(v, v.sentAt ? "The package of that check was written, and a new check was started after this." : "A new check was started after this.", () => true);
       const files = v.files.filter((f) => f.state === "checked");
       Object.assign(v, { cycle: v.cycle + 1, sentAt: null, sent: null, approved: null, commit: null, files, evidence: {}, points: v.points.filter((p) => p.state === "confirmed"), work: [] });
       changed(v.id);
@@ -548,7 +606,8 @@ export function validationRoutes(world: ValidationsWorld, changed: (id: string) 
     ["DELETE", on("/files/([^/]+)"), write((v, m) => {
       const found = v.files.find((f) => f.file_id === m[2]);
       if (!found) return GONE;
-      found.state = "removed";
+      takeAway(v, REMOVED, (e) => e.file_id === found.file_id);
+      v.files = v.files.map((f) => (f === found ? { ...f, state: "removed" } : f)); // the seeds share their files
     })],
   ];
 }

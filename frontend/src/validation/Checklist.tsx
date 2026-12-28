@@ -5,6 +5,7 @@ import { EvidenceList, ItemStatusLine, needs, Ways } from "./Item";
 import { usePage } from "./page";
 import { Mark, Panel, Score } from "./parts";
 import { questionsFor } from "./questions";
+import { WayOut } from "./WayOut";
 import { STATUS } from "./words";
 
 function ItemRow({ item }: { item: ChecklistItem }) {
@@ -35,6 +36,7 @@ function ItemRow({ item }: { item: ChecklistItem }) {
             {editable && needs(item) && <p className="fp-val-note">{needs(item)}</p>}
             {reasons.map((f) => <p className="fp-val-note" key={f.fact_id}>{f.question} You said no: {f.reason}</p>)}
             <EvidenceList item={item} />
+            {editable && <WayOut item={item} primary={false} />}
             {editable && <Ways item={item} primary={false} startOpen={false} />}
             <a className="fp-link" href={item.source_url} target="_blank" rel="noreferrer">Read the requirement<span className="fp-visually-hidden"> (opens in a new tab)</span></a>
           </div>
