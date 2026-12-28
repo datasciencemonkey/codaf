@@ -373,6 +373,15 @@ def build_manifest(
             for r in snapshot.results
         ],
         "claims": [{"item_id": i, "words": words} for i, words in sorted(claims.items())],
+        # What this check answers (#451). The app has no link to Databricks: this is only the
+        # partner's copy of what they were asked. Left out when there is none, so that a package
+        # approved before this keeps its hash
+        **({"questions_copied_by_partner": [
+            {"after_check": q["after_check"], "item_id": q["item_id"],
+             "title": _item_of(q["checklist"], q["item_id"])["title"] if q["item_id"] else None,
+             "words": q["words"], "answer": q["answer"]}
+            for q in snapshot.questions
+        ]} if snapshot.questions else {}),
         "files": [
             {"file_id": f["file_id"], "name": _last_part(f["name"]), "kind": f["kind"],
              "size_bytes": f["size_bytes"], "sha256": f["sha256"],
@@ -429,6 +438,13 @@ def _where(path: tuple[Any, ...], manifest: dict[str, Any], now: Snapshot) -> tu
     if part == "claims":
         title = _item_of(now.cycle["checklist"], manifest["claims"][path[1]]["item_id"])["title"]
         return f"What you told us about \u201c{title}\u201d", "Tell us again without it."
+    if part == "questions_copied_by_partner":
+        if path[2] == "answer":
+            return "Your answer to a question from Databricks", "Change your answer under Prove."
+        return (
+            "A question you copied in from Databricks",
+            "Under Prove, remove the question and add it again without it.",
+        )
     if part == "files":
         return (
             "The name of one of your files",

@@ -846,7 +846,7 @@ async def test_any_order_ends_like_comparing_everything_at_once(
             now = await case.now()
             what = roll.choice(
                 ("answer",) * 6 + ("upload",) * 3 + ("moment",) * 2
-                + ("remove", "type", "code", "logs", "points", "check", "words"))
+                + ("remove", "type", "code", "logs", "points", "check", "words", "new check"))
             did.append(what)
             with contextlib.suppress(record.RecordError):  # such as an answer before a type
                 if what == "answer" and now.checklist and now.checklist.facts:
@@ -874,6 +874,8 @@ async def test_any_order_ends_like_comparing_everything_at_once(
                 elif what == "words":
                     await record.confirm_expectations(
                         case.db, case.vid, roll.choice(("It syncs", "It shares")), owner=OWNER)
+                elif what == "new check":
+                    await record.open_resubmit(case.db, case.vid, owner=OWNER)
                 elif what == "check":
                     await record.request_check(case.db, case.vid, owner=OWNER)
                 elif what == "moment" and not now.points:
@@ -937,7 +939,7 @@ async def test_any_order_ends_like_comparing_everything_at_once(
             assert world.calls == before
         except AssertionError as error:
             raise AssertionError(f"seed {seed}: {did}\n{error}") from error
-    assert len(done) == 22 and min(done.values()) >= 1, done  # each change, at both times
+    assert len(done) == 24 and min(done.values()) >= 1, done  # each change, at both times
 
 
 SEEDS = 40

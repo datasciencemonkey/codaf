@@ -248,6 +248,8 @@ def _in_full(
             }
             for f in reversed(now.files) if f["state"] != "removed"  # the newest first
         ],
+        "questions_copied_from_databricks": list(_questions(now)),
+        "questions_open": sum(q["answer"] is None for q in now.questions),
         "may_be_sent": now.can_send and now.is_open,
         "package": _package(now),
     }
@@ -271,8 +273,19 @@ def _package(now: Snapshot) -> str:
     path = sent_path(now)
     return (
         f"{f'It is at {path}' if path else 'It is'} in the owner's own outbox volume. Databricks"
-        " does not have it yet, and nothing tells Databricks by itself."
+        " does not have it yet, and nothing tells Databricks by itself. If Databricks asks for"
+        " something, the owner copies it in on that screen, and a new check opens for it."
     )
+
+
+def _questions(now: Snapshot) -> Iterator[dict[str, Any]]:
+    """The open ones first: what is left out is cut from the end."""
+    for q in sorted(now.questions, key=lambda q: q["answer"] is not None)[:MAX_ROWS]:
+        yield {
+            "answered": q["answer"] is not None,
+            "item_id": q["item_id"],
+            "pasted_by_the_owner": untrusted(q["words"], 400),
+        }
 
 
 def _newest(work: list[Row], keep: Any) -> list[Row]:

@@ -368,7 +368,8 @@ async def _other_agent(db: Any, vid: str) -> None:
 
 
 async def _new_check_after_sending(db: Any, vid: str) -> None:
-    await _said_again(db, vid, "contradicts")
+    """The logs: they are searched again. What a file or the code said comes along (#451)."""
+    await _observe(db, vid, BULK_ITEM, "log", "1/2", "contradicts", user_agent=AGENT)
     snap = await _snap(db, vid)
     assert await record.mark_sent(db, snap.cycle["cycle_id"], owner=OWNER)
     await record.open_resubmit(db, vid, owner=OWNER)
@@ -386,7 +387,7 @@ async def _new_check_after_sending(db: Any, vid: str) -> None:
     (_latest_code, "repo", "A new check was started after this."),
     (_type_there_and_back, "demo",
      "The partner type was changed after this, and a new check was started."),
-    (_new_check_after_sending, "demo",
+    (_new_check_after_sending, "log",
      "The package of that check was written, and a new check was started after this."),
 ], ids=lambda given: getattr(given, "__name__", None))
 async def test_each_way_a_contradiction_goes_leaves_one_entry_with_its_reason(
@@ -430,7 +431,7 @@ async def test_what_still_speaks_against_an_item_is_not_called_earlier(
     await _observe(db_conn, vid, DEMO_ITEM, "demo", "demo1", "unusable")
     assert await _earlier(db_conn, vid) == []
     await record.open_resubmit(db_conn, vid, owner=OWNER)
-    assert [e["check"] for e in await _earlier(db_conn, vid)] == [1]
+    assert await _earlier(db_conn, vid) == []  # the answer came along with the copy
     copy = next(f["file_id"] for f in (await _snap(db_conn, vid)).files if f["kind"] == "demo")
     await _observe(db_conn, vid, DEMO_ITEM, "demo", copy, "contradicts")
     assert await _earlier(db_conn, vid) == []
@@ -1036,6 +1037,15 @@ async def _removed(db: Any, vid: str, name: str) -> None:
     await record.remove_file(db, vid, "gone1", owner=OWNER)
 
 
+async def _asked(db: Any, vid: str, words: str, answer: str | None = None) -> None:
+    now = await _snap(db, vid)
+    assert await record.mark_sent(db, now.cycle["cycle_id"], owner=OWNER)
+    await record.add_questions(db, vid, [{"words": words}], owner=OWNER)
+    if answer:
+        (question,) = (await _snap(db, vid)).questions
+        await record.answer_question(db, vid, question["question_id"], answer, owner=OWNER)
+
+
 # Every field of a package that holds words of the partner's, how a text gets there, and how the
 # refusal names it
 TYPED: dict[str, tuple[Callable[[Any, str, str], Awaitable[Any]], str]] = {
@@ -1057,6 +1067,11 @@ TYPED: dict[str, tuple[Callable[[Any, str, str], Awaitable[Any]], str]] = {
     "claims.words": (
         lambda db, vid, t: record.add_claim(db, vid, DOCS_ITEM, t, owner=OWNER),
         "What you told us about \u201c"),
+    "questions.words": (
+        lambda db, vid, t: _asked(db, vid, t), "A question you copied in from Databricks"),
+    "questions.answer": (
+        lambda db, vid, t: _asked(db, vid, "Why?", t),
+        "Your answer to a question from Databricks"),
     "files.name": (
         lambda db, vid, t: _add_file(db, vid, "extra1", "other", name=t),
         "The name of one of your files"),

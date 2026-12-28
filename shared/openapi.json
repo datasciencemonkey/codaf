@@ -3887,6 +3887,287 @@
         }
       }
     },
+    "/api/validations/{validation_id}/questions": {
+      "post": {
+        "tags": [
+          "validations"
+        ],
+        "parameters": [
+          {
+            "name": "validation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,128}$",
+              "title": "Validation Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CopiedQuestionsBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationView"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/validations/{validation_id}/questions/{question_id}": {
+      "put": {
+        "tags": [
+          "validations"
+        ],
+        "parameters": [
+          {
+            "name": "validation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,128}$",
+              "title": "Validation Id"
+            }
+          },
+          {
+            "name": "question_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,128}$",
+              "title": "Question Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuestionAnswerBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationView"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "validations"
+        ],
+        "parameters": [
+          {
+            "name": "validation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,128}$",
+              "title": "Validation Id"
+            }
+          },
+          {
+            "name": "question_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,128}$",
+              "title": "Question Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationView"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
     "/api/validations/{validation_id}/alerts/{alert_id}/seen": {
       "post": {
         "tags": [
@@ -6893,6 +7174,117 @@
         ],
         "title": "ConversationView"
       },
+      "CopiedQuestionBody": {
+        "properties": {
+          "words": {
+            "type": "string",
+            "title": "Words",
+            "description": "As the partner pasted it. At most 4000 characters"
+          },
+          "item_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Item Id",
+            "description": "Left out: not about one item"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "words"
+        ],
+        "title": "CopiedQuestionBody"
+      },
+      "CopiedQuestionView": {
+        "properties": {
+          "question_id": {
+            "type": "string",
+            "title": "Question Id"
+          },
+          "item_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Item Id",
+            "description": "Null: not about one item"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title",
+            "description": "Of the item, as its own checklist has it: the partner type may be another now"
+          },
+          "words": {
+            "type": "string",
+            "title": "Words",
+            "description": "Untrusted: pasted"
+          },
+          "answer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer",
+            "description": "The partner's own words. Null: not answered yet"
+          },
+          "after_check": {
+            "type": "integer",
+            "title": "After Check",
+            "description": "The last check that was sent before it was copied in"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "question_id",
+          "item_id",
+          "title",
+          "words",
+          "answer",
+          "after_check"
+        ],
+        "title": "CopiedQuestionView",
+        "description": "What the partner pasted as a question from Databricks. The app has no link to Databricks, so\nit cannot know if it is one."
+      },
+      "CopiedQuestionsBody": {
+        "properties": {
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/CopiedQuestionBody"
+            },
+            "type": "array",
+            "title": "Questions",
+            "description": "At most 20 for one check"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "questions"
+        ],
+        "title": "CopiedQuestionsBody"
+      },
       "CreateTerminalRequest": {
         "properties": {
           "ssh_command": {
@@ -7405,6 +7797,18 @@
             "title": "Words",
             "description": "partner: the claim. Databricks will check it"
           },
+          "from_check": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Check",
+            "description": "The check that first gave this answer, when it was brought along from there"
+          },
           "reasoning": {
             "anyOf": [
               {
@@ -7507,6 +7911,7 @@
           "file_id",
           "commit_sha",
           "words",
+          "from_check",
           "reasoning",
           "citations",
           "not_read",
@@ -8313,7 +8718,8 @@
               "review_package",
               "send_package",
               "wait_for_databricks",
-              "answer_question"
+              "answer_question",
+              "answer_databricks"
             ],
             "title": "Code",
             "description": "check_again: a check failed or never ran, and only the owner's Check starts it"
@@ -8342,7 +8748,7 @@
               }
             ],
             "title": "Item Id",
-            "description": "The checklist item, for fix_item, prove_item and answer_question"
+            "description": "The checklist item, for fix_item, prove_item and answer_question. For answer_databricks too, unless the question is about no item, or one that is gone"
           },
           "fact_id": {
             "anyOf": [
@@ -8355,6 +8761,18 @@
             ],
             "title": "Fact Id",
             "description": "The question to answer, for answer_question. item_id applies only if it is yes"
+          },
+          "question_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question Id",
+            "description": "For answer_databricks: which of the validation's questions"
           }
         },
         "additionalProperties": false,
@@ -8364,7 +8782,8 @@
           "text",
           "who",
           "item_id",
-          "fact_id"
+          "fact_id",
+          "question_id"
         ],
         "title": "NextStepView",
         "description": "The one thing to do now, computed together with the stage."
@@ -9112,6 +9531,21 @@
             "title": "Left Out Points",
             "description": "Null: a package from before it said so"
           },
+          "questions": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PackageQuestionView"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Questions",
+            "description": "Questions from Databricks, as the partner copied them in. Null: there are none"
+          },
           "facts": {
             "items": {
               "$ref": "#/components/schemas/PackageFactView"
@@ -9163,6 +9597,7 @@
           "earlier_contradictions",
           "points",
           "left_out_points",
+          "questions",
           "facts",
           "items",
           "commit_sha",
@@ -9302,6 +9737,66 @@
           "start_s"
         ],
         "title": "PackagePointView"
+      },
+      "PackageQuestionView": {
+        "properties": {
+          "after_check": {
+            "type": "integer",
+            "title": "After Check",
+            "description": "The last check that was sent before it was copied in"
+          },
+          "item_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Item Id",
+            "description": "Null: not about one item"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "words": {
+            "type": "string",
+            "title": "Words",
+            "description": "Untrusted: pasted by the partner"
+          },
+          "answer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer",
+            "description": "The partner's own words. Null: they gave none"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "after_check",
+          "item_id",
+          "title",
+          "words",
+          "answer"
+        ],
+        "title": "PackageQuestionView",
+        "description": "The partner's own copy of a question from Databricks, which this check answers."
       },
       "PackageView": {
         "properties": {
@@ -9987,6 +10482,21 @@
           "SKIP"
         ],
         "title": "PwafSummary"
+      },
+      "QuestionAnswerBody": {
+        "properties": {
+          "answer": {
+            "type": "string",
+            "title": "Answer",
+            "description": "At most 4000 characters"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "answer"
+        ],
+        "title": "QuestionAnswerBody"
       },
       "RejectCommandRequest": {
         "properties": {
@@ -12744,6 +13254,14 @@
             "type": "array",
             "title": "Points"
           },
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/CopiedQuestionView"
+            },
+            "type": "array",
+            "title": "Questions",
+            "description": "What this check is to answer, oldest first"
+          },
           "files": {
             "items": {
               "$ref": "#/components/schemas/FileView"
@@ -12845,6 +13363,7 @@
           "items",
           "facts",
           "points",
+          "questions",
           "files",
           "demo_limit_s",
           "demo_left_s",

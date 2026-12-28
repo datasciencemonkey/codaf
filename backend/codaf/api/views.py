@@ -1159,17 +1159,21 @@ class NextStepView(View):
         "describe_expectations", "upload_demo", "upload_diagram", "wait_for_files",
         "wait_for_demo", "confirm_points", "confirm_track", "fix_item", "prove_item",
         "wait_for_checks", "check_again", "review_facts", "review_package", "send_package",
-        "wait_for_databricks", "answer_question",
+        "wait_for_databricks", "answer_question", "answer_databricks",
     ] = Field(
         description="check_again: a check failed or never ran, and only the owner's Check starts it"
     )
     text: str
     who: Literal["you", "app", "databricks"] = Field(description="Who acts next")
     item_id: str | None = Field(
-        description="The checklist item, for fix_item, prove_item and answer_question"
+        description="The checklist item, for fix_item, prove_item and answer_question. For"
+        " answer_databricks too, unless the question is about no item, or one that is gone"
     )
     fact_id: str | None = Field(
         description="The question to answer, for answer_question. item_id applies only if it is yes"
+    )
+    question_id: str | None = Field(
+        description="For answer_databricks: which of the validation's questions"
     )
 
 
@@ -1250,6 +1254,9 @@ class EvidenceView(View):
     file_id: str | None = Field(description="demo, diagram, document: the file")
     commit_sha: str | None = Field(description="repo: the commit")
     words: str | None = Field(description="partner: the claim. Databricks will check it")
+    from_check: int | None = Field(
+        description="The check that first gave this answer, when it was brought along from there"
+    )
     reasoning: str | None = Field(description="repo")
     citations: list[CitationView] = Field(description="repo")
     not_read: list[str] = Field(description="repo: paths the review could not read")
@@ -1384,6 +1391,20 @@ class AlertView(View):
     created_at: str
 
 
+class CopiedQuestionView(View):
+    """What the partner pasted as a question from Databricks. The app has no link to Databricks, so
+    it cannot know if it is one."""
+
+    question_id: str
+    item_id: str | None = Field(description="Null: not about one item")
+    title: str | None = Field(
+        description="Of the item, as its own checklist has it: the partner type may be another now"
+    )
+    words: str = Field(description="Untrusted: pasted")
+    answer: str | None = Field(description="The partner's own words. Null: not answered yet")
+    after_check: int = Field(description="The last check that was sent before it was copied in")
+
+
 class ValidationView(ValidationProgress):
     """One validation, with its newest cycle. The reply of every write to it."""
 
@@ -1407,6 +1428,9 @@ class ValidationView(ValidationProgress):
     items: list[ChecklistItemView] = Field(description="Empty until a track is confirmed")
     facts: list[FactView]
     points: list[PointView]
+    questions: list[CopiedQuestionView] = Field(
+        description="What this check is to answer, oldest first"
+    )
     files: list[FileView]
     demo_limit_s: int | None = Field(
         description="How long all recordings of one validation may be together, whatever each was"
@@ -1539,6 +1563,16 @@ class PackageEarlierView(View):
     items: list[PackageEarlierItemView]
 
 
+class PackageQuestionView(View):
+    """The partner's own copy of a question from Databricks, which this check answers."""
+
+    after_check: int = Field(description="The last check that was sent before it was copied in")
+    item_id: str | None = Field(description="Null: not about one item")
+    title: str | None
+    words: str = Field(description="Untrusted: pasted by the partner")
+    answer: str | None = Field(description="The partner's own words. Null: they gave none")
+
+
 class PackageManifestView(View):
     """Exactly what is sent. A test puts the manifest together again from this view alone, so a
     field that is sent and not shown fails there."""
@@ -1571,6 +1605,9 @@ class PackageManifestView(View):
     points: list[PackagePointView]
     left_out_points: list[PackageLeftOutPointView] | None = Field(
         description="Null: a package from before it said so"
+    )
+    questions: list[PackageQuestionView] | None = Field(
+        description="Questions from Databricks, as the partner copied them in. Null: there are none"
     )
     facts: list[PackageFactView]
     items: list[PackageItemView]

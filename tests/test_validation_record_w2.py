@@ -20,6 +20,7 @@ VALIDATION_TABLES = {
     "validations", "validation_cycles", "validation_files", "validation_points",
     "validation_work", "validation_observations", "validation_packages", "validation_alerts",
     "validation_facts", "validation_settings", "validation_leader", "validation_volume_roles",
+    "validation_questions",
 }
 INSTALL_LEVEL = {"validation_settings", "validation_leader", "validation_volume_roles"}
 SHA = "a" * 64
@@ -66,6 +67,10 @@ GOOD: dict[str, dict[str, Any]] = {
         "alert_key": "a9", "validation_id": "v1", "cycle_id": "c1", "kind": "lapsed",
     },
     "validation_facts": {"cycle_id": "c1", "fact_id": "g", "value": True},
+    "validation_questions": {
+        "question_id": "q9", "cycle_id": "c1", "checklist": "mcpm@2", "words": "How?",
+        "after_check": 1,
+    },
 }
 
 CHECK, UNIQUE, FOREIGN = (
@@ -89,6 +94,10 @@ BAD: list[tuple[str, dict[str, Any], type[Exception]]] = [
     ("validations", {"user_agent_product": "Acme\n"}, CHECK),
     ("validations", {"product_name": "Sync"}, UNIQUE),  # both tracks NULL
     ("validation_cycles", {"origin": "other"}, CHECK),
+    ("validation_questions", {"words": ""}, CHECK),
+    ("validation_questions", {"words": "x" * 4001}, CHECK),
+    ("validation_questions", {"answer": "x" * 4001}, CHECK),
+    ("validation_questions", {"cycle_id": "c0"}, FOREIGN),
     ("validation_cycles", {"number": 0}, CHECK),
     ("validation_cycles", {"number": 1}, UNIQUE),
     ("validation_cycles", {"closed_at": None}, UNIQUE),  # c1 is still open
@@ -481,7 +490,7 @@ async def test_check_picks_up_only_what_is_not_settled(db_conn: psycopg.AsyncCon
     assert ("read_demo", "demo1") in await _live(db_conn, vid)
 
 
-async def test_a_resubmit_copies_the_evidence_and_checks_it_again(
+async def test_a_resubmit_copies_the_evidence_and_what_was_said_about_it(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
     vid = await _new(db_conn)
@@ -517,10 +526,16 @@ async def test_a_resubmit_copies_the_evidence_and_checks_it_again(
     assert [(p["title"], p["file_id"]) for p in new.points] == [
         ("a", files["demo"]["file_id"]), ("Not in the demo", None),
     ]
-    assert (new.observations, new.facts["uses_genie"]["reason"]) == ([], "No Genie")
+    assert new.facts["uses_genie"]["reason"] == "No Genie"
+    came = [(o["item_id"], o["subject"], o["evidence"]["from_check"]) for o in new.observations]
+    assert came == [
+        ("connected.demo", files["demo"]["file_id"], 1), ("connected.docs", "partner", 1)]
+    assert await _status(db_conn, vid, "connected.docs") == "claimed"
     await record.create_work_for(db_conn, "check", cycle_id=new.cycle["cycle_id"])
-    # The copied demo is matched again, but not read again: its points came along
-    assert set(await _live(db_conn, vid)) == {
+    # The copied demo is not read again: its points came along. Nor compared for what was answered
+    live = await _live(db_conn, vid)
+    assert "connected.demo" not in live["match_evidence", files["demo"]["file_id"]]
+    assert set(live) == {
         ("match_evidence", files["demo"]["file_id"]),
         ("repo_review", files["repo_bundle"]["file_id"]),
     }
@@ -857,6 +872,7 @@ async def test_every_request_is_scoped_to_its_owner(db_conn: psycopg.AsyncConnec
         "value": True, "item_id": "connected.docs", "words": "w", "title": "t", "kind": "demo",
         "name": "n", "media_type": None, "size_bytes": 1, "sha256": SHA, "state": "confirmed",
         "volume_path": f"{PRIVATE}/x", "repo": "a/b", "package_id": "p1", "began": None,
+        "questions": [{"words": "Why?"}], "question_id": "q1", "answer": "Because",
     }
     ids = {"validation_id", "cycle_id", "file_id", "work_id", "package_id"}
     now = await record.get_validation(db_conn, vid, owner=OWNER)
@@ -881,7 +897,7 @@ async def test_every_request_is_scoped_to_its_owner(db_conn: psycopg.AsyncConnec
         # A caller that lost its owner is refused too, never let through unscoped
         for stranger in ("other@example.com", None):
             await _refused("not_found", function(db_conn, **given, owner=stranger))
-    assert len(scoped) == 20
+    assert len(scoped) == 23
     assert await record.get_manifest(db_conn, "p1", owner=OWNER) == {"score": 60}
     assert len(await record.request_check(db_conn, vid, owner=OWNER)) == 1
     assert set(await _live(db_conn, vid)) == {("read_demo", "demo1"), ("match_evidence", "demo1")}

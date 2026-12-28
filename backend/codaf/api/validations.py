@@ -11,6 +11,8 @@
   ``GET .../files/{file_id}/content`` plays a checked file back.
 * ``GET .../package`` is exactly what would be sent. ``approve`` and ``send`` go through
   ``validation/package.py``, the one door to the outbox; only this module may import it.
+* ``POST .../questions`` takes what the partner copied in from Databricks after a send. It opens
+  the next check, or adds to the open one. The app itself has no link to Databricks.
 * ``POST .../check`` creates work for everything that is not settled. A change that creates work,
   or sets a date, wakes the background runner (``validation/runner.py``) once it is committed.
 
@@ -54,6 +56,7 @@ from codaf.api.views import (
     ChecklistItemView,
     CitationView,
     ComparisonView,
+    CopiedQuestionView,
     EvidenceView,
     FactView,
     FileView,
@@ -69,6 +72,7 @@ from codaf.api.views import (
     PackageLeftOutPointView,
     PackageManifestView,
     PackagePointView,
+    PackageQuestionView,
     PackageView,
     PointView,
     Track,
@@ -119,6 +123,10 @@ _STEPS: Final[dict[str, tuple[Literal["you", "app", "databricks"], str]]] = {
     # Before either of the two above, while nobody said whether the item applies (#455)
     "answer_question": (
         "you", "Answer this first: {question} This item depends on it: {title}."
+    ),
+    # A question that the partner copied in (#451). Another one than the checklist's own, above
+    "answer_databricks": (
+        "you", "Answer the question you copied in from Databricks. It is about this item: {title}."
     ),
     "wait_for_checks": ("app", "Your evidence is being compared with the checklist."),
     "check_again": (
@@ -176,8 +184,32 @@ def _step(code: Any, item: Any = None, words: tuple[Any, str] | None = None) -> 
     who, text = words or _STEPS[code]
     return NextStepView(
         code=code, who=who, text=text.format(title=item.title) if item else text,
-        item_id=item.id if item else None, fact_id=None,
+        item_id=item.id if item else None, fact_id=None, question_id=None,
     )
+
+
+def _answer_databricks(now: Snapshot) -> NextStepView | None:
+    """The first copied question without an answer. The words never repeat what was pasted: the
+    agent reads them too."""
+    asked = next((q for q in now.questions if q["answer"] is None), None)
+    if asked is None:
+        return None
+    items = {r.item.id: r.item for r in now.results}
+    item = items.get(asked["item_id"])
+    title = _question_title(asked)
+    words = _STEPS["answer_databricks"][1]
+    if title is None:
+        words = words.partition(" It is about")[0]
+    step = NextStepView(
+        code="answer_databricks", who="you", text=words.format(title=title),
+        item_id=item.id if item else None, fact_id=None, question_id=asked["question_id"],
+    )
+    return step
+
+
+def _question_title(asked: Row) -> str | None:
+    item_id = asked["item_id"]
+    return package._item_of(asked["checklist"], item_id)["title"] if item_id else None
 
 
 def _ask(now: Snapshot, result: ItemResult) -> NextStepView:
@@ -187,7 +219,7 @@ def _ask(now: Snapshot, result: ItemResult) -> NextStepView:
     questions = {f.id: f.question for f in now.checklist.facts} if now.checklist else {}
     who, text = _STEPS["answer_question"]
     return NextStepView(
-        code="answer_question", who=who, item_id=result.item.id, fact_id=fact_id,
+        code="answer_question", who=who, item_id=result.item.id, fact_id=fact_id, question_id=None,
         text=text.format(question=questions[fact_id], title=result.item.title),
     )
 
@@ -457,6 +489,8 @@ def stage_and_next_step(
             "confirm_track", words=_SUGGESTION_COMES if "propose_track" in busy else None
         )
 
+    if asked := _answer_databricks(now):
+        return "prove", _also_paused(now, asked)
     if _PROVE_STOPS & set(now.stops):
         must = [r for r in now.results if r.item.must_pass]
         rest = [r for r in now.results if r.item.proof and not r.item.must_pass]
@@ -555,6 +589,7 @@ def _evidence_view(row: Row) -> EvidenceView:
         file_id=subject if source in FILE_SOURCES else None,
         commit_sha=subject if source == "repo" else None,
         words=_one(given.get("words"), str),
+        from_check=_one(given.get("from_check"), int),
         reasoning=_one(given.get("reasoning"), str),
         citations=_parts(CitationView, given.get("citations")),
         not_read=_strings(given.get("not_read")),
@@ -691,6 +726,13 @@ def validation_view(
             })
             for p in now.points
         ],
+        questions=[
+            CopiedQuestionView(
+                title=_question_title(q),
+                **{k: q[k] for k in ("question_id", "item_id", "words", "answer", "after_check")},
+            )
+            for q in now.questions
+        ],
         files=[
             FileView(**{**{k: f[k] for k in FileView.model_fields},
                         "received_at": f["received_at"].isoformat()})
@@ -765,6 +807,9 @@ def _manifest_view(manifest: dict[str, Any]) -> PackageManifestView:
         ],
         left_out_points=[PackageLeftOutPointView(**p) for p in manifest["left_out_points"]]
         if "left_out_points" in manifest else None,
+        questions=[
+            PackageQuestionView(**q) for q in manifest["questions_copied_by_partner"]
+        ] if "questions_copied_by_partner" in manifest else None,
         facts=[
             PackageFactView(fact_id=f["id"], value=f["value"], reason=f["reason"])
             for f in manifest["facts"]
@@ -809,6 +854,8 @@ _TEXTS = {
     "expectations": "The description",
     "reason": "The reason",
     "claim": "The answer",
+    "question": "The question",
+    "reply": "Your answer",
     "file_name": "The file name",
     "title": "The title",
     "detail": "The detail",
@@ -843,6 +890,14 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
     "fact_not_found": (404, "This checklist does not ask that question. Reload the page."),
     "item_not_found": (404, "This checklist has no such item for you to answer. Reload the page."),
     "no_open_cycle": (409, "This was already sent. Start a new check to change anything."),
+    "nothing_sent": (
+        409, "Nothing was sent yet, so there is nothing for Databricks to ask about. Send your"
+        " package first."
+    ),
+    "too_many_questions": (
+        409, f"One check can answer {record.MAX_QUESTIONS} questions. Put some of them together,"
+        " or remove one."
+    ),
     "track_not_confirmed": (409, "Confirm the partner type first."),
     "validation_exists": (
         409, "There is already a validation for this product and partner type. Open that one."
@@ -1101,6 +1156,19 @@ class ClaimBody(_Body):
     words: str = Field(description="At most 4000 characters")
 
 
+class CopiedQuestionBody(_Body):
+    words: str = Field(description="As the partner pasted it. At most 4000 characters")
+    item_id: str | None = Field(default=None, description="Left out: not about one item")
+
+
+class CopiedQuestionsBody(_Body):
+    questions: list[CopiedQuestionBody] = Field(description="At most 20 for one check")
+
+
+class QuestionAnswerBody(_Body):
+    answer: str = Field(description="At most 4000 characters")
+
+
 class ApprovePackageBody(_Body):
     manifest_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
@@ -1165,7 +1233,9 @@ async def _view(db: DbTarget, validation_id: str, request: Request) -> Validatio
 
 
 # Changes that neither create work nor set a date, so they give the runner no reason to look
-_NO_WORK = frozenset({record.mark_alert_seen, record.add_claim})
+_NO_WORK = frozenset({
+    record.mark_alert_seen, record.add_claim, record.answer_question, record.remove_question,
+})
 
 
 def _wake_runner(request: Request, reason: str) -> None:
@@ -1302,10 +1372,37 @@ async def open_cycle(validation_id: Id, request: Request) -> ValidationView:
     """What a "Check my latest code" button calls: start a new round of checking.
 
     Saving the same repo again keeps the commit that was reviewed, so this is how a newer commit is
-    looked at. The new cycle keeps the files, confirmed points, facts and repo; every item is
-    checked again, and an unsent cycle is closed.
+    looked at. The new cycle keeps the files, confirmed points, facts, repo, what the partner said,
+    and the answers about what did not change. The logs are searched again. An unsent cycle is
+    closed.
     """
     return await _write(request, record.open_resubmit, validation_id)
+
+
+@router.post("/{validation_id}/questions", response_model=ValidationView, status_code=201)
+async def add_questions(
+    validation_id: Id, body: CopiedQuestionsBody, request: Request
+) -> ValidationView:
+    """What Databricks asked after a send, as the partner copied it in. Opens a new check for it,
+    or adds to the open one."""
+    return await _write(
+        request, record.add_questions, validation_id,
+        [q.model_dump() for q in body.questions],
+    )
+
+
+@router.put("/{validation_id}/questions/{question_id}", response_model=ValidationView)
+async def answer_question(
+    validation_id: Id, question_id: Id, body: QuestionAnswerBody, request: Request
+) -> ValidationView:
+    return await _write(request, record.answer_question, validation_id, question_id, body.answer)
+
+
+@router.delete("/{validation_id}/questions/{question_id}", response_model=ValidationView)
+async def remove_question(
+    validation_id: Id, question_id: Id, request: Request
+) -> ValidationView:
+    return await _write(request, record.remove_question, validation_id, question_id)
 
 
 @router.post("/{validation_id}/alerts/{alert_id}/seen", response_model=ValidationView)

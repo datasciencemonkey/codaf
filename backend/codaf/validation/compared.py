@@ -111,6 +111,14 @@ def asked_with(now: Snapshot, source: str, subject: str | None) -> str:
     return ":".join(_sha(part) for part in (own, words, reader))
 
 
+def asked_the_same(asked: str, before: str, after: str) -> str:
+    """``asked`` for the next check's copy of the evidence. What was up to date in the check
+    before is up to date in the new one, and what was old stays old. The reader's part stays."""
+    parts = zip(asked.split(":"), before.split(":"), after.split(":"), strict=True)
+    own, words, (reader, _, _) = parts
+    return ":".join([*(new if was == then else was for was, then, new in (own, words)), reader])
+
+
 def _answers(now: Snapshot, source: str, subject: str | None) -> list[Row]:
     """The answers of ``source`` about ``subject``; the logs have none, but a name they were
     searched for."""
@@ -341,12 +349,15 @@ def no_longer_counts(now: Snapshot) -> list[tuple[Row, str]]:
         if last is None:
             continue
         row = answers[last]
+        first = row["evidence"].get("from_check")
+        if first and source == "repo" and row["commit_sha"] is None:
+            continue  # brought along, and the newest commit was not looked up yet
         evidence = (item_id, source, row["file_sha256"] or about)
         why = _replaced(now, row, answers[last + 1] if last + 1 < len(answers) else None)
         if why is None:
             still.add(evidence)
         else:
-            gone[evidence] = row, why
+            gone[evidence] = {**row, "check": first or row["check"]}, why
     return [gone[evidence] for evidence in gone if evidence not in still]
 
 
