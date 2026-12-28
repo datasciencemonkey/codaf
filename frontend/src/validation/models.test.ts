@@ -134,3 +134,9 @@ it("reads and writes moments, and never says a verdict", () => {
   expect(words.clock(72.9)).toBe("1:12");
   expect([...Object.values(words.STATUS).map((s) => s.word), ...Object.values(words.WHO), ...Object.values(words.EVIDENCE_SAYS)].join(" ")).not.toMatch(/\bpass|certif|verified/i);
 });
+
+it("says what kind of secret a text file had, also for a kind it does not know", () => {
+  expect(words.rejectedWords("secret_github_token")).toMatch(/looks like a GitHub token\. Take it out and upload the file again/);
+  expect(words.rejectedWords("secret_new_kind")).toMatch(/looks like a password or a token\. Take it out/);
+  expect(words.rejectedWords("another")).toMatch(/could not be opened/);
+});

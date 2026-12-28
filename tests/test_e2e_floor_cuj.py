@@ -2204,6 +2204,7 @@ def _check_validation_screens_379(
             page.get_by_role("button", name="Check again").click()
             _step("Read exactly what will be sent, then approve it.")
             page.get_by_role("button", name="Approve this package").wait_for()
+            page.get_by_text("for visible passwords or tokens").wait_for()
             missing = page.locator("[data-part=uncompared]")
             assert "demo_customer_walkthrough" in missing.inner_text()
             # What spoke against an item is there to read before the approval, and stops nothing

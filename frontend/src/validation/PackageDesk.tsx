@@ -158,6 +158,11 @@ export function PackageDesk({ sent, onSent, onLate }: { sent: PackageView | null
       {/* Sent already, and what was sent could not be read yet: all there is to do is to read it */}
       {late && <button type="button" className="fp-val-quiet fp-val-start" onClick={() => { latest.read(); read(); }}>Check again</button>}
       {!late && !stale && !approved && (
+        <p className="fp-val-note">
+          First look through your pictures, PDFs and videos for visible passwords or tokens. The app checks only text, and cannot find every password.
+        </p>
+      )}
+      {!late && !stale && !approved && (
         <div className="fp-val-row fp-val-actions">
           <Go type="button" primary busy={approving.busy} busyLabel="Approving" disabled={!now?.can_send} onClick={approve}>Approve this package</Go>
           <p className="fp-val-note">Approving does not send it. That is the next step.</p>

@@ -51,7 +51,7 @@ export function SetupVolumes({ primary, onDone }: { primary: boolean; onDone?():
     >
       <p className="fp-val-lede">
         First, and only once: make two volumes in your own workspace. Your uploads stay in the first. Only a package you approve goes to
-        the second.
+        the second, so that one has to be new or empty.
       </p>
       <div className="fp-val-pair">
         {field("catalog", "A catalog you can use", "main")}
