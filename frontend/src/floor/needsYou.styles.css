@@ -206,20 +206,6 @@ button.fp-card-bay {
   color: var(--warn);
 }
 
-/* A character that would not show (bidi, zero-width, control): drawn as its code point */
-.fp-hidden-char {
-  display: inline-block;
-  margin: 0 1px;
-  padding: 0 3px;
-  border: 1px dashed var(--warn-border);
-  border-radius: var(--radius);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  line-height: 16px;
-  color: var(--warn);
-  white-space: nowrap;
-}
-
 .fp-card-error {
   margin: 0;
   color: var(--err);
