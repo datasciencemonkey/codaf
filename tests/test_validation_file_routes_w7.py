@@ -564,7 +564,7 @@ async def test_a_page_that_is_behind_cannot_send_what_it_does_not_show(owner: Ow
     assert (await owner.client.post(at, **named)).json() == written.json()
     old = {"json": {"manifest_sha256": first}}
     assert await _code(owner.client.post(at, **old)) == (409, "no_open_cycle")
-    assert validations.ANSWERS["no_open_cycle"][1].startswith("This was already sent.")
+    assert "is already in your outbox." in validations.ANSWERS["no_open_cycle"][1]
     # And so it stays once a new check is open, whether or not that one has a package yet
     await owner.ok("POST", "/cycles")
     assert await _code(owner.client.post(at, **named)) == (409, "no_open_cycle")

@@ -402,7 +402,7 @@ def _questions(manifest: Row) -> str:
         ),
         _list(
             (_name(q["title"] or q["item_id"]) if q["item_id"] else "Not about one item")
-            + _note(f"Copied in after check {_text(q['after_check'])} was sent")
+            + _note(f"Copied in after check {_text(q['after_check'])}")
             + _words(q["words"], COPIED)
             + (_note("The partner did not answer this in words.") if q["answer"] is None
                else _words(q["answer"], PARTNER))

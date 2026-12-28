@@ -361,6 +361,32 @@ async def test_it_asks_the_open_question_and_holds_nothing_against_an_assumed_it
     assert told["next_step"]["what"].startswith("A file you uploaded speaks against this item")
 
 
+async def test_an_item_names_what_speaks_against_it_until_that_is_gone(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """#456: the agent named the right file, and took it back when asked."""
+    vid, item = await _ready(db_conn), "connected.oauth.u2m"
+
+    async def against() -> Any:
+        for i in (await _state(db_conn))["items_to_work_on"]:
+            if i["item_id"] == item:
+                return i.get("against")
+        return None
+
+    assert await against() is None
+    for n in range(4):
+        await _add_file(db_conn, vid, f"f{n}", "other", name=f"{EVIL} {n}.pdf")
+        await _observe(db_conn, vid, item, "document", f"f{n}", "contradicts")
+    names = [{"untrusted": f"{EVIL} {n}.pdf"} for n in range(4)]
+    assert await against() == {"files": names[:3], "more_files": 1}
+
+    for n in (0, 1):
+        await record.remove_file(db_conn, vid, f"f{n}", owner=OWNER)
+    await _observe(db_conn, vid, item, "document", "f2", "supports")  # its newest answer counts
+    await _observe(db_conn, vid, item, "log", "2026-12-01/2026-12-14", "contradicts")
+    assert await against() == {"files": names[3:], "also": ["the logs"]}
+
+
 async def test_an_approved_package_is_ready_to_send_as_on_the_screen(
     db_conn: psycopg.AsyncConnection,
 ) -> None:

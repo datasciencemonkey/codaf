@@ -14,7 +14,7 @@ Code: `_start_again`, `_carry_answers` and `add_questions` in `backend/codaf/val
   against is not cleared by a new check alone. The logs are always searched again, and the newest commit is looked up: if it is
   the same one, no model is asked. Until then the commit under review is the earlier one (`_commit_in_use`).
 - **Nothing can be approved or sent before that new look** (`compared.unfinished`, the stop `still_checking`), in every check after
-  the first. It counts once: a row that is done, failed for good, or found no rows yet lets the partner go on, so a check that can never
+  the first. It counts once: a row that is done, failed for good, had no warehouse, or found no rows yet lets the partner go on, so a check that can never
   work locks nobody out. The package then says from which check the answer is, and that it was not compared again.
   But a must-have that the last look spoke against still stops them, as in the check before.
 - **An answer is copied with what it was asked with, translated** (`asked_the_same`). The copy of a clip has a new id, and a point

@@ -1392,6 +1392,31 @@ def test_clearing_a_refused_token_keeps_a_newer_one() -> None:
 ITEM = "connected.uc.namespace"
 
 
+@pytest.mark.parametrize("code", ["no_running_warehouse", "warehouse_not_running", "http_503"])
+async def test_only_a_missing_warehouse_stays_named_while_it_is_tried_again(
+    rig: Rig, code: str
+) -> None:
+    """The package says it, and must not change with each try (#480)."""
+    await rig.validation()
+    await rig.work()
+    seen = []
+
+    async def do(work: Work, token: str, store: Store) -> None:
+        seen.append((await rig.row())["error_code"])
+        if len(seen) < 3:
+            raise TemporaryFailure(code)
+
+    await rig.make(do).start()
+    for n in range(1, 4):
+        await rig.settled(n)
+        if n < 3:
+            await rig.make_due()
+            rig.runners[0].kick("test")
+    kept = None if code == "http_503" else code
+    assert seen == [None, kept, kept]
+    assert (await rig.row())["error_code"] is None  # once the search worked
+
+
 class Renewal:
     """A validation whose package was sent with these statuses, and its renewal, now open."""
 
@@ -1400,11 +1425,14 @@ class Renewal:
         self.answers: dict[str, list[tuple[str, str]]] = {}
         self.error: Exception | None = None
 
-    async def open(self, **before: str) -> None:
+    async def open(self, *, answered: bool = True, **before: str) -> None:
+        """``answered``: the partner said that the product touches data, so ``ITEM`` applies."""
         rig = self.rig
         self.vid = await record.create_validation(
             rig.pool, partner_name="Acme", product_name="Sync", launched_by=OWNER)
         cycle = await record.confirm_track(rig.pool, self.vid, "connected_isv", owner=OWNER)
+        if answered:
+            await record.set_fact(rig.pool, self.vid, "touches_data", True, owner=OWNER)
         items = [{"id": i.replace("__", "."), "status": status} for i, status in before.items()]
         await rig.insert(
             "validation_packages", package_id="p1", cycle_id=cycle, state="written",
@@ -1471,6 +1499,20 @@ async def test_an_item_the_evidence_now_speaks_against_is_told_once(renewal: Ren
         renewal.rig.pool, renewal.vid, (await renewal.now()).alerts[-1]["alert_id"], owner=OWNER)
     await renewal.answer("w2", (ITEM, "contradicts"), file_id="f2")
     assert await renewal.alerts() == [("no_longer_compliant", ITEM)]
+
+
+@pytest.mark.parametrize("applies", [True, False])
+async def test_an_item_nobody_said_applies_no_longer_holds_only_after_a_yes(
+    renewal: Renewal, applies: bool
+) -> None:
+    await renewal.open(answered=False, **VERIFIED)
+    await renewal.answer("w1", (ITEM, "contradicts"))
+    assert await renewal.alerts() == []
+    await record.set_fact(
+        renewal.rig.pool, renewal.vid, "touches_data", applies, "It does not", owner=OWNER)
+    renewal.rig.runners[0].kick("test")  # as the route does after an answer
+    await renewal.settle()
+    assert await renewal.alerts() == ([("no_longer_compliant", ITEM)] if applies else [])
 
 
 @pytest.mark.parametrize("before", ["failed", "conflict", None])

@@ -381,7 +381,9 @@ async def test_a_look_that_cannot_be_made_locks_nobody_out(
     await record.set_fact(db_conn, vid, "writes_data", True, owner=OWNER)
     await record.open_resubmit(db_conn, vid, owner=OWNER)
     for state, error, waits, held in (
-        ("ready", None, None, True), ("waiting", "no_running_warehouse", "time", True),
+        ("ready", None, None, True), ("waiting", "http_503", "time", True),
+        ("waiting", "no_running_warehouse", "time", False),
+        ("ready", "no_running_warehouse", None, False),
         ("waiting", None, "time", False), ("failed", "no_running_warehouse", None, False),
         ("failed", "needs_grant", None, False),
     ):

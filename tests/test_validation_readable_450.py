@@ -301,9 +301,9 @@ def test_each_part_says_what_it_is() -> None:
         "What the partner told the app. These are claims, not evidence."
         "Title of i.claimed Must have (from check 1)We always doThe partner's words")
     assert part("Questions that this package answers").endswith(
-        "Title asked aboutCopied in after check 2 was sentHow do people sign in?Copied in by the"
+        "Title asked aboutCopied in after check 2How do people sign in?Copied in by the"
         " partner, as a question from DatabricksWith OAuthThe partner's wordsNot about one item"
-        "Copied in after check 1 was sentWhich regions?Copied in by the partner, as a question"
+        "Copied in after check 1Which regions?Copied in by the partner, as a question"
         " from DatabricksThe partner did not answer this in words.")
     assert "Does it show answers from Genie? (uses_genie)NoNo Genie" in part(
         "Answers that decide which items apply")
@@ -348,7 +348,7 @@ def test_a_layout_that_was_approved_can_still_be_made() -> None:
     assert {n: hashlib.sha256(canonical_json(_render(made[n], n))).hexdigest()
             for n in readable.LAYOUTS} == {
         1: "84bf9b03985076986cfdbf0c2e480e148136092da46e27d35ce0489a6f7f1225",
-        2: "1d93a104a552d7df0c65fe27a110d719e4c7c8ee7360200425c73b3bcf8435d0"}
+        2: "d50556fa55520974d603b223aae6760f800d644a69fdf5a84763d89be90f395e"}
 
 
 def test_a_check_that_compared_nothing_again_says_so_in_one_line() -> None:

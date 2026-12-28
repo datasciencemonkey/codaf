@@ -45,6 +45,7 @@ MAX_UNUSABLE: Final = 3
 # The proof source each kind of file is evidence for (a repo bundle is read as `repo`)
 FILE_SOURCE = {"demo": "demo", "diagram": "diagram", "other": "document"}
 
+NO_WAREHOUSE: Final = ("no_running_warehouse", "warehouse_not_running")
 _WHY: Final[dict[str, str]] = {
     "needs_grant": "The check needs access that the app did not have.",
     "permission_denied": "The check needs access that the app did not have.",
@@ -53,6 +54,7 @@ _WHY: Final[dict[str, str]] = {
     "no_running_warehouse": "No SQL warehouse was running.",
     "warehouse_not_running": "No SQL warehouse was running.",
 }
+_NO_WAREHOUSE = ("no_running_warehouse", "warehouse_not_running")
 _UNUSABLE = "The reader looked at it and gave no usable answer."
 _FAILED = "The check did not finish because of an error."
 _NO_ROWS = "Nothing was found in the logs so far."
@@ -241,8 +243,8 @@ def unfinished(now: Snapshot) -> list[Row]:
     Until each was made once, what is known about them is from an earlier check, so nothing may be
     approved or sent.
 
-    One that failed for good, or that found no rows yet and looks again later, was made: a check
-    that can never work holds nobody up.
+    One that failed for good, that found no rows yet and looks again later, or that had no
+    warehouse to run on was made: a check that can never work holds nobody up (#480).
     """
     if now.cycle["number"] == 1 or not now.is_open:
         return []
@@ -258,8 +260,9 @@ def unfinished(now: Snapshot) -> list[Row]:
             rows.setdefault(w["kind"], []).append(w)
     owed = []
     for its in rows.values():
-        waits = [w for w in its if w["state"] in ("ready", "running") or w["state"] == "waiting"
-                 and (w["error_code"] or w["waiting_for"] == "owner")]
+        waits = [w for w in its if w["error_code"] not in NO_WAREHOUSE and (
+            w["state"] in ("ready", "running")
+            or w["state"] == "waiting" and (w["error_code"] or w["waiting_for"] == "owner"))]
         if len(waits) == len(its):
             owed.append(its[-1])
     return owed
@@ -448,5 +451,6 @@ def _why(row: Row | None, item_id: str, source: str, unusable: bool) -> str:
             return _UNREACHABLE
         return _WHY.get(code, _FAILED)
     if row is not None and source == "log":
-        return _NO_ROWS
+        # With no warehouse nothing was looked for. The same words as once the tries are used up
+        return _WHY[code] if (code := row["error_code"]) in _NO_WAREHOUSE else _NO_ROWS
     return _UNUSABLE if unusable else _NOT_YET
