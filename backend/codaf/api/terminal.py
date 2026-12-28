@@ -11,7 +11,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
-from codaf.terminal.bearer_sidecar import OboTokenCache
+from codaf.auth.obo_cache import OboTokenCache
 from codaf.terminal.capacity import CapacityExceededError
 from codaf.terminal.manager import PtySessionManager
 from codaf.terminal.ug_wiring import UgTerminalProvisioner, disabled_terminal_status

@@ -1,3 +1,4 @@
+import { revealHidden } from "../floor/approvalText";
 import type { ChecklistItem, Evidence, FileKind, ItemStatus, PartnerType, ProofSource, Stop, ValidationStage, ValidationView } from "../api/validations";
 import type { MarkKind } from "../floor/StateMark";
 
@@ -137,3 +138,45 @@ export const megabytes = (bytes: number) => (bytes < 100_000 ? "under 0.1 MB" : 
 /** "a clip, a document or your logs". */
 export const either = (words: readonly string[]) =>
   words.length < 2 ? (words[0] ?? "") : `${words.slice(0, -1).join(", ")} or ${words[words.length - 1]}`;
+
+// Joiners (U+200C, U+200D) are part of the spelling in these scripts, and tie emoji together
+const JOINER = /^[\u200c\u200d]$/;
+const JOINED_SCRIPTS = ["Arabic", "Mongolian", "Devanagari", "Bengali", "Gurmukhi", "Gujarati", "Oriya", "Tamil", "Telugu", "Kannada", "Malayalam", "Sinhala", "Khmer", "Myanmar", "Syriac"];
+const JOINED_LETTER = new RegExp(`^(?=\\p{L})[${JOINED_SCRIPTS.map((s) => `\\p{Script=${s}}`).join("")}]$`, "u");
+const EMOJI = /^\p{Extended_Pictographic}$/u;
+/** A skin tone, or the sign that asks for the picture: part of the emoji before it. */
+const EMOJI_PART = /^[\p{Emoji_Modifier}\ufe0f]$/u;
+/** Picks another form of the character before it, and cannot be seen itself. */
+const VARIATION = /^[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]$/u;
+/** The flags of England, Scotland and Wales: the only names spelled with tag characters. */
+const TAG_FLAG = new RegExp(["gbeng", "gbsct", "gbwls"].map((id) => `\u{1f3f4}${[...id].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join("")}\u{e007f}`).join("|"), "u");
+
+const codeOf = (c: string) => `U+${c.codePointAt(0)!.toString(16).toUpperCase()}`;
+
+function belongs(chars: readonly string[], i: number): boolean {
+  const before = (skip: RegExp) => {
+    let at = i - 1;
+    while (at >= 0 && skip.test(chars[at])) at -= 1;
+    return chars[at] ?? "";
+  };
+  if (JOINER.test(chars[i])) return JOINED_LETTER.test(before(/^\p{M}$/u)) || (EMOJI.test(before(EMOJI_PART)) && EMOJI.test(chars[i + 1] ?? ""));
+  // After an emoji, in a keycap, or for a Han character that a name is written with a rarer form of
+  return EMOJI.test(chars[i - 1] ?? "") || chars[i + 1] === "\u20e3" || (chars[i] >= "\u{e0100}" && /^\p{Script=Han}$/u.test(chars[i - 1] ?? ""));
+}
+
+/**
+ * A partner's, product's or file's name as it is read: a character that would hide in the text or
+ * turn it around shows as its code point ("U+202E"), as it does in the rest of the app. One that
+ * the name is written with stays. Only for the screen: what is saved and sent is not touched.
+ */
+export function nameText(name: string): string {
+  const flags = name.match(new RegExp(TAG_FLAG, "gu")) ?? [];
+  const plain = (text: string) => {
+    const chars = [...text];
+    return chars.map((c, i) => {
+      if (!JOINER.test(c) && !VARIATION.test(c)) return revealHidden(c).map((part) => part.text).join("");
+      return belongs(chars, i) ? c : codeOf(c);
+    }).join("");
+  };
+  return name.split(TAG_FLAG).map((text, i) => plain(text) + (flags[i] ?? "")).join("");
+}

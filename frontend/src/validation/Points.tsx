@@ -4,7 +4,7 @@ import { DemoPlayer, type Cue, type RulerMark } from "./DemoPlayer";
 import { usePage } from "./page";
 import { Go, Outcome, Panel, Said } from "./parts";
 import { useDoing } from "./useValidation";
-import { clock, secondsOf } from "./words";
+import { clock, nameText, secondsOf } from "./words";
 
 export const demosOf = (view: ValidationView): ValidationFile[] => view.files.filter((f) => f.kind === "demo" && f.state === "checked");
 
@@ -189,7 +189,7 @@ export function DemoPanel({ player = true }: { player?: boolean }) {
             <div className="fp-val-clips" role="group" aria-label="Clips">
               {demos.map((f) => (
                 <button key={f.file_id} type="button" className="fp-val-clip" aria-pressed={f === file} onClick={() => { setFileId(f.file_id); setCue(null); }}>
-                  {f.name}
+                  {nameText(f.name)}
                 </button>
               ))}
             </div>

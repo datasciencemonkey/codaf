@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useApi } from "../api/context";
 import type { ValidationFile } from "../api/validations";
-import { clock } from "./words";
+import { clock, nameText } from "./words";
 
 /** Go to this moment. A new object goes there again. */
 export interface Cue {
@@ -82,7 +82,7 @@ export function DemoPlayer({
         onPlay={() => setPlaying(true)}
         playsInline
         preload="metadata"
-        aria-label={`Your demo, ${file.name}`}
+        aria-label={`Your demo, ${nameText(file.name)}`}
         onLoadedMetadata={(e) => {
           if (Number.isFinite(e.currentTarget.duration)) setLength(e.currentTarget.duration);
           goTo(cue);

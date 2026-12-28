@@ -18,7 +18,9 @@ Invariants every implementation keeps:
   metadata from older clients).
   ``invoke_mcp_tool`` keeps the read-only allowlist; writes wait for the owner's approval.
   In the validation app (developer mode off, #373) none of ``DEVELOPER_TOOLS`` is offered, and
-  the instructions name none of them.
+  the instructions name none of them. ``get_validation``, ``continue_validation``,
+  ``propose_validation`` and ``lookup_guidance`` (#380) are offered in both apps; none can set a
+  status, claim, approve or send.
 * **The Gate is never skipped.** ``dispatch_run(repo, intent)`` (#221) only creates a pending
   launch row naming one **unapproved** chat ticket (plus the repo's factory when the owner has
   none); the owner approves in the UI and the 6-check Gate runs as today. No tool can approve,
@@ -66,6 +68,11 @@ MAIN_AGENT_TOOLS: frozenset[str] = frozenset(
         "list_skills",
         "load_skill",
         "read_skill_files",
+        # #380: the validation part's, in both apps. They read, and wake work that already waits.
+        "get_validation",
+        "continue_validation",
+        "propose_validation",
+        "lookup_guidance",
     }
 )
 

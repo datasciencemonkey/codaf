@@ -67,21 +67,15 @@ CORE_INSIDE_A_PART = ("github.public_repo",)
 # The one module that may import both parts: it decides which of them loads
 CHOOSES_THE_PARTS = "editions"
 
-# Today's exceptions, (importer, imported). Never add one: this list only shrinks, and #394 is
-# done when it is empty.
-ALLOWED = frozenset(
-    {
-        ("runtime", "terminal.bearer_sidecar"),
-        ("validation.runner", "terminal.bearer_sidecar"),
-    }
-)
+# Exceptions, (importer, imported). There are none left (#394): never add one.
+ALLOWED: frozenset[tuple[str, str]] = frozenset()
 # Exceptions an open pull request brings, with its number. Each may be present or absent, so the
 # order they land in does not matter; move a landed one to ALLOWED.
 PENDING: dict[tuple[str, str], int] = {}
 # Developer modules the validation app still loads at boot. This list only shrinks too.
 LOADED_WITH_DEVELOPER_MODE_OFF = frozenset(
     """
-    github terminal terminal.bearer_sidecar terminal.bearer_source
+    github
     """.split()
 )
 
