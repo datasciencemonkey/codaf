@@ -114,6 +114,11 @@ If you see something else:
 
 ### How a validation goes
 
+Databricks reviews your product against the
+[Partner Well Architected Framework (PWAF)](https://isvpartners.databricks.com/docs/intro/intro), so
+it should follow it. The app's checklist covers the main public requirements, not all of it. Choose
+your partner type at the start, and the app lists what to record before you make the demo.
+
 1. **Describe** what the integration should do, in your own words.
 2. **Upload** the demo and the diagram. The app checks each file, then reads the demo and lists what
    it shows. You can play the recording at each of those moments before you confirm it.
