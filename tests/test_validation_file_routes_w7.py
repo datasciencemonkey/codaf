@@ -30,9 +30,9 @@ from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
 from codaf.protocols import FakeCredentialBroker
-from codaf.validation import compared, file_checks, package, record, volumes
+from codaf.validation import agent_state, compared, file_checks, package, record, volumes
 from codaf.validation.status import FILE_SOURCES
-from test_validation_file_checks_w7 import git, mp4, pdf, png
+from test_validation_file_checks_w7 import SECRETS, git, mp4, pdf, png
 
 BASE_URL, OWNER, TOKEN = "http://localhost:8000", "dev-owner", "owner-token-value"
 PRIVATE, OUTBOX = "/Volumes/main/pf/private", "/Volumes/main/pf/outbox"
@@ -702,6 +702,76 @@ async def test_a_file_name_is_not_logged(
     said = [r.getMessage() for r in caplog.records if BASE_URL not in r.getMessage()]  # the client
     assert any("http_request" in line for line in said)
     assert not any("Falcon" in line for line in said)
+
+
+# --- Passwords and tokens (#444) --------------------------------------------------------------
+
+
+async def test_a_secret_is_refused_everywhere_and_repeated_nowhere(
+    owner: Owner, caplog: pytest.LogCaptureFixture
+) -> None:
+    """In a file's name, a file and a typed answer: one kind each, so a find names its place."""
+    in_name, in_file, typed = (
+        SECRETS[k] for k in ("databricks_pat", "github_token", "aws_access_key")
+    )
+    replies: list[str] = []
+
+    async def refused(path: str, **given: Any) -> str:
+        reply = await owner.call("POST", path, **given)
+        replies.append(reply.text)
+        detail = reply.json()["detail"]
+        assert (reply.status_code, detail["code"]) == (409, "secret_found")
+        return str(detail["message"])
+
+    with caplog.at_level(logging.DEBUG):
+        await owner.ready()
+        kept = dict(owner.files_api.files)
+        words = await refused("/files", params={"kind": "other", "name": f"{in_name}.md"},
+                              content=b"notes")
+        assert "file's name" in words and "a Databricks token" in words
+        assert owner.files_api.files == kept  # refused before a byte was stored
+
+        await owner.upload("other", "setup.md", f"Use {in_file}\n".encode())
+        row = (await owner.rows())[-1]
+        with pytest.raises(file_checks.FileRefused) as caught:
+            await owner.check()
+        assert await record.mark_file_rejected(owner.pool, row["file_id"], caught.value.code)
+        view = await owner.ok("GET", "")
+        assert view["files"][-1]["reject_code"] == "secret_github_token"
+        assert "setup.md" not in json.dumps((await owner.ok("GET", "/package"))["manifest"])
+        async with owner.pool.connection() as conn:
+            state = await agent_state.read_state(
+                conn, owner=OWNER, settings=owner.app.state.settings, running=True)
+        replies += [json.dumps(view), json.dumps(state.told)]
+        assert "secret_github_token" in replies[-1]
+
+        await owner.ok("POST", "/items/connected.docs/claim", {"words": f"Try {typed}"})
+        sha256 = (await owner.ok("GET", "/package"))["manifest_sha256"]
+        words = await refused("/package/approve", json={"manifest_sha256": sha256})
+        assert "What you told us about" in words and "an AWS access key" in words
+        assert owner.files_api.within(OUTBOX) == {}
+
+        # The way out, to the end
+        await owner.ok("POST", "/items/connected.docs/claim", {"words": "Try dapiXXXXXXXX"})
+        sha256 = (await owner.ok("GET", "/package"))["manifest_sha256"]
+        await owner.ok("POST", "/package/approve", {"manifest_sha256": sha256})
+        await owner.ok("POST", "/package/send")
+
+    async with owner.pool.connection() as conn:
+        tables = [name for (name,) in await (await conn.execute(
+            "SELECT tablename FROM pg_tables WHERE schemaname = 'codaf' AND tablename LIKE"
+            " 'validation%%'")).fetchall()]
+        stored = {t: str(await (await conn.execute(
+            f"SELECT t::text FROM codaf.{t} t"  # noqa: S608
+        )).fetchall()) for t in tables}
+    # What the partner typed stays theirs, in the answer they typed it in, and in no other table
+    assert typed in stored.pop("validation_observations")
+    logged = [line for line in caplog.text.splitlines() if BASE_URL not in line]  # the client
+    assert any("audit_event" in line for line in logged)
+    (sent,) = owner.files_api.within(OUTBOX).values()
+    for secret in (in_name, in_file, typed):
+        assert secret not in "\n".join((*replies, *logged, *stored.values()))
+        assert secret.encode() not in sent
 
 
 # --- Several at once --------------------------------------------------------------------------

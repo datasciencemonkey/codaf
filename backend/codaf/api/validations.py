@@ -87,7 +87,7 @@ from codaf.api.views import (
 from codaf.db.pool import DbTarget, request_db_connection
 from codaf.observability import emit_security_audit
 from codaf.validation import compared, log_checks, package, record, volumes
-from codaf.validation.file_checks import MAX_BYTES
+from codaf.validation.file_checks import MAX_BYTES, secret_in
 from codaf.validation.gateway import AuthExpired, GatewayError, TemporaryFailure
 from codaf.validation.log_checks import USER_AGENT_HELP
 from codaf.validation.record import RecordError, Row, Snapshot
@@ -858,6 +858,11 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
     "bad_file_kind": (422, "Choose what the file is: a demo, a diagram, a git bundle or other."),
     "bad_start": (422, "Give the start time in seconds, zero or more."),
     "cannot_send": (409, "This is not ready to send. Finish what the checklist still needs."),
+    # ``package.SecretFound`` has better words: which kind, and where
+    "secret_found": (
+        409, "Something in the package looks like a password or a token. Take it out, then approve"
+        " the package again."
+    ),
     "not_approved": (409, "Review the package and approve it before you send it."),
     "package_changed": (
         409, "Something changed since the package was approved. Review it and approve it again."
@@ -928,12 +933,14 @@ def _storage_code(error: GatewayError) -> str:
             "too_large": "file_changed"}.get(error.code, "storage_refused")
 
 
-def _refusal(code: str, **more: Any) -> JSONResponse:
+def _refusal(code: str, *, words: str | None = None, **more: Any) -> JSONResponse:
     if code not in ANSWERS:
         logger.error("No answer for the refusal %s", code)
         code = "internal_error"
     status, message = ANSWERS[code]
-    return JSONResponse({"detail": {"code": code, "message": message, **more}}, status_code=status)
+    return JSONResponse(
+        {"detail": {"code": code, "message": words or message, **more}}, status_code=status
+    )
 
 
 # The database undid the whole change and says so. psycopg files both under ``OperationalError``,
@@ -953,6 +960,8 @@ class _Route(APIRoute):
                 return await handle(request)
             except package.CannotSend as exc:
                 return _refusal(exc.code, stops=exc.stops)
+            except package.SecretFound as exc:
+                return _refusal(exc.code, words=exc.words)
             except RecordError as exc:
                 return _refusal(exc.code)
             except GatewayError as exc:
@@ -1311,6 +1320,10 @@ async def upload_file(
     declared = request.headers.get("content-length", "")
     if declared.isdecimal() and int(declared[:20]) > cap:
         raise RecordError(f"{kind}_too_large")
+    if found := secret_in(name):  # the name is stored and sent too (#444)
+        raise package.SecretFound(
+            found, "The file's name", "Rename the file and upload it again."
+        )
     volumes.check_access(**access)
     async with request_db_connection(request) as conn:
         assert conn is not None

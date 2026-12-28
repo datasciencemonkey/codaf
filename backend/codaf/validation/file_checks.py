@@ -28,6 +28,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+from codaf.security.secret_patterns import SECRET_PATTERNS
 from codaf.source_tree.tree import EvidenceTreeError, _git
 from codaf.validation.gateway import TemporaryFailure
 
@@ -51,8 +52,29 @@ MAX_BUNDLE_HEADER_BYTES = 4 * 1024 * 1024
 MAX_DURATION_S = 24 * 60 * 60
 GIT_TIMEOUT_SECONDS = 60.0
 
+# What a secret of each shape in ``SECRET_SHAPES`` is called
+SECRET_WORDS = {
+    "databricks_pat": "a Databricks token",
+    "databricks_oauth_secret": "a Databricks OAuth secret",
+    "github_token": "a GitHub token",
+    "github_fine_grained": "a GitHub token",
+    "aws_access_key": "an AWS access key",
+    "private_key_pem": "a private key",
+    "openai_or_anthropic_key": "an OpenAI or Anthropic key",
+    "signed_token": "a sign-in token",
+    "url_password": "a web or database address with a password in it",
+    "labelled_password": "a password or a secret key",
+}
+
 # What is wrong, then what the partner can do about it.
 REFUSALS = {
+    **{
+        f"secret_{name}": (
+            f"The text has what looks like {words}. Take it out and upload the file again. If it is"
+            " not a real one, write <your-token> in its place."
+        )
+        for name, words in SECRET_WORDS.items()
+    },
     "file_changed": "The stored file is not the one that was uploaded. Upload it again.",
     "empty": "The file is empty. Choose another file.",
     "too_large": "The file is too large. Upload a shorter or smaller one.",
@@ -185,9 +207,89 @@ def _text(media_type: str) -> Callable[[bytes], CheckedFile]:
             raise FileRefused("not_text")
         if _PATCH.search(text.replace("\r\n", "\n").replace("\r", "\n")):
             raise FileRefused("patch")
+        if name := secret_in(text):
+            raise FileRefused(f"secret_{name}")
         return CheckedFile(media_type)
 
     return parse
+
+
+# --- passwords and tokens in text (#444) -----------------------------------------------------
+
+# Every pattern is written so that no text makes it slow: what repeats has a limit, or can only
+# start where the run of its letters does.
+SECRET_SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    *SECRET_PATTERNS,
+    ("databricks_oauth_secret", re.compile(r"\bdose[0-9a-fA-F]{24,}\b")),
+    ("signed_token", re.compile(
+        r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
+    )),
+    ("url_password", re.compile(
+        r"[A-Za-z0-9]://[^\s:/@]{0,100}:(?P<value>[^\s/@]{6,200})@"
+    )),
+    # Shape says nothing about a password, so only what is called one, and has a letter and a digit
+    ("labelled_password", re.compile(
+        r"(?i:passw(?:or)?d|passphrase|client[ _-]?secret|secret[ _-]?(?:access[ _-]?)?key"
+        r"|api[ _-]?key)[\"'`]?\s{0,5}[:=]{1,2}[*_]{0,2}\s{0,5}[\"'`]?"
+        r"(?P<value>[^\s\"'`,;]{8,200})"
+    )),
+)
+_NOT_A_VALUE = re.compile(
+    r"[$<{\[(%*/]"  # a variable, or <your-password>
+    r"|[A-Za-z_]\w*(?:\.\w+)+$"  # config.db.password
+    r"|[A-Z][A-Z0-9]*(?:[-_/][A-Z0-9]+)+$"  # DB_PASSWORD_1, AES-256-GCM
+    r"|\d+-[a-z]+$"  # 32-character
+)
+_PLACEHOLDER = re.compile(r"(?i)your|example|x{4}|placeholder|redacted|changeme|\.\.|\u2026")
+_NO_KEY_FOLLOWS = re.compile(r"""(?:\s|\\[nr]|["'+>|]){0,40}(?:[.\u2026<\[{$*`]|(?i:your|x{4}))""")
+
+
+# Python runs nothing else during one search, so a long text is searched a piece at a time. Each
+# piece reads on into the next, by more than the longest token.
+_SEARCH_CHARS, _SEARCH_OVERLAP = 500_000, 20_000
+
+
+def secret_in(text: str) -> str | None:
+    """The name in ``SECRET_SHAPES`` of the first secret found in ``text``, never the secret.
+
+    It stops a token that was left in by accident. It does not know a password without a label or
+    without a digit, a token of any other service, or one that is split, encoded or hidden.
+    """
+    for start in range(0, len(text), _SEARCH_CHARS):
+        end = start + _SEARCH_CHARS + _SEARCH_OVERLAP
+        for name, pattern in SECRET_SHAPES:
+            for match in pattern.finditer(text, start, end):
+                if not _is_placeholder(name, match):
+                    return name
+    return None
+
+
+def is_text(name: str) -> bool:
+    """Whether ``check_file`` reads a file with this name as text."""
+    return os.path.splitext(name)[1].lower() in (".md", ".txt")
+
+
+def _is_placeholder(name: str, match: re.Match[str]) -> bool:
+    if name == "private_key_pem":  # the pattern is only its first line
+        return _NO_KEY_FOLLOWS.match(match.string, match.end()) is not None
+    value = match.groupdict().get("value")
+    found = value or match.group()
+    if len(set(found[-16:].lower())) <= 2:  # XXXX, 0000
+        return True
+    if name == "signed_token":  # so long that any four letters turn up in a real one
+        return False
+    if _PLACEHOLDER.search(found):
+        return True
+    has_digit = any(c.isdigit() for c in found)
+    if value is None:  # an AWS key can be all letters; the others are too long to have no digit
+        return not has_digit and name != "aws_access_key"
+    return (
+        not has_digit
+        or not any(c.isalpha() for c in value)
+        or "(" in value
+        or "://" in value
+        or _NOT_A_VALUE.match(value) is not None
+    )
 
 
 # --- pictures --------------------------------------------------------------------------------
