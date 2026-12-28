@@ -2086,7 +2086,8 @@ def _answer_what_databricks_asked(
     panel.get_by_role("button", name="Open a new check on it").click()
     desk = page.locator(".fp-val-desk")
     page.get_by_role("heading", name=re.compile(
-        "^Answer the question you copied in from Databricks. It is about this item: A recorded demo\\."
+        "^Answer the question you copied in from Databricks. It is about this item: A recorded"
+        " demo\\."
     )).wait_for()
     page.wait_for_function("() => document.activeElement.id === 'val-next'")
     assert pasted.splitlines()[1] in desk.inner_text()
