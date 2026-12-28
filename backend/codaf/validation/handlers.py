@@ -269,7 +269,12 @@ class _Handlers:
                     await _observe(store, item["id"], "repo", commit, answer, now)
 
     async def log_check(self, work: Work, token: str, store: Store) -> None:
-        items = self._owed(await self._snapshot(work), work)
+        now = await self._snapshot(work)
+        items = self._owed(now, work)
+        said_before = {
+            o["item_id"] for o in compared.counting(now) if o["source"] == "log"
+            and o["observation"] != "not_found" and o["work_id"] != work.work_id
+        }
         settings = await record.get_settings(self._db)
         today = datetime.now(UTC).date()
 
@@ -288,6 +293,11 @@ class _Handlers:
             )
         except GatewayError as error:
             await keep(error.found)
+            # These were searched for in the whole window. What an earlier search said is over
+            await keep({
+                i: ("not_found", {**seen, "asked_with": compared.NO_ROWS_YET})
+                for i, seen in error.waiting.items() if i in said_before
+            })
             # For the owner: one item can fail while the row goes on waiting for the others
             if error.failed or work.input.get("failed_items"):
                 await store(_note, work.work_id, {"failed_items": error.failed})

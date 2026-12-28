@@ -569,7 +569,9 @@ async def _carry_answers(
     conn: psycopg.AsyncConnection, before: Snapshot, after: Snapshot, *, everything: bool
 ) -> None:
     """Copy the answers that count. ``from_check`` in the evidence says which check gave each
-    first. With ``everything`` only the partner's words, which nobody can ask again."""
+    first. With ``everything`` those about files stay behind, so they are asked again. What the
+    logs and the code said comes along all the same: it stands until the new look, and the new look
+    may not be possible."""
     paths = {f["volume_path"]: f["file_id"] for f in after.files}
     copies = {f["file_id"]: paths[f["volume_path"]] for f in before.files
               if f["state"] == "checked"}
@@ -579,14 +581,17 @@ async def _carry_answers(
         o for o in before.observations if o["observation"] == "unusable"
         and (o["subject"] in copies or o["source"] == "repo" and o["subject"] == commit)
     ]
-    kept = [o for o in compared.counting(before) if o["source"] == "partner" or not everything]
+    kept = [o for o in compared.counting(before)
+            if not everything or o["source"] not in FILE_SOURCE.values()]
     for o in sorted([*kept, *vain], key=lambda o: o["observation_id"]):
         source, subject = o["source"], o["subject"]
         copy = copies[subject] if source in FILE_SOURCE.values() else subject
         evidence = {"from_check": before.cycle["number"], **o["evidence"]}
         if source == "repo":
             evidence["code_of"] = _code_of(before.cycle, before.files)
-        if asked := evidence.get("asked_with"):
+            if everything:
+                evidence["ask_again"] = True
+        if source != "log" and (asked := evidence.get("asked_with")):
             evidence["asked_with"] = compared.asked_the_same(
                 asked, compared.asked_with(before, source, subject),
                 compared.asked_with(after, source, copy))
@@ -1211,7 +1216,8 @@ SELECT c.validation_id, c.number AS "check", c.checklist, c.commit_sha, c.sent_a
   c.closed_at, o.observation_id, o.item_id, o.source, o.subject, o.observation,
   jsonb_build_object('user_agent', o.evidence -> 'user_agent',
     'asked_with', o.evidence -> 'asked_with', 'moments', o.evidence -> 'moments',
-    'from_check', o.evidence -> 'from_check') AS evidence,
+    'from_check', o.evidence -> 'from_check',
+    'row_count', o.evidence -> 'row_count') AS evidence,
   f.name AS file_name, f.kind AS file_kind, f.sha256 AS file_sha256, f.state AS file_state
 FROM codaf.validation_cycles c
 JOIN codaf.validation_observations o ON o.cycle_id = c.cycle_id
@@ -1267,7 +1273,7 @@ async def _snapshots(
         " observed_at, CASE WHEN %s THEN evidence ELSE"
         " jsonb_build_object('user_agent', evidence -> 'user_agent',"
         " 'asked_with', evidence -> 'asked_with', 'from_check', evidence -> 'from_check',"
-        " 'code_of', evidence -> 'code_of') END AS evidence"
+        " 'code_of', evidence -> 'code_of', 'ask_again', evidence -> 'ask_again') END AS evidence"
         " FROM codaf.validation_observations WHERE cycle_id = ANY(%s) ORDER BY observation_id",
         evidence, cycle_ids,
     )
@@ -1783,6 +1789,11 @@ async def open_renewal(db: DbTarget, validation_id: str) -> str | None:
                 "DELETE FROM codaf.validation_observations WHERE cycle_id = %s"
                 " AND source <> 'partner' AND evidence ? 'from_check'", (previous["cycle_id"],))
             if gone.rowcount:
+                # The looks that were made are not those of this fresh start (``unfinished``)
+                await conn.execute(
+                    "UPDATE codaf.validation_work SET state = 'cancelled' WHERE cycle_id = %s"
+                    " AND kind IN ('log_check', 'repo_review') AND state IN ('done', 'failed')",
+                    (previous["cycle_id"],))
                 await raise_alert(conn, previous["cycle_id"], "lapsed")
                 await create_work_for(conn, "cycle_copied", cycle_id=previous["cycle_id"])
             return None

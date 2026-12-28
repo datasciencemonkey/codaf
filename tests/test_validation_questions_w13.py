@@ -10,16 +10,18 @@ from typing import Any
 
 import psycopg
 import pytest
+from psycopg.types.json import Jsonb
 
 from codaf.api.validations import _manifest_view, stage_and_next_step, validation_view
 from codaf.validation import compared, package, record
 from codaf.validation.agent_state import MAX_STATE_BYTES
 from codaf.validation.gateway import PermanentFailure
+from codaf.validation.log_checks import CHECKS
 from codaf.validation.package import build_manifest
 from test_validation_agent_w12 import EVIL, _state
 from test_validation_api_w6 import OWNER as API_OWNER
 from test_validation_api_w6 import ROOT, _app, _client
-from test_validation_handlers_w9 import Case, case, rig  # noqa: F401 - fixtures
+from test_validation_handlers_w9 import API, SQL, Case, case, rig  # noqa: F401 - fixtures
 from test_validation_order_w9 import PATTERNS, World, _hashed
 from test_validation_package_w7 import (
     AGENT,
@@ -476,8 +478,7 @@ async def test_check_everything_again_and_a_newer_reader_ask_what_they_say(
     assert world.calls == first + 1
     await record.open_resubmit(case.db, case.vid, everything=True, owner=OWNER)
     now = await case.now()
-    assert [(o["source"], o["evidence"]["from_check"]) for o in now.observations] == [
-        ("partner", 1)]
+    assert {o["source"] for o in now.observations} == {"partner", "log"}
     assert not now.can_send and "still_checking" in now.stops
     await world.settle()
     now = await case.now()
@@ -518,3 +519,91 @@ async def test_an_approval_before_the_new_look_is_refused_with_what_to_wait_for(
         said = reply.json()["detail"]
         assert (reply.status_code, said["stops"]) == (409, ["still_checking"])
         assert "looked at again" in said["message"] and "only once" in said["message"]
+
+
+@pytest.mark.parametrize(("source", "state", "error", "waits"), [
+    ("log", "waiting", "no_running_warehouse", "time"),
+    ("log", "failed", "no_running_warehouse", None),
+    ("log", "failed", "needs_grant", None), ("repo", "failed", "http_404", None),
+    ("repo", "failed", "needs_grant", None),
+])
+async def test_checking_everything_again_clears_nothing_if_the_new_look_cannot_be_made(
+    db_conn: psycopg.AsyncConnection, source: str, state: str, error: str, waits: str | None
+) -> None:
+    vid = await _ready(db_conn)
+    await record.set_fact(db_conn, vid, "writes_data", True, owner=OWNER)
+    kind, item = ("log_check", BULK_ITEM) if source == "log" else ("repo_review", CODE_ITEM)
+    if source == "repo":
+        await record.set_source(db_conn, vid, repo="acme/a", commit_sha=COMMIT, owner=OWNER)
+    await _observe(db_conn, vid, item, source, COMMIT if source == "repo" else "1/2",
+                   "contradicts", user_agent=AGENT,
+                   asked_with=compared.asked_with(await _snap(db_conn, vid), source, COMMIT))
+    await record.open_resubmit(db_conn, vid, everything=True, owner=OWNER)
+    await _row(db_conn, kind, state, error, waits)
+    now = await _snap(db_conn, vid)
+    assert "must_pass_failed" in now.stops
+    # And it is owed a new look, also if the commit turns out to be the same
+    (row,) = [w for w in now.work if w["kind"] == kind]
+    if source == "repo":
+        await db_conn.execute("UPDATE codaf.validation_cycles SET commit_sha = %s"
+                              " WHERE number = 2", (COMMIT,))
+        now = await _snap(db_conn, vid)
+    assert item in compared.owed(now, kind, {**row["input"], "commit_sha": COMMIT}
+                                 if source == "repo" else row["input"], row["work_id"])
+
+
+@pytest.mark.parametrize("answer", ["no rows", "no warehouse"])
+async def test_a_search_that_found_no_rows_replaces_what_the_logs_said_before(
+    case: Case, answer: str  # noqa: F811
+) -> None:
+    """A real search over the whole window does; one that could not run replaces nothing. It goes on
+    looking all the same, because logs come late."""
+    await case.open()
+    await case.sql("UPDATE codaf.validations SET user_agent_product = 'Acme_Sync'")
+    for item, said in ((SQL, "contradicts"), (API, "supports")):
+        await _observe(case.db, case.vid, item, "log", "1/2", said, user_agent="Acme_Sync")
+    await record.open_resubmit(case.db, case.vid, owner=OWNER)
+    if answer == "no warehouse":
+        case.fake.sql.warehouses = [{"id": "w1", "state": "STOPPED"}]
+    for _ in range(2):  # the second look, an hour later, adds nothing
+        await case.run()
+        await case.rig.make_due()
+    now = await case.now()
+    logs = {o["item_id"]: o["observation"] for o in compared.counting(now) if o["source"] == "log"}
+    earlier = [(e["check"], e["why"], [i["id"] for i in e["items"]])
+               for e in build_manifest(now)[0]["earlier_contradictions"]]
+    if answer == "no warehouse":
+        assert (logs[SQL], logs[API], earlier) == ("contradicts", "supports", [])
+        return
+    assert (logs[SQL], logs[API]) == ("not_found", "not_found")
+    assert earlier == [(1, "The logs were searched again and had no rows.", [SQL])]
+    assert "still_checking" not in now.stops
+    assert {w["state"] for w in now.work if w["kind"] == "log_check"} == {"waiting"}
+    assert len([o for o in now.observations if o["item_id"] == SQL]) == 2
+    assert SQL in {m["item_id"] for m in compared.not_compared(now)}  # nothing was found so far
+    # The same row still finds rows that come late, and the next check brings all of it along
+    case.fake.sql.answers = {CHECKS[SQL].sql: [3, 3, 0]}
+    await case.run()
+    assert len((await case.now()).work) == len(now.work)
+    await record.open_resubmit(case.db, case.vid, owner=OWNER)
+    logs = {o["item_id"]: o["observation"] for o in compared.counting(await case.now())}
+    assert (logs[SQL], logs[API]) == ("supports", "not_found")
+
+
+async def test_the_yearly_check_waits_for_a_new_look_at_the_same_code(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    vid = await _ready(db_conn)
+    await record.set_source(db_conn, vid, repo="acme/a", commit_sha=COMMIT, owner=OWNER)
+    await _observe(db_conn, vid, CODE_ITEM, "repo", COMMIT)
+    await record.open_resubmit(db_conn, vid, owner=OWNER)
+    await db_conn.execute("UPDATE codaf.validation_cycles SET commit_sha = %s WHERE number = 2",
+                          (COMMIT,))
+    await db_conn.execute("UPDATE codaf.validation_work SET input = input || %s"
+                          " WHERE kind = 'repo_review'", (Jsonb({"commit_sha": COMMIT}),))
+    await _looked_at(db_conn)
+    assert "still_checking" not in (await _snap(db_conn, vid)).stops
+    await db_conn.execute("UPDATE codaf.validations SET next_check_at = NOW()")
+    await record.open_renewal(db_conn, vid)
+    assert {w["kind"] for w in compared.unfinished(await _snap(db_conn, vid))} == {
+        "log_check", "repo_review"}

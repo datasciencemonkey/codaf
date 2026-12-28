@@ -192,7 +192,8 @@ class World:
                  o["evidence"].get("user_agent")): o["evidence"].get("read")
                 for o in now.observations if o["observation"] != "unusable"
                 # A search of the check before counts, and is made again
-                and not (o["source"] == "log" and o["evidence"].get("from_check"))}
+                and not (o["source"] == "log" and o["evidence"].get("from_check"))
+                and not o["evidence"].get("ask_again")}
         due = {r.item.id for r in now.results if r.status != "not_applicable"}
         reads = {(source, subject): what for source, subject, what, _ in read}
         missing = {
