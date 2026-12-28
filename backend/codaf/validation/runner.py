@@ -33,6 +33,7 @@ from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
+from codaf.auth.obo_cache import OboTokenCache
 from codaf.db.leader import (
     VALIDATION_ADVISORY_LOCK_KEY,
     DsnSource,
@@ -42,7 +43,6 @@ from codaf.db.leader import (
     PostgresLeaderLease,
     fenced_tx,
 )
-from codaf.terminal.bearer_sidecar import OboTokenCache
 from codaf.validation import record
 from codaf.validation.gateway import AccessDenied, AuthExpired, GatewayError, TemporaryFailure
 from codaf.validation.status import ItemResult, Observation, _is_current
