@@ -329,6 +329,7 @@ function manifestOf(v: FakeValidation, view: ValidationView): Manifest {
     facts: Object.entries(v.facts).map(([fact_id, f]) => ({ fact_id, value: f.value, reason: f.value ? null : f.reason })),
     items: view.items.map((i) => ({
       item_id: i.item_id, title: i.title, must_pass: i.must_pass, status: i.status, claim: i.evidence.find((e) => e.source === "partner")?.words ?? null,
+      unanswered: i.status === "not_applicable" ? [] : i.applies_when.filter((f) => !(f in v.facts)),
       evidence: i.evidence.filter((e) => e.source !== "partner").map((e) => ({
         source: e.source, answer: e.answer, file_id: e.file_id, moments: e.moments.map(({ start_s, end_s }) => ({ start_s, end_s })),
       })),

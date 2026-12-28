@@ -2289,6 +2289,10 @@ def _check_validation_screens_379(
             assert "2 points, 1 reworded, 1 left out" in told
             for text in ("Lists my tables", "Lists all tables", "Runs a SQL query <img", "At 0:44"):
                 assert text in told
+            # An item that applies only because its question was not answered says so (#455)
+            page.locator("[data-part=items] > summary").click()
+            page.locator("[data-part=items]").get_by_text("You did not answer: ").first.wait_for()
+            page.locator("[data-part=items] > summary").click()
             _shot("uncompared-package")
             _everything_was_shown(pg_dsn)
             page.evaluate("window.dispatchEvent(new Event('focus'))")

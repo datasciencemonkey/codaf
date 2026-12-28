@@ -87,6 +87,8 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
     const file = m.files.find((f) => f.file_id === id);
     return file ? nameText(file.name) : gone ? `${nameText(gone.name)}, which you withdrew` : "a file that is not in this package";
   };
+  const questionOf = (id: string) => facts.find((q) => q.fact_id === id)?.question ?? id;
+  const open = [...new Set(m.items.flatMap((i) => i.unanswered ?? []))];
   const uncompared = m.not_compared ?? [];
   const earlier = m.earlier_contradictions ?? [];
   const by = (author: ReturnType<typeof authorOf>) => m.points.filter((p) => authorOf(p) === author);
@@ -178,6 +180,7 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
             <li key={i.item_id}>
               {i.title}{i.must_pass && <strong> Must have</strong>}
               <span className="fp-val-seen">{STATUS[i.status].word}</span>
+              {(i.unanswered ?? []).map((id) => <span className="fp-val-seen" key={id}>You did not answer: {questionOf(id)}</span>)}
               {i.evidence.map((e, n) => (
                 <span className="fp-val-seen" key={n}>
                   {EVIDENCE_FROM[e.source]} {EVIDENCE_SAYS[e.answer]}
@@ -194,7 +197,7 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
           <ul className="fp-val-plain">
             {m.facts.map((f) => (
               <li key={f.fact_id}>
-                {facts.find((q) => q.fact_id === f.fact_id)?.question ?? f.fact_id}
+                {questionOf(f.fact_id)}
                 <span className="fp-val-seen">{f.value ? "Yes" : "No"}{f.reason && `. ${f.reason}`}</span>
               </li>
             ))}
@@ -250,6 +253,7 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
               .map((i) => <Fragment key={i.item_id}><dt>{i.title ?? "An item of an earlier checklist"}</dt><dd className="fp-val-mono">{i.item_id}</dd></Fragment>)}
             {m.items.map((i) => <Fragment key={i.item_id}><dt>{i.title}</dt><dd className="fp-val-mono">{i.item_id}</dd></Fragment>)}
             {m.facts.map((f) => <Fragment key={f.fact_id}><dt>{facts.find((q) => q.fact_id === f.fact_id)?.question ?? "Question"}</dt><dd className="fp-val-mono">{f.fact_id}</dd></Fragment>)}
+            {open.map((id) => <Fragment key={id}><dt>{questionOf(id)}</dt><dd className="fp-val-mono">{id}</dd></Fragment>)}
           </dl>
         </details>
       </Fold>
