@@ -22,7 +22,7 @@ const partsOf = (m: Manifest): Record<Part, unknown> => ({
   description: [m.partner_name, m.product_name, m.track, m.expectations],
   files: m.files,
   points: [m.points, m.left_out_points ?? []],
-  facts: m.facts,
+  facts: [m.facts, m.fact_questions ?? []],
   uncompared: m.not_compared ?? [],
   earlier: m.earlier_contradictions ?? [],
   items: [m.score, m.items.map(({ claim: _, ...i }) => i)],
@@ -94,7 +94,8 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
     const file = m.files.find((f) => f.file_id === id);
     return file ? nameText(file.name) : gone ? `${nameText(gone.name)}, which you withdrew` : "a file that is not in this package";
   };
-  const questionOf = (id: string) => facts.find((q) => q.fact_id === id)?.question ?? id;
+  // As the package has it. An older one has only the ids
+  const questionOf = (id: string) => (m.fact_questions ?? facts).find((q) => q.fact_id === id)?.question ?? id;
   const open = [...new Set(m.items.flatMap((i) => i.unanswered ?? []))];
   const uncompared = m.not_compared ?? [];
   const earlier = m.earlier_contradictions ?? [];
@@ -269,7 +270,7 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
             {earlier.flatMap((e) => e.items).filter((i, n, all) => !m.items.some((now) => now.item_id === i.item_id) && all.findIndex((x) => x.item_id === i.item_id) === n)
               .map((i) => <Fragment key={i.item_id}><dt>{i.title ?? "An item of an earlier checklist"}</dt><dd className="fp-val-mono">{i.item_id}</dd></Fragment>)}
             {m.items.map((i) => <Fragment key={i.item_id}><dt>{i.title}</dt><dd className="fp-val-mono">{i.item_id}</dd></Fragment>)}
-            {m.facts.map((f) => <Fragment key={f.fact_id}><dt>{facts.find((q) => q.fact_id === f.fact_id)?.question ?? "Question"}</dt><dd className="fp-val-mono">{f.fact_id}</dd></Fragment>)}
+            {m.facts.map((f) => <Fragment key={f.fact_id}><dt>{questionOf(f.fact_id)}</dt><dd className="fp-val-mono">{f.fact_id}</dd></Fragment>)}
             {open.map((id) => <Fragment key={id}><dt>{questionOf(id)}</dt><dd className="fp-val-mono">{id}</dd></Fragment>)}
           </dl>
         </details>

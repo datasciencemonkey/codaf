@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:9c935c237c28a1223bf3b6f1ed3fea348537da5ab86d1d69b969ab7ec33b210d
+// shared/openapi.json sha256:9e9208c07ce68e9e1f4dc36a18a2afcfe8356e6134d2ee0631f9d91e7fb77d1e
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -7177,8 +7177,8 @@ export interface components {
         };
         /**
          * PackageApprovalEndedView
-         * @description Why an approval no longer counts: the contents are others. A new version of the app alone
-         *     never ends one.
+         * @description Why an approval no longer counts: the contents are others, or the outbox is. A new version
+         *     of the app alone never ends one.
          */
         PackageApprovalEndedView: {
             /**
@@ -7186,7 +7186,15 @@ export interface components {
              * @description Of the app that ran when the owner approved
              */
             app_version: string;
-            /** Changes */
+            /**
+             * Outbox Changed
+             * @description A send that failed may have left it in the outbox used before
+             */
+            outbox_changed: boolean;
+            /**
+             * Changes
+             * @description Empty if only the outbox is another one
+             */
             changes: components["schemas"]["PackageChangeView"][];
         };
         /** PackageChangeView */
@@ -7443,6 +7451,11 @@ export interface components {
             items: components["schemas"]["PackageItemView"][];
             /** @description Null: a package from before it had any */
             pages: components["schemas"]["PackagePagesView"] | null;
+            /**
+             * Fact Questions
+             * @description The words of the questions that facts and items name by id. Null: a package from before it had them
+             */
+            fact_questions: components["schemas"]["PackageQuestionView"][] | null;
             /** Commit Sha */
             commit_sha: string | null;
             /**
@@ -7524,6 +7537,16 @@ export interface components {
             clip_withdrawn: boolean | null;
             /** Start S */
             start_s: number | null;
+        };
+        /** PackageQuestionView */
+        PackageQuestionView: {
+            /** Fact Id */
+            fact_id: string;
+            /**
+             * Question
+             * @description As the checklist of this check has it
+             */
+            question: string;
         };
         /**
          * PackageView
