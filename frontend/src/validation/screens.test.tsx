@@ -110,7 +110,7 @@ describe("from nothing to a demo", () => {
 });
 
 describe("one validation", () => {
-  const STEPS = ["describe", "upload", "diagram", "points", "type", "prove", "fix"];
+  const STEPS = ["describe", "upload", "diagram", "points", "type", "prove", "fix", "sent"];
   it("shows the server's next step on every stage, with one action, and never a verdict", async () => {
     const api = createFakeApi("validations");
     for (const { id } of api.fake.world.validations.list) {
@@ -375,7 +375,7 @@ describe("one validation", () => {
 
   it("is read-only once sent", async () => {
     app(createFakeApi("validations"), "/sent");
-    await next(/A partner engineer makes the final decision/);
+    await next(/^Databricks does not have your package yet/);
     for (const stage of ["Describe", "Show", "Prove"]) {
       fireEvent.click(button(new RegExp(`^${stage} ?done$`)));
       expect(screen.queryByText("Show next")).toBeNull();
@@ -389,7 +389,7 @@ describe("one validation", () => {
     v.facts = {};
     v.evidence = {};
     app(api, "/sent");
-    await next(/A partner engineer makes the final decision/);
+    await next(/^Databricks does not have your package yet/);
     await press(/^Prove ?done$/);
     const asks = (await api.validations.get("sent")).items.map((i) => i.ask);
     const rows = document.querySelectorAll<HTMLElement>('[data-group="todo"] .fp-val-check');

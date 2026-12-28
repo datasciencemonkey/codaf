@@ -1,8 +1,6 @@
 import type { ValidationSummary } from "../api/validations";
 import { Mark, Score } from "./parts";
-import { nameText, STAGES, typeName } from "./words";
-
-const stageName = (v: ValidationSummary) => (v.sent_at ? "Sent" : (STAGES.find((s) => s.id === v.stage)?.name ?? ""));
+import { nameText, stageName, STAGES, typeName } from "./words";
 
 function Task({ task, href }: { task: ValidationSummary; href: string }) {
   const at = task.sent_at ? STAGES.length : STAGES.findIndex((s) => s.id === task.stage);
@@ -43,7 +41,9 @@ function Task({ task, href }: { task: ValidationSummary; href: string }) {
 
 /** Every validation, one card each (#379), under the one that needs the partner most recently. */
 export function TaskList({ tasks, hrefOf, newHref }: { tasks: readonly ValidationSummary[]; hrefOf(id: string): string; newHref: string }) {
-  const next = tasks.find((t) => t.next_step.who === "you");
+  const mine = tasks.filter((t) => t.next_step.who === "you");
+  // Once sent, only the partner knows if they told Databricks: what is still open comes first
+  const next = mine.find((t) => t.sent_at === null) ?? mine[0];
   return (
     <>
       <header className="fp-val-top fp-val-top-row">

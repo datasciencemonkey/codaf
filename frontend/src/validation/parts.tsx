@@ -68,7 +68,7 @@ export function Go({
   );
 }
 
-export function Copy({ text, label = "Copy" }: { text: string; label?: string }) {
+export function Copy({ text, label = "Copy", primary = false }: { text: string; label?: string; primary?: boolean }) {
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
   const back = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(back.current), []);
@@ -83,7 +83,7 @@ export function Copy({ text, label = "Copy" }: { text: string; label?: string })
     back.current = window.setTimeout(() => setState("idle"), 2000);
   };
   return (
-    <button type="button" className="fp-val-quiet" onClick={() => void copy()}>
+    <button type="button" className={primary ? "fp-next-action fp-val-go" : "fp-val-quiet"} onClick={() => void copy()}>
       <span aria-live="polite">{state === "copied" ? "Copied" : state === "failed" ? "Select it and copy" : label}</span>
     </button>
   );
