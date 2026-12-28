@@ -402,6 +402,12 @@ async def test_the_package_shown_is_the_one_that_is_sent(owner: Owner) -> None:
         p for p in (await owner.ok("GET", ""))["points"] if p["state"] == "proposed"
     ]
     assert (first["edited"], first["read_as"]) == (False, None)
+    now = await owner.ok("GET", "/package")
+    assert not now["can_send"] and "points_not_confirmed" in now["stops"]
+    reply = await owner.client.post(
+        f"{ROOT}/{owner.vid}/package/approve", json={"manifest_sha256": now["manifest_sha256"]})
+    assert reply.status_code == 409
+    assert "Confirm what the demo shows, or correct it" in reply.json()["detail"]["message"]
     await owner.ok(
         "PUT", f"/points/{first['point_id']}", {"state": "confirmed", "title": "Uses OAuth"}
     )
@@ -435,7 +441,8 @@ async def test_the_package_shown_is_the_one_that_is_sent(owner: Owner) -> None:
         (p["title"], p["source"], p["edited"], p["read_as"]) for p in shown["points"]
     ] == [("Uses OAuth", "demo", True, "Signs in"), ("Reads a table", "partner", False, None)]
     assert shown["left_out_points"] == [
-        {"title": None, "read_as": "Shows a name", "file_id": demo, "start_s": 2.0}
+        {"title": None, "read_as": "Shows a name", "answered": True, "file_id": demo,
+         "clip_withdrawn": False, "start_s": 2.0}
     ]
     items = {i["item_id"]: i for i in shown["items"]}
     assert items["connected.docs"]["claim"] == "We do"

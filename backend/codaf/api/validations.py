@@ -966,6 +966,12 @@ def _storage_code(error: GatewayError) -> str:
             "too_large": "file_changed"}.get(error.code, "storage_refused")
 
 
+_POINTS_FIRST = (
+    "A moment of your demo still needs your answer. Confirm what the demo shows, or correct it,"
+    " then approve the package."
+)
+
+
 def _refusal(code: str, *, words: str | None = None, **more: Any) -> JSONResponse:
     if code not in ANSWERS:
         logger.error("No answer for the refusal %s", code)
@@ -992,7 +998,8 @@ class _Route(APIRoute):
             try:
                 return await handle(request)
             except package.CannotSend as exc:
-                return _refusal(exc.code, stops=exc.stops)
+                words = _POINTS_FIRST if "points_not_confirmed" in exc.stops else None
+                return _refusal(exc.code, words=words, stops=exc.stops)
             except package.SecretFound as exc:
                 return _refusal(exc.code, words=exc.words)
             except RecordError as exc:

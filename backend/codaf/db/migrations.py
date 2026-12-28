@@ -1298,11 +1298,15 @@ MIGRATION_V212_SQL: tuple[str, ...] = (
 MIGRATION_V213_SQL: tuple[str, ...] = (
     # #442: what the demo's reader wrote, kept once the partner answers the point. NULL on an
     # answered one: it was answered before this, and the reader's text may be gone.
+    # withdrawn_file_id: the clip of an earlier check that this came from, which did not come along.
+    # never_answered: dismissed because its clip was withdrawn, not by the partner.
     """
     ALTER TABLE codaf.validation_points
         ADD COLUMN IF NOT EXISTS reader_title TEXT
             CHECK (char_length(reader_title) BETWEEN 1 AND 200),
-        ADD COLUMN IF NOT EXISTS reader_detail TEXT CHECK (char_length(reader_detail) <= 2000)
+        ADD COLUMN IF NOT EXISTS reader_detail TEXT CHECK (char_length(reader_detail) <= 2000),
+        ADD COLUMN IF NOT EXISTS withdrawn_file_id TEXT,
+        ADD COLUMN IF NOT EXISTS never_answered BOOLEAN NOT NULL DEFAULT FALSE
     """,
 )
 

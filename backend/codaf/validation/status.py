@@ -147,6 +147,7 @@ def can_send(
     checked_kinds: Collection[str],
     track_confirmed: bool,
     expectations_confirmed: bool,
+    points_answered: bool = True,
 ) -> tuple[bool, list[str]]:
     """Whether the package may be sent, and a code for everything that stops it.
 
@@ -159,6 +160,7 @@ def can_send(
         "expectations_not_confirmed": not expectations_confirmed,
         "no_demo": "demo" not in checked_kinds,
         "no_diagram": "diagram" not in checked_kinds,
+        "points_not_confirmed": not points_answered,
         "must_pass_failed": "failed" in must_pass,
         "must_pass_conflict": "conflict" in must_pass,
         "question_unanswered": any(
