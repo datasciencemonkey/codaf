@@ -45,6 +45,7 @@ def _snapshot(
     answers: dict[str, str] | None = None,
     sent: bool = False,
     not_yet: tuple[str, ...] | None = None,
+    facts: dict[str, bool] | None = None,
 ) -> record.Snapshot:
     """A snapshot as the record builds it. ``answers``: item id to what its first source says.
     ``not_yet``: the sources that were not compared; all others were, and found nothing more.
@@ -75,7 +76,7 @@ def _snapshot(
             "repo": "acme/sync", "source_file_id": None,
             "sent_at": NOW if sent else None, "closed_at": None,
         },
-        [],
+        [{"fact_id": fact, "value": value} for fact, value in (facts or {}).items()],
         [{"file_id": kind, "kind": kind, "state": state} for kind, state in files.items()],
         [{"state": state} for state in points],
         observations,
@@ -106,6 +107,9 @@ AGAIN = ("prove", "check_again", None)
 UNCHECKED = {"demo": "checked", "diagram": "received"}
 MUST = {i.id: "supports" for i in load_ref(REF)[0].items if i.must_pass}
 READ_FAILED = ("read_diagram", "failed", {"file_id": "other", "checklist": REF, "item_ids": [*ALL]})
+TABLES = "connected.uc.managed_tables"
+FIRST_TWO = {i: "supports" for i in ("connected.demo", "connected.diagram")}
+ENOUGH = {i: answer for i, answer in MUST.items() if i != TABLES}
 STAGES: list[tuple[str, dict[str, Any], tuple[str, str, str | None]]] = [
     ("new", {"said": False, "track": False, "files": {}},
      ("describe", "describe_expectations", None)),
@@ -169,6 +173,25 @@ STAGES: list[tuple[str, dict[str, Any], tuple[str, str, str | None]]] = [
     ("a failure comes first", {"answers": {**ALL, "connected.docs": "contradicts"},
                                "work": (("match_evidence", "ready"),)},
      ("prove", "fix_item", "connected.docs")),
+    # A question nobody answered comes before what depends on it (#455)
+    ("against an assumed item, while others are compared",
+     {"answers": {**ALL, TABLES: "contradicts"}, "work": (("match_evidence", "ready"),)},
+     ("prove", "answer_question", TABLES)),
+    ("against an assumed item and one that applies",
+     {"answers": {**ALL, "connected.demo": "contradicts", TABLES: "contradicts"}},
+     ("prove", "answer_question", TABLES)),
+    ("the question was answered with yes",
+     {"answers": {**ALL, TABLES: "contradicts"}, "facts": {"writes_data": True}},
+     ("prove", "fix_item", TABLES)),
+    ("the question was answered with no",
+     {"answers": {**ALL, TABLES: "contradicts"}, "facts": {"writes_data": False}, "not_yet": ()},
+     ("review", "review_package", None)),
+    ("an assumed item is next to show", {"answers": FIRST_TWO},
+     ("prove", "answer_question", "connected.telemetry.sql")),
+    ("a known item is next to show", {"answers": FIRST_TWO, "facts": {"uses_sql": True}},
+     ("prove", "prove_item", "connected.telemetry.sql")),
+    ("enough, with unanswered questions", {"answers": ENOUGH, "not_yet": ()},
+     ("review", "review_package", None)),
     ("enough", {"answers": MUST, "not_yet": ()}, ("review", "review_package", None)),
     ("enough, a file was never compared", {"answers": MUST, "not_yet": ("document",)},
      ("review", "check_again", None)),
@@ -214,7 +237,7 @@ def test_the_stage_and_the_one_next_step(
 def test_an_item_to_fix_says_what_clears_it(
     item: str, answers: dict[str, str], words: str
 ) -> None:
-    now = _snapshot(answers={item: "contradicts"})
+    now = _snapshot(answers={item: "contradicts"}, facts={"writes_data": True})
     subjects = {"demo": "demo", "document": "other", "repo": COMMIT}
     now = _again(now, [
         {"observation_id": n, "item_id": item, "source": source, "observation": answer,
@@ -226,6 +249,21 @@ def test_an_item_to_fix_says_what_clears_it(
     _, step = stage_and_next_step(now)
     title = next(i.title for i in load_ref(REF)[0].items if i.id == item)
     assert (step.code, step.item_id, step.text) == ("fix_item", item, words.format(title))
+
+
+def test_a_question_is_asked_in_its_own_words_before_the_words_of_the_partner_count() -> None:
+    """#455. Changed words ask for a Check, which costs model calls: the answer may save them."""
+    now = _snapshot(answers={**ALL, TABLES: "contradicts"})
+    now = dataclasses.replace(now, observations=[
+        {**o, "evidence": {"asked_with": "own:older:reader"}} if o["source"] == "demo" else o
+        for o in now.observations])
+    step = stage_and_next_step(now)[1]
+    assert (step.who, step.item_id, step.fact_id) == ("you", TABLES, "writes_data")
+    assert step.text == (
+        "Answer this first: Does the product load data into Databricks? This item depends on it:"
+        " Writes to managed tables by default.")
+    assert now.stops == ["question_unanswered"]
+    assert stage_and_next_step(_snapshot())[1].fact_id is None
 
 
 def test_an_uploaded_bundle_is_a_file_to_remove_and_two_files_are_two() -> None:
@@ -254,7 +292,7 @@ def test_what_is_set_up_in_the_workspace_is_not_called_logs() -> None:
 def _again(now: record.Snapshot, observations: list[dict[str, Any]]) -> record.Snapshot:
     """The same snapshot with these answers in place of its own."""
     return record._snapshot(
-        now.validation, now.cycle, [], now.files, now.points,
+        now.validation, now.cycle, [*now.facts.values()], now.files, now.points,
         sorted(observations, key=lambda o: o["observation_id"]), now.work, [],
     )
 
@@ -501,6 +539,14 @@ OF_ONE: list[tuple[str, str, Any]] = [
 ]
 # They need a volume: tests/test_validation_file_routes_w7.py
 WITH_VOLUMES = {"/files", "/package/approve", "/package/send"}
+
+
+@pytest.fixture(autouse=True)
+def empty_volumes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """There is no workspace here to list an outbox (#445): test_validation_file_routes_w7.py."""
+    async def check_outbox(_volume: str, **_access: str) -> None: ...
+
+    monkeypatch.setattr(validations.volumes, "check_outbox", check_outbox)
 
 
 def _app(db: psycopg.AsyncConnection) -> Any:

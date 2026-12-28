@@ -939,6 +939,11 @@ span.fp-val-time {
 
 /* ---------------------------------------------------------------- questions */
 
+.fp-val-ask-first {
+  display: grid;
+  gap: var(--space-3);
+}
+
 .fp-val-questions {
   border-top: 1px solid var(--rule);
 }
@@ -996,7 +1001,8 @@ span.fp-val-time {
   cursor: default;
 }
 
-.fp-val-yesno > label:not(:has(:disabled)):hover {
+/* Not the chosen one: its light text would be lost on the lighter ground */
+.fp-val-yesno > label:not([data-on], :has(:disabled)):hover {
   background: var(--surface-subtle);
 }
 

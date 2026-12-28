@@ -190,6 +190,17 @@ describe("reading and sending the package", () => {
     expect(screen.queryByRole("heading", { name: "Send the package you approved." })).toBeNull();
   });
 
+  it("asks to look for visible passwords before approving, and says where the server found one", async () => {
+    const api = createFakeApi("validations");
+    open(api, "review");
+    await screen.findByText(/^First look through your pictures, PDFs and videos for visible passwords or tokens/);
+    const found = "Your description has what looks like a GitHub token, so this cannot be sent.";
+    vi.spyOn(api.validations, "approvePackage").mockRejectedValue(new ApiError(409, found, "secret_found"));
+    await press("Approve this package");
+    expect((await screen.findByRole("alert")).textContent).toBe(found);
+    expect(screen.queryByRole("button", { name: "Hold to send" })).toBeNull();
+  });
+
   it("shows every field the server gives, then approves and sends once", async () => {
     const api = createFakeApi("validations");
     open(api, "review");

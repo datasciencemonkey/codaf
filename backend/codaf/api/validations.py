@@ -87,17 +87,19 @@ from codaf.api.views import (
 from codaf.db.pool import DbTarget, request_db_connection
 from codaf.observability import emit_security_audit
 from codaf.validation import compared, log_checks, package, record, volumes
-from codaf.validation.file_checks import MAX_BYTES, MAX_DEMO_SECONDS
+from codaf.validation.file_checks import MAX_BYTES, MAX_DEMO_SECONDS, secret_in
 from codaf.validation.gateway import AuthExpired, GatewayError, TemporaryFailure
 from codaf.validation.log_checks import USER_AGENT_HELP
 from codaf.validation.record import RecordError, Row, Snapshot
-from codaf.validation.status import FILE_SOURCES, Observation, _is_current
+from codaf.validation.status import FILE_SOURCES, ItemResult, Observation, _is_current
 
 logger = logging.getLogger(__name__)
 
 # --- The stage and the next step --------------------------------------------------------------
 
-_PROVE_STOPS = frozenset({"must_pass_failed", "must_pass_conflict", "score_too_low"})
+_PROVE_STOPS = frozenset(
+    {"must_pass_failed", "must_pass_conflict", "question_unanswered", "score_too_low"}
+)
 _BAD = frozenset({"failed", "conflict"})
 _UNPROVEN = frozenset({"open", "unclear", "claimed", "shown", "partly"})
 _STEPS: Final[dict[str, tuple[Literal["you", "app", "databricks"], str]]] = {
@@ -113,6 +115,10 @@ _STEPS: Final[dict[str, tuple[Literal["you", "app", "databricks"], str]]] = {
         " it."
     ),
     "prove_item": ("you", "Show more for this item: {title}."),
+    # Before either of the two above, while nobody said whether the item applies (#455)
+    "answer_question": (
+        "you", "Answer this first: {question} This item depends on it: {title}."
+    ),
     "wait_for_checks": ("app", "Your evidence is being compared with the checklist."),
     "check_again": (
         "you",
@@ -169,7 +175,19 @@ def _step(code: Any, item: Any = None, words: tuple[Any, str] | None = None) -> 
     who, text = words or _STEPS[code]
     return NextStepView(
         code=code, who=who, text=text.format(title=item.title) if item else text,
-        item_id=item.id if item else None,
+        item_id=item.id if item else None, fact_id=None,
+    )
+
+
+def _ask(now: Snapshot, result: ItemResult) -> NextStepView:
+    """The first open question of an item that applies only if the answer is yes. A no takes the
+    item away, so nothing else about the item is asked for before that."""
+    fact_id = result.unanswered[0]
+    questions = {f.id: f.question for f in now.checklist.facts} if now.checklist else {}
+    who, text = _STEPS["answer_question"]
+    return NextStepView(
+        code="answer_question", who=who, item_id=result.item.id, fact_id=fact_id,
+        text=text.format(question=questions[fact_id], title=result.item.title),
     )
 
 
@@ -211,6 +229,13 @@ def _fix(now: Snapshot, item: Any) -> NextStepView:
         f"{', '.join(first).capitalize()} and {last} speak against this item: {{title}}."
         " Each of them counts until you fix or remove it."
     )))
+
+
+def _about(now: Snapshot, result: ItemResult) -> NextStepView:
+    """What to do about an item: whether it applies comes first."""
+    if result.unanswered:
+        return _ask(now, result)
+    return _fix(now, result.item) if result.status in _BAD else _step("prove_item", result.item)
 
 
 def _comparing(now: Snapshot) -> tuple[Any, str] | None:
@@ -434,6 +459,9 @@ def stage_and_next_step(
     if _PROVE_STOPS & set(now.stops):
         must = [r for r in now.results if r.item.must_pass]
         rest = [r for r in now.results if r.item.proof and not r.item.must_pass]
+        for r in must:
+            if r.status in _BAD and r.unanswered:
+                return "prove", _ask(now, r)
         if step := _asked_otherwise(now):  # it may be how the owner fixed one
             return "prove", step
         for r in must:
@@ -454,10 +482,10 @@ def stage_and_next_step(
         # What the partner has only told us comes last: asking for it again leads nowhere
         if unproven:
             first = min(unproven, key=lambda r: r.status == "claimed")
-            return "prove", _step("prove_item", first.item)
+            return "prove", _about(now, first)
         # Only a failed item that is not must-pass can still hold the score down, or no item at all
-        bad = next((r.item for r in rest if r.status in _BAD), None)
-        return "prove", _fix(now, bad) if bad else _step("review_facts")
+        bad = next((r for r in rest if r.status in _BAD), None)
+        return "prove", _about(now, bad) if bad else _step("review_facts")
     if busy:
         return "review", _also_paused(now, _step("wait_for_checks", words=_comparing(now)))
     if package_approved:
@@ -819,6 +847,23 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
     "volume_role_conflict": (
         409, "One of these volumes was already used for the other role. Choose another volume."
     ),
+    "outbox_not_empty": (
+        409, "The volume for approved packages has something else in it, maybe your uploads, so it"
+        " is not used. Choose a new or empty volume for them. If the deployment set it, ask"
+        " whoever deployed this app."
+    ),
+    "outbox_too_full": (
+        409, "The volume for approved packages has too many files to look through, so it is not"
+        " used. Choose a new or empty volume for them."
+    ),
+    "outbox_not_listed": (
+        409, "The app could not look inside the volume for approved packages, so it is not used."
+        " Ask its owner for READ VOLUME and WRITE VOLUME, or choose another volume."
+    ),
+    "outbox_not_found": (
+        409, "The volume for approved packages is not there, or you cannot see it. Create it"
+        " first, or choose another volume."
+    ),
     "same_volume": (422, "The private volume and the outbox must be two different volumes."),
     "bad_volume_path": (422, "Write the volume as /Volumes/<catalog>/<schema>/<volume>."),
     "unknown_track": (422, "Choose one of the partner types on the screen."),
@@ -836,6 +881,11 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
     "bad_file_kind": (422, "Choose what the file is: a demo, a diagram, a git bundle or other."),
     "bad_start": (422, "Give the start time in seconds, zero or more."),
     "cannot_send": (409, "This is not ready to send. Finish what the checklist still needs."),
+    # ``package.SecretFound`` has better words: which kind, and where
+    "secret_found": (
+        409, "Something in the package looks like a password or a token. Take it out, then approve"
+        " the package again."
+    ),
     "not_approved": (409, "Review the package and approve it before you send it."),
     "package_changed": (
         409, "Something changed since the package was approved. Review it and approve it again."
@@ -906,12 +956,14 @@ def _storage_code(error: GatewayError) -> str:
             "too_large": "file_changed"}.get(error.code, "storage_refused")
 
 
-def _refusal(code: str, **more: Any) -> JSONResponse:
+def _refusal(code: str, *, words: str | None = None, **more: Any) -> JSONResponse:
     if code not in ANSWERS:
         logger.error("No answer for the refusal %s", code)
         code = "internal_error"
     status, message = ANSWERS[code]
-    return JSONResponse({"detail": {"code": code, "message": message, **more}}, status_code=status)
+    return JSONResponse(
+        {"detail": {"code": code, "message": words or message, **more}}, status_code=status
+    )
 
 
 # The database undid the whole change and says so. psycopg files both under ``OperationalError``,
@@ -931,6 +983,8 @@ class _Route(APIRoute):
                 return await handle(request)
             except package.CannotSend as exc:
                 return _refusal(exc.code, stops=exc.stops)
+            except package.SecretFound as exc:
+                return _refusal(exc.code, words=exc.words)
             except RecordError as exc:
                 return _refusal(exc.code)
             except GatewayError as exc:
@@ -1161,6 +1215,12 @@ async def put_settings(body: ValidationSettingsBody, request: Request) -> Valida
             raise RecordError("set_by_deploy")
     async with request_db_connection(request) as conn:
         assert conn is not None
+        await record.check_volume_roles(conn, body.private_volume, body.outbox_volume)
+        known = await record.is_outbox(conn, body.outbox_volume)
+    if not known:
+        await volumes.check_outbox(body.outbox_volume, **_access(request))
+    async with request_db_connection(request) as conn:
+        assert conn is not None
         saved = await record.put_settings(conn, **body.model_dump(), updated_by=owner)
     emit_security_audit("validation_settings_changed", actor=owner)
     return _settings_view(saved, deploy)
@@ -1289,6 +1349,10 @@ async def upload_file(
     declared = request.headers.get("content-length", "")
     if declared.isdecimal() and int(declared[:20]) > cap:
         raise RecordError(f"{kind}_too_large")
+    if found := secret_in(name):  # the name is stored and sent too (#444)
+        raise package.SecretFound(
+            found, "The file's name", "Rename the file and upload it again."
+        )
     volumes.check_access(**access)
     async with request_db_connection(request) as conn:
         assert conn is not None
@@ -1530,6 +1594,9 @@ async def send_package(
     outbox = await _outbox(pool, request)
     if outbox is None:
         raise RecordError("volumes_not_set")
+    # Before the first write there: the deployment may have set it, or files came since it was saved
+    if not await record.is_outbox(pool, outbox):
+        await volumes.check_outbox(outbox, **access)
     await package.send(
         pool, validation_id, body.manifest_sha256, owner=_owner(request), **deploy,
         read_private=partial(volumes.download, **access),
