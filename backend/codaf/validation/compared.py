@@ -52,6 +52,7 @@ _WHY: Final[dict[str, str]] = {
     "no_running_warehouse": "No SQL warehouse was running.",
     "warehouse_not_running": "No SQL warehouse was running.",
 }
+_NO_WAREHOUSE = ("no_running_warehouse", "warehouse_not_running")
 _UNUSABLE = "The reader looked at it and gave no usable answer."
 _FAILED = "The check did not finish because of an error."
 _NO_ROWS = "Nothing was found in the logs so far."
@@ -390,5 +391,6 @@ def _why(row: Row | None, item_id: str, source: str, unusable: bool) -> str:
             return _UNREACHABLE
         return _WHY.get(code, _FAILED)
     if row is not None and source == "log":
-        return _NO_ROWS
+        # With no warehouse nothing was looked for. The same words as once the tries are used up
+        return _WHY[code] if (code := row["error_code"]) in _NO_WAREHOUSE else _NO_ROWS
     return _UNUSABLE if unusable else _NOT_YET

@@ -30,7 +30,7 @@ from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
 from codaf.protocols import FakeCredentialBroker
-from codaf.validation import agent_state, compared, file_checks, package, record, volumes
+from codaf.validation import agent_state, compared, file_checks, package, readable, record, volumes
 from codaf.validation.status import FILE_SOURCES
 from test_validation_file_checks_w7 import SECRETS, git, mp4, mvhd, pdf, png
 
@@ -375,6 +375,7 @@ def _sent_from(shown: dict[str, Any]) -> dict[str, Any]:
         "withdrawn_files": [without(f, "entry") for f in shown["removed_files"]],
         "earlier_contradictions": earlier,
         "facts": [renamed(f, fact_id="id") for f in shown["facts"]],
+        "fact_questions": [renamed(q, fact_id="id") for q in shown["fact_questions"]],
         "items": items,
         "claims": sorted(claims, key=lambda claim: claim["item_id"]),
     }
@@ -519,7 +520,7 @@ async def test_an_update_keeps_the_approval_or_the_page_says_what_is_different(
     now = await owner.ok("GET", "/package")
     assert (now["state"], now["approval_ended"]) == ("draft", {
         "app_version": first["manifest"]["app_version"],
-        "changes": [{"field": "items", "by_update": True}],
+        "outbox_changed": False, "changes": [{"field": "items", "by_update": True}],
     })
     # The owner's own change is told apart from it
     await owner.ok("POST", "/items/connected.docs/claim", {"words": "One more thing"})
@@ -556,14 +557,16 @@ async def test_a_page_that_is_behind_cannot_send_what_it_does_not_show(owner: Ow
     assert (await owner.client.post(at, **named)).json() == written.json()
     old = {"json": {"manifest_sha256": first}}
     assert await _code(owner.client.post(at, **old)) == (409, "no_open_cycle")
-    assert validations.ANSWERS["no_open_cycle"][1].startswith("This was already sent.")
+    assert "is already in your outbox." in validations.ANSWERS["no_open_cycle"][1]
     # And so it stays once a new check is open, whether or not that one has a package yet
     await owner.ok("POST", "/cycles")
     assert await _code(owner.client.post(at, **named)) == (409, "no_open_cycle")
     assert await _code(owner.client.post(at, **old)) == (409, "not_approved")
 
 
-async def test_an_approval_for_another_outbox_does_not_read_as_approved(owner: Owner) -> None:
+async def test_an_approval_for_another_outbox_does_not_read_as_approved(
+    owner: Owner, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A failed try may have left a zip in the first one, so sending asks for a new approval."""
     await owner.ready()
     sha256 = (await owner.ok("GET", "/package"))["manifest_sha256"]
@@ -578,8 +581,15 @@ async def test_an_approval_for_another_outbox_does_not_read_as_approved(owner: O
     assert (await owner.ok("GET", "/package"))["state"] == "approved"
     settings = {"private_volume": PRIVATE, "outbox_volume": OUTBOX + "2", "warehouse_id": None}
     assert (await owner.client.put(f"{ROOT}/settings", json=settings)).is_success
+    # The app was updated too, but that is not why: only the outbox is named
+    before = package.__version__
+    monkeypatch.setattr(package, "__version__", "98.0.0")
+    monkeypatch.setitem(readable.LAYOUTS, 2, lambda manifest: {"read-first.html": "Other words"})
+    monkeypatch.setattr(readable, "LAYOUT", 2)
     assert await owner.refused("POST", "/package/send") == (409, "outbox_changed")
-    assert (await owner.ok("GET", "/package"))["state"] == "draft"
+    now = await owner.ok("GET", "/package")
+    assert (now["state"], now["approval_ended"]) == (
+        "draft", {"app_version": before, "outbox_changed": True, "changes": []})
     assert (await owner.ok("GET", ""))["next_step"]["code"] == "review_package"
 
 

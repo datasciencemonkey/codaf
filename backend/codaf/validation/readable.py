@@ -20,7 +20,7 @@ import base64
 import hashlib
 import html
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any, Final
 
 Row = dict[str, Any]
@@ -131,9 +131,12 @@ def _list(rows: Iterable[str]) -> str:
     return f"<ul>{items}</ul>" if items else "<p>None.</p>"
 
 
-def _table(head: Iterable[str], rows: Iterable[Iterable[str]]) -> str:
+def _table(head: Sequence[str], rows: Iterable[Iterable[str]]) -> str:
+    """On a narrow screen each cell is a line of its own, under the name of its column."""
     body = "".join(
-        "<tr>" + "".join(f"<td>{cell}</td>" for cell in row) + "</tr>" for row in rows
+        "<tr>" + "".join(
+            f'<td data-of="{name}">{cell}</td>' for name, cell in zip(head, row, strict=True)
+        ) + "</tr>" for row in rows
     )
     top = "".join(f'<th scope="col">{cell}</th>' for cell in head)
     return (
@@ -157,6 +160,7 @@ class _Names:
         self._files = {f["file_id"]: f["name"] for f in manifest["files"]}
         self._gone = {f["file_id"]: f["name"] for f in manifest["withdrawn_files"]}
         self._items = {i["id"]: i for i in manifest["items"]}
+        self._questions = {q["id"]: q["question"] for q in manifest["fact_questions"]}
 
     def has(self, file_id: str | None) -> bool:
         return file_id in self._files
@@ -167,6 +171,10 @@ class _Names:
         if file_id in self._gone:
             return f"{_name(self._gone[file_id])}, which the partner withdrew"
         return "a file that is not in this package"
+
+    def question(self, fact_id: str) -> str:
+        """In its words. The id only if the checklist of this check does not have the question."""
+        return _name(self._questions.get(fact_id, fact_id))
 
     def item(self, item_id: str) -> str:
         item = self._items.get(item_id)
@@ -243,9 +251,9 @@ def _left_out(manifest: Row, names: _Names) -> str:
     )
 
 
-def _assumed(item: Row) -> str:
+def _assumed(item: Row, names: _Names) -> str:
     """No answer counts as a yes, so the item may be here for nothing (#455)."""
-    asked = ", ".join(_name(q) for q in item["unanswered"])
+    asked = " ".join(names.question(q) for q in item["unanswered"])
     return _note(f"It may not apply. Not answered: {asked}") if asked else ""
 
 
@@ -254,7 +262,9 @@ def _where_to_look(manifest: Row, names: _Names) -> str:
     for item in manifest["items"]:
         found = [e for e in item["evidence"] if e["observation"] != "not_found"]
         if found:
-            rows.append([names.of(item) + _assumed(item), _list(names.place(e) for e in found)])
+            rows.append([
+                names.of(item) + _assumed(item, names), _list(names.place(e) for e in found)
+            ])
     return _section(
         "Where to look, item by item",
         _note(
@@ -268,7 +278,7 @@ def _where_to_look(manifest: Row, names: _Names) -> str:
 def _open_items(manifest: Row, names: _Names) -> str:
     def those(*statuses: str) -> str:
         return _list(
-            names.of(i) + _assumed(i)
+            names.of(i) + _assumed(i, names)
             for i in manifest["items"] if i["must_pass"] and i["status"] in statuses
         )
 
@@ -276,7 +286,14 @@ def _open_items(manifest: Row, names: _Names) -> str:
         "Must-have items that are open",
         _note("The app found nothing that shows these:"), those("open", "unclear"),
         _note("For these there is only the partner's word:"), those("claimed"),
-        _note(f"Items with only a part of the proof are not listed here. See {RESULTS_PAGE}."),
+        _note("For these there is something, but not every kind of proof that is asked for:"),
+        those("shown", "partly"),
+        _note("Something speaks against these. See \u201cWhat spoke against an item\u201d:"),
+        those("conflict", "failed"),
+        _note(
+            "A must-have item that is not here has every kind of proof that is asked for, as the"
+            " app counts it, or does not apply by the partner's answers."
+        ),
     )
 
 
@@ -331,12 +348,12 @@ def _not_compared(manifest: Row, names: _Names) -> str:
     )
 
 
-def _answers(manifest: Row) -> str:
+def _answers(manifest: Row, names: _Names) -> str:
     return _section(
         "Answers that decide which items apply",
         _note("From the partner. A question without an answer counts as a yes."),
         _table(["Question", "Answer", "Reason"], [
-            [_name(f["id"]), "Yes" if f["value"] else "No", _name(f["reason"] or "")]
+            [names.question(f["id"]), "Yes" if f["value"] else "No", _name(f["reason"] or "")]
             for f in manifest["facts"]
         ]),
     )
@@ -374,7 +391,7 @@ def _about(manifest: Row) -> str:
 def _evidence_page(manifest: Row) -> str:
     names = _Names(manifest)
     return _page(
-        manifest, "Evidence",
+        manifest, "Evidence for a review by Databricks",
         _note(
             "The app PartyFact put this together for a Databricks partner engineer. It is no"
             " verdict: only the engineer decides."
@@ -399,7 +416,7 @@ def _evidence_page(manifest: Row) -> str:
         _claims(manifest, names),
         _against(manifest, names),
         _not_compared(manifest, names),
-        _answers(manifest),
+        _answers(manifest, names),
         _about(manifest),
     )
 
@@ -411,7 +428,7 @@ def _results_page(manifest: Row) -> str:
     names = _Names(manifest)
     rows = [
         [names.of(item) + _note(_name(item["id"])),
-         _STATUS.get(item["status"], _name(item["status"])) + _assumed(item),
+         _STATUS.get(item["status"], _name(item["status"])) + _assumed(item, names),
          _list(
              f"{names.place(e)}: {_SAYS.get(e['observation'], _name(e['observation']))}"
              for e in item["evidence"]
@@ -419,7 +436,7 @@ def _results_page(manifest: Row) -> str:
         for item in manifest["items"]
     ]
     return _page(
-        manifest, "The app's own results",
+        manifest, "What the app made of the evidence",
         '<div class="order"><p><strong>Open this after you have looked at the evidence'
         f" yourself.</strong> Start with {EVIDENCE_PAGE}, so that these results do not steer your"
         " first look.</p></div>",
@@ -452,10 +469,13 @@ li{margin:.4rem 0}
 blockquote{margin:.4rem 0;padding:.4rem .9rem;background:#f3f5f7;border:1px solid #c9ced4;
 overflow:hidden}
 blockquote p{white-space:pre-wrap}
-table{width:100%;border-collapse:collapse;margin:.5rem 0}
+table{width:100%;table-layout:fixed;border-collapse:collapse;margin:.5rem 0}
 th,td{text-align:left;vertical-align:top;padding:.4rem .75rem .4rem 0;
 border-bottom:1px solid #dde1e5}
 td ul{padding-left:1rem;margin:0}
+@media screen and (max-width:40rem){thead{display:none}tr,td{display:block}
+tr{padding:.4rem 0;border-bottom:1px solid #dde1e5}td{padding:.15rem 0;border:0}
+td::before{content:attr(data-of);display:block;color:#4a5159;font-size:.875rem}}
 @media print{body{max-width:none;padding:0;font-size:10.5pt}
 h2,h3{break-after:avoid}li,tr,blockquote{break-inside:avoid}thead{display:table-header-group}}
 """
@@ -463,14 +483,18 @@ _STYLE_HASH: Final = base64.b64encode(hashlib.sha256(_STYLE.encode()).digest()).
 
 
 def _page(manifest: Row, title: str, *parts: str) -> str:
-    product = f"{_name(manifest['product_name'])}, by {_name(manifest['partner_name'])}"
+    # Never in a heading: a product can be called "Databricks has approved this"
+    whose = _table(
+        ["Product, as the partner calls it", "Company, as the partner calls it"],
+        [[_name(manifest["product_name"]), _name(manifest["partner_name"])]],
+    )
     return (
         '<!doctype html>\n<html lang="en"><head><meta charset="utf-8">'
         '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src'
         f" 'sha256-{_STYLE_HASH}'; base-uri 'none'; form-action 'none'\">"
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         f"<title>{title}</title><style>{_STYLE}</style></head>"
-        f"<body><header><p>{title}</p><h1>{product}</h1></header><main>{''.join(parts)}</main>"
+        f"<body><header><h1>{title}</h1>{whose}</header><main>{''.join(parts)}</main>"
         "</body></html>\n"
     )
 
@@ -488,23 +512,25 @@ def render(manifest: Row, layout: int = LAYOUT) -> dict[str, str]:
     return LAYOUTS[layout](manifest)
 
 
+def _hashes(pages: dict[str, str]) -> list[Row]:
+    return [
+        {"entry": entry, "sha256": hashlib.sha256(page.encode()).hexdigest()}
+        for entry, page in pages.items()
+    ]
+
+
 def listed(manifest: Row, layout: int | None = None) -> Row:
     """What the manifest says about its pages. ``layout``: the approved one, if the app has it."""
     used = layout if layout in LAYOUTS else LAYOUT
     assert used is not None
-    return {
-        "layout": used,
-        "files": [
-            {"entry": entry, "sha256": hashlib.sha256(page.encode()).hexdigest()}
-            for entry, page in render(manifest, used).items()
-        ],
-    }
+    return {"layout": used, "files": _hashes(render(manifest, used))}
 
 
 def of(manifest: Row) -> dict[str, str] | None:
-    """The very pages that a manifest names, or None: it is from before there were any, or this
-    version of the app cannot make them again."""
+    """The very pages that a manifest names, each compared with its hash. None: it is from before
+    there were any, or this version of the app cannot make them again."""
     said = manifest.get("pages")
-    if said is None or said["layout"] not in LAYOUTS or listed(manifest, said["layout"]) != said:
+    if said is None or said["layout"] not in LAYOUTS:
         return None
-    return render(manifest, said["layout"])
+    pages = render(manifest, said["layout"])
+    return pages if _hashes(pages) == said["files"] else None
