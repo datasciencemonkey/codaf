@@ -74,3 +74,8 @@ Code: `frontend/src/validation/`, `frontend/src/api/validations.ts`. Tests: `scr
 - **A wait can end with "check again."** when a person has to start a warehouse or ask for access. `asksToCheck`
   knows it by those words, a test holds them to the server's, and the step then has the button.
 - **To see every wait:** `npm run dev:fake`, then `#validations?fake=validationWaits`.
+- **What the review is based on is written twice** (#449): `framework.ts` and `agent_state.py`. A test compares
+  them. The wording is held to Databricks' public review page for each type; never say that a checklist covers the framework.
+- **What to record comes from the checklist** (`recording.ts`): the item's `ask`, and what still proves it. Only the
+  parts are named here, by item id. A new item that a demo can show needs a part, or a test fails; on screen it goes under "Also show".
+- **The recording plan asks only while no question has an answer**, so it never asks a fourth. The rest are asked under Prove.

@@ -2129,6 +2129,53 @@ def _long_file_names_wrap(page: Any) -> None:
     )
 
 
+def _what_to_record_comes_first(page: Any, pg_dsn: str, shot: Callable[[str], None]) -> None:
+    """Before any upload (#449): what the review is based on, with its public page, and, for a
+    type that is chosen, a few questions and then what to record. Without a type, the way to one.
+    A second validation, gone again at the end."""
+    before = page.url
+    basis = page.locator(".fp-val-basis")
+    basis.get_by_text("Each partner type has a checklist here.").wait_for()
+    page.get_by_role("button", name="Choose your partner type").wait_for()
+    page.get_by_role("link", name="All validations").click()
+    page.get_by_role("link", name="Start another").click()
+    page.get_by_role("textbox", name="Your company").fill("Acme")
+    page.get_by_role("textbox", name="Your product").fill("Second")
+    page.get_by_role("radio", name=re.compile("^Connected product")).check()
+    page.get_by_role("button", name="Start the validation").click()
+    page.get_by_role("textbox", name="What it does with Databricks").fill("It works with rows.")
+    link = basis.get_by_role("link", name=re.compile("^Partner Well Architected Framework"))
+    assert link.get_attribute("href") == "https://isvpartners.databricks.com/docs/intro/intro"
+    assert "so your product should follow it" in basis.inner_text()
+    assert page.get_by_role("checkbox").count() == 0
+    page.get_by_role("button", name="Save the description").click()
+    desk = page.locator(".fp-val-desk")
+    desk.get_by_role("heading", name="3 questions first").wait_for()
+    desk.get_by_role("button", name="Choose a recording").wait_for()  # nothing is in its way
+    shot("record-questions")
+    asked = desk.get_by_role("radiogroup")
+    asked.filter(has_text="write, stage or manage").get_by_role("radio", name="Yes").check()
+    asked.filter(has_text="Genie").get_by_role("radio", name="No").check()
+    desk.get_by_role("button", name=re.compile("^Use ")).click()
+    desk.get_by_role("button", name="Save answers").click()
+    desk.get_by_role("heading", name="What to record").wait_for()
+    parts = desk.locator(".fp-val-plan-parts h5").all_inner_texts()
+    assert parts == ["Connect it to Databricks", "Use it on data"]
+    desk.get_by_text("Show the whole setup from the first screen").wait_for()
+    desk.get_by_text("is proven with your code or your logs").wait_for()
+    assert desk.get_by_text("Genie answer").count() == 0
+    shot("record")
+    with psycopg.connect(pg_dsn, autocommit=True) as db:
+        assert db.execute("SELECT count(*) FROM codaf.validation_files").fetchone() == (0,)
+        cycles = "SELECT cycle_id FROM codaf.validation_cycles JOIN codaf.validations"
+        cycles += " USING (validation_id) WHERE product_name = 'Second'"
+        gone = [row[0] for row in db.execute(cycles)]
+        db.execute("DELETE FROM codaf.validation_facts WHERE cycle_id = ANY(%s)", (gone,))
+        db.execute("DELETE FROM codaf.validation_cycles WHERE cycle_id = ANY(%s)", (gone,))
+        db.execute("DELETE FROM codaf.validations WHERE product_name = 'Second'")
+    page.goto(before)
+
+
 def _check_validation_screens_379(
     browser: Any, origin: str, seen: _Seen, shots: Path, pg_dsn: str, files_api: FilesApi,
     readers: _Readers,
@@ -2177,6 +2224,7 @@ def _check_validation_screens_379(
             page.get_by_text("mp4, mov or webm, up to 24 MB each.").wait_for()
             page.get_by_text("All your clips together may be 15 minutes long.").wait_for()
             _shot("limits")
+            _what_to_record_comes_first(page, pg_dsn, _shot)
             # Saved: a reload comes back to the same step
             page.reload()
             page.get_by_role("button", name="Choose a recording").wait_for()
