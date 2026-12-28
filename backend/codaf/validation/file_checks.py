@@ -49,7 +49,12 @@ MAX_PDF_WORK = 300_000_000
 MAX_PDF_READS = 4  # how many times over the packed data of one pdf may be read
 MAX_PDF_DICTIONARY_BYTES = 4 * 1024 * 1024
 MAX_BUNDLE_HEADER_BYTES = 4 * 1024 * 1024
-MAX_DURATION_S = 24 * 60 * 60
+# How long all the clips of one validation may be together (an owner decision). Raise it here: the
+# page and every refusal take it from here. ``record.mark_file_checked`` holds new clips to it, not
+# ``check_file``: that runs on every read, and what was accepted under another limit still counts.
+MAX_DEMO_SECONDS = 15 * 60
+CLIP_ENDINGS = frozenset({".mp4", ".mov", ".webm"})
+MAX_DURATION_S = 24 * 60 * 60  # past this, the length in a clip's header is no length
 GIT_TIMEOUT_SECONDS = 60.0
 
 # What a secret of each shape in ``SECRET_SHAPES`` is called
@@ -105,6 +110,10 @@ REFUSALS = {
     "no_duration": (
         "The video does not say how long it is, as is common for one recorded in a browser. Open "
         "it in a video editor, export a new mp4 there and upload that one."
+    ),
+    "demos_too_long": (
+        f"With this clip, your recordings would be longer than {MAX_DEMO_SECONDS // 60} minutes "
+        "together. Upload a shorter one, or remove another clip first and upload this one again."
     ),
     "no_video": "The file has no picture, only sound. Upload a screen recording.",
     "not_a_bundle": (
@@ -805,7 +814,7 @@ _PARSERS: dict[str, Callable[[bytes], CheckedFile]] = {
     ".txt": _text("text/plain"),
 }
 _EXTENSIONS = {
-    "demo": {".mp4", ".mov", ".webm"},
+    "demo": set(CLIP_ENDINGS),
     "diagram": {".png", ".jpg", ".jpeg", ".pdf"},
     "other": set(_PARSERS),
 }

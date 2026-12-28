@@ -32,7 +32,7 @@ from codaf.config import load_settings
 from codaf.protocols import FakeCredentialBroker
 from codaf.validation import agent_state, compared, file_checks, package, record, volumes
 from codaf.validation.status import FILE_SOURCES
-from test_validation_file_checks_w7 import SECRETS, git, mp4, pdf, png
+from test_validation_file_checks_w7 import SECRETS, git, mp4, mvhd, pdf, png
 
 BASE_URL, OWNER, TOKEN = "http://localhost:8000", "dev-owner", "owner-token-value"
 PRIVATE, OUTBOX = "/Volumes/main/pf/private", "/Volumes/main/pf/outbox"
@@ -604,7 +604,26 @@ async def test_the_bytes_that_arrive_are_what_is_counted(
     assert (await owner.upload("diagram", "a.png", body(10))).status_code == 201
 
 
+async def test_a_clip_is_refused_before_it_is_read_when_no_time_is_left(owner: Owner) -> None:
+    async def body() -> AsyncIterator[bytes]:
+        pytest.fail("read")
+        yield b""
+
+    view = (await owner.call("GET", "")).json()
+    assert (view["demo_limit_s"], view["demo_left_s"]) == (900, 900)
+    fid = await owner.checked("other", "a.mp4", mp4(header=mvhd(900_000)))
+    assert (await owner.call("GET", "")).json()["demo_left_s"] == 0
+    for kind, name in (("demo", "b.mp4"), ("other", "b.MOV")):
+        assert await _code(owner.upload(kind, name, body())) == (409, "no_demo_time_left")
+    assert (await owner.upload("other", "notes.md", b"text")).status_code == 201
+    await owner.ok("DELETE", f"/files/{fid}")
+    assert (await owner.upload("demo", "b.mp4", mp4())).status_code == 201
+
+
 async def test_the_limits_in_the_answers_are_the_ones_in_force() -> None:
+    minutes = f"{file_checks.MAX_DEMO_SECONDS // 60} minutes"
+    assert minutes in validations.ANSWERS["no_demo_time_left"][1]
+    assert minutes in file_checks.REFUSALS["demos_too_long"]
     for kind, cap in file_checks.MAX_BYTES.items():
         assert f"{cap // 1_000_000} MB" in validations.ANSWERS[f"{kind}_too_large"][1]
 

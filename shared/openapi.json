@@ -12565,6 +12565,30 @@
             "type": "array",
             "title": "Files"
           },
+          "demo_limit_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Demo Limit S",
+            "description": "How long all recordings of one validation may be together, whatever each was uploaded as"
+          },
+          "demo_left_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Demo Left S",
+            "description": "What is left of it. A recording that is still being checked is not in it"
+          },
           "package_path": {
             "anyOf": [
               {
@@ -12636,6 +12660,8 @@
           "facts",
           "points",
           "files",
+          "demo_limit_s",
+          "demo_left_s",
           "package_path",
           "outbox_leftover",
           "work",
