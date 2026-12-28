@@ -1384,16 +1384,67 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
 )
 
 
+class SchemaOfAnotherInstallError(RuntimeError):
+    """The ``codaf`` schema holds another role's objects, or lets this one create nothing (#448)."""
+
+    def __init__(self) -> None:
+        # Shown under "Details for support" to anyone who opens the app: no role or database name
+        super().__init__(
+            "In this database, another Postgres role owns the codaf schema or something in it. "
+            "PartyFact changed nothing and did not give itself access. To use the old data in "
+            "this app instead, someone allowed to must run REASSIGN OWNED BY <old role> TO <app "
+            "role> in this database (changing the owner of the schema alone is not enough), and "
+            "this app must be able to read the old encryption key."
+        )
+
+
+# Every kind of object the migrations could make. A table's row type and a view's rule share its
+# owner. 'USAGE' counts a role this one is a member of only if it inherits from it.
+_NOT_OUR_SCHEMA_SQL = """
+    WITH ns AS (SELECT oid, nspowner FROM pg_namespace WHERE nspname = 'codaf'),
+    owners AS (
+        SELECT relowner AS owner FROM pg_class JOIN ns ON relnamespace = ns.oid
+        UNION SELECT proowner FROM pg_proc JOIN ns ON pronamespace = ns.oid
+        UNION SELECT typowner FROM pg_type JOIN ns ON typnamespace = ns.oid
+    )
+    SELECT EXISTS (SELECT 1 FROM owners WHERE NOT pg_has_role(current_user, owner, 'USAGE'))
+        OR EXISTS (
+            SELECT 1 FROM ns
+            WHERE NOT pg_has_role(current_user, nspowner, 'USAGE')
+              AND NOT (has_schema_privilege(current_user, oid, 'CREATE')
+                       AND has_schema_privilege(current_user, oid, 'USAGE'))
+        )
+"""
+
+
+async def refuse_schema_of_another_install(conn: psycopg.AsyncConnection) -> None:
+    """Raise when something in the ``codaf`` schema is not this role's, or we may not use it.
+
+    What is in it decides, not who made it: an admin may have made the schema for this app.
+    Ownership, not access: each app has its own service principal and owns what it creates, and
+    an app that was merely granted access would share, and overwrite, another app's record.
+    """
+    cur = await conn.execute(_NOT_OUR_SCHEMA_SQL)
+    row = await cur.fetchone()
+    if row is None or row[0]:
+        raise SchemaOfAnotherInstallError
+
+
 async def run_migrations(
     conn: psycopg.AsyncConnection,
     *,
     app_sp_role: str | None = None,
     hmac_backfill: tuple[str, bytes] | None = None,
 ) -> None:
-    """Apply versioned schema migrations (per-version tx + lock_timeout) under advisory lock."""
+    """Apply versioned schema migrations (per-version tx + lock_timeout) under advisory lock.
+
+    Raises :class:`SchemaOfAnotherInstallError`, with nothing changed, when the schema belongs to
+    another install. Checked under the lock: two new installs may start on one database at once.
+    """
     validate_versioned_migrations(VERSIONED_MIGRATIONS)
     await conn.execute("SELECT pg_advisory_lock(%s)", (MIGRATION_ADVISORY_LOCK_KEY,))
     try:
+        await refuse_schema_of_another_install(conn)
         await conn.execute("CREATE SCHEMA IF NOT EXISTS codaf")
         await conn.execute(
             """
