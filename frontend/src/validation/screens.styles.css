@@ -458,6 +458,23 @@ a.fp-val-quiet:hover {
   resize: vertical;
 }
 
+select.fp-val-input {
+  text-overflow: ellipsis;
+}
+
+/* Several questions copied in at once, or listed */
+.fp-val-copied + .fp-val-copied,
+.fp-val-copies > li + li {
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--rule);
+}
+
+.fp-val-copies > li {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
 .fp-val-short {
   max-width: 120px;
 }

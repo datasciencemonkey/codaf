@@ -28,7 +28,7 @@ export function HandOver({ path }: { path: string | null }) {
       <div className="fp-val-row fp-val-actions">
         <Copy text={message} label="Copy the message" primary />
       </div>
-      <p className="fp-val-note">PartyFact does not tell Databricks, and cannot see if you did. If you have, there is nothing more to do here for now.</p>
+      <p className="fp-val-note">PartyFact does not tell Databricks, and cannot see if you did. If you have, there is nothing more to do here for now. If they ask for something, copy it in below.</p>
     </>
   );
 }

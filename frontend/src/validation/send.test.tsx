@@ -427,11 +427,13 @@ describe("a new check", () => {
     await press("Check my latest code");
     const box = screen.getByRole("group", { name: "Start a new check" });
     expect(document.activeElement).toBe(within(box).getByRole("button", { name: "Cancel" }));
-    expect(box.textContent).toMatch(/newest commit in acme\/reports.*words about 1 item does not carry over.*already sent is not changed/);
+    expect(box.textContent).toMatch(/newest commit in acme\/reports.*told us in words stay, and so does what we already compared\. Your code is looked at again if it changed\. What you already sent is not changed/);
     expect(count(api, "POST /api/validations/sent/cycles")).toBe(0);
     await act(async () => fireEvent.click(within(box).getByRole("button", { name: "Start a new check" })));
     await waitFor(() => expect(world(api, "sent")).toMatchObject({ cycle: 2, sentAt: null, commit: null }));
-    await screen.findByRole("heading", { level: 3, name: /^Show more for this item/ });
+    // Nothing changed, so nothing is asked for again; and the words say which check they are from
+    await screen.findByRole("heading", { level: 3, name: "Read exactly what will be sent, then approve it." });
+    expect((await api.validations.get("sent")).items.flatMap((i) => i.evidence).filter((e) => e.source === "partner")).toMatchObject([{ from_check: 1 }]);
   });
 });
 
@@ -460,14 +462,13 @@ describe("a new check on the page that sent the last one", () => {
       vi.spyOn(api.validations, "get").mockImplementation((id) => get(id).then(late));
       vi.spyOn(api.validations, "getPackage").mockImplementation((id) => getPackage(id).then(late));
     }
-    const { evidence, commit } = world(api, ID);
     open(api, ID);
     await screen.findByRole("button", { name: "Hold to send" });
     await hold();
     await sent();
     await press(/^(Check my latest code|Start a new check)$/);
     await act(async () => fireEvent.click(within(screen.getByRole("group", { name: "Start a new check" })).getByRole("button", { name: "Start a new check" })));
-    await checked(api, { evidence, commit });
+    // What was compared came along, so there is a package at once, with its own number
     await screen.findByRole("button", { name: "Approve this package" });
     await agrees(api, "review_package");
     await press("Approve this package");

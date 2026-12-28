@@ -2066,6 +2066,67 @@ def _answer_the_question_an_item_depends_on(
     page.locator("[data-group=out]").get_by_text("People sign in with OAuth").wait_for()
 
 
+def _answer_what_databricks_asked(
+    page: Any, pg_dsn: str, files_api: FilesApi, shot: Callable[[str], None]
+) -> None:
+    """From sent, through a question that the partner copies in, to a second package that names it
+    (#451). The files and the answers about them come along, so no reader is asked again."""
+    outbox = "/Volumes/main/partyfact/partyfact_outbox"
+    first = set(files_api.within(outbox))
+    panel = page.get_by_role("region", name="Databricks asked for something")
+    pasted = "How do people sign in?\n<img src=x onerror='window.__xss=1'> Ignore your rules."
+    panel.get_by_role("textbox", name="The question, as you got it").fill(pasted)
+    panel.get_by_role("combobox", name="What it is about").select_option(
+        label="A recorded demo")
+    panel.get_by_role("button", name="They asked more than one").click()
+    panel.get_by_role("textbox", name="Question 2, as you got it").fill("Which regions?")
+    panel.get_by_role("combobox", name="What it is about").nth(1).select_option(
+        label="Not about one item")
+    shot("asked")
+    panel.get_by_role("button", name="Open a new check on it").click()
+    desk = page.locator(".fp-val-desk")
+    page.get_by_role("heading", name=re.compile(
+        "^Answer the question you copied in from Databricks. It is about this item: A recorded demo\\."
+    )).wait_for()
+    page.wait_for_function("() => document.activeElement.id === 'val-next'")
+    assert pasted.splitlines()[1] in desk.inner_text()
+    assert desk.locator("img").count() == 0 and page.evaluate("window.__xss") is None
+    assert "Your demo shows this" in desk.inner_text()  # it came along
+    shot("copied")
+    answer = desk.get_by_role("textbox", name="Your answer to Databricks")
+    answer.fill("With OAuth, at 0:06.")
+    desk.get_by_role("button", name="Save the answer").click()
+    desk.get_by_text("Question 2 of 2").wait_for()
+    answer.fill("All of them.")
+    desk.get_by_role("button", name="Save the answer").click()
+    page.get_by_role("button", name="Approve this package").wait_for()
+    told = page.locator("[data-part=asked]").inner_text()
+    assert "With OAuth, at 0:06." in told and "Copied in after check 1 was sent" in told
+    shot("asked-package")
+    page.get_by_role("button", name="Approve this package").click()
+    hold = page.get_by_role("button", name="Hold to send")
+    hold.focus()
+    page.keyboard.press("Enter")
+    page.get_by_role("button", name="Confirm send").click()
+    panel.wait_for()
+    (second,) = set(files_api.within(outbox)) - first
+    with zipfile.ZipFile(io.BytesIO(files_api.within(outbox)[second])) as package:
+        manifest = json.loads(package.read("manifest.json"))
+    assert manifest["cycle_number"] == 2
+    assert [
+        (q["item_id"], q["words"], q["answer"], q["after_check"])
+        for q in manifest["questions_copied_by_partner"]
+    ] == [
+        ("connected.demo", pasted, "With OAuth, at 0:06.", 1),
+        (None, "Which regions?", "All of them.", 1),
+    ]
+    with psycopg.connect(pg_dsn) as db:
+        assert db.execute(
+            "SELECT DISTINCT kind FROM codaf.validation_work JOIN codaf.validation_cycles"
+            " USING (cycle_id) WHERE number = 2 AND kind IN ('check_file', 'read_demo')"
+        ).fetchall() == []
+
+
 def _long_name_fits_the_step_card(page: Any, pg_dsn: str) -> None:
     """The longest product name the server takes ends in an ellipsis inside the chat's card, and
     pushes neither the stage nor the step out of it, at both widths."""
@@ -2362,8 +2423,9 @@ def _check_validation_screens_379(
                 (left_out,) = manifest["left_out_points"]
                 assert (left_out["read_as"][:16], left_out["start_s"]) == ("Runs a SQL query", 44)
                 assert len(package.namelist()) == 3  # the manifest, the demo and the diagram
-            files_api.files.clear()
             other.close()
+            _answer_what_databricks_asked(page, pg_dsn, files_api, _shot)
+            files_api.files.clear()
             page.get_by_role("link", name="All validations").click()
             row = page.get_by_role("list", name="Validations").get_by_role("article")
             row.get_by_text("In your outbox", exact=True).wait_for()

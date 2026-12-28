@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ValidationStage } from "../api/validations";
 import { ChecklistPanel } from "./Checklist";
+import { AskedPanel, CopiedPanel } from "./Copied";
 import { DescribePanel } from "./Describe";
 import { FilesPanel } from "./Files";
 import { NextStepDesk } from "./NextStepDesk";
@@ -142,6 +143,7 @@ function Body() {
       {shown === "prove" && (
         <>
           <ChecksPanel part="prove" />
+          <CopiedPanel />
           <QuestionsPanel key={String(answers)} open={answers} />
           <ChecklistPanel ref={checklist} />
           <CodePanel />
@@ -158,7 +160,7 @@ function Body() {
           </Panel>
         </>
       )}
-      {(shown === "review" || shown === "send") && view.sent_at !== null && <SentPanel />}
+      {(shown === "review" || shown === "send") && view.sent_at !== null && <><AskedPanel /><SentPanel /></>}
     </>
   );
 }

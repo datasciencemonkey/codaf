@@ -24,7 +24,7 @@ function EvidenceRow({ evidence, file, onPlay }: { evidence: Evidence; file: str
   if (source === "partner") {
     return (
       <li className="fp-val-evidence">
-        <p className="fp-val-evidence-head">You told us this. Databricks will check it.</p>
+        <p className="fp-val-evidence-head">You told us this{evidence.from_check === null ? "" : ` in check ${evidence.from_check}`}. Databricks will check it.</p>
         {words && <Said by="partner">{words}</Said>}
       </li>
     );

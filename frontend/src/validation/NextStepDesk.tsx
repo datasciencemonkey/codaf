@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { NextStep, PackageView } from "../api/validations";
 import type { ApiError } from "../api/views";
+import { AnswerCopied } from "./Copied";
 import { DescribeForm } from "./Describe";
 import { HandOver } from "./HandOver";
 import { CheckAgain, EvidenceList, ItemStatusLine, needs, Ways } from "./Item";
@@ -33,7 +34,7 @@ export function NextStepDesk({ onShowAnswers, onShowMore }: { onShowAnswers(): v
   const title = useRef<HTMLHeadingElement>(null);
   // Finishing a step takes the control that had focus with it: the new step gets it, in view
   const acted = useRef(false);
-  const key = `${step.code}:${step.item_id ?? ""}:${step.fact_id ?? ""}`;
+  const key = `${step.code}:${step.item_id ?? ""}:${step.fact_id ?? ""}:${step.question_id ?? ""}`;
   const last = useRef(key);
   useEffect(() => {
     if (last.current === key) return;
@@ -188,6 +189,10 @@ function Task({ step, onShowAnswers, onShowMore, sent, onSent, onLate }: TaskPro
           <EvidenceList item={item} />
         </>
       );
+    }
+    case "answer_databricks": {
+      const question = view.questions?.find((q) => q.question_id === step.question_id);
+      return question ? <AnswerCopied question={question} /> : null;
     }
     case "check_again":
       return (

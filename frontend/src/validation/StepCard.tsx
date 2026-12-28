@@ -19,7 +19,7 @@ function envelopeOf(product: string, stage: string, step: string): A2UIEnvelope 
 }
 
 /** To the next step on the page, once the panel is out of its way. */
-function goToStep() {
+export function goToStep() {
   window.setTimeout(() => {
     const step = document.getElementById("val-next");
     step?.closest("section")?.scrollIntoView?.({ block: "start" });

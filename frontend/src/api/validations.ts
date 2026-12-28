@@ -23,6 +23,7 @@ export type Point = Schemas["PointView"];
 export type ValidationFile = Schemas["FileView"];
 export type FileKind = ValidationFile["kind"];
 export type PartnerType = NonNullable<ValidationView["track"]>;
+export type CopiedQuestion = Schemas["CopiedQuestionView"];
 export type Manifest = Schemas["PackageManifestView"];
 export type PackageView = Schemas["PackageView"];
 export type NotCompared = NonNullable<ValidationView["not_compared"]>[number];
@@ -56,8 +57,12 @@ export interface ValidationsApi {
   claim(id: string, itemId: string, words: string): Promise<ValidationView>;
   check(id: string): Promise<ValidationView>;
   markAlertSeen(id: string, alertId: number): Promise<ValidationView>;
-  /** A new round of checking: files, points and answers stay, every item is checked again. */
+  /** A new round of checking: all stays, and only what changed is compared again. */
   startNewCheck(id: string): Promise<ValidationView>;
+  /** What Databricks asked, as the partner copied it in: opens the next check, or adds to the open one. */
+  addQuestions(id: string, questions: { words: string; item_id: string | null }[]): Promise<ValidationView>;
+  answerQuestion(id: string, questionId: string, answer: string): Promise<ValidationView>;
+  removeQuestion(id: string, questionId: string): Promise<ValidationView>;
   /** The package as it would be sent now; after sending, the one that was sent. */
   getPackage(id: string): Promise<PackageView>;
   /** Approves the package with this hash, and is refused if it is no longer the same. */
@@ -138,6 +143,9 @@ export function createValidationsApi(http: Http, session: SessionApi): Validatio
     check: (id) => write("POST", at(id, "/check")),
     markAlertSeen: (id, alertId) => write("POST", at(id, `/alerts/${alertId}/seen`)),
     startNewCheck: (id) => write("POST", at(id, "/cycles")),
+    addQuestions: (id, questions) => write("POST", at(id, "/questions"), { questions }),
+    answerQuestion: (id, questionId, answer) => write("PUT", at(id, `/questions/${enc(questionId)}`), { answer }),
+    removeQuestion: (id, questionId) => write("DELETE", at(id, `/questions/${enc(questionId)}`)),
     getPackage: (id) => read(at(id, "/package")),
     approvePackage: (id, manifestSha256) => write("POST", at(id, "/package/approve"), { manifest_sha256: manifestSha256 }),
     sendPackage: (id, manifestSha256) => write("POST", at(id, "/package/send"), { manifest_sha256: manifestSha256 }),
