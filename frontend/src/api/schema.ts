@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:0e0d657850e7c82b1e62245c0531de85f878e9a7c171ca1c791efbd08d142c7e
+// shared/openapi.json sha256:03d9cb3abfe9e9d38a1f21455cd25e8399d9298738503e03302bf90fba6b5e2e
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -7310,6 +7310,31 @@ export interface components {
             claim: string | null;
             /** Evidence */
             evidence: components["schemas"]["PackageEvidenceView"][];
+            /**
+             * Unanswered
+             * @description The questions (fact ids) that nobody answered and that decide whether this item applies: it is here by assumption. Null: a package from before it said so
+             */
+            unanswered: string[] | null;
+        };
+        /**
+         * PackageLeftOutPointView
+         * @description What the reader saw in a demo of this package, and the partner left out. It stops nothing.
+         */
+        PackageLeftOutPointView: {
+            /**
+             * Read As
+             * @description Untrusted: what the reader wrote. Null: it was not kept, see title
+             */
+            read_as: string | null;
+            /**
+             * Title
+             * @description Untrusted: only without read_as. The words as they were when it was left out, by the reader or by the partner
+             */
+            title: string | null;
+            /** File Id */
+            file_id: string | null;
+            /** Start S */
+            start_s: number | null;
         };
         /**
          * PackageManifestView
@@ -7369,6 +7394,11 @@ export interface components {
             earlier_contradictions: components["schemas"]["PackageEarlierView"][] | null;
             /** Points */
             points: components["schemas"]["PackagePointView"][];
+            /**
+             * Left Out Points
+             * @description Null: a package from before it said so
+             */
+            left_out_points: components["schemas"]["PackageLeftOutPointView"][] | null;
             /** Facts */
             facts: components["schemas"]["PackageFactView"][];
             /** Items */
@@ -7396,6 +7426,16 @@ export interface components {
              * @description demo: read from the recording; partner: added by hand
              */
             source: ("demo" | "partner") | null;
+            /**
+             * Edited
+             * @description The partner replaced the words of the demo's reader. Null: not known, the reader's text was not kept
+             */
+            edited: boolean | null;
+            /**
+             * Read As
+             * @description Untrusted: what the reader had written. Only when edited
+             */
+            read_as: string | null;
             /** File Id */
             file_id: string | null;
             /** Start S */
@@ -7445,7 +7485,7 @@ export interface components {
             title?: string | null;
             /**
              * Detail
-             * @description Left out: unchanged
+             * @description Left out: unchanged, but a new title for what a demo shows also replaces the longer text of the demo's reader
              */
             detail?: string | null;
         };
@@ -7508,6 +7548,16 @@ export interface components {
              * @description Untrusted: what was seen or said
              */
             evidence_text: string | null;
+            /**
+             * Edited
+             * @description demo: the partner replaced the reader's words. Null: it was answered before the app kept the reader's text, so it is not known whose words these are
+             */
+            edited: boolean | null;
+            /**
+             * Read As
+             * @description Untrusted: all that the demo's reader wrote, once the point is answered. Null: there is none, or it was not kept
+             */
+            read_as: string | null;
         };
         /**
          * PrUpdatedView

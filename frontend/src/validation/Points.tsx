@@ -63,7 +63,7 @@ export function PointReview() {
       </h4>
       {words === null ? (
         <Said by="agent">
-          <p>{point.title}</p>
+          <p>{point.detail || point.title}</p>
           {point.evidence_text && <p className="fp-val-seen">On screen: {point.evidence_text}</p>}
         </Said>
       ) : (
@@ -87,6 +87,7 @@ export function PointReview() {
           </>
         )}
       </div>
+      <p className="fp-val-note">If you change this or leave it out, the package says so and shows what we wrote. It does not stop you from sending.</p>
       <Outcome error={error} />
     </div>
   );
@@ -147,7 +148,8 @@ function PointRow({ point, onPlay }: { point: Point; onPlay: (() => void) | null
         </span>
       )}
       <div>
-        <Said by={point.source === "partner" ? "partner" : "agent"}>{point.title}</Said>
+        <Said by={point.source === "partner" || point.edited ? "partner" : point.edited === null ? "either" : "agent"}>{point.detail || point.title}</Said>
+        {point.edited && point.read_as && <Said by="agent"><p className="fp-val-seen">{point.read_as}</p></Said>}
         {point.start_s === null && !out && <p className="fp-val-note">Not in a demo yet. Add a short clip that shows it.</p>}
         <Outcome error={error} />
       </div>
@@ -203,6 +205,7 @@ export function DemoPanel({ player = true }: { player?: boolean }) {
       {out.length > 0 && (
         <details className="fp-val-fold">
           <summary>{out.length} left out</summary>
+          <p className="fp-val-note">The package lists what we saw in a clip and you left out, as long as the clip is in it.</p>
           <ul className="fp-val-points">{out.map(row)}</ul>
         </details>
       )}

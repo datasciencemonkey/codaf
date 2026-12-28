@@ -105,6 +105,10 @@ describe("from nothing to a demo", () => {
     expect(world(api, id).points.map((p) => [p.state, p.title.slice(0, 10)])).toEqual([
       ["confirmed", "Signs in t"], ["confirmed", "Lists only"], ["dismissed", "Runs a SQL"], ["confirmed", "Writes the"],
     ]);
+    // A reworded one is the partner's, over what we had written (#442)
+    await press(/^Show/);
+    const reworded = screen.getByText("Lists only the tables it was given").closest("li")!;
+    expect(reworded.textContent).toMatch(/givenYour wordsLists the catalogs.*Agent-written text/);
     fireEvent.click(screen.getByRole("radio", { name: /^Connected product/ }));
     await press("Confirm Connected product");
     await next(/^Show more for this item/);

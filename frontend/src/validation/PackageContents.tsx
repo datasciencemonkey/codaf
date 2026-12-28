@@ -21,7 +21,7 @@ export type Part = "description" | "files" | "points" | "facts" | "uncompared" |
 const partsOf = (m: Manifest): Record<Part, unknown> => ({
   description: [m.partner_name, m.product_name, m.track, m.expectations],
   files: m.files,
-  points: m.points,
+  points: [m.points, m.left_out_points ?? []],
   facts: m.facts,
   uncompared: m.not_compared ?? [],
   earlier: m.earlier_contradictions ?? [],
@@ -36,11 +36,10 @@ export function changedParts(before: Manifest, after: Manifest): Part[] {
   return (Object.keys(a) as Part[]).filter((p) => JSON.stringify(a[p]) !== JSON.stringify(b[p]));
 }
 
-const AUTHORS = [
-  { by: "agent", source: "demo" },
-  { by: "partner", source: "partner" },
-  { by: "either", source: null },
-] as const;
+type SentPoint = Manifest["points"][number];
+
+/** Whose words a point has. An older package, or a point answered before the app kept its own text, does not say. */
+const authorOf = (p: SentPoint) => (p.source === "partner" ? "partner" : p.source === null || p.edited === null ? "either" : p.edited ? "edited" : "agent");
 
 function Fold({ part, title, count, changed, open = false, children }: { part: Part; title: string; count?: string; changed: readonly Part[]; open?: boolean; children: ReactNode }) {
   const isNew = changed.includes(part);
@@ -90,6 +89,9 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
   };
   const uncompared = m.not_compared ?? [];
   const earlier = m.earlier_contradictions ?? [];
+  const by = (author: ReturnType<typeof authorOf>) => m.points.filter((p) => authorOf(p) === author);
+  const [edited, leftOut] = [by("edited"), m.left_out_points ?? []];
+  const at = (p: { start_s: number | null; file_id: string | null }) => <span className="fp-val-seen">{whereIs(p.start_s, p.file_id && nameOf(p.file_id))}</span>;
   const told = m.items.filter((i) => i.claim !== null);
   const size = m.files.reduce((sum, f) => sum + f.size_bytes, 0);
   return (
@@ -128,23 +130,46 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
           </ul>
         </Fold>
       ) : null}
-      <Fold part="points" title="What your demo shows" count={many(m.points.length, "point")} changed={changed}>
-        {AUTHORS.map(({ by, source }) => {
-          const points = m.points.filter((p) => p.source === source);
-          return points.length > 0 && (
-            <Said by={by} key={by}>
+      <Fold part="points" title="What your demo shows" changed={changed} open={edited.length + leftOut.length > 0}
+        count={[many(m.points.length, "point"), edited.length > 0 && `${edited.length} reworded`, leftOut.length > 0 && `${leftOut.length} left out`].filter(Boolean).join(", ")}
+      >
+        {(["agent", "partner", "either"] as const).map((author) => by(author).length > 0 && (
+          <Fragment key={author}>
+            {author === "either" && <p className="fp-val-note">We did not keep what we first wrote for these, so we cannot say if you changed the words.</p>}
+            <Said by={author}>
               <ul className="fp-val-plain">
-                {points.map((p, i) => (
-                  <li key={i}>
-                    {p.title}
-                    {p.detail && <span className="fp-val-seen">{p.detail}</span>}
-                    <span className="fp-val-seen">{whereIs(p.start_s, p.file_id && nameOf(p.file_id))}</span>
-                  </li>
-                ))}
+                {by(author).map((p, i) => <li key={i}>{p.title}{p.detail && <span className="fp-val-seen">{p.detail}</span>}{at(p)}</li>)}
               </ul>
             </Said>
-          );
-        })}
+          </Fragment>
+        ))}
+        {edited.length > 0 && (
+          <>
+            <p className="fp-val-note">You changed the words here. Databricks gets yours, and under them what we had written.</p>
+            <ul className="fp-val-plain fp-val-pairs">
+              {edited.map((p, i) => (
+                <li key={i}>
+                  <Said by="partner"><p>{p.title}{p.detail && <span className="fp-val-seen">{p.detail}</span>}{at(p)}</p></Said>
+                  <Said by="agent"><p className="fp-val-seen">{p.read_as}</p></Said>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+        {leftOut.length > 0 && (
+          <>
+            <p className="fp-val-note">You left these out. Databricks gets the list, with what we had written. It does not stop you from sending.</p>
+            {leftOut.some((p) => p.read_as === null) && <p className="fp-val-note">For some we did not keep our own text, so the words can be ours or yours.</p>}
+            {[true, false].map((ours) => {
+              const some = leftOut.filter((p) => (p.read_as !== null) === ours);
+              return some.length > 0 && (
+                <Said by={ours ? "agent" : "either"} key={String(ours)}>
+                  <ul className="fp-val-plain">{some.map((p, i) => <li key={i}>{p.read_as ?? p.title}{at(p)}</li>)}</ul>
+                </Said>
+              );
+            })}
+          </>
+        )}
       </Fold>
       <Fold part="items" title="The checklist" count={`${many(m.items.length, "item")}, score ${m.score}`} changed={changed}>
         <p className="fp-val-note">For each item: where the evidence came from and what it says. For a demo, also the times. Not the reasoning, and no code.</p>
