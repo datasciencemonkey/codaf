@@ -12,7 +12,7 @@ from codaf.agentbricks.cards import HANDOFF_ID_PREFIX
 from codaf.interfaces.components import ComponentContext
 from codaf.interfaces.main_agent import MainAgentTurn
 from codaf.part import AgentPart, Part
-from codaf.validation.agent_state import State, read_state
+from codaf.validation.agent_state import State, read_state, reviewed_against
 from codaf.validation.agent_tools import TOOLS, build_validation_tools
 from codaf.validation.prompt import VALIDATION_SYSTEM_PROMPT
 from codaf.validation.startup import ValidationRuntime as RunnerRuntime
@@ -20,6 +20,7 @@ from codaf.validation.startup import ValidationRuntime as RunnerRuntime
 NO_VALIDATION = {
     "validations": "none yet",
     "next_step": {"who": "you", "what": "Start a validation: say which product it is for."},
+    "reviewed_against": reviewed_against(None),
 }
 # The app that uses a pool, so that the agent finds the runner on ``app.state``. The agent is
 # built before the app exists.
