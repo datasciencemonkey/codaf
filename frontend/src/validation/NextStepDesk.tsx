@@ -32,14 +32,15 @@ export function NextStepDesk({ onShowAnswers, onShowMore }: { onShowAnswers(): v
   const step = view.next_step;
   const desk = useRef<HTMLElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
-  // Finishing a step takes the control that had focus with it: the new step gets it, in view
+  // Finishing a step takes the control that had focus with it: the new step gets it, in view. A control
+  // that is still there keeps it: after an approval, a send can have begun before the step is read
   const acted = useRef(false);
   const key = `${step.code}:${step.item_id ?? ""}:${step.fact_id ?? ""}:${step.question_id ?? ""}`;
   const last = useRef(key);
   useEffect(() => {
     if (last.current === key) return;
     last.current = key;
-    if (acted.current && (document.activeElement === document.body || desk.current?.contains(document.activeElement))) {
+    if (acted.current && document.activeElement === document.body) {
       title.current?.focus({ preventScroll: true });
       desk.current?.scrollIntoView?.({ block: "nearest" });
     }

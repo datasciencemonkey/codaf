@@ -419,6 +419,23 @@ describe("after a send", () => {
   });
 });
 
+it("leaves a send that was begun alone when the step after the approval arrives", async () => {
+  const api = createFakeApi("validations");
+  open(api, "review");
+  const approve = await screen.findByRole<HTMLButtonElement>("button", { name: "Approve this package" });
+  const { get } = api.validations;
+  const held: (() => void)[] = [];
+  vi.spyOn(api.validations, "get").mockImplementation((id) => new Promise((done, fail) => held.push(() => void get(id).then(done, fail))));
+  approve.focus();
+  await press("Approve this package");
+  const button = await screen.findByRole("button", { name: "Hold to send" });
+  await act(async () => button.focus());
+  await press("Hold to send");
+  await act(async () => held.splice(0).forEach((go) => go()));
+  await screen.findByRole("heading", { level: 3, name: "Send the package you approved." });
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Confirm send" }));
+});
+
 describe("a new check", () => {
   it("says what stays and what goes before it starts, from the code and after sending", async () => {
     const api = createFakeApi("validations");
