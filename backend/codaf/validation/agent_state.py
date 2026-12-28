@@ -45,6 +45,42 @@ _TYPES: Final[dict[str, str]] = {
     "mcpm": "MCP server",
 }
 assert set(_TYPES) == set(TRACKS)
+# What the partner is measured against (#449), as the screens say it in
+# ``frontend/src/validation/framework.ts``: change both. It is true for the type by Databricks'
+# public review page, and it never says that a checklist covers the whole framework.
+FRAMEWORK_PAGE = "https://isvpartners.databricks.com/docs/intro/intro"
+REVIEWS_PAGE = "https://isvpartners.databricks.com/docs/intro/partner-well-architected-reviews"
+_REVIEWED_AGAINST: Final[dict[str | None, str]] = {
+    "connected_isv": (
+        "Databricks reviews your product against the Partner Well Architected Framework (PWAF), so"
+        " your product should follow it. This checklist covers the main public requirements for"
+        " connected products, not the whole framework. Databricks makes the decision."
+    ),
+    "built_on": (
+        "Databricks reviews your product against the Partner Well Architected Framework (PWAF), so"
+        " your product should follow it. This checklist covers the main public requirements for"
+        " products built on Databricks, not the whole framework. Databricks makes the decision."
+    ),
+    "mcpm": (
+        "Databricks reviews your MCP server against the Partner Well Architected Framework (PWAF),"
+        " so your MCP server should follow it. This checklist covers the main public requirements"
+        " for MCP servers in the Marketplace, not the whole framework. Databricks makes the"
+        " decision."
+    ),
+    "delta_sharing": (
+        "Databricks tests your share before you can list it in the Marketplace. That test is part"
+        " of its reviews against the Partner Well Architected Framework (PWAF), so your share"
+        " should follow it. If sharing is built into your product, your product should too. This"
+        " checklist covers the main public steps for data sharing, not the whole framework."
+        " Databricks makes the decision."
+    ),
+    None: (
+        "Databricks reviews what partners build against the Partner Well Architected Framework"
+        " (PWAF), so yours should follow it. Each partner type has a checklist here. It covers the"
+        " main public requirements, not the whole framework. Databricks makes the decision."
+    ),
+}
+assert set(_REVIEWED_AGAINST) == {*TRACKS, None}
 _WORK: Final[dict[str, str]] = {
     "check_file": "checking a file",
     "read_demo": "reading the demo",
@@ -73,6 +109,13 @@ _ALERTS: Final[dict[str, str]] = {
     "needs_new_evidence": "This needs newer evidence.",
     "lapsed": "It is time to check this again.",
 }
+
+
+def reviewed_against(track: str | None) -> dict[str, str]:
+    return {
+        "what": _REVIEWED_AGAINST[track], "page": FRAMEWORK_PAGE,
+        "how_databricks_reviews": REVIEWS_PAGE,
+    }
 
 
 class State(NamedTuple):
@@ -216,6 +259,7 @@ def _in_full(
     told = {
         **_in_short(now, approved, running=running, host=host),
         "partner": untrusted(said["partner_name"]),
+        "reviewed_against": reviewed_against(said["track"]),
         "finished_since_last_message": [_ended(w, now, files) for w in _newest(now.work, is_news)],
         "running": [
             _work(w, files) for w in now.work
