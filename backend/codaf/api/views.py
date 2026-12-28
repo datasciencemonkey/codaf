@@ -1119,7 +1119,7 @@ ValidationStatus = Literal[
 ValidationStop = Literal[
     "track_not_confirmed", "expectations_not_confirmed", "no_demo", "no_diagram",
     "must_pass_failed", "must_pass_conflict", "score_too_low", "already_sent",
-    "question_unanswered",
+    "question_unanswered", "points_not_confirmed",
 ]
 ValidationFileKind = Literal["demo", "diagram", "repo_bundle", "other"]
 EvidenceSource = Literal["repo", "log", "demo", "diagram", "document", "partner"]
@@ -1457,11 +1457,15 @@ class PackagePointView(View):
         description="Untrusted: what the reader had written. Only when edited"
     )
     file_id: str | None
+    clip_withdrawn: bool | None = Field(
+        description="Its clip was withdrawn, so it is not in this package. Null: not said"
+    )
     start_s: float | None
 
 
 class PackageLeftOutPointView(View):
-    """What the reader saw in a demo of this package, and the partner left out. It stops nothing."""
+    """What the reader saw in a demo and is not among the points. Of a demo in this package, or of a
+    withdrawn one that a point is from. It stops nothing."""
 
     read_as: str | None = Field(
         description="Untrusted: what the reader wrote. Null: it was not kept, see title"
@@ -1470,7 +1474,13 @@ class PackageLeftOutPointView(View):
         description="Untrusted: only without read_as. The words as they were when it was left out,"
         " by the reader or by the partner"
     )
+    answered: bool | None = Field(
+        description="False: the partner withdrew the clip before answering this. Null: not known"
+    )
     file_id: str | None
+    clip_withdrawn: bool | None = Field(
+        description="Its clip was withdrawn, so it is not in this package. Null: not said"
+    )
     start_s: float | None
 
 

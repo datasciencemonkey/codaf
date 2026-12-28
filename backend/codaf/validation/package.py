@@ -252,6 +252,7 @@ def _earlier_contradictions(snapshot: Snapshot) -> list[Row]:
 TAKEN_OUT = "[a password or token was removed]"
 _REST_OF_TOKEN = re.compile(r"[A-Za-z0-9_+/=-]*")
 _REST_OF_PASSWORD = re.compile(r"[^\s\"'`,;@]*")
+_TO_THE_QUOTE = {q: re.compile(rf"(?:\\.|[^{q}\\])*", re.DOTALL) for q in "\"'`"}
 _END_OF_KEY = re.compile(r"-----END [A-Z0-9 ]{0,40}-----")
 
 
@@ -275,8 +276,10 @@ def without_secrets(text: str | None) -> str | None:
                 last = _END_OF_KEY.search(text, end)
                 end = last.end() if last else len(text)
             else:  # a pattern can stop before the token does
-                rest = (_REST_OF_PASSWORD if labelled else _REST_OF_TOKEN).match(text, end)
-                end = rest.end() if rest else end
+                rest = _REST_OF_PASSWORD if labelled else _REST_OF_TOKEN
+                if labelled and text[start - 1] in _TO_THE_QUOTE:  # it can have spaces
+                    rest, end = _TO_THE_QUOTE[text[start - 1]], start
+                end = max(end, found.end()) if (found := rest.match(text, end)) else end
             kept += text[at:start], TAKEN_OUT
             at = end
         text = "".join(kept) + text[at:]
@@ -302,6 +305,22 @@ def build_manifest(
     evidence, claims = _evidence(snapshot)
     files = shareable_files(snapshot)
     included = {f["file_id"] for f in files}
+    withdrawn = {f["file_id"] for f in snapshot.files if f["state"] == "removed"}
+    # The clips that the confirmed points are from: also one that was withdrawn, or is not known
+    spoken_for = {
+        record.clip_of(p) for p in snapshot.points
+        if p["state"] == "confirmed" and (record.clip_of(p) or p["source"] == "demo")
+    }
+
+    def is_gone(point: Row) -> bool | None:
+        """The clip of a point was withdrawn. A point of the reader's always had one. None: a time
+        without a clip, which can be from before the withdrawn clips of earlier checks were kept."""
+        if point["file_id"] is not None:
+            return point["file_id"] in withdrawn
+        if point["withdrawn_file_id"] is not None or point["source"] == "demo":
+            return True
+        return None if point["start_s"] is not None else False
+
     manifest = {
         "format": "partyfact-package@1",
         "app_version": app_version,
@@ -325,17 +344,22 @@ def build_manifest(
              "edited": record.was_edited(p),
              "read_as": without_secrets(record.read_as(p)) if record.was_edited(p) else None,
              "file_id": p["file_id"] if p["file_id"] in included else None,
-             "start_s": p["start_s"]}
+             "clip_withdrawn": is_gone(p), "start_s": p["start_s"]}
             for p in snapshot.points if p["state"] == "confirmed"
         ],
-        # Of the demos in this package. It stops nothing: there are good reasons to leave one out
+        # Of the demos in this package, and of a withdrawn one as long as a confirmed point of it is
+        # here. It stops nothing: there are good reasons to leave one out
         "left_out_points": [
             {"read_as": without_secrets(record.read_as(p)),
              # Only if the reader's text was not kept: these may be the partner's own words
              "title": None if record.read_as(p) else without_secrets(p["detail"] or p["title"]),
-             "file_id": p["file_id"], "start_s": p["start_s"]}
+             # False: the clip was withdrawn first. Null: not known which of the two it was
+             "answered": record.was_answered(p) if is_gone(p) else True,
+             "file_id": p["file_id"] if p["file_id"] in included else None,
+             "clip_withdrawn": is_gone(p), "start_s": p["start_s"]}
             for p in snapshot.points
-            if p["state"] == "dismissed" and p["source"] == "demo" and p["file_id"] in included
+            if p["state"] == "dismissed" and p["source"] == "demo"
+            and (p["file_id"] in included or record.clip_of(p) in spoken_for)
         ],
         "facts": [
             {"id": fact_id, "value": f["value"], "reason": None if f["value"] else f["reason"]}

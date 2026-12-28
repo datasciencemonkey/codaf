@@ -11,11 +11,19 @@ Code: `update_point`, `read_as` and `was_edited` in `backend/codaf/validation/re
   meaning: it was answered before migration 213. Then `edited` is null, "not known", and never false. Any new
   code that takes a point out of `proposed` must copy the text too, as `remove_file` does.
 - **A title holds 200 characters, and the reader's longer text is in `detail`.** The comparison uses the detail
-  first. A new title therefore replaces both, or the demo would still be compared with the old words.
+  first. A new title therefore replaces both, or the demo would still be compared with the old words. A
+  detail that the partner wrote stays.
 - **Spaces and line breaks are no edit**, and typing the reader's text again brings back all of it.
-- **Left-out points are listed only for demos in the package.** A withdrawn demo takes its points along, because
-  removing it also dismisses points nobody had answered. A new check copies them, because the demo is not read
-  again. A point that the partner added and then left out is not listed: the reader never said it.
+- **Left-out points are listed for demos in the package, and for a withdrawn clip as long as a confirmed point of it is
+  sent.** Then all of them say `clip_withdrawn`. With no confirmed point left, the clip's list goes too. A point that
+  the partner added and then left out is not listed: the reader never said it.
+- **Withdrawing a clip dismisses its unanswered points**, and that is not leaving them out: `never_answered` in the
+  record, `answered: false` in the package. For one dismissed before migration 213 it is null, not known.
+- **A new check copies the points with their clip**, because the clip is not read again: also what is still `proposed`,
+  which is then asked again, and the clip is compared after that. A clip that was withdrawn is not copied, so its points
+  keep its id in `withdrawn_file_id`; `clip_of` reads both.
+- **A point still to be answered stops the approval** (`points_not_confirmed`). The way on is to answer it or to
+  withdraw its clip.
 - **A token in the reader's text is replaced when the package is built** (`without_secrets`, with the patterns of #444),
   in `read_as` and in all of `left_out_points`. The partner can change none of those, so refusing them, as
   `refuse_secrets` does for the rest, would leave no way out. A point that stands is refused until it is reworded or

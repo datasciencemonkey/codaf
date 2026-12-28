@@ -71,6 +71,13 @@ export function Titles({ titles }: { titles: readonly string[] }) {
 const whereIs = (at: number | null, file: string | null) =>
   at === null ? (file ? `In ${file}` : "Not in a demo") : `At ${clock(at)}${file ? ` in ${file}` : ""}`;
 
+/** Why a point the reader saw is not among the others: `answered`, and what to say about it. */
+const LEFT_OUT = [
+  [true, "You left these out. Databricks gets the list, with what we had written. It does not stop you from sending."],
+  [false, "You withdrew the clip before you answered these. Databricks gets the list, with what we had written, because other points of that clip are still here. It does not stop you from sending."],
+  [null, "You left these out, or withdrew the clip before you answered. We did not keep which. Databricks gets the list, and it does not stop you from sending."],
+] as const;
+
 type Earlier = NonNullable<Manifest["earlier_contradictions"]>[number];
 
 const earlierName = (e: Earlier) => (e.name ? nameText(e.name) : NOT_A_FILE[e.source]);
@@ -93,7 +100,9 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
   const earlier = m.earlier_contradictions ?? [];
   const by = (author: ReturnType<typeof authorOf>) => m.points.filter((p) => authorOf(p) === author);
   const [edited, leftOut] = [by("edited"), m.left_out_points ?? []];
-  const at = (p: { start_s: number | null; file_id: string | null }) => <span className="fp-val-seen">{whereIs(p.start_s, p.file_id && nameOf(p.file_id))}</span>;
+  const asked = leftOut.filter((p) => p.answered === false).length;
+  const at = (p: { start_s: number | null; file_id: string | null; clip_withdrawn: boolean | null }) =>
+    <span className="fp-val-seen">{whereIs(p.start_s, p.clip_withdrawn ? "a clip that you withdrew" : p.file_id && nameOf(p.file_id))}</span>;
   const told = m.items.filter((i) => i.claim !== null);
   const size = m.files.reduce((sum, f) => sum + f.size_bytes, 0);
   return (
@@ -133,7 +142,7 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
         </Fold>
       ) : null}
       <Fold part="points" title="What your demo shows" changed={changed} open={edited.length + leftOut.length > 0}
-        count={[many(m.points.length, "point"), edited.length > 0 && `${edited.length} reworded`, leftOut.length > 0 && `${leftOut.length} left out`].filter(Boolean).join(", ")}
+        count={[many(m.points.length, "point"), edited.length > 0 && `${edited.length} reworded`, leftOut.length > asked && `${leftOut.length - asked} left out`, asked > 0 && `${asked} not answered`].filter(Boolean).join(", ")}
       >
         {(["agent", "partner", "either"] as const).map((author) => by(author).length > 0 && (
           <Fragment key={author}>
@@ -160,14 +169,21 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
         )}
         {leftOut.length > 0 && (
           <>
-            <p className="fp-val-note">You left these out. Databricks gets the list, with what we had written. It does not stop you from sending.</p>
-            {leftOut.some((p) => p.read_as === null) && <p className="fp-val-note">For some we did not keep our own text, so the words can be ours or yours.</p>}
-            {[true, false].map((ours) => {
-              const some = leftOut.filter((p) => (p.read_as !== null) === ours);
+            {LEFT_OUT.map(([answered, note]) => {
+              const some = leftOut.filter((p) => p.answered === answered);
               return some.length > 0 && (
-                <Said by={ours ? "agent" : "either"} key={String(ours)}>
-                  <ul className="fp-val-plain">{some.map((p, i) => <li key={i}>{p.read_as ?? p.title}{at(p)}</li>)}</ul>
-                </Said>
+                <Fragment key={String(answered)}>
+                  <p className="fp-val-note">{note}</p>
+                  {some.some((p) => p.read_as === null) && <p className="fp-val-note">For some we did not keep our own text, so the words can be ours or yours.</p>}
+                  {[true, false].map((ours) => {
+                    const these = some.filter((p) => (p.read_as !== null) === ours);
+                    return these.length > 0 && (
+                      <Said by={ours ? "agent" : "either"} key={String(ours)}>
+                        <ul className="fp-val-plain">{these.map((p, i) => <li key={i}>{p.read_as ?? p.title}{at(p)}</li>)}</ul>
+                      </Said>
+                    );
+                  })}
+                </Fragment>
               );
             })}
           </>
