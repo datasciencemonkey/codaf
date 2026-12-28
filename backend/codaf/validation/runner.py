@@ -312,7 +312,7 @@ class Store:
     """
 
     def __init__(
-        self, fence: _Fence, work: Work, seen: set[tuple[str, str, str]],
+        self, fence: _Fence, work: Work, seen: dict[tuple[str, str, str], str | None],
         changed: Callable[[str], None],
     ) -> None:
         self._fence = fence
@@ -338,8 +338,9 @@ class Store:
             except Exception as exc:  # noqa: BLE001 - its locks stay until the database drops it
                 logger.warning("a write that hangs was not ended (%s)", type(exc).__name__)
 
-    def has(self, item_id: str, source: str, subject: str) -> bool:
-        return (item_id, source, subject) in self._seen
+    def has(self, item_id: str, source: str, subject: str, asked: str | None = None) -> bool:
+        """Whether the row's last answer about this was to the same question."""
+        return self._seen.get((item_id, source, subject), False) == asked
 
     async def __call__(
         self,
@@ -356,7 +357,8 @@ class Store:
         self, item_id: str, source: str, subject: str, observation: str,
         evidence: Mapping[str, Any],
     ) -> None:
-        if self.has(item_id, source, subject):
+        asked = evidence.get("asked_with")
+        if self.has(item_id, source, subject, asked):
             return
         async with self._tx() as tx:
             await record.add_observation(
@@ -371,7 +373,7 @@ class Store:
                 (self._work.work_id,),
             )
         self.retries = 0
-        self._seen.add((item_id, source, subject))
+        self._seen[item_id, source, subject] = asked
         self._changed(self._work.validation_id)
 
     @contextlib.asynccontextmanager
@@ -705,12 +707,14 @@ class ValidationRunner:
         async with fence.tx() as tx:
             seen = await _rows(
                 tx,
-                "SELECT item_id, source, subject FROM codaf.validation_observations"
-                " WHERE work_id = %s",
+                "SELECT item_id, source, subject, evidence ->> 'asked_with' AS asked"
+                " FROM codaf.validation_observations"
+                " WHERE work_id = %s ORDER BY observation_id",
                 work.work_id,
             )
         store = Store(
-            fence, work, {(o["item_id"], o["source"], o["subject"]) for o in seen}, self._changed
+            fence, work, {(o["item_id"], o["source"], o["subject"]): o["asked"] for o in seen},
+            self._changed,
         )
         try:
             await self._call(handler, work, token, store)

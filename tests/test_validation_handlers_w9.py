@@ -578,6 +578,33 @@ async def test_an_item_that_failed_and_was_answered_later_no_longer_counts_as_fa
         (i, "supports") for i in sorted((SQL, API))]
 
 
+@pytest.mark.parametrize("answered", [True, False])
+async def test_check_searches_again_for_an_item_that_failed_while_another_waits(
+    case: Case, answered: bool
+) -> None:
+    """Such as once an admin gave access. The owner need not wait for the hourly look."""
+    await case.open()
+    await record.set_user_agent(case.db, case.vid, "Acme_Sync", owner=OWNER)
+    await case.work("log_check", SQL, API, user_agent="Acme_Sync")
+    failed = {"state": "FAILED", "error": {"message": "secret", "error_code": "BAD_REQUEST"}}
+    case.fake.sql.answers = {CHECKS[SQL].sql: failed}
+    await case.run()
+    before = await case.rig.row()
+    assert (before["state"], before["error_code"], before["polls"]) == ("waiting", None, 1)
+    if answered:
+        case.fake.sql.answers = {CHECKS[SQL].sql: [3, 3, 0]}
+    for _ in range(3):
+        await record.request_check(case.db, case.vid, owner=OWNER)
+        await case.sql("DELETE FROM codaf.validation_work WHERE work_id <> 'w1'")
+        await case.run()
+    row = await case.rig.row()
+    # Its own looks are not used up, and once nothing failed, it keeps its hour again
+    assert (row["state"], row["polls"]) == ("waiting", 1)
+    assert [a[0] for a in await case.answers()] == ([SQL] if answered else [])
+    asked = [s["statement"] for s in case.fake.sql.statements()]
+    assert asked.count(CHECKS[SQL].sql) == (2 if answered else 4)
+
+
 async def test_a_missing_grant_keeps_its_statement_for_the_screen_only(
     case: Case, caplog: pytest.LogCaptureFixture
 ) -> None:

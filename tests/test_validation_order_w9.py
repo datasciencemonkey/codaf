@@ -10,20 +10,44 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
+import dataclasses
 import hashlib
+import json
 import random
+import secrets
 import zlib
 from collections.abc import AsyncIterator, Awaitable, Callable
+from pathlib import Path
 from typing import Any
 
+import httpx
+import httpx2
+import openai
 import pytest
 
-from codaf.validation import demo, diagram, handlers, log_checks, record, repo_source, review
+from codaf.api.validations import (
+    _asked_otherwise,
+    _manifest_view,
+    _never_compared,
+    validation_view,
+)
+from codaf.validation import (
+    compared,
+    demo,
+    diagram,
+    handlers,
+    log_checks,
+    record,
+    repo_source,
+    review,
+)
 from codaf.validation.file_checks import CheckedFile
-from codaf.validation.gateway import PermanentFailure
+from codaf.validation.gateway import PermanentFailure, TemporaryFailure
 from codaf.validation.log_checks import CHECKS
-from codaf.validation.status import Observation, _answers, evaluate, score
+from codaf.validation.package import build_manifest
+from codaf.validation.status import FILE_SOURCES, Observation, _answers, evaluate, score
 from test_validation_handlers_w9 import OWNER, Case, case, rig  # noqa: F401 - fixtures
+from test_validation_review_w3 import _tree
 
 PATTERNS, SETUP, FACT = (
     "delta_sharing.patterns", "delta_sharing.guided_setup", "embeds_sharing")
@@ -41,11 +65,11 @@ class World:
         self.points = 1
         self.during: Callable[[str, str], Awaitable[None]] | None = None
 
-        async def answer(item: Any, read: str) -> tuple[str, dict[str, Any]]:
-            self.calls += 1
+        async def answer(item: Any, read: str, words: str = "") -> tuple[str, dict[str, Any]]:
+            self.calls += not read.startswith("log ")  # calls of a model
             if self.during is not None:
                 await self.during(item["id"], read)
-            return self.says(item["id"], read), {}
+            return self.says(item["id"], read), {"read": read, "words": words}
 
         async def opened(_: Any, file: Any, token: str) -> tuple[bytes, CheckedFile]:
             clip = file["name"].endswith(".mp4")
@@ -70,17 +94,27 @@ class World:
             for item in items:
                 agent = user_agent if CHECKS[item["id"]].tables else None
                 said, _none = await answer(item, f"log {agent}")
-                found[item["id"]] = said, {"user_agent": agent}
+                found[item["id"]] = said, {"user_agent": agent, "read": f"log {agent}"}
             return found
 
+        moments = compared.confirmed_moments
+
+        def of_the_clip(now: record.Snapshot, file_id: str | None = None) -> Any:
+            """One without a clip (by hand, or of a clip that is gone) is asked with, but it is no
+            evidence, so the fake answer does not depend on it."""
+            own = [p for p in now.points if file_id is None or p["file_id"] == file_id]
+            return moments(dataclasses.replace(now, points=own), file_id)
+
+        monkeypatch.setattr(compared, "confirmed_moments", of_the_clip)
         monkeypatch.setattr(handlers._Handlers, "_open", opened)
         monkeypatch.setattr(demo, "read_points", points)
         monkeypatch.setattr(demo, "propose_track", track)
-        monkeypatch.setattr(demo, "match", lambda content, _s, item, *a, **k: answer(
-            item, content.decode()))
-        monkeypatch.setattr(diagram, "read_diagram", lambda content, _m, item, *a, **k: answer(
-            item, content.decode()))
-        monkeypatch.setattr(review, "review_item", lambda tree, item, *a, **k: answer(item, tree))
+        monkeypatch.setattr(demo, "match", lambda content, _s, item, words, points, **k: answer(
+            item, _watched(content.decode(), [p["what"] for p in points]), words))
+        monkeypatch.setattr(diagram, "read_diagram", lambda content, _m, item, words, **k: answer(
+            item, content.decode(), words))
+        monkeypatch.setattr(review, "review_item", lambda tree, item, words, **k: answer(
+            item, tree, words))
         monkeypatch.setattr(repo_source, "resolve_head", head)
         monkeypatch.setattr(repo_source, "commit_tree", tree)
         monkeypatch.setattr(log_checks, "run_log_check", logs)
@@ -122,15 +156,20 @@ class World:
                 await record.update_point(
                     self.case.db, self.case.vid, point["point_id"], state="confirmed", owner=OWNER)
 
-    async def check(self) -> record.Snapshot:
-        """The result is the one of comparing everything with everything, now, in one go."""
+    async def check(self, *, some_failed: bool = False) -> record.Snapshot:
+        """The result is the one of comparing everything with everything, now, in one go.
+        ``some_failed``: only that what is missing for that is what the package says is missing."""
         now = await self.case.now()
         assert now.checklist is not None
         read: list[tuple[str, str, str, str | None]] = []  # source, subject, what is read, agent
         for f in now.files:
             if f["state"] == "checked":
                 source = "demo" if f["name"].endswith(".mp4") else record.FILE_SOURCE[f["kind"]]
-                read.append((source, f["file_id"], self.names[f["volume_path"]], None))
+                what = self.names[f["volume_path"]]
+                read.append((source, f["file_id"], _watched(what, [
+                    p["detail"] or p["title"] for p in now.points
+                    if p["state"] == "confirmed" and p["file_id"] == f["file_id"]
+                ]) if source == "demo" else what, None))
         if now.cycle["repo"]:
             commit = _commit(now.cycle["repo"])
             read.append(("repo", commit, commit, None))
@@ -147,6 +186,22 @@ class World:
                     full.append(Observation(len(full), r.item.id, "log", "",
                                             self.says(r.item.id, f"log {agent}"),
                                             {"user_agent": agent}))
+        # No answer yet, or the last one was about other moments
+        last = {(o["item_id"], o["source"], "" if o["source"] == "log" else o["subject"],
+                 o["evidence"].get("user_agent")): o["evidence"].get("read")
+                for o in now.observations if o["observation"] != "unusable"}
+        due = {r.item.id for r in now.results if r.status != "not_applicable"}
+        reads = {(source, subject): what for source, subject, what, _ in read}
+        missing = {
+            (o.item_id, o.source, o.subject if o.source in FILE_SOURCES else None) for o in full
+            if o.item_id in due and last.get(
+                (o.item_id, o.source, o.subject, o.evidence["user_agent"]), "nothing"
+            ) != reads.get((o.source, o.subject), f"log {o.evidence['user_agent']}")
+        }
+        said = {(m["item_id"], m["source"], m["file_id"]) for m in compared.not_compared(now)}
+        assert said == missing
+        if some_failed:
+            return now
         right = evaluate(now.checklist.items, full, now.basis)
         counts = {r.item.id for r in right if r.status != "not_applicable"}
         seen = [Observation(o["observation_id"], o["item_id"], o["source"], o["subject"],
@@ -157,6 +212,11 @@ class World:
             (r.item.id, r.status) for r in right]
         assert now.score == score(right) and now.comparison is None
         return now
+
+
+def _watched(clip: str, moments: list[str]) -> str:
+    """What a clip's answer depends on."""
+    return " | ".join([clip, *moments])
 
 
 def _commit(source: str) -> str:
@@ -318,8 +378,8 @@ async def test_an_answer_taken_back_as_the_comparison_ends_is_not_missed(
     await world.upload("clip", "good")
     each = handlers._Handlers._each
 
-    async def and_then(self: Any, work: Any) -> Any:
-        async for found in each(self, work):
+    async def and_then(self: Any, *given: Any) -> Any:
+        async for found in each(self, *given):
             yield found
         monkeypatch.setattr(handlers._Handlers, "_each", each)
         await world.answer(True)  # it has read its last item, and its row is still running
@@ -375,6 +435,323 @@ async def test_a_demo_with_nothing_confirmed_in_it_is_compared_whenever_the_type
     await world.check()
 
 
+# --- What was never compared, and what was already answered ---------------------------------------
+
+
+async def test_check_costs_nothing_when_nothing_changed(
+    case: Case, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    world = World(case, monkeypatch, _hashed)
+    await case.open("delta_sharing")
+    await world.upload("demo", "good")
+    await world.upload("clip", "bad")
+    await world.settle()
+    await world.confirm_points()
+    await world.settle()
+
+    async def check() -> int:
+        before = world.calls
+        await record.request_check(case.db, case.vid, owner=OWNER)
+        await world.settle()
+        await world.check()
+        return world.calls - before
+
+    before = await world.check()
+    assert {r.status for r in before.results} & {"failed", "conflict"}
+    note = validation_view(before).check_note
+    assert note is not None and "only searches your logs again" in note
+    assert [await check(), await check()] == [0, 0]
+    # Confirmed again as it is, or a moment of one clip changed: only that clip is read again
+    (point,) = (await case.now()).points
+    before_calls = world.calls
+    await record.update_point(
+        case.db, case.vid, point["point_id"], state="confirmed", owner=OWNER)
+    await world.settle()
+    assert world.calls == before_calls
+    await record.update_point(
+        case.db, case.vid, point["point_id"], state="confirmed", detail="More", owner=OWNER)
+    await world.settle()
+    counts = sum(r.status != "not_applicable" and any("demo" in g for g in r.item.proof)
+                 for r in (await world.check()).results)
+    assert world.calls - before_calls == counts
+    # Other words in the question: worth asking again, for what is not proven yet
+    await record.confirm_expectations(case.db, case.vid, "Something else", owner=OWNER)
+    now = await case.now()
+    assert validation_view(now).check_note is None
+    assert 0 < await check() <= 2 * counts
+    assert await check() == 0
+
+
+async def test_an_answer_that_cannot_be_used_is_asked_for_three_times_at_most(
+    case: Case, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    world = World(case, monkeypatch, lambda item, what: (
+        "unusable" if (item, what) == (PATTERNS, "bad") else "supports"))
+    await case.open("delta_sharing")
+    await world.upload("clip", "good")
+    await world.upload("clip", "bad")
+    await world.settle()
+    asked = []
+    for _ in range(4):
+        before = world.calls
+        await record.request_check(case.db, case.vid, owner=OWNER)
+        await world.settle()
+        asked.append(world.calls - before)
+    assert asked == [1, 1, 0, 0]
+    now = await world.check(some_failed=True)
+    view = validation_view(now)
+    assert (view.check_note or "").startswith("Nothing changed since the last check")
+    (missing,) = view.not_compared or []
+    assert missing.item_ids == [PATTERNS] and "no usable answer" in missing.why
+
+
+@pytest.mark.parametrize("again", ["works", "fails"])
+async def test_a_file_that_was_never_compared_does_not_go_out_without_a_word(
+    case: Case, monkeypatch: pytest.MonkeyPatch, again: str  # noqa: F811
+) -> None:
+    world = World(case, monkeypatch, lambda *_: "supports")
+    await case.open("delta_sharing")
+    await world.upload("clip", "good")
+    await world.settle()
+
+    async def fail(item: str, what: str) -> None:
+        raise PermanentFailure("http_400")
+
+    await record.confirm_expectations(case.db, case.vid, "It shares", owner=OWNER)
+    world.during = fail
+    late = await world.upload("clip", "bad")
+    await world.settle()
+    now = await world.check(some_failed=True)
+    assert _status(now, PATTERNS) == "verified"
+    step = _never_compared(now)
+    assert step is not None and step.code == "check_again" and "a.mp4" not in step.text
+    world.during = None if again == "works" else fail
+    await record.request_check(case.db, case.vid, owner=OWNER)
+    await world.settle()
+    now = await world.check(some_failed=True)
+    assert _never_compared(now) is None
+    manifest, _ = build_manifest(now)
+    listed = manifest["not_compared"]
+    assert _manifest_view(manifest).not_compared == validation_view(now).not_compared
+    if again == "works":
+        assert listed == []
+        return
+    (one,) = listed
+    assert (one["source"], one["file_id"]) == ("demo", late) and PATTERNS in one["item_ids"]
+    assert one["why"] == "The check did not finish because of an error."
+
+
+async def test_a_moment_changed_back_during_one_comparison_is_compared_as_it_is(
+    case: Case, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """One row answers the same item about one moment, another, and the first again."""
+    world = World(case, monkeypatch, _hashed)
+    await case.open("delta_sharing")
+    await world.upload("demo", "good")
+    await world.settle()
+    (point,) = (await case.now()).points
+    wording, reads = iter(("two", "one")), dict[str, list[str]]()
+
+    async def edit(item: str, what: str) -> None:
+        reads.setdefault(item, []).append(what.removeprefix("good | "))
+        if item == next(iter(reads)) and (new := next(wording, None)):
+            if new == "one":  # what is stored now is about another moment than the one there is
+                assert item not in compared.compared(await case.now(), "demo", point["file_id"])
+            await record.update_point(
+                case.db, case.vid, point["point_id"], state="confirmed", detail=new, owner=OWNER)
+
+    world.during = edit
+    await record.update_point(
+        case.db, case.vid, point["point_id"], state="confirmed", detail="one", owner=OWNER)
+    await world.settle()
+    assert next(iter(reads.values())) == ["one", "two", "one"]
+    now = await world.check()
+    # An answer from before is not enough: the last one is what counts
+    assert PATTERNS in compared.compared(now, "demo", point["file_id"])
+    back = [o for o in now.observations if o["item_id"] == next(iter(reads))]
+    without = dataclasses.replace(
+        now, observations=[o for o in now.observations if o is not back[-1]])
+    assert next(iter(reads)) not in compared.compared(without, "demo", point["file_id"])
+    assert len([w for w in (await case.now()).work if w["kind"] == "match_evidence"]) == 1
+
+
+async def test_a_changed_question_makes_check_ask_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If this fails, a reader sends its model something else now: raise ``READER_VERSION``, and
+    then change both values here. It hashes the real requests, the words built in code and the
+    tools of the code review included. The models are in ``asked_with`` themselves."""
+    monkeypatch.setattr(secrets, "token_hex", lambda *_: "tag")
+    sent: list[Any] = []
+
+    def refuse(request: Any) -> Any:
+        body = json.loads(request.content)
+        sent.append({k: body[k] for k in ("messages", "tools") if k in body})
+        kind = httpx if isinstance(request, httpx.Request) else httpx2
+        return kind.Response(400, json={"error": {"message": "no"}})
+
+    item = {"id": "i", "title": "The title", "question": "The question?"}
+    given: Any = {"host": "https://x.example.com", "token": "t",
+                  "transport": httpx.MockTransport(refuse)}
+    moments = [{"start_s": 1, "what": "It syncs"}]
+    readers = [
+        demo.match(b"clip", 5.0, item, "The words", moments, **given),
+        *(diagram.read_diagram(b"file", kind, item, "The words", **given)
+          for kind in ("image/png", "application/pdf", "text/plain")),
+        review.review_item(
+            _tree(tmp_path, {"app.py": "A = 1\n"}), item, "The words", token="t",  # noqa: S106
+            workspace_host="https://x.example.com", model="m",
+            transport=httpx2.MockTransport(refuse)),
+    ]
+    for reader in readers:
+        with pytest.raises((PermanentFailure, openai.BadRequestError)):
+            await reader
+    assert len(sent) == len(readers)
+    digest = hashlib.sha256(json.dumps(sent, sort_keys=True).encode()).hexdigest()[:16]
+    assert (compared.READER_VERSION, digest) == (1, "6cd15cb1fc2ee165")
+
+
+async def test_what_an_answer_was_asked_with(
+    case: Case, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """Each thing in a question changes its own part, for the readers that are sent it."""
+    await case.open("delta_sharing")
+    fid = await case.upload("demo", "a.mp4", b"1", checked=True)
+    await record.add_point(case.db, case.vid, title="In the clip", file_id=fid, owner=OWNER)
+
+    async def parts() -> dict[str, list[str]]:
+        now = await case.now()
+        return {source: compared.asked_with(now, source, fid).split(":")
+                for source in ("demo", "document", "repo")}
+
+    async def changed(before: dict[str, list[str]]) -> dict[str, list[int]]:
+        after = await parts()
+        return {s: [n for n in range(3) if before[s][n] != after[s][n]] for s in before}
+
+    before = await parts()
+    await record.add_point(case.db, case.vid, title="By hand", owner=OWNER)
+    assert await changed(before) == {"demo": [1], "document": [], "repo": []}
+    before = await parts()
+    await record.add_point(case.db, case.vid, title="More in the clip", file_id=fid, owner=OWNER)
+    assert await changed(before) == {"demo": [0], "document": [], "repo": []}
+    before = await parts()
+    await record.confirm_expectations(case.db, case.vid, "New words", owner=OWNER)
+    assert await changed(before) == {"demo": [1], "document": [1], "repo": [1]}
+    # The model that is really used, also when nothing names one
+    monkeypatch.delenv("CODAF_ORCHESTRATOR_MODEL", raising=False)
+    before = await parts()
+    monkeypatch.setattr(compared, "DEFAULT_MAIN_AGENT_MODEL", "another-default")
+    assert await changed(before) == {"demo": [], "document": [], "repo": [2]}
+    before = await parts()
+    monkeypatch.setenv("CODAF_ORCHESTRATOR_MODEL", "chosen")
+    assert await changed(before) == {"demo": [], "document": [], "repo": [2]}
+    assert compared.review_model() == "chosen"
+    before = await parts()
+    monkeypatch.setattr(compared, "EVIDENCE_MODEL", "another")
+    assert await changed(before) == {"demo": [2], "document": [2], "repo": []}
+
+
+@pytest.mark.parametrize("again", ["works", "fails", "is unusable"])
+@pytest.mark.parametrize("change", ["expectations", "a moment by hand"])
+async def test_changed_words_ask_for_one_more_check(
+    case: Case, monkeypatch: pytest.MonkeyPatch, change: str, again: str  # noqa: F811
+) -> None:
+    bad = False
+    world = World(case, monkeypatch, lambda *_: "unusable" if bad else "supports")
+    await case.open("delta_sharing")
+    await world.upload("clip", "good")
+    await world.settle()
+    before, calls = await world.check(), world.calls
+    assert _asked_otherwise(before) is None
+
+    async def reword(text: str) -> None:
+        if change == "expectations":
+            await record.confirm_expectations(case.db, case.vid, text, owner=OWNER)
+        else:
+            await record.add_point(case.db, case.vid, title=text, owner=OWNER)
+        await world.settle()
+
+    await reword("New words")
+    now = await world.check()  # the answers still count, and nothing was asked by itself
+    assert world.calls == calls
+    assert [r.status for r in now.results] == [r.status for r in before.results]
+    step = _asked_otherwise(now)
+    assert step is not None and step.code == "check_again"
+    assert f"{calls} checklist items could" in step.text
+
+    async def fail(item: str, what: str) -> None:
+        raise PermanentFailure("http_400")
+
+    world.during, bad = fail if again == "fails" else None, again == "is unusable"
+    await record.request_check(case.db, case.vid, owner=OWNER)
+    await world.settle()
+    now = await case.now()
+    assert _asked_otherwise(now) is None  # once, whatever came of it
+    assert [r.status for r in now.results] == [r.status for r in before.results]
+    assert world.calls == calls + (1 if again == "fails" else calls)
+    # The owner is not asked for anything because the app has a new reader
+    with monkeypatch.context() as patch:
+        patch.setattr(compared, "READER_VERSION", 99)
+        assert _asked_otherwise(now) is None and record.check_would(now) is not None
+    await reword("Other words")
+    assert _asked_otherwise(await case.now()) is not None
+
+
+async def test_changed_words_are_not_asked_for_while_a_paused_comparison_will_ask(
+    case: Case, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    world = World(case, monkeypatch, lambda *_: "supports")
+    await case.open("delta_sharing")
+    await world.upload("clip", "good")
+    await world.settle()
+    error: type[Exception] = TemporaryFailure
+
+    async def fail(item: str, what: str) -> None:
+        raise error("http_503")
+
+    world.during = fail
+    for words in ("New words", "Other words"):
+        await record.confirm_expectations(case.db, case.vid, words, owner=OWNER)
+        assert (_asked_otherwise(await case.now()) is None) is (words == "Other words")
+        await record.request_check(case.db, case.vid, owner=OWNER)
+        await world.settle()
+    # The same row took on the newest words. It fails for good with those, so once was enough
+    error = PermanentFailure
+    await record.request_check(case.db, case.vid, owner=OWNER)
+    await world.settle()
+    now = await case.now()
+    assert [w["state"] for w in now.work if w["kind"] == "match_evidence"] == ["done", "failed"]
+    assert _asked_otherwise(now) is None
+
+
+async def test_the_package_stays_the_same_while_a_reader_pauses_and_tries_again(
+    case: Case, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """A short problem must not end an approval."""
+    World(case, monkeypatch, _hashed)
+    await case.open()
+    await record.set_user_agent(case.db, case.vid, "Acme", owner=OWNER)
+    await case.upload("other", "a.md", b"1", checked=True)
+    await case.sql("UPDATE codaf.validation_cycles SET repo = 'acme/a', commit_sha = %s", "a" * 40)
+    await record.request_check(case.db, case.vid, owner=OWNER)
+    seen = set()
+    for state, waits, error in (
+        ("ready", None, None), ("running", None, None), ("waiting", "time", "http_503"),
+        ("waiting", "time", None), ("waiting", "owner", "http_401"), ("ready", None, None),
+    ):
+        await case.sql(
+            "UPDATE codaf.validation_work SET state = %s, waiting_for = %s, error_code = %s,"
+            " due_at = CASE WHEN %s = 'time' THEN NOW() END,"
+            " leader_epoch = CASE WHEN %s = 'running' THEN 1 END",
+            state, waits, error, waits, state)
+        now = await case.now()
+        missing = compared.not_compared(now)
+        assert {m["source"] for m in missing} == {"document", "repo", "log"}
+        assert all(m["row"]["state"] == state for m in missing)
+        seen.add(build_manifest(now)[1])
+    assert len(seen) == 1
+
+
 # --- Progress -----------------------------------------------------------------------------------
 
 
@@ -399,7 +776,8 @@ async def test_an_item_counts_as_compared_once_every_file_was_read_for_it(case: 
     async def seen(name: str, item: str, fid: str) -> None:
         await record.add_observation(
             case.db, cycle_id=cycle, work_id=name, item_id=item, source="document", subject=fid,
-            observation="supports", evidence={})
+            observation="supports",
+            evidence={"asked_with": compared.asked_with(await case.now(), "document", fid)})
 
     await row("r1", [a, b, c], files[0], state="running", leader_epoch=1)
     await row("r2", [b, c], files[1])
@@ -439,7 +817,8 @@ async def test_any_order_ends_like_comparing_everything_at_once(
         ) -> None:
             now = await case.now()
             what = roll.choice(
-                ("answer",) * 6 + ("upload",) * 3 + ("remove", "type", "code", "logs", "points"))
+                ("answer",) * 6 + ("upload",) * 3 + ("moment",) * 2
+                + ("remove", "type", "code", "logs", "points", "check", "words"))
             did.append(what)
             with contextlib.suppress(record.RecordError):  # such as an answer before a type
                 if what == "answer" and now.checklist and now.checklist.facts:
@@ -464,6 +843,18 @@ async def test_any_order_ends_like_comparing_everything_at_once(
                         case.db, case.vid, roll.choice(("Acme", "Acme2")), owner=OWNER)
                 elif what == "points":
                     await world.confirm_points()
+                elif what == "words":
+                    await record.confirm_expectations(
+                        case.db, case.vid, roll.choice(("It syncs", "It shares")), owner=OWNER)
+                elif what == "check":
+                    await record.request_check(case.db, case.vid, owner=OWNER)
+                elif what == "moment" and not now.points:
+                    await record.add_point(case.db, case.vid, title="by hand", owner=OWNER)
+                elif what == "moment":  # few words, so that one is changed back too
+                    await record.update_point(
+                        case.db, case.vid, roll.choice(now.points)["point_id"],
+                        state=roll.choice(("confirmed", "confirmed", "dismissed")),
+                        detail=roll.choice(("one", "two")), owner=OWNER)
                 else:
                     return
                 done[f"{what}, {when}"] += 1
@@ -472,9 +863,12 @@ async def test_any_order_ends_like_comparing_everything_at_once(
             item: str, what: str, roll: random.Random = roll, busy: asyncio.Lock = busy,
             change: Any = change,
         ) -> None:
-            if roll.random() < 0.15 and not busy.locked():
+            if roll.random() < 0.2 and not busy.locked():
                 async with busy:
                     await change("during")
+            if roll.random() < 0.03:
+                done["failed"] += 1
+                raise PermanentFailure("http_400")
 
         await record.confirm_track(
             case.db, case.vid, roll.choice(("delta_sharing", "built_on")), owner=OWNER)
@@ -484,15 +878,38 @@ async def test_any_order_ends_like_comparing_everything_at_once(
             await change()
             if roll.random() < 0.6:
                 await world.settle()
-        world.during = None
         await world.settle()
         await world.confirm_points()
         await world.settle()
+        world.during = None
         try:
+            now = await world.check(some_failed=True)
+            missed = compared.not_compared(now)
+            done["missed at the end"] += bool(missed)
+            # It asks for one more try of what failed once, and no more after that
+            assert (_never_compared(now) is None) == all(m["tries"] >= 2 for m in missed)
+            for _ in range(2):  # a demo that could not be read is read first
+                await record.request_check(case.db, case.vid, owner=OWNER)
+                await world.settle()
+                await world.confirm_points()
+                await world.settle()
+            now = await world.check()
+            before = world.calls
+            # Check also asked again what was answered before the words changed
+            due = {r.item.id for r in now.results if r.status != "not_applicable"}
+            newest = {(o["item_id"], o["subject"]): o["evidence"]["words"]
+                      for o in now.observations if o["source"] in (*FILE_SOURCES, "repo")
+                      and o["item_id"] in due and o["subject"] in (
+                          *now.basis.checked_files, now.basis.commit_sha)}
+            assert set(newest.values()) <= {now.validation["expectations"] or ""}
+            assert (record.check_would(now) or set()) <= {"log_check"}
+            await record.request_check(case.db, case.vid, owner=OWNER)
+            await world.settle()
             await world.check()
+            assert world.calls == before
         except AssertionError as error:
             raise AssertionError(f"seed {seed}: {did}\n{error}") from error
-    assert len(done) == 14 and min(done.values()) >= 5, done  # each change, at both times
+    assert len(done) == 22 and min(done.values()) >= 1, done  # each change, at both times
 
 
 SEEDS = 40

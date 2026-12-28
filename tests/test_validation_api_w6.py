@@ -24,7 +24,7 @@ from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
 from codaf.protocols import FakeCredentialBroker
-from codaf.validation import package, record
+from codaf.validation import compared, package, record
 from codaf.validation.checklist import load_ref
 
 NOW = datetime(2026, 12, 27, tzinfo=UTC)
@@ -44,8 +44,10 @@ def _snapshot(
     work: tuple[tuple[Any, ...], ...] = (),
     answers: dict[str, str] | None = None,
     sent: bool = False,
+    not_yet: tuple[str, ...] | None = None,
 ) -> record.Snapshot:
     """A snapshot as the record builds it. ``answers``: item id to what its first source says.
+    ``not_yet``: the sources that were not compared; all others were, and found nothing more.
     ``work``, oldest first: kind, state and, where it matters, what the row reads."""
     items = {i.id: i for i in load_ref(REF)[0].items}
     observations = []
@@ -59,7 +61,7 @@ def _snapshot(
         })
     if files is None:
         files = {"demo": "checked", "diagram": "checked", "other": "checked"}
-    return record._snapshot(
+    now = record._snapshot(
         {
             "validation_id": "v", "partner_name": "Acme", "product_name": "Sync",
             "created_at": NOW, "track": "connected_isv" if track else None,
@@ -77,11 +79,20 @@ def _snapshot(
         [{"file_id": kind, "kind": kind, "state": state} for kind, state in files.items()],
         [{"state": state} for state in points],
         observations,
-        [{"kind": kind, "state": state, "input": given[0] if given else {},
+        [{"work_id": f"{kind} {state} {given}", "kind": kind, "state": state,
+          "input": given[0] if given else {},
           "waiting_for": None, "error_code": None, **(given[1] if len(given) > 1 else {})}
          for kind, state, *given in work],
         [],
     )
+    if not_yet is None:
+        return now
+    more = [
+        {"observation_id": 1000 + n, "item_id": m["item_id"], "source": m["source"],
+         "subject": m["file_id"] or COMMIT, "observation": "not_found", "evidence": {}}
+        for n, m in enumerate(compared.not_compared(now)) if m["source"] not in not_yet
+    ]
+    return dataclasses.replace(now, observations=[*now.observations, *more])
 
 
 ALL = {i.id: "supports" for i in load_ref(REF)[0].items if i.proof}
@@ -94,6 +105,7 @@ ASK_DEMO = ("prove", "prove_item", "connected.demo")
 AGAIN = ("prove", "check_again", None)
 UNCHECKED = {"demo": "checked", "diagram": "received"}
 MUST = {i.id: "supports" for i in load_ref(REF)[0].items if i.must_pass}
+READ_FAILED = ("read_diagram", "failed", {"file_id": "other", "checklist": REF, "item_ids": [*ALL]})
 STAGES: list[tuple[str, dict[str, Any], tuple[str, str, str | None]]] = [
     ("new", {"said": False, "track": False, "files": {}},
      ("describe", "describe_expectations", None)),
@@ -157,7 +169,23 @@ STAGES: list[tuple[str, dict[str, Any], tuple[str, str, str | None]]] = [
     ("a failure comes first", {"answers": {**ALL, "connected.docs": "contradicts"},
                                "work": (("match_evidence", "ready"),)},
      ("prove", "fix_item", "connected.docs")),
-    ("enough", {"answers": MUST}, ("review", "review_package", None)),
+    ("enough", {"answers": MUST, "not_yet": ()}, ("review", "review_package", None)),
+    ("enough, a file was never compared", {"answers": MUST, "not_yet": ("document",)},
+     ("review", "check_again", None)),
+    ("enough, and its reader failed once",
+     {"answers": MUST, "not_yet": ("document",), "work": (READ_FAILED,)},
+     ("review", "check_again", None)),
+    ("enough, and its reader failed again",
+     {"answers": MUST, "not_yet": ("document",), "work": (READ_FAILED,) * 2},
+     ("review", "review_package", None)),
+    ("enough, and the review of another repo failed twice",
+     {"answers": MUST, "not_yet": ("repo",),
+      "work": (("repo_review", "failed", {**REVIEW, "repo": "acme/old", "item_ids": [*ALL]}),) * 2},
+     ("review", "check_again", None)),
+    ("enough, logs come later",
+     {"answers": MUST, "not_yet": ("log",),
+      "work": (("log_check", "waiting", {**LOGS, "item_ids": [*ALL]}),)},
+     ("review", "review_package", None)),
     ("enough, still checking", {"answers": MUST, "work": (("log_check", "running"),)},
      ("review", "wait_for_checks", None)),
     ("sent", {"answers": MUST, "sent": True}, ("send", "wait_for_databricks", None)),
@@ -232,6 +260,34 @@ def _paused(seconds: int, *, since: int = 0) -> dict[str, Any]:
          "check_again", "you", "Start one"),
         ({"work": (("log_check", "failed", LOGS, {"error_code": "statement_failed"}),)},
          "check_again", "you", "show it another way"),
+        ({"answers": MUST, "not_yet": ("document", "repo")},
+         "check_again", "you", "A file and your code were not compared with"),
+        ({"answers": MUST, "not_yet": ("document",),
+          "work": ((*READ_FAILED, {"error_code": "needs_grant"}),)},
+         "check_again", "you", "Ask an admin"),
+        ({"answers": MUST, "not_yet": ("document",),
+          "work": (("read_diagram", "waiting", READ_FAILED[2], _paused(300)),)},
+         "wait_for_checks", "app", "within 5 minutes"),
+        ({"answers": MUST, "not_yet": ("document",),
+          "work": (("read_diagram", "waiting", READ_FAILED[2], OWNER_WAITS),)},
+         "wait_for_checks", "you", "Reload the page"),
+        # The comparison is paused while only something else is busy
+        *(({"files": files,
+            "work": ((kind, "running", what), ("match_evidence", "waiting", MATCH, _paused(300)))},
+           step, "app", "Comparing your evidence hit a temporary problem.")
+          for files, kind, what, step in (
+              (UNCHECKED, "check_file", DIAGRAM, "wait_for_files"),
+              (None, "read_demo", DEMO, "wait_for_demo"),
+              (None, "check_file", {"file_id": "other"}, "wait_for_checks"))),
+        ({"files": UNCHECKED, "work": (
+            ("check_file", "running", DIAGRAM), ("match_evidence", "waiting", MATCH, OWNER_WAITS))},
+         "wait_for_files", "app", "Your sign-in to Databricks has expired"),
+        # Nobody is told to do nothing when someone has to do something
+        *(({"files": UNCHECKED, "work": (
+            ("check_file", "running", DIAGRAM), ("match_evidence", "waiting", MATCH, _paused(60)),
+            ("log_check", "waiting", LOGS, {**_paused(60), "error_code": error}))},
+           "wait_for_files", "app", f"being checked. {validations._WHY_FAILED[error][1]}")
+          for error in ("no_running_warehouse", "warehouse_not_running", "needs_grant")),
     ],
 )
 def test_a_wait_or_a_failure_says_why(
@@ -239,6 +295,57 @@ def test_a_wait_or_a_failure_says_why(
 ) -> None:
     _, step = stage_and_next_step(_snapshot(**given))
     assert (step.code, step.who) == (code, who) and words in step.text
+    if any(why in step.text for _, why in validations._WHY_FAILED.values()):
+        assert "don't need to do anything" not in step.text
+
+
+def test_a_failed_reader_is_not_asked_again_for_what_it_answered() -> None:
+    """Check would not ask that again, so the step would stay the same for ever."""
+    now = _snapshot(work=(("match_evidence", "failed", MATCH),))
+    assert stage_and_next_step(now)[1].code == "check_again"
+    told = {"observation_id": 1, "item_id": "connected.demo", "source": "demo", "subject": "demo",
+            "observation": "not_found",
+            "evidence": {"asked_with": compared.asked_with(now, "demo", "demo")}}
+    now = dataclasses.replace(now, observations=[told])
+    assert stage_and_next_step(now)[1].code == "prove_item"
+
+
+def test_logs_that_look_again_by_themselves_are_nothing_that_check_would_do() -> None:
+    logs = (("log_check", "waiting", {**LOGS, "target": f"{REF}|Acme", "item_ids": [*ALL]}),)
+    for work, kinds in (((), {"log_check"}), (logs, set())):
+        now = _snapshot(answers=ALL, not_yet=("log",), work=work)
+        told = [{**o, "evidence": {"asked_with": compared.asked_with(
+            now, o["source"], o["subject"])}} for o in now.observations]
+        now = dataclasses.replace(now, observations=told)
+        assert (record.check_would(now) or set()) & {"log_check"} == kinds
+    for state, wait in (("running", {}), ("waiting", TIME_WAITS), ("waiting", OWNER_WAITS)):
+        assert record.check_would(_snapshot(work=(("read_diagram", state, {}, wait),))) is None
+
+
+@pytest.mark.parametrize(
+    ("state", "more", "says"),
+    [
+        ("waiting", {}, "Nothing changed since the last check"),
+        ("waiting", {"failed_items": {}}, "Nothing changed since the last check"),
+        ("waiting", {"failed_items": {"connected.telemetry.sql": "needs_grant"}}, None),
+        ("failed", {}, None),
+        ("done", {}, "only searches your logs again"),
+        # It failed for a name that is not searched for any more
+        ("failed", {"user_agent": "Old"}, "only searches your logs again"),
+    ],
+)
+def test_the_note_never_hides_a_check_that_could_help(
+    state: str, more: dict[str, Any], says: str | None
+) -> None:
+    logs = {**LOGS, "target": f"{REF}|Acme", "item_ids": [*ALL], **more}
+    now = _snapshot(answers=ALL, not_yet=("log",), work=(
+        ("read_demo", "done", DEMO), ("log_check", state, logs)))
+    now = dataclasses.replace(now, observations=[
+        {**o, "evidence": {"asked_with": compared.asked_with(now, o["source"], o["subject"])}}
+        for o in now.observations])
+    note = validations._check_note(now)
+    assert note is None if says is None else says in (note or "")
+    assert bool(record.check_would(now)) is (says != "Nothing changed since the last check")
 
 
 def test_a_partner_who_only_told_us_is_moved_on_and_asked_again_last() -> None:

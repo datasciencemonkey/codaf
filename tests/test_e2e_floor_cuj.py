@@ -1932,19 +1932,20 @@ class _Readers:
         await asyncio.to_thread(self.compare.wait, 60)
         return "unusable", {}
 
-    async def _no_logs(self, *_: Any, **__: Any) -> Any:
-        return {}
+    async def _no_logs(self, items: Any, **_: Any) -> Any:
+        return {item["id"]: ("not_found", {}) for item in items}
 
 
-def _everything_was_shown(pg_dsn: str) -> None:
-    """The readers' answers, as the background runner will store them: evidence for every item."""
+def _everything_was_shown(pg_dsn: str, *, but_one: bool = False) -> None:
+    """The readers' answers, as the background runner will store them: evidence for every item.
+    ``but_one``: one item has it from the logs only, though the demo could speak for it as well."""
     with psycopg.connect(pg_dsn, autocommit=True) as db:
         files = dict(db.execute("SELECT kind, file_id FROM codaf.validation_files").fetchall())
         for item in load_checklist("connected_isv", 1)[0].items:
-            for n, group in enumerate(item.proof):
-                source = next((s for s in ("demo", "diagram", "log") if s in group), None)
-                if source is None:
-                    continue
+            sources = {s for group in item.proof for s in group} & {"demo", "diagram", "log"}
+            if but_one and {"demo", "log"} <= sources:
+                sources, but_one = sources - {"demo"}, False
+            for source in sources:
                 evidence = {
                     "demo": {"moments": [{"start_s": 6, "end_s": 9, "what": "x"}]},
                     "diagram": {"labels": ["Acme"]},
@@ -1954,8 +1955,8 @@ def _everything_was_shown(pg_dsn: str) -> None:
                     "INSERT INTO codaf.validation_observations (observation_key, work_id, cycle_id,"
                     " team_id, launched_by, item_id, source, subject, observation, evidence)"
                     " SELECT %s, 'cuj', cycle_id, team_id, launched_by, %s, %s, %s, 'supports', %s"
-                    " FROM codaf.validation_cycles",
-                    (f"cuj:{item.id}:{n}", item.id, source,
+                    " FROM codaf.validation_cycles ON CONFLICT DO NOTHING",
+                    (f"cuj:{item.id}:{source}", item.id, source,
                      files.get(source, "2026-12-01/2026-12-27"), json.dumps(evidence)),
                 )
 

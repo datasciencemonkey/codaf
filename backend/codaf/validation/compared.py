@@ -1,0 +1,312 @@
+"""Which checklist items were compared with which evidence, and which still have to be (#377).
+
+The rule: every item that counts is compared with every current piece of evidence that can prove it
+or speak against it. That another file already proves an item is no reason to leave one out.
+
+Each answer of a model keeps what it was asked with (``asked_with``), in three parts:
+
+1. The clip's own confirmed moments. They are evidence: an answer about others is out of date.
+2. The partner's words that say where to look: the expectations, and moments of no clip. They prove
+   nothing, so the answer still counts. But it could be another one now, so the owner is asked once
+   to check again.
+3. The reader: its version, its model and the checklist's own text. The partner changed nothing, so
+   nobody is asked for anything. Check asks again what is not settled.
+
+If all three are the same, asking again would only cost a model call.
+
+Pure functions over a ``record.Snapshot``. The planner, the readers, the progress, the next step and
+the package all ask here, so they cannot disagree.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from collections import Counter
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any, Final
+
+from codaf.interfaces.main_agent import DEFAULT_MAIN_AGENT_MODEL
+from codaf.validation.gateway import EVIDENCE_MODEL
+from codaf.validation.log_checks import CHECKS
+
+if TYPE_CHECKING:
+    from codaf.validation.record import Snapshot
+
+Row = dict[str, Any]
+
+# Raise it when what a reader sends to its model changes, so that "Check again" asks again. A test
+# fails until it is raised.
+READER_VERSION: Final = 1
+# How often one question may end in an answer that cannot be used before it is not asked again
+MAX_UNUSABLE: Final = 3
+# The proof source each kind of file is evidence for (a repo bundle is read as `repo`)
+FILE_SOURCE = {"demo": "demo", "diagram": "diagram", "other": "document"}
+
+_WHY: Final[dict[str, str]] = {
+    "needs_grant": "The check needs access that the app did not have.",
+    "permission_denied": "The check needs access that the app did not have.",
+    "document_too_long": "It is too long for the reader.",
+    "file_changed": "The stored file is not the one that was uploaded.",
+    "no_running_warehouse": "No SQL warehouse was running.",
+    "warehouse_not_running": "No SQL warehouse was running.",
+}
+_UNUSABLE = "The reader looked at it and gave no usable answer."
+_FAILED = "The check did not finish because of an error."
+_NO_ROWS = "Nothing was found in the logs so far."
+_UNREACHABLE = "The service that reads it could not be reached."
+_NOT_YET = "It was not compared yet."
+
+
+def source_of(file: Mapping[str, Any]) -> str | None:
+    """What a checked file is evidence as. A clip is watched like a demo, whatever its kind."""
+    if (file.get("media_type") or "").startswith("video/"):
+        return "demo"
+    return FILE_SOURCE.get(file["kind"])
+
+
+def confirmed_moments(now: Snapshot, file_id: str | None = None) -> list[Row]:
+    """The confirmed moments; with ``file_id``, not those of another file."""
+    return [
+        {"start_s": p["start_s"], "what": p["detail"] or p["title"]}
+        for p in now.points
+        if p["state"] == "confirmed" and (file_id is None or p["file_id"] in (None, file_id))
+    ]
+
+
+def _sha(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, default=str).encode()).hexdigest()[:16]
+
+
+def review_model() -> str:
+    """The model that reviews code."""
+    return os.environ.get("CODAF_ORCHESTRATOR_MODEL") or DEFAULT_MAIN_AGENT_MODEL
+
+
+def asked_with(now: Snapshot, source: str, subject: str | None) -> str:
+    """What a model would be asked with now about ``subject``: ``<evidence>:<words>:<reader>``."""
+    own, by_hand = [], []
+    if source == "demo":
+        for p in now.points:
+            if p["state"] == "confirmed" and p.get("file_id") in (None, subject):
+                words = [p.get("start_s"), p.get("detail") or p.get("title")]
+                (by_hand if p.get("file_id") is None else own).append(words)
+    words = [now.validation.get("expectations"), by_hand]
+    model = review_model() if source == "repo" else EVIDENCE_MODEL
+    reader = [READER_VERSION, model, now.checklist_sha256]
+    return ":".join(_sha(part) for part in (own, words, reader))
+
+
+def _answers(now: Snapshot, source: str, subject: str | None) -> list[Row]:
+    """The answers of ``source`` about ``subject``; the logs have none, but a name they were
+    searched for."""
+    return [
+        o for o in now.observations
+        if o["source"] == source and (
+            o["evidence"].get("user_agent") in (None, now.basis.user_agent_product)
+            if source == "log" else o["subject"] == subject
+        )
+    ]
+
+
+def _newest(answers: list[Row]) -> dict[str, Row]:
+    """Per item the last usable answer, which is the one that counts. An answer from before to the
+    same question is not enough: the owner may have changed a moment and changed it back."""
+    return {o["item_id"]: o for o in answers if o["observation"] != "unusable"}  # oldest first
+
+
+def compared(now: Snapshot, source: str, subject: str | None) -> set[str]:
+    """Items whose newest answer about ``subject`` is about it as it is now."""
+    own = asked_with(now, source, subject).partition(":")[0]
+    return {
+        item_id for item_id, o in _newest(_answers(now, source, subject)).items()
+        if (o["evidence"].get("asked_with") or own).partition(":")[0] == own
+    }
+
+
+def _words(asked: str | None) -> str | None:
+    """The evidence and the partner's words, without the reader."""
+    return asked.rpartition(":")[0] if asked else None
+
+
+def asked_otherwise(now: Snapshot, source: str, subject: str | None) -> set[str]:
+    """Items with an answer that counts, but was asked for with other words of the partner."""
+    if source == "log":
+        return set()
+    words = _words(asked_with(now, source, subject))
+    newest = _newest(_answers(now, source, subject))
+    return {
+        item_id for item_id in compared(now, source, subject)
+        if _words(newest[item_id]["evidence"].get("asked_with")) not in (None, words)
+    }
+
+
+def answered(
+    now: Snapshot, source: str, subject: str | None, *, work_id: str | None = None
+) -> set[str]:
+    """Items that asking again would only cost a model call for: nothing changed since.
+
+    ``work_id``: the row that asks. It takes an unusable answer of its own as an answer. The logs
+    change by themselves, so for them only the row's own answers count.
+    """
+    if source == "log":
+        return {o["item_id"] for o in now.observations if work_id and o.get("work_id") == work_id}
+    asked = asked_with(now, source, subject)
+    answers = _answers(now, source, subject)
+    done = {
+        item_id for item_id, o in _newest(answers).items()
+        if o["evidence"].get("asked_with") == asked
+    }
+    vain = [o for o in answers
+            if o["observation"] == "unusable" and o["evidence"].get("asked_with") == asked]
+    times = Counter(o["item_id"] for o in vain)
+    return done | {
+        o["item_id"] for o in vain
+        if times[o["item_id"]] >= MAX_UNUSABLE or work_id and o.get("work_id") == work_id
+    }
+
+
+def _reads(now: Snapshot, kind: str, given: Mapping[str, Any]) -> tuple[str, str | None] | None:
+    """The source and subject of a row, or None if what it reads no longer counts."""
+    if given.get("checklist") not in (None, now.cycle["checklist"]):
+        return None
+    if kind == "log_check":
+        return "log", None
+    if kind == "repo_review":
+        code = (given.get("repo"), given.get("file_id"))
+        if code != (now.cycle["repo"], now.cycle["source_file_id"]):
+            return None
+        return "repo", now.cycle["commit_sha"]
+    if kind not in ("match_evidence", "read_diagram"):
+        return None
+    for file in now.files:
+        if file["file_id"] == given.get("file_id") and file["state"] == "checked":
+            source = source_of(file)
+            return (source, file["file_id"]) if source else None
+    return None
+
+
+def owed(
+    now: Snapshot, kind: str, given: Mapping[str, Any], work_id: str | None,
+    *, reads: tuple[str, str | None] | None = None,
+) -> list[str]:
+    """The items a row still has to answer, in the order of the checklist. ``reads``: the source
+    and subject, once the reader knows them for sure."""
+    reads = reads or _reads(now, kind, given)
+    if reads is None:
+        return []
+    wanted = set(given.get("item_ids") or ()) - answered(now, *reads, work_id=work_id)
+    return [r.item.id for r in now.results if r.item.id in wanted and r.status != "not_applicable"]
+
+
+def _subjects(now: Snapshot) -> list[tuple[str, str | None, str | None]]:
+    """Everything there is to compare with: source, subject, and the file it is."""
+    found: list[tuple[str, str | None, str | None]] = []
+    checked = [f for f in now.files if f["state"] == "checked"]
+    for file in checked:
+        source = source_of(file) if file["kind"] in FILE_SOURCE else None
+        if source is not None:
+            found.append((source, file["file_id"], file["file_id"]))
+    if now.cycle["repo"] or now.cycle["source_file_id"] in {f["file_id"] for f in checked}:
+        found.append(("repo", now.cycle["commit_sha"], None))
+    return [*found, ("log", None, None)]
+
+
+def could_differ(now: Snapshot) -> set[str]:
+    """Items worth one more Check, because the partner's words changed since their answer.
+
+    Not those for which that was tried in vain with the words as they are now: once is enough, and
+    the answer there is counts.
+    """
+    items = set()
+    for source, subject, _ in _subjects(now):
+        words = _words(asked_with(now, source, subject))
+        tried = {
+            o["item_id"] for o in _answers(now, source, subject)
+            if o["observation"] == "unusable" and _words(o["evidence"].get("asked_with")) == words
+        }
+        for w in now.work:
+            if (
+                w["state"] == "failed" and _words(w["input"].get("asked_with")) == words
+                and _reads(now, w["kind"], w["input"]) == (source, subject)
+            ):
+                tried |= set(w["input"].get("item_ids") or ())
+        items |= {
+            r.item.id for r in now.results
+            if r.status != "not_applicable" and any(source in group for group in r.item.proof)
+        } & asked_otherwise(now, source, subject) - tried
+    return items
+
+
+def not_compared(now: Snapshot) -> list[Row]:
+    """Every item that counts and evidence that could prove it or speak against it, but that were
+    not compared: ``item_id``, ``source``, ``file_id`` and ``why`` in plain words.
+
+    ``tries`` is how often it was tried in vain, and ``row`` the newest work row for it, if any.
+    """
+    missing = []
+    for source, subject, file_id in _subjects(now):
+        done = compared(now, source, subject)
+        asked = asked_with(now, source, subject)
+        unusable = [
+            o["item_id"] for o in _answers(now, source, subject)
+            if o["observation"] == "unusable" and o["evidence"].get("asked_with") in (None, asked)
+        ]
+        rows = [
+            w for w in now.work
+            if w["state"] != "cancelled"
+            and _reads(now, w["kind"], w["input"]) == (source, subject)
+            # A search of the logs for an older name says nothing about this one
+            and w["input"].get("user_agent") in (None, now.validation["user_agent_product"])
+        ]
+        for r in now.results:
+            item_id = r.item.id
+            if (
+                r.status == "not_applicable" or item_id in done
+                or not any(source in group for group in r.item.proof)
+                or source == "log" and not log_can_tell(now, item_id)
+            ):
+                continue
+            its_rows = [w for w in rows if item_id in (w["input"].get("item_ids") or ())]
+            row = its_rows[-1] if its_rows else None
+            failed = 0
+            for w in reversed(its_rows):
+                if w["state"] != "failed":
+                    break
+                failed += 1
+            missing.append({
+                "item_id": item_id, "source": source, "file_id": file_id, "row": row,
+                "why": _why(row, item_id, source, item_id in unusable),
+                "tries": failed + unusable.count(item_id),
+            })
+    return missing
+
+
+def by_evidence(missing: list[Row]) -> list[Row]:
+    """``not_compared`` for a reader: per piece of evidence and reason, the items."""
+    grouped: dict[tuple[str, str, str], list[str]] = {}
+    for m in missing:
+        grouped.setdefault((m["source"], m["file_id"] or "", m["why"]), []).append(m["item_id"])
+    return [
+        {"source": source, "file_id": file_id or None, "why": why, "item_ids": sorted(items)}
+        for (source, file_id, why), items in sorted(grouped.items())
+    ]
+
+
+def log_can_tell(now: Snapshot, item_id: str) -> bool:
+    """Whether a query can decide an item. Without a User-Agent: only what is not found by it."""
+    check = CHECKS.get(item_id)
+    return check is not None and bool(now.validation["user_agent_product"] or not check.tables)
+
+
+def _why(row: Row | None, item_id: str, source: str, unusable: bool) -> str:
+    """It is part of the package, so it does not change with each pause and new try."""
+    if row is not None and row["state"] == "failed":
+        code = (row["input"].get("failed_items") or {}).get(item_id) or row["error_code"]
+        if code in ("timeout", "connection", "http_429") or str(code).startswith("http_5"):
+            return _UNREACHABLE
+        return _WHY.get(code, _FAILED)
+    if row is not None and source == "log":
+        return _NO_ROWS
+    return _UNUSABLE if unusable else _NOT_YET
