@@ -1499,6 +1499,57 @@ span.fp-val-time {
   color: var(--ink-secondary);
 }
 
+/* A page of the package. It is a document of its own: always dark on white, as it prints */
+.fp-val-paper {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: min(60vh, 520px);
+  border: 1px solid var(--rule);
+  background: #fff;
+}
+
+.fp-val-sheet {
+  display: grid;
+  gap: var(--space-2);
+  padding-bottom: var(--space-4);
+}
+
+/* On a phone a swipe over the frame would scroll the frame, not the page: here it is only a look */
+@media (max-width: 640px), (pointer: coarse) {
+  .fp-val-sheet .fp-val-paper {
+    height: 280px;
+    pointer-events: none;
+  }
+}
+
+.fp-overlay-sheet .fp-overlay-panel:has(.fp-val-whole) {
+  width: min(960px, calc(100vw - 2 * var(--space-2)));
+}
+
+.fp-overlay-body:has(.fp-val-whole) {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.fp-val-whole {
+  flex: 1;
+  min-width: 0;
+}
+
+.fp-val-whole .fp-val-paper {
+  height: 100%;
+}
+
+.fp-val-ended {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+}
+
 /* Said in a word and drawn in ink: the amber is for things that are wrong */
 .fp-val-changed {
   padding: 0 var(--space-2);
