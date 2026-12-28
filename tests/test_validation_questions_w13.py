@@ -607,3 +607,30 @@ async def test_the_yearly_check_waits_for_a_new_look_at_the_same_code(
     await record.open_renewal(db_conn, vid)
     assert {w["kind"] for w in compared.unfinished(await _snap(db_conn, vid))} == {
         "log_check", "repo_review"}
+
+
+async def test_the_page_says_why_an_approval_ended_when_a_question_was_added(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    vid = await _ready(db_conn)
+    await _send(db_conn, vid)
+    await _ask(db_conn, vid, ("Why?", DOCS))
+    await _looked_at(db_conn)
+    await db_conn.execute("UPDATE codaf.validations SET launched_by = %s", (API_OWNER,))
+    async with _client(_app(db_conn)) as client:
+        async def shown() -> Any:
+            return (await client.get(f"{ROOT}/{vid}/package")).json()
+
+        named = {"manifest_sha256": (await shown())["manifest_sha256"]}
+        approved = (await client.post(f"{ROOT}/{vid}/package/approve", json=named)).json()
+        assert (approved["state"], approved["approval_ended"]) == ("approved", None)
+        await client.post(f"{ROOT}/{vid}/questions", json={"questions": [{"words": "And how?"}]})
+        ended = (await shown())["approval_ended"]
+        assert (ended["outbox_changed"], ended["changes"]) == (
+            False, [{"field": FIELD, "by_update": False}])
+        # Both reasons at once: a send had failed, and then another outbox was chosen
+        await db_conn.execute("UPDATE codaf.validation_packages SET outbox_path ="
+                              " '/Volumes/main/pf/older/x.zip' WHERE state = 'approved'")
+        ended = (await shown())["approval_ended"]
+        assert (ended["outbox_changed"], ended["changes"]) == (
+            True, [{"field": FIELD, "by_update": False}])

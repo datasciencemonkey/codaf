@@ -13,7 +13,7 @@ made of them, its statuses and score, so that a reviewer can look for themselves
   that was approved is made again when it is sent. So an update that only changes the words here
   must keep the old layout in ``LAYOUTS`` and add the new one under the next number (#485).
 * **One thing is not in the manifest:** the words of the yes or no questions, which ``asked`` has by
-  their ids, from the checklist that the manifest names (#451). Layout 1 shows the ids alone.
+  their ids, from the checklist that the manifest names.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ import base64
 import hashlib
 import html
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any, Final
 
 Row = dict[str, Any]
@@ -133,9 +133,12 @@ def _list(rows: Iterable[str]) -> str:
     return f"<ul>{items}</ul>" if items else "<p>None.</p>"
 
 
-def _table(head: Iterable[str], rows: Iterable[Iterable[str]]) -> str:
+def _table(head: Sequence[str], rows: Iterable[Iterable[str]]) -> str:
+    """On a narrow screen each cell is a line of its own, under the name of its column."""
     body = "".join(
-        "<tr>" + "".join(f"<td>{cell}</td>" for cell in row) + "</tr>" for row in rows
+        "<tr>" + "".join(
+            f'<td data-of="{name}">{cell}</td>' for name, cell in zip(head, row, strict=True)
+        ) + "</tr>" for row in rows
     )
     top = "".join(f'<th scope="col">{cell}</th>' for cell in head)
     return (
@@ -176,16 +179,16 @@ class _Names:
             return f"{_name(self._gone[file_id])}, which the partner withdrew"
         return "a file that is not in this package"
 
+    def question(self, fact_id: str) -> str:
+        """In words, with the id, which is what the manifest has."""
+        words = self._asked.get(fact_id)
+        return f"{_name(words)} ({_name(fact_id)})" if words else _name(fact_id)
+
     def item(self, item_id: str) -> str:
         item = self._items.get(item_id)
         if item is None:
             return f"{_name(item_id)}, which is not on this checklist"
         return self.of(item)
-
-    def question(self, fact_id: str) -> str:
-        """In words, with the id, which is what the manifest has."""
-        words = self._asked.get(fact_id)
-        return f"{_name(words)} ({_name(fact_id)})" if words else _name(fact_id)
 
     @staticmethod
     def of(item: Row) -> str:
@@ -268,7 +271,8 @@ def _where_to_look(manifest: Row, names: _Names) -> str:
         found = [e for e in item["evidence"] if e["observation"] != "not_found"]
         if found:
             rows.append([
-                names.of(item) + _assumed(item, names), _list(names.place(e) for e in found)])
+                names.of(item) + _assumed(item, names), _list(names.place(e) for e in found)
+            ])
     return _section(
         "Where to look, item by item",
         _note(
@@ -290,7 +294,14 @@ def _open_items(manifest: Row, names: _Names) -> str:
         "Must-have items that are open",
         _note("The app found nothing that shows these:"), those("open", "unclear"),
         _note("For these there is only the partner's word:"), those("claimed"),
-        _note(f"Items with only a part of the proof are not listed here. See {RESULTS_PAGE}."),
+        _note("For these there is something, but not every kind of proof that is asked for:"),
+        those("shown", "partly"),
+        _note("Something speaks against these. See \u201cWhat spoke against an item\u201d:"),
+        those("conflict", "failed"),
+        _note(
+            "A must-have item that is not here has every kind of proof that is asked for, as the"
+            " app counts it, or does not apply by the partner's answers."
+        ),
     )
 
 
@@ -424,7 +435,7 @@ def _nothing_new(manifest: Row) -> str:
 def _evidence_page(manifest: Row, asked: Mapping[str, str]) -> str:
     names = _Names(manifest, asked)
     return _page(
-        manifest, "Evidence",
+        manifest, "Evidence for a review by Databricks",
         _note(
             "The app PartyFact put this together for a Databricks partner engineer. It is no"
             " verdict: only the engineer decides."
@@ -471,7 +482,7 @@ def _results_page(manifest: Row, asked: Mapping[str, str]) -> str:
         for item in manifest["items"]
     ]
     return _page(
-        manifest, "The app's own results",
+        manifest, "What the app made of the evidence",
         '<div class="order"><p><strong>Open this after you have looked at the evidence'
         f" yourself.</strong> Start with {EVIDENCE_PAGE}, so that these results do not steer your"
         " first look.</p></div>",
@@ -505,10 +516,13 @@ li{margin:.4rem 0}
 blockquote{margin:.4rem 0;padding:.4rem .9rem;background:#f3f5f7;border:1px solid #c9ced4;
 overflow:hidden}
 blockquote p{white-space:pre-wrap}
-table{width:100%;border-collapse:collapse;margin:.5rem 0}
+table{width:100%;table-layout:fixed;border-collapse:collapse;margin:.5rem 0}
 th,td{text-align:left;vertical-align:top;padding:.4rem .75rem .4rem 0;
 border-bottom:1px solid #dde1e5}
 td ul{padding-left:1rem;margin:0}
+@media screen and (max-width:40rem){thead{display:none}tr,td{display:block}
+tr{padding:.4rem 0;border-bottom:1px solid #dde1e5}td{padding:.15rem 0;border:0}
+td::before{content:attr(data-of);display:block;color:#4a5159;font-size:.875rem}}
 @media print{body{max-width:none;padding:0;font-size:10.5pt}
 h2,h3{break-after:avoid}li,tr,blockquote{break-inside:avoid}thead{display:table-header-group}}
 """
@@ -516,32 +530,30 @@ _STYLE_HASH: Final = base64.b64encode(hashlib.sha256(_STYLE.encode()).digest()).
 
 
 def _page(manifest: Row, title: str, *parts: str) -> str:
-    product = f"{_name(manifest['product_name'])}, by {_name(manifest['partner_name'])}"
+    # Never in a heading: a product can be called "Databricks has approved this"
+    whose = _table(
+        ["Product, as the partner calls it", "Company, as the partner calls it"],
+        [[_name(manifest["product_name"]), _name(manifest["partner_name"])]],
+    )
     return (
         '<!doctype html>\n<html lang="en"><head><meta charset="utf-8">'
         '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src'
         f" 'sha256-{_STYLE_HASH}'; base-uri 'none'; form-action 'none'\">"
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         f"<title>{title}</title><style>{_STYLE}</style></head>"
-        f"<body><header><p>{title}</p><h1>{product}</h1></header><main>{''.join(parts)}</main>"
+        f"<body><header><h1>{title}</h1>{whose}</header><main>{''.join(parts)}</main>"
         "</body></html>\n"
     )
 
 
-def _layout_2(manifest: Row, asked: Mapping[str, str]) -> dict[str, str]:
+def _layout_1(manifest: Row, asked: Mapping[str, str]) -> dict[str, str]:
     return {
         EVIDENCE_PAGE: _evidence_page(manifest, asked),
         RESULTS_PAGE: _results_page(manifest, asked),
     }
 
 
-def _layout_1(manifest: Row, _asked: Mapping[str, str]) -> dict[str, str]:
-    return _layout_2(manifest, {})
-
-
-LAYOUTS: Final[dict[int, Callable[[Row, Mapping[str, str]], dict[str, str]]]] = {
-    1: _layout_1, 2: _layout_2,
-}
+LAYOUTS: Final[dict[int, Callable[[Row, Mapping[str, str]], dict[str, str]]]] = {1: _layout_1}
 LAYOUT: Final = max(LAYOUTS)
 
 
@@ -551,25 +563,25 @@ def render(manifest: Row, asked: Mapping[str, str], layout: int = LAYOUT) -> dic
     return LAYOUTS[layout](manifest, asked)
 
 
+def _hashes(pages: dict[str, str]) -> list[Row]:
+    return [
+        {"entry": entry, "sha256": hashlib.sha256(page.encode()).hexdigest()}
+        for entry, page in pages.items()
+    ]
+
+
 def listed(manifest: Row, asked: Mapping[str, str], layout: int | None = None) -> Row:
     """What the manifest says about its pages. ``layout``: the approved one, if the app has it."""
     used = layout if layout in LAYOUTS else LAYOUT
     assert used is not None
-    return {
-        "layout": used,
-        "files": [
-            {"entry": entry, "sha256": hashlib.sha256(page.encode()).hexdigest()}
-            for entry, page in render(manifest, asked, used).items()
-        ],
-    }
+    return {"layout": used, "files": _hashes(render(manifest, asked, used))}
 
 
 def of(manifest: Row, asked: Mapping[str, str]) -> dict[str, str] | None:
-    """The very pages that a manifest names, or None: it is from before there were any, or this
-    version of the app cannot make them again."""
+    """The very pages that a manifest names, each compared with its hash. None: it is from before
+    there were any, or this version of the app cannot make them again."""
     said = manifest.get("pages")
-    if said is None or said["layout"] not in LAYOUTS or (
-        listed(manifest, asked, said["layout"]) != said
-    ):
+    if said is None or said["layout"] not in LAYOUTS:
         return None
-    return render(manifest, asked, said["layout"])
+    pages = render(manifest, asked, said["layout"])
+    return pages if _hashes(pages) == said["files"] else None

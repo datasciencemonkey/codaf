@@ -38,15 +38,16 @@ Code: `_start_again`, `_carry_answers` and `add_questions` in `backend/codaf/val
   type. A must-have that the code or the logs spoke against still stops the partner while the new look keeps failing; the ways out
   are a look that works, other code or another User-Agent. In the yearly case above, answers that the open check gave itself
   stay, and are not asked again. A look that was made once holds nobody up later, also when Check starts another.
+  If the first package that is sent has answers from a check older than 11 months, its yearly date has passed already, so the yearly
+  check opens at once. The alert `lapsed` is raised once for each check, so a second reason for it in the same check is not told.
 - A new source of evidence comes along by itself, because `_carry_answers` takes what counts. If it changes without the partner, as
   the logs do, leave its copies out in `compared._answers`, and add its row to `unfinished`.
 
 ## In the package
 - **`from_check` is there only when it is not this check.** So `changes` treats it, and `questions_copied_by_partner`, as a value: an
   update is not blamed when one comes or goes (`_SOMETIMES`).
-- **The words of the yes or no questions are on the pages from layout 2 on**, taken from the checklist that the manifest names when the
-  page is made. In the manifest they would end approvals that were given before. If a version of a checklist is ever
-  dropped or edited, the pages of its packages can no longer be made.
+- **On the pages** are the questions with their item and answer, "(from check N)", and one line when nothing was compared again. A
+  package without any of these has the very pages of #450; a test pins them apart.
 
 ## The question
 - **It is the partner's copy.** The app has no link to Databricks. Never write "Databricks asked": write "the question you copied
