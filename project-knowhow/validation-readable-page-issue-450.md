@@ -28,3 +28,17 @@ Code: `backend/codaf/validation/readable.py`, `build_manifest` in `package.py`. 
 - **Each must-have is accounted for on the evidence page:** listed by what is missing or speaks against it, or covered by the
   sentence that says why one is not there. A new status needs a place there.
 - **`pages` is made from the other fields**, so `changes` names it only when nothing else is different.
+
+## On the screen
+- `PackagePages.tsx` shows both pages below the package's parts, the first one open. `ApprovalEnded.tsx` says why an
+  approval no longer counts (#485): give a new field in the manifest a part name there, or it is only called
+  "Technical details".
+- **Never keep such a frame in a closed `details`.** Chrome keeps a sandboxed frame there where it was, and it goes on
+  catching presses on what moved into its place: Approve could not be pressed. So the frame is there only while the
+  fold is open, and the fold's state is set with the press. A wait in the test hid this at first.
+- **On a phone the frame is only a look** (`pointer-events: none`), so that a swipe moves the page on to Approve. "Open the
+  whole page" is where it is read.
+- **A new class must not be one that exists.** The frame was called `fp-val-page`, as the whole page is: every screen
+  got a white ground and the height of the frame. `styles.test.ts` now refuses a second rule for a class.
+- **Compare screenshots with a run of `main`**, not with other shots of your own branch: those all had the same fault.
+- The Chrome test's own scripts run in the frame too, and would fail there on `localStorage`: `_InTheAppOnly`.
