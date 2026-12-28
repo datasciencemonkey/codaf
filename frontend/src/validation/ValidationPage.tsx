@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import type { ValidationStage } from "../api/validations";
 import { ChecklistPanel } from "./Checklist";
 import { DescribePanel } from "./Describe";
@@ -102,8 +102,13 @@ function Body() {
   const { view } = usePage();
   const [picked, setPicked] = useState<ValidationStage | null>(null);
   const [answers, setAnswers] = useState(false);
-  // Moving on shows the new stage
-  useEffect(() => setPicked(null), [view.stage]);
+  // Moving on shows the new stage. Not in an effect: that runs after the page is on screen, and
+  // took back a stage pressed in between
+  const [last, setLast] = useState(view.stage);
+  if (last !== view.stage) {
+    setLast(view.stage);
+    setPicked(null);
+  }
   const shown = picked ?? view.stage;
   const step = view.next_step.code;
   return (

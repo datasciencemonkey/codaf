@@ -20,7 +20,7 @@ from urllib.parse import quote, urlencode
 
 import psycopg
 
-from codaf.api.validations import _package_approved, stage_and_next_step
+from codaf.api.validations import _package_approved, sent_path, stage_and_next_step
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.security.untrusted_text import clip
 from codaf.validation import record
@@ -198,7 +198,8 @@ def _in_short(now: Snapshot, approved: bool, *, running: bool, host: str) -> dic
         "validation_id": said["validation_id"],
         "product": untrusted(said["product_name"]),
         "partner_type": _TYPES.get(said["track"] or "", "not confirmed yet"),
-        "stage": stage,
+        # "send" would read as if Databricks had it
+        "stage": stage if now.is_open else "in the owner's outbox",
         "next_step": {"who": step.who, "what": text, "item_id": step.item_id},
         "screen": screen_link(host, said["validation_id"]),
     }
@@ -246,7 +247,7 @@ def _in_full(
             for f in reversed(now.files) if f["state"] != "removed"  # the newest first
         ],
         "may_be_sent": now.can_send and now.is_open,
-        "sent": now.cycle["sent_at"] is not None,
+        "package": _package(now),
     }
     if said["proposed_track"] and not said["track"]:
         told["suggested_partner_type"] = {
@@ -260,6 +261,16 @@ def _in_full(
     if not running:
         told["background_checks"] = NO_RUNNER
     return told
+
+
+def _package(now: Snapshot) -> str:
+    if now.is_open:
+        return "Not sent yet."
+    path = sent_path(now)
+    return (
+        f"{f'It is at {path}' if path else 'It is'} in the owner's own outbox volume. Databricks"
+        " does not have it yet, and nothing tells Databricks by itself."
+    )
 
 
 def _newest(work: list[Row], keep: Any) -> list[Row]:

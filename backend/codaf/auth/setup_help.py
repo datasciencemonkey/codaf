@@ -26,7 +26,10 @@ _HEADINGS = {FUTURE_OWNER: "For the person who will use PartyFact"}
 
 _RESTART = "On the app's Overview page in Databricks, select Stop, then Start."
 # Whom a stuck partner contacts is the owner's decision to make: change it here only.
-_GET_HELP = "send the text under Details for support to your Databricks partner contact."
+_GET_HELP = (
+    "send the text under Details for support to your Databricks partner contact, "
+    "often your partner engineer."
+)
 _STILL_LOCKED = f"If this screen comes back, {_GET_HELP}"
 _SHARE = (
     "On the app's Overview page in Databricks, select Share. Add the app's own service principal "
@@ -66,15 +69,16 @@ UNKNOWN = SetupHelp(
 
 # --- The database -------------------------------------------------------------------------------
 
+_DATABASE_MANAGER = (
+    "Someone who can manage both this app and a Lakebase project: the person who installed the "
+    "app, or a workspace admin."
+)
 NO_DATABASE = SetupHelp(
     problem=(
         "PartyFact has no database. It needs one to keep your records and to remember who "
         "claimed it."
     ),
-    who=(
-        "Someone who can manage both this app and a Lakebase project: the person who installed "
-        "the app, or a workspace admin."
-    ),
+    who=_DATABASE_MANAGER,
     steps=(
         "Open this app in Databricks and go to Settings > Resources.",
         "Select + Add resource and choose Lakebase database (the menu may just say Database). "
@@ -83,6 +87,19 @@ NO_DATABASE = SetupHelp(
         _RESTART,
     ),
     developer=_OWNER_VARIABLE,
+)
+DATABASE_OF_ANOTHER_INSTALL = SetupHelp(
+    problem=(
+        "This database belongs to another PartyFact install, perhaps an earlier one that was "
+        "deleted. Each install needs its own. PartyFact changed nothing in it."
+    ),
+    who=_DATABASE_MANAGER,
+    steps=(
+        "Choose a new, empty database, or create one in a Lakebase project.",
+        "Open this app in Databricks and go to Settings > Resources. Change the Lakebase database "
+        "to the new one, with the permission Can connect and create. Then save.",
+        _RESTART,
+    ),
 )
 # There is no screen in this state: the app stops at boot, and only its log can say why.
 DATABASE_UNREACHABLE_LOG = (

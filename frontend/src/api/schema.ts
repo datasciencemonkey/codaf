@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:0e58e2288243da315bf0ecd55929074820a4c3ab2a1f2f04987567c08bf2c44c
+// shared/openapi.json sha256:573ef9993858125845709da47885537589437725c90fdd58a51ffeaad0739355
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -7170,6 +7170,66 @@ export interface components {
             /** Display Name */
             display_name: string | null;
         };
+        /** PackageEarlierItemView */
+        PackageEarlierItemView: {
+            /** Item Id */
+            item_id: string;
+            /**
+             * Title
+             * @description As the checklist of that check had it. Null: this app no longer has that one
+             */
+            title: string | null;
+            /** Must Pass */
+            must_pass: boolean | null;
+            /**
+             * Moments
+             * @description demo: when it was seen in the clip
+             */
+            moments: components["schemas"]["PackageMomentView"][];
+        };
+        /**
+         * PackageEarlierView
+         * @description Evidence that spoke against these items and no longer does. It stops nothing.
+         */
+        PackageEarlierView: {
+            /**
+             * Check Number
+             * @description The check that found it
+             */
+            check_number: number;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "repo" | "log" | "demo" | "diagram" | "document" | "partner";
+            /**
+             * File Id
+             * @description Null for the code and the logs
+             */
+            file_id: string | null;
+            /**
+             * Name
+             * @description Of the file, which need not be in this package
+             */
+            name: string | null;
+            /**
+             * Sha256
+             * @description Of the file
+             */
+            sha256: string | null;
+            /**
+             * Commit Sha
+             * @description Only for the code
+             */
+            commit_sha: string | null;
+            /**
+             * Why
+             * @description What replaced it, in plain words, for the partner and Databricks
+             */
+            why: string;
+            /** Items */
+            items: components["schemas"]["PackageEarlierItemView"][];
+        };
         /**
          * PackageEvidenceView
          * @description Only where an answer came from: no code, repo path or reasoning leaves the install.
@@ -7297,6 +7357,11 @@ export interface components {
              * @description What the package says was not compared. Null: a package from before it did
              */
             not_compared: components["schemas"]["NotComparedView"][] | null;
+            /**
+             * Earlier Contradictions
+             * @description Everything in this and earlier checks that spoke against an item and no longer counts. Null: a package from before it did
+             */
+            earlier_contradictions: components["schemas"]["PackageEarlierView"][] | null;
             /** Points */
             points: components["schemas"]["PackagePointView"][];
             /** Facts */
@@ -7355,6 +7420,11 @@ export interface components {
             approved_at: string | null;
             /** Written At */
             written_at: string | null;
+            /**
+             * Package Path
+             * @description As in ValidationView; null unless written
+             */
+            package_path: string | null;
         };
         /** PointAnswerBody */
         PointAnswerBody: {
@@ -8740,6 +8810,11 @@ export interface components {
             points: components["schemas"]["PointView"][];
             /** Files */
             files: components["schemas"]["FileView"][];
+            /**
+             * Package Path
+             * @description The full path of the package that was sent, in the partner's own outbox. Databricks is not told of it. Null: not sent
+             */
+            package_path: string | null;
             /**
              * Outbox Leftover
              * @description A failed send may have left this package in the outbox, and it is no longer what was approved. The app tries to remove it after every change and send, and shows it here until it is sure that it is gone for good; it can be deleted by hand too. Null: nothing is left

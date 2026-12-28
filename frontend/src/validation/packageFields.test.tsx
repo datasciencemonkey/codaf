@@ -7,6 +7,7 @@ import routes from "../../../backend/codaf/api/validations.py?raw";
 import type { Manifest, ValidationView } from "../api/validations";
 import { changedParts, PackageContents } from "./PackageContents";
 import { asksToCheck, SIGNED_OUT, SUBJECT } from "./waits";
+import { SENT } from "./words";
 
 // The owner approves the exact contents (#379), so the page is held to what the server's builder
 // writes. In node, because only there may a test read a file outside frontend/.
@@ -38,6 +39,7 @@ describe("what the package shows", () => {
     evidence: "Your demo", observation: "speaks against this", moments: "1:01 to 1:09", claims: "Claim X", item_id: "item.id.x", words: "Claim X", files: "file-x.mp4",
     name: "file-x.mp4", kind: "Demo", size_bytes: "7.7 MB", entry: "files/fid-1-file-x.mp4", withdrawn_files: "gone-x.png", contradicted: "It spoke against: Item X",
     not_compared: "What was not compared", why: "Why X", item_ids: "Item X",
+    earlier_contradictions: "What spoke against an item before", check: "in check 41",
   };
   const file = { file_id: "fid-1", kind: "demo" as const, name: "file-x.mp4", size_bytes: 7_700_000, sha256: "sha-of-file" };
   const manifest = {
@@ -48,11 +50,15 @@ describe("what the package shows", () => {
       evidence: [{ source: "demo" as const, answer: "contradicts" as const, file_id: "fid-1", moments: [{ start_s: 61, end_s: 69 }] }] }],
     files: [{ ...file, contradicted: null, entry: "files/fid-1-file-x.mp4" }], removed_files: [{ ...file, file_id: "fid-2", kind: "diagram" as const, name: "gone-x.png", entry: null, contradicted: ["item.id.x"] }],
     not_compared: [{ source: "demo" as const, file_id: "fid-1", why: "Why X", item_ids: ["item.id.x"] }],
+    earlier_contradictions: [
+      { check_number: 41, source: "demo" as const, file_id: "fid-3", name: "before-x.mp4", sha256: "sha-before", commit_sha: null, why: "Why before.", items: [{ item_id: "item.id.x", title: "Item before", must_pass: true, moments: [{ start_s: 75, end_s: null }] }] },
+      { check_number: 40, source: "repo" as const, file_id: null, name: null, sha256: null, commit_sha: "beefbeef", why: "Why code.", items: [{ item_id: "gone.id.x", title: null, must_pass: null, moments: [] }] },
+    ],
   };
 
   it("has every field the server's builder writes, so a new one there fails here", () => {
     const body = (name: string) => new RegExp(`\\ndef ${name}\\([\\s\\S]*?(?=\\n(?:def |async def |class |# ---))`).exec(name === "by_evidence" ? compared : builder)![0];
-    const keys = [...["build_manifest", "_withdrawn", "moment_times", "by_evidence"].map(body).join("\n").matchAll(/"(\w+)": /g)].map((m) => m[1]);
+    const keys = [...["build_manifest", "_withdrawn", "_item_of", "_earlier_contradictions", "moment_times", "by_evidence"].map(body).join("\n").matchAll(/"(\w+)": /g)].map((m) => m[1]);
     const evidence = [...body("_evidence").matchAll(/entry(?:\["(\w+)"\]| = \{([^}]*)\})/g)].flatMap((m) => (m[1] ? [m[1]] : [...m[2].matchAll(/"(\w+)":/g)].map((k) => k[1])));
     expect([...new Set([...keys, ...evidence])].sort()).toEqual(Object.keys(FIELDS).sort());
     const shown = textOf(manifest);
@@ -85,6 +91,17 @@ describe("what the package shows", () => {
     for (const none of [null, []]) expect(of(none)).not.toContain("not compared");
   });
 
+  it("lists what spoke against an item before, with its check, its times and why it no longer counts", () => {
+    const shown = textOf(manifest);
+    expect(shown).toContain("before-x.mp4 (not in this package), in check 41. Why before.Item before (must have), at 1:15");
+    expect(shown).toContain("Your code, in check 40. Why code.An item that is no longer on the checklist");
+    for (const technical of ["fid-3", "sha-before", "beefbeef", "gone.id.x"]) expect(shown).toContain(technical);
+    const of = (earlier_contradictions: Manifest["earlier_contradictions"]) => textOf({ ...manifest, earlier_contradictions });
+    expect(of([{ ...manifest.earlier_contradictions[0], file_id: "fid-1" }])).toContain("before-x.mp4, in check 41.");
+    for (const none of [null, []]) expect(of(none)).not.toContain("spoke against an item before");
+    expect(changedParts({ ...manifest, earlier_contradictions: [] }, manifest)).toEqual(["earlier"]);
+  });
+
   it("shows no id of an item that is not on the checklist, and leaves none out", () => {
     const gone = (ids: string[]) => textOf({ ...manifest, not_compared: [{ ...manifest.not_compared[0], item_ids: ids }], removed_files: [{ ...manifest.removed_files[0], contradicted: ids }] });
     const one = gone(["item.id.x", "old.id.1"]);
@@ -99,4 +116,8 @@ describe("what the package shows", () => {
     expect(shown).toContain("Repeated check");
     expect(shown).not.toMatch(/renew|resubmit|year/i);
   });
+});
+
+it("says after a send what the server says (#438)", () => {
+  expect(routes.replace(/"\n\s*"/g, "")).toContain(`"${SENT}"`);
 });

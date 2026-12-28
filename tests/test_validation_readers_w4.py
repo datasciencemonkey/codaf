@@ -266,16 +266,18 @@ async def test_content_and_tokens_stay_out_of_logs_and_errors(
 # --- demo ------------------------------------------------------------------------------------
 
 ITEM = {"id": "x.oauth", "title": "Signs in with OAuth", "question": "Does sign-in use OAuth?"}
-MOMENT = {"start_s": 12.0, "end_s": 15.5, "what": "OAuth page opens", "on_screen": "Sign in"}
+MOMENT = {"start_s": 12.0, "end_s": 15.0, "what": "OAuth page opens", "on_screen": "Sign in"}
+SAID = {"start": "0:12", "end": "0:15", "what": "OAuth page opens", "on_screen": "Sign in"}
 
 
 async def match(fake: FakeGateway, expectations: str = "", points: Any = ()) -> tuple[str, dict]:
     return await demo.match(b"video", 50.0, ITEM, expectations, list(points), **fake.access)
 
 
-async def test_points_are_listed_and_one_outside_the_video_is_dropped() -> None:
-    point = {"start_s": 3, "what": "Runs a query", "evidence": "SELECT\x00 1"}
-    fake = FakeGateway(reply([point, {**point, "start_s": 50.1}]))
+async def test_points_are_listed_with_their_time_in_seconds() -> None:
+    fake = FakeGateway(
+        reply([{"start": "0:03", "what": "Runs a query", "evidence": "SELECT\x00 1"}])
+    )
     points, _ = await demo.read_points(b"video", 50.0, media_type="video/webm", **fake.access)
     assert points == [{"start_s": 3.0, "what": "Runs a query", "evidence": "SELECT 1"}]
     video = next(p for p in fake.body()["messages"][-1]["content"] if p["type"] == "video_url")
@@ -286,45 +288,34 @@ async def test_a_video_with_no_points_is_an_answer() -> None:
     assert await demo.read_points(b"video", 50.0, **FakeGateway(reply([])).access) == ([], {})
 
 
-@pytest.mark.parametrize(
-    ("answer", "tokens", "code"),
-    [
-        ([], 999, "video_not_read"),
-        ([{"start_s": 90, "what": "w", "evidence": "e"}], 9000, "times_outside_video"),
-    ],
-)
-async def test_points_from_an_unread_video_are_an_error_not_an_empty_list(
-    answer: list, tokens: int, code: str
-) -> None:
-    with pytest.raises(gateway.UnusableAnswer) as caught:
-        fake = FakeGateway(reply(answer, tokens=tokens), reply("", tokens=900))
+async def test_points_from_an_unread_video_are_an_error_not_an_empty_list() -> None:
+    fake = FakeGateway(reply([], tokens=999), reply("", tokens=900))
+    with pytest.raises(gateway.UnusableAnswer, match="video_not_read"):
         await demo.read_points(b"video", 50.0, **fake.access)
-    assert caught.value.code == code
 
 
 @pytest.mark.parametrize("observation", ["supports", "contradicts"])
 async def test_match_returns_the_answer_with_its_moments(observation: str) -> None:
-    late = {**MOMENT, "start_s": 60, "end_s": 61}
-    fake = FakeGateway(reply({"answer": observation, "moments": [MOMENT, late]}))
+    fake = FakeGateway(reply({"answer": observation, "moments": [SAID]}))
     assert await match(fake) == (observation, {"moments": [MOMENT]})
 
 
 async def test_match_not_found_carries_no_moments() -> None:
-    fake = FakeGateway(reply({"answer": "not_found", "moments": [MOMENT]}))
-    assert await match(fake) == ("not_found", {"moments": []})
+    # Not even one after the end: nothing is said about any time, so nothing is asked again
+    for moment in (SAID, {**SAID, "start": "9:00", "end": "9:01"}):
+        fake = FakeGateway(reply({"answer": "not_found", "moments": [moment]}))
+        assert await match(fake) == ("not_found", {"moments": []})
+        assert len(fake.requests) == 1
 
 
 @pytest.mark.parametrize(
     ("moments", "tokens"),
     [
         ([], 9000),
-        ([{**MOMENT, "start_s": -1}], 9000),
-        ([{**MOMENT, "start_s": 50.5, "end_s": 51}], 9000),
-        ([{**MOMENT, "end_s": 70}], 9000),
-        ([{**MOMENT, "end_s": 2}], 9000),
-        ([MOMENT], 999),
+        ([{**SAID, "end": "0:02"}], 9000),
+        ([SAID], 999),
     ],
-    ids=["none", "negative", "after the end", "ends after the end", "ends first", "video unread"],
+    ids=["none", "ends first", "video unread"],
 )
 async def test_match_without_a_moment_in_a_read_video_is_unusable(
     moments: list, tokens: int
@@ -364,7 +355,7 @@ class MeteredGateway(FakeGateway):
 async def test_a_dropped_video_is_told_from_a_read_one_at_any_length(
     duration_s: int, read: bool
 ) -> None:
-    answer = {"answer": "supports", "moments": [{**MOMENT, "start_s": 1, "end_s": 2}]}
+    answer = {"answer": "supports", "moments": [{**SAID, "start": "0:01", "end": "0:02"}]}
     # Prose, then 8000 characters that cost almost a token each (random hex did, live).
     for expectations, rate in (("Signs in with OAuth.", 0.28), ("9f" * 4000, 0.83)):
         fake = MeteredGateway(answer, video_tokens=73 * duration_s * read, tokens_per_byte=rate)
@@ -375,7 +366,7 @@ async def test_a_dropped_video_is_told_from_a_read_one_at_any_length(
 
 
 async def test_the_text_is_counted_only_when_the_first_count_is_ambiguous() -> None:
-    answer = {"answer": "supports", "moments": [MOMENT]}
+    answer = {"answer": "supports", "moments": [SAID]}
     for duration_s, requests in ((300, 1), (20, 2)):
         fake = MeteredGateway(answer, video_tokens=73 * duration_s, tokens_per_byte=0.28)
         observation, _ = await demo.match(b"video", duration_s, ITEM, "", [], **fake.access)
@@ -399,7 +390,7 @@ async def test_the_text_is_counted_only_when_the_first_count_is_ambiguous() -> N
 async def test_a_half_read_video_answers_only_for_the_part_that_was_read(
     answer: str, start_s: int, expected: str
 ) -> None:
-    moments = [{**MOMENT, "start_s": start_s, "end_s": start_s + 1}]
+    moments = [{**SAID, "start": f"0:{start_s}", "end": f"0:{start_s + 1}"}]
     fake = MeteredGateway(
         {"answer": answer, "moments": moments}, video_tokens=73 * 15.5, tokens_per_byte=0.28
     )
@@ -407,7 +398,7 @@ async def test_a_half_read_video_answers_only_for_the_part_that_was_read(
 
 
 async def test_points_need_the_whole_video() -> None:
-    point = {"start_s": 3, "what": "w", "evidence": "e"}
+    point = {"start": "0:03", "what": "w", "evidence": "e"}
     fake = MeteredGateway([point], video_tokens=73 * 20, tokens_per_byte=0.28)
     with pytest.raises(gateway.UnusableAnswer, match="video_partly_read"):
         await demo.read_points(b"video", 30, **fake.access)
@@ -425,7 +416,7 @@ async def read_both(
 ) -> tuple[tuple[str, dict], Any]:
     """What ``match`` and ``read_points`` make of the same video."""
     used = {"video_tokens": video_tokens, "tokens_per_byte": 0.28}
-    moments = [{**MOMENT, "start_s": 1, "end_s": 2}]
+    moments = [{**SAID, "start": "0:01", "end": "0:02"}]
     fake = MeteredGateway({"answer": answer, "moments": moments}, **used)
     matched = await demo.match(b"video", duration_s, ITEM, "", [], **options, **fake.access)
     assert len(fake.requests) <= 2
@@ -484,7 +475,7 @@ async def test_sound_does_not_stand_in_for_a_dropped_picture(
 
 
 async def test_a_failed_count_for_the_sound_keeps_the_answer() -> None:
-    answer = reply({"answer": "supports", "moments": [MOMENT]}, tokens=9000)
+    answer = reply({"answer": "supports", "moments": [SAID]}, tokens=9000)
     for step in (httpx.Response(503), httpx.Response(200, json={"choices": []})):
         fake = FakeGateway(answer, step)
         assert await demo.match(b"v", 100.0, ITEM, "", [], has_sound=True, **fake.access) == (
@@ -512,10 +503,10 @@ async def test_only_the_video_types_the_app_accepts_are_sent() -> None:
 
 
 async def test_points_and_moments_are_capped() -> None:
-    point = {"start_s": 1, "what": "w", "evidence": "e"}
+    point = {"start": "0:01", "what": "w", "evidence": "e"}
     points, _ = await demo.read_points(b"v", 50, **FakeGateway(reply([point] * 500)).access)
     assert len(points) == demo.MAX_POINTS
-    _, evidence = await match(FakeGateway(reply({"answer": "supports", "moments": [MOMENT] * 500})))
+    _, evidence = await match(FakeGateway(reply({"answer": "supports", "moments": [SAID] * 500})))
     assert len(evidence["moments"]) == demo.MAX_MOMENTS
 
 
@@ -573,6 +564,113 @@ async def test_an_unknown_track_is_refused() -> None:
     bad = {"track": "platinum", "reason": "r"}
     with pytest.raises(gateway.UnusableAnswer):
         await demo.propose_track([], "", **FakeGateway(reply(bad), reply(bad)).access)
+
+
+# --- times -----------------------------------------------------------------------------------
+
+CLOCK = [("0:59", 59), ("1:00", 60), ("1:10", 70), ("9:59", 599), ("10:00", 600), ("15:00", 900)]
+
+
+def late_or(kind: str, start: str, end: str | None = None) -> Any:
+    """A reply of either reader with one moment at 0:12 and one at ``start``."""
+    if kind == "points":
+        return [{"start": t, "what": "w", "evidence": "e"} for t in ("0:12", start)]
+    return {"answer": "supports", "moments": [SAID, {**SAID, "start": start, "end": end or start}]}
+
+
+async def times(kind: str, fake: FakeGateway, duration_s: float) -> list[Any]:
+    if kind == "points":
+        points, _ = await demo.read_points(b"video", duration_s, **fake.access)
+        return [p["start_s"] for p in points]
+    observation, evidence = await demo.match(b"video", duration_s, ITEM, "", [], **fake.access)
+    assert (observation == "unusable") is (evidence["moments"] == [])
+    return [m["start_s"] for m in evidence["moments"]]
+
+
+@pytest.mark.parametrize("kind", ["points", "match"])
+async def test_a_time_is_read_as_minutes_and_seconds(kind: str) -> None:
+    for text, seconds in (*CLOCK, ("01:10", 70), ("75:30", 4530)):
+        fake = FakeGateway(reply(late_or(kind, text), tokens=10**6))
+        assert await times(kind, fake, 4600) == [12, seconds]
+        assert len(fake.requests) == 1
+
+
+BAD_TIMES = [
+    70, 70.0, "70", "110", "1:60", "1:7", "1:070", "0:01:10", "1:10.5", "-1:10", "1:10\n", " 1:10",
+    "1m10s", "1.10", ":10", "\u0661:10", "9" * 5000 + ":00", None, True,
+]
+
+
+@pytest.mark.parametrize("kind", ["points", "match"])
+async def test_a_time_in_another_form_is_asked_for_again_and_never_guessed(kind: str) -> None:
+    for bad in BAD_TIMES:
+        await _refused_form(kind, bad)
+
+
+async def _refused_form(kind: str, bad: Any) -> None:
+    good, wrong = reply(late_or(kind, "1:10"), tokens=10**6), reply(late_or(kind, bad))
+    assert await times(kind, FakeGateway(wrong, good), 120) == [12, 70]
+    fake = FakeGateway(wrong, wrong)
+    if kind == "match":
+        assert await times(kind, fake, 120) == []
+    else:
+        with pytest.raises(gateway.UnusableAnswer, match="invalid_reply"):
+            await times(kind, fake, 120)
+    assert len(fake.requests) == 2
+
+
+@pytest.mark.parametrize(
+    ("kind", "late"),
+    [("points", ("2:01",)), ("match", ("2:01", "2:01")), ("match", ("1:50", "2:02"))],
+    ids=["point", "moment", "end of a moment"],
+)
+async def test_a_time_after_the_end_is_asked_about_once_more(
+    kind: str, late: tuple[str, ...], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    # The other times of that reply are not used either: 1:10 written as 110 s is inside the video
+    wrong, good = late_or(kind, *late), reply(late_or(kind, "1:10"), tokens=10**6)
+    fake = FakeGateway(reply(wrong), good)
+    assert await times(kind, fake, 120) == [12, 70]
+    assert len(fake.requests) == 2
+    fake = FakeGateway(reply(wrong), reply(wrong))
+    if kind == "match":
+        assert await times(kind, fake, 120) == []
+    else:
+        with pytest.raises(gateway.UnusableAnswer, match="invalid_reply"):
+            await times(kind, fake, 120)
+    assert len(fake.requests) == 2  # never a third
+    assert caplog.text.count("a time after the end") == 3
+
+
+@pytest.mark.parametrize("kind", ["points", "match"])
+async def test_the_last_second_of_a_video_is_inside_it(kind: str) -> None:
+    # A whole second is as exact as the form gets, so 1:00 is not after the end of 59.6 s
+    fake = FakeGateway(reply(late_or(kind, "1:00"), tokens=10**6))
+    assert await times(kind, fake, 59.6) == [12, 59.6]
+    assert len(fake.requests) == 1
+    assert "1:00 long" in fake.prompt()
+
+
+async def test_moments_are_given_to_the_model_in_the_form_it_answers_in() -> None:
+    points = [{"start_s": s + 0.9, "what": text} for text, s in CLOCK]
+    points.append({"start_s": None, "what": "by hand"})
+    given = json.dumps([
+        *({"start": text, "what": text} for text, _ in CLOCK), {"start": None, "what": "by hand"}
+    ])
+    fake = FakeGateway(reply({"answer": "not_found", "moments": []}, tokens=10**6))
+    await demo.match(b"video", 1000, ITEM, "", points, **fake.access)
+    assert given in fake.prompt() and "start_s" not in fake.prompt()
+    fake = FakeGateway(reply({"track": None, "reason": "r"}))
+    await demo.propose_track(points, "", **fake.access)
+    assert given in fake.prompt() and "start_s" not in fake.prompt()
+
+
+async def test_a_moment_that_cannot_be_in_this_video_is_given_without_its_time() -> None:
+    # The owner can type any time, and one after the end would invite a wrong answer
+    fake = FakeGateway(reply({"answer": "not_found", "moments": []}))
+    await match(fake, points=[{"start_s": 50, "what": "last"}, {"start_s": 70, "what": "late"}])
+    assert '[{"start": "0:50", "what": "last"}, {"start": null, "what": "late"}]' in fake.prompt()
 
 
 # --- diagram and documents -------------------------------------------------------------------

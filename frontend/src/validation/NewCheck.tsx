@@ -5,29 +5,30 @@ import { useDoing } from "./useValidation";
 
 /**
  * A new round of checking (#379): for newer code, or for changes after sending. It cannot be taken
- * back, so it says first what stays and what is asked again.
+ * back, so it says first what stays and what is asked again. `primary`: it is the next step.
  */
-export function NewCheck() {
+export function NewCheck({ primary = false }: { primary?: boolean }) {
   const { view, write } = usePage();
   const [asking, setAsking] = useState(false);
   const { busy, error, run } = useDoing();
   const cancel = useRef<HTMLButtonElement>(null);
-  const opener = useRef<HTMLButtonElement>(null);
+  const opener = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (asking) cancel.current?.focus();
   }, [asking]);
   const { repo } = view.cycle;
   const told = view.items.filter((i) => i.evidence.some((e) => e.source === "partner")).length;
   if (!asking) {
+    const open = repo ? "Check my latest code" : "Start a new check";
     return (
-      <button ref={opener} type="button" className="fp-val-quiet fp-val-start" onClick={() => setAsking(true)}>
-        {repo ? "Check my latest code" : "Start a new check"}
-      </button>
+      <div className="fp-val-row" ref={opener}>
+        {primary ? <Go type="button" primary onClick={() => setAsking(true)}>{open}</Go> : <button type="button" className="fp-val-quiet" onClick={() => setAsking(true)}>{open}</button>}
+      </div>
     );
   }
   const close = () => {
     setAsking(false);
-    window.setTimeout(() => opener.current?.focus(), 0);
+    window.setTimeout(() => opener.current?.querySelector("button")?.focus(), 0);
   };
   return (
     <div className="fp-val-confirm" role="group" aria-label="Start a new check" onKeyDown={(e) => e.key === "Escape" && !busy && close()}>
@@ -40,7 +41,7 @@ export function NewCheck() {
       </p>
       <div className="fp-val-row fp-val-actions">
         <button ref={cancel} type="button" className="fp-text-btn" disabled={busy} onClick={close}>Cancel</button>
-        <Go type="button" primary={false} busy={busy} busyLabel="Starting" onClick={() => void run(() => write((api, id) => api.startNewCheck(id))).then((ok) => ok && setAsking(false))}>Start a new check</Go>
+        <Go type="button" primary={primary} busy={busy} busyLabel="Starting" onClick={() => void run(() => write((api, id) => api.startNewCheck(id))).then((ok) => ok && setAsking(false))}>Start a new check</Go>
       </div>
       <Outcome error={error} />
     </div>
