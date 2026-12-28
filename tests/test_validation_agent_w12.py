@@ -318,6 +318,27 @@ async def test_an_approved_package_is_ready_to_send_as_on_the_screen(
     )
 
 
+async def test_a_sent_package_is_in_the_outbox_and_not_with_databricks(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """As on the screens (#438), also for one that was sent before this was told."""
+    vid = await _ready(db_conn)
+    await package.approve(db_conn, vid, (await _manifest(db_conn, vid))[1], owner=OWNER)
+    assert (await _state(db_conn))["package"] == "Not sent yet."
+    path = "/Volumes/main/pf/outbox/c1.zip"
+    await db_conn.execute(
+        "UPDATE codaf.validation_packages SET state = 'written', written_at = NOW(),"
+        " outbox_path = %s, zip_sha256 = %s",
+        (path, "a" * 64),
+    )
+    await db_conn.execute("UPDATE codaf.validation_cycles SET sent_at = NOW()")
+    told = await _state(db_conn)
+    assert (told["stage"], told["next_step"]["who"]) == ("in the owner's outbox", "you")
+    assert "Databricks does not have your package yet." in told["next_step"]["what"]
+    assert path in told["package"] and "Databricks does not have it yet" in told["package"]
+    assert "sent" not in told  # a model reads that as "sent to Databricks"
+
+
 async def test_hostile_text_is_marked_and_the_largest_state_still_fits(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
@@ -421,7 +442,7 @@ def test_the_agent_modules_name_only_what_reads() -> None:
                 named |= {alias.name for alias in node.names}
     assert named == {
         "record.list_validations", "record.get_validation", "runner.kick", "stage_and_next_step",
-        "_package_approved",
+        "_package_approved", "sent_path",
     }
 
 

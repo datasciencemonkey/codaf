@@ -1,5 +1,5 @@
 import { revealHidden } from "../floor/approvalText";
-import type { ChecklistItem, Evidence, FileKind, ItemStatus, PartnerType, ProofSource, Stop, ValidationStage, ValidationView } from "../api/validations";
+import type { ChecklistItem, Evidence, FileKind, ItemStatus, NextStep, PartnerType, ProofSource, Stop, ValidationStage, ValidationView } from "../api/validations";
 import type { MarkKind } from "../floor/StateMark";
 
 /**
@@ -105,8 +105,19 @@ export const ALERT: Readonly<Record<ValidationView["alerts"][number]["kind"], st
   time_to_check_again: "It is time to check this again.",
 };
 
+/** Where a validation stands, on its card in the list and in the chat. */
+export const stageName = (v: Pick<ValidationView, "stage" | "sent_at">) =>
+  v.sent_at ? "In your outbox" : (STAGES.find((s) => s.id === v.stage)?.name ?? "");
+
+/** Whose turn it is. Nothing gives a step to Databricks until a receipt exists (#381). */
+export const TURN: Readonly<Record<NextStep["who"], string>> = {
+  you: "Your next step",
+  app: "PartyFact is working",
+  databricks: "Waiting for Databricks",
+};
+
 /** What the server says once a package is sent; said here too, until the page has read it. */
-export const SENT = "Ready for Databricks to review. A partner engineer makes the final decision.";
+export const SENT = "Databricks does not have your package yet. Tell your Databricks partner contact, often your partner engineer, that it is ready.";
 
 /** What keeps a package from being sent, and where to do something about it. */
 export const STOP: Readonly<Record<Stop, string>> = {

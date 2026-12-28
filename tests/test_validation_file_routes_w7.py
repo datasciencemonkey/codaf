@@ -304,6 +304,10 @@ async def test_a_file_leaves_only_in_the_package_the_owner_approved(
     assert (written["state"], written["manifest"]) == ("written", draft["manifest"])
     assert written["written_at"] and written["stops"] == ["already_sent"]
     assert not written["can_send"]
+    # Where it is, so that the partner can tell their Databricks contact (#438)
+    assert written["package_path"] in api.files
+    assert (await owner.ok("GET", ""))["package_path"] == written["package_path"]
+    assert draft["package_path"] is approved["package_path"] is None
     ((path, body),) = api.within(OUTBOX).items()
     cycle = (await owner.ok("GET", ""))["cycle"]["cycle_id"]
     assert re.fullmatch(rf"{OUTBOX}/{cycle}-[0-9a-f]{{32}}\.zip", path)
@@ -343,11 +347,15 @@ def _sent_from(shown: dict[str, Any]) -> dict[str, Any]:
             {**{k: v for k, v in item.items() if k != "claim"}, "evidence": evidence}, item_id="id"
         ))
     plain = {k: v for k, v in shown.items() if k not in ("checklist_sha256", "removed_files")}
+    earlier = [{**renamed(e, check_number="check"),
+                "items": [renamed(i, item_id="id") for i in e["items"]]}
+               for e in shown["earlier_contradictions"]]
     return {
         **renamed(plain, format_version="format"),
         "checklist": {"id": shown["checklist"], "sha256": shown["checklist_sha256"]},
         "files": [without(f, "contradicted") for f in shown["files"]],
         "withdrawn_files": [without(f, "entry") for f in shown["removed_files"]],
+        "earlier_contradictions": earlier,
         "facts": [renamed(f, fact_id="id") for f in shown["facts"]],
         "items": items,
         "claims": sorted(claims, key=lambda claim: claim["item_id"]),
@@ -360,7 +368,8 @@ async def test_the_package_shown_is_the_one_that_is_sent(owner: Owner) -> None:
     now = await record.get_validation(owner.pool, owner.vid, owner=OWNER)
     await record.add_observation(
         owner.pool, cycle_id=now.cycle["cycle_id"], work_id="w", item_id="connected.demo",
-        source="demo", subject=gone, observation="contradicts", evidence={},
+        source="demo", subject=gone, observation="contradicts",
+        evidence={"moments": [{"start_s": 1, "end_s": None, "what": "secret"}]},
     )
     await owner.ok("DELETE", f"/files/{gone}")
     await owner.ok("PUT", "/source", {"repo": "acme/sync", "commit_sha": "c" * 40})
@@ -388,6 +397,9 @@ async def test_the_package_shown_is_the_one_that_is_sent(owner: Owner) -> None:
     assert [(f["file_id"], f["name"], f["contradicted"]) for f in shown["removed_files"]] == [
         (gone, "old.mp4", ["connected.demo"])
     ]
+    (earlier,) = shown["earlier_contradictions"]
+    assert (earlier["name"], earlier["why"]) == ("old.mp4", "The file was removed.")
+    assert earlier["items"][0]["moments"] == [{"start_s": 1.0, "end_s": None}]
     assert shown["facts"] == [{"fact_id": "uses_jdbc", "value": False, "reason": "Python only"}]
     assert [(p["title"], p["source"]) for p in shown["points"]] == [("Reads a table", "partner")]
     items = {i["item_id"]: i for i in shown["items"]}

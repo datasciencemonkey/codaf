@@ -130,7 +130,7 @@ from codaf.validation.checklist import load_checklist
 from codaf.worker import messaging
 from cuj_matrix import FULL_MATRIX, THEMES, developer_view, views
 from secure_code_idp import SecureCodeIdP, serve_http
-from test_validation_file_checks_w7 import png
+from test_validation_file_checks_w7 import chunk, png
 from test_validation_file_routes_w7 import TOKEN as VOLUME_TOKEN
 from test_validation_file_routes_w7 import FilesApi
 
@@ -1940,7 +1940,9 @@ def _everything_was_shown(pg_dsn: str, *, but_one: bool = False) -> None:
     """The readers' answers, as the background runner will store them: evidence for every item.
     ``but_one``: one item has it from the logs only, though the demo could speak for it as well."""
     with psycopg.connect(pg_dsn, autocommit=True) as db:
-        files = dict(db.execute("SELECT kind, file_id FROM codaf.validation_files").fetchall())
+        files = dict(db.execute(
+            "SELECT kind, file_id FROM codaf.validation_files WHERE state = 'checked'"
+        ).fetchall())
         for item in load_checklist("connected_isv", 1)[0].items:
             sources = {s for group in item.proof for s in group} & {"demo", "diagram", "log"}
             if but_one and {"demo", "log"} <= sources:
@@ -1959,6 +1961,47 @@ def _everything_was_shown(pg_dsn: str, *, but_one: bool = False) -> None:
                     (f"cuj:{item.id}:{source}", item.id, source,
                      files.get(source, "2026-12-01/2026-12-27"), json.dumps(evidence)),
                 )
+
+
+def _clear_what_speaks_against_an_item(page: Any, pg_dsn: str, shot: Callable[[str], None]) -> None:
+    """A diagram speaks against the diagram item (#439): the step names it, asks for another
+    diagram, and then removing the first one is the main action and clears the item."""
+
+    def said(name: str, answer: str) -> None:
+        with psycopg.connect(pg_dsn, autocommit=True) as db:
+            db.execute(
+                "INSERT INTO codaf.validation_observations (observation_key, work_id, cycle_id,"
+                " team_id, launched_by, item_id, source, subject, observation, evidence)"
+                " SELECT %s, 'cuj', cycle_id, team_id, launched_by, 'connected.diagram', 'diagram',"
+                " file_id, %s, '{\"labels\": [\"Token\"]}' FROM codaf.validation_files"
+                " WHERE name = %s",
+                (f"cuj:{name}", answer, name),
+            )
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+
+    desk = page.locator(".fp-val-desk")
+    said("plan.png", "contradicts")
+    page.get_by_role("heading", name=re.compile(
+        "^A file you uploaded speaks against this item: An architecture diagram")).wait_for()
+    desk.get_by_text("Your diagram speaks against this (plan.png).").wait_for()
+    assert "It is your only diagram" in desk.inner_text()
+    assert desk.get_by_role("button", name="Choose a recording").count() == 0
+    desk.get_by_role("button", name="Choose a diagram").wait_for()
+    shot("against")
+    desk.locator("input[type=file]").set_input_files(
+        {"name": "new-plan.png", "mimeType": "image/png", "buffer": png(chunk(b"tEXt", b"a\0b"))}
+    )
+    # Uploaded, checked and looked at by the real background work
+    page.wait_for_function(
+        "() => !document.querySelector('.fp-val-desk').innerText.includes('your only diagram')")
+    said("new-plan.png", "supports")
+    remove = desk.locator("[data-main]").get_by_role("button", name="Remove plan.png")
+    remove.wait_for()
+    desk.get_by_text("Your diagram shows this (new-plan.png).").wait_for()
+    shot("remove")
+    remove.click()
+    desk.get_by_role("button", name="Confirm remove").click()
+    page.get_by_role("heading", name=re.compile("^Show more for this item")).wait_for()
 
 
 def _long_name_fits_the_step_card(page: Any, pg_dsn: str) -> None:
@@ -1997,7 +2040,7 @@ def _long_name_fits_the_step_card(page: Any, pg_dsn: str) -> None:
                 }"""
             )
             assert outside == [], (width, outside)
-            assert "Sent" in card.inner_text() and "makes the final decision." in card.inner_text()
+            assert "that it is ready." in card.inner_text()
     page.set_viewport_size(before)
 
 
@@ -2143,6 +2186,7 @@ def _check_validation_screens_379(
                 ).fetchall() == [("confirmed",), ("dismissed",)]
                 facts = db.execute("SELECT value, reason FROM codaf.validation_facts").fetchall()
                 assert facts == [(False, "Our product does not do this.")]
+            _clear_what_speaks_against_an_item(page, pg_dsn, _shot)
             _everything_was_shown(pg_dsn, but_one=True)
             with psycopg.connect(pg_dsn, autocommit=True) as db:
                 db.execute(
@@ -2162,6 +2206,10 @@ def _check_validation_screens_379(
             page.get_by_role("button", name="Approve this package").wait_for()
             missing = page.locator("[data-part=uncompared]")
             assert "demo_customer_walkthrough" in missing.inner_text()
+            # What spoke against an item is there to read before the approval, and stops nothing
+            before = page.locator("[data-part=earlier]")
+            before.get_by_text("The file was removed.").wait_for()
+            assert "An architecture diagram" in before.inner_text()
             _shot("uncompared-package")
             _everything_was_shown(pg_dsn)
             page.evaluate("window.dispatchEvent(new Event('focus'))")
@@ -2184,17 +2232,42 @@ def _check_validation_screens_379(
             assert files_api.within("/Volumes/main/partyfact/partyfact_outbox") == {}
             hold.hover()
             page.mouse.down()
-            ready = "Ready for Databricks to review. A partner engineer makes the final decision."
+            ready = (
+                "Databricks does not have your package yet. Tell your Databricks partner contact,"
+                " often your partner engineer, that it is ready."
+            )
             _step(ready)
             page.mouse.up()
             _step(ready, other)  # the other tab hears of it
+            # Where it is and whom to tell (#438), and nothing that only a receipt could prove
+            ((outbox_path, _),) = files_api.within(
+                "/Volumes/main/partyfact/partyfact_outbox"
+            ).items()
+            for tab in (page, other):
+                desk = tab.locator(".fp-val-desk")
+                desk.get_by_text(outbox_path, exact=True).wait_for()
+                desk.get_by_role("button", name="Copy the path").wait_for()
+                message = desk.get_by_role("group", name="A message to send").inner_text()
+                assert "Acme Sync" in message and outbox_path in message
+                assert "With Databricks now" not in tab.inner_text("body")
             _shot("sent")
             (sent,) = files_api.within("/Volumes/main/partyfact/partyfact_outbox").values()
             with zipfile.ZipFile(io.BytesIO(sent)) as package:
-                assert json.loads(package.read("manifest.json"))["expectations"] == "Changed."
+                manifest = json.loads(package.read("manifest.json"))
+                assert manifest["expectations"] == "Changed."
+                (earlier,) = manifest["earlier_contradictions"]
+                assert [i["id"] for i in earlier["items"]] == ["connected.diagram"]
                 assert len(package.namelist()) == 3  # the manifest, the demo and the diagram
             files_api.files.clear()
             other.close()
+            page.get_by_role("link", name="All validations").click()
+            row = page.get_by_role("list", name="Validations").get_by_role("article")
+            row.get_by_text("In your outbox", exact=True).wait_for()
+            assert ready in row.inner_text()
+            assert "With Databricks now" not in page.inner_text("body")
+            _shot("sent-list")
+            row.get_by_role("link", name="Acme Sync").click()
+            _step(ready)
             _long_name_fits_the_step_card(page, pg_dsn)
             seen.csp.extend(page.evaluate("window.__csp"))
             ctx.close()

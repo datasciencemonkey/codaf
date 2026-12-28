@@ -4,6 +4,11 @@ A video the gateway dropped still gets a fluent answer, so nothing here is trust
 input tokens show how much of the video was read (``file_tokens``). Times outside that part are
 refused, because the model invented them, and "not there" needs the whole video.
 
+The model writes every time as minutes and seconds, "1:10", and is given times like that too.
+Asked for a number of seconds, it sometimes wrote 1:10 as 110 (#453). A time in another form, or
+after the end of the video, makes the whole reply wrong: the others can be off without showing it.
+It is asked once more then, and never a third time.
+
 Sound costs tokens too, and the reply does not say how many, so a partly read video with sound can
 look longer than what was read. Missing sound never refuses an answer: when the caller says the
 file has a sound track, the evidence carries ``sound_read`` (true, false, or None for not known).
@@ -12,11 +17,13 @@ file has a sound track, the evidence carries ``sound_read`` (true, false, or Non
 from __future__ import annotations
 
 import json
+import logging
 import math
+import re
 from typing import Annotated, Any, Literal
 
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, BeforeValidator, Field
 
 from codaf.validation.gateway import (
     FileTokens,
@@ -32,6 +39,8 @@ from codaf.validation.gateway import (
     text_part,
 )
 
+logger = logging.getLogger(__name__)
+
 MEDIA_TYPES = ("video/mp4", "video/quicktime", "video/webm")
 MAX_POINTS = 100
 MAX_MOMENTS = 20
@@ -45,21 +54,25 @@ TOKENS_PER_SECOND_WITH_SOUND = 100
 READ_TOLERANCE_S = 1.0
 END_TOLERANCE_S = 1.0  # the model rounds the end of the last scene up to a whole second
 
+TIME_RULES = (
+    'Write every time as text, "m:ss": minutes from the beginning, a colon, and two digits of '
+    'seconds. One minute and ten seconds is "1:10". Never write hours: minutes go on after 59.'
+)
 POINTS_PROMPT = (
     "This is a recorded product demo. List every point where the product connects to or exchanges "
-    "something with another system. Return only a JSON array; each item has start_s (seconds from "
-    "the beginning, a number), what (one sentence) and evidence (exact on-screen text). Include "
-    "only what is visible."
+    "something with another system. Return only a JSON array; each item has start (a time), what "
+    "(one sentence) and evidence (exact on-screen text). Include only what is visible. "
+    + TIME_RULES
 )
 MATCH_PROMPT = (
     "This is a recorded product demo. Answer the question below from what the recording shows. "
     'Return only a JSON object: {"answer": "supports" | "contradicts" | "not_found", "moments": '
-    '[{"start_s": number, "end_s": number, "what": "one sentence", "on_screen": "exact on-screen '
-    'text"}]}. Times are seconds from the beginning. "supports": the recording shows it. '
+    '[{"start": "m:ss", "end": "m:ss", "what": "one sentence", "on_screen": "exact on-screen '
+    'text"}]}. "supports": the recording shows it. '
     '"contradicts": the recording shows something that conflicts with it. "not_found": the '
     "recording shows neither, or you are not sure. Give the moments for supports and contradicts, "
     "and an empty list for not_found. The expectations and integration points say where to look; "
-    "they are claims, not proof."
+    "they are claims, not proof. " + TIME_RULES
 )
 TRACK_PROMPT = (
     "Choose the partner type that fits the product described below. Return only a JSON object: "
@@ -71,18 +84,33 @@ TRACK_PROMPT = (
     "Use null when none clearly fits."
 )
 
-Seconds = Annotated[float, Field(allow_inf_nan=False)]
+_CLOCK = re.compile(r"([0-9]{1,4}):([0-5][0-9])")
+
+
+def _seconds(text: Any) -> float:
+    """``"1:10"`` is 70. Any other form is refused, never guessed at."""
+    found = _CLOCK.fullmatch(text) if isinstance(text, str) else None
+    if found is None:
+        raise ValueError("not a time")
+    return float(int(found[1]) * 60 + int(found[2]))
+
+
+def _clock(seconds: float) -> str:
+    return f"{int(seconds) // 60}:{int(seconds) % 60:02}"
+
+
+Time = Annotated[float, BeforeValidator(_seconds)]  # in seconds once it is read
 
 
 class _Point(BaseModel):
-    start_s: Seconds
+    start_s: Time = Field(alias="start")
     what: str
     evidence: str
 
 
 class _Moment(BaseModel):
-    start_s: Seconds
-    end_s: Seconds
+    start_s: Time = Field(alias="start")
+    end_s: Time = Field(alias="end")
     what: str
     on_screen: str
 
@@ -110,13 +138,13 @@ async def read_points(
     """The integration points shown, ``{start_s, what, evidence}`` each, in the model's order,
     and ``{"sound_read": ...}``, or ``{}`` unless ``has_sound``.
 
-    Raises ``UnusableAnswer`` when the video was not read to its end or no time given is inside it,
-    so an empty list always means "read, and nothing there".
+    Raises ``UnusableAnswer`` when the video was not read to its end or two replies had a time that
+    cannot be right, so an empty list always means "read, and nothing there".
     """
     _check_video(duration_s, media_type)
     reply = await ask(
-        [text_part(POINTS_PROMPT), _video_part(video, media_type)],
-        list[_Point],
+        [text_part(f"{POINTS_PROMPT} {_length(duration_s)}"), _video_part(video, media_type)],
+        Annotated[list[_Point], _ends_by(duration_s)],
         host=host,
         token=token,
         transport=transport,
@@ -130,12 +158,13 @@ async def read_points(
     if read_s + READ_TOLERANCE_S < duration_s:
         raise UnusableAnswer("video_partly_read")
     points = [
-        {"start_s": p.start_s, "what": clip(p.what), "evidence": clip(p.evidence)}
+        {
+            "start_s": min(p.start_s, duration_s),
+            "what": clip(p.what),
+            "evidence": clip(p.evidence),
+        }
         for p in reply.value
-        if 0 <= p.start_s <= duration_s
     ]
-    if reply.value and not points:
-        raise UnusableAnswer("times_outside_video")
     sound = {}
     if has_sound:
         sound = await _sound(reply, spent, duration_s, host=host, token=token, transport=transport)
@@ -165,22 +194,24 @@ async def match(
     _check_video(duration_s, media_type)
     prompt = "\n\n".join(
         [
-            MATCH_PROMPT,
+            f"{MATCH_PROMPT} {_length(duration_s)}",
             f"Question: {item['question']}",
             quote_untrusted("expectations", expectations),
-            quote_untrusted("integration points", json.dumps(points, default=str)),
+            quote_untrusted("integration points", _as_given(points, duration_s)),
         ]
     )
     unusable = "unusable", {"moments": []}
     try:
         reply = await ask(
             [text_part(prompt), _video_part(video, media_type)],
-            _Match,
+            Annotated[_Match, _ends_by(duration_s)],
             host=host,
             token=token,
             transport=transport,
         )
         answer = reply.value
+        for m in answer.moments:
+            m.start_s, m.end_s = min(m.start_s, duration_s), min(m.end_s, duration_s)
         moments = [m for m in answer.moments if _inside(m, duration_s)]
         needed_s = max((m.end_s for m in moments), default=0.0)
         if answer.answer == "not_found":
@@ -203,7 +234,7 @@ async def match(
     evidence = [
         {
             "start_s": m.start_s,
-            "end_s": min(m.end_s, duration_s),
+            "end_s": m.end_s,
             "what": clip(m.what),
             "on_screen": clip(m.on_screen),
         }
@@ -233,11 +264,51 @@ async def propose_track(
         [
             TRACK_PROMPT,
             quote_untrusted("expectations", expectations),
-            quote_untrusted("integration points", json.dumps(points, default=str)),
+            quote_untrusted("integration points", _as_given(points)),
         ]
     )
     reply = await ask([text_part(prompt)], _Track, host=host, token=token, transport=transport)
     return reply.value.track, clip(reply.value.reason)
+
+
+def _as_given(points: list[dict[str, Any]], duration_s: float = math.inf) -> str:
+    """Confirmed moments, with their times in the form the model has to answer in.
+
+    The owner can type any time. One after ``duration_s`` cannot be in this video, and would invite
+    a wrong answer, so only its words are given.
+    """
+    given = []
+    for point in points:
+        start_s = point.get("start_s")
+        start = None if start_s is None or start_s > duration_s else _clock(start_s)
+        given.append({"start": start, **{k: v for k, v in point.items() if k != "start_s"}})
+    return json.dumps(given, default=str)
+
+
+def _length(duration_s: float) -> str:
+    end = _clock(math.ceil(duration_s))
+    return f"The recording is {end} long, so no time is after {end}."
+
+
+def _ends_by(duration_s: float) -> AfterValidator:
+    """Refuses a reply with a time after the end of the video, so that ``ask`` asks once more.
+
+    A time is a whole second, so the second in which the video ends still counts as inside.
+    """
+
+    def check(reply: Any) -> Any:
+        if isinstance(reply, _Match):
+            # "not_found" says nothing about any time, and its moments are not used
+            used = reply.moments if reply.answer != "not_found" else []
+            late = any(m.end_s > duration_s + END_TOLERANCE_S for m in used)
+        else:
+            used, late = reply, False
+        if late or any(m.start_s > math.ceil(duration_s) for m in used):
+            logger.info("demo reply refused: a time after the end of the video")
+            raise ValueError("a time after the end of the video")
+        return reply
+
+    return AfterValidator(check)
 
 
 def _video_part(video: bytes, media_type: str) -> dict[str, Any]:
@@ -253,9 +324,7 @@ def _check_video(duration_s: float, media_type: str) -> None:
 
 
 def _inside(moment: _Moment, end_s: float) -> bool:
-    return (
-        0 <= moment.start_s <= end_s and moment.start_s <= moment.end_s <= end_s + END_TOLERANCE_S
-    )
+    return moment.start_s <= end_s and moment.start_s <= moment.end_s <= end_s + END_TOLERANCE_S
 
 
 def _half(duration_s: float) -> float:

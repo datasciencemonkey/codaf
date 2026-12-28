@@ -60,6 +60,8 @@ from codaf.api.views import (
     MomentView,
     NextStepView,
     NotComparedView,
+    PackageEarlierItemView,
+    PackageEarlierView,
     PackageEvidenceView,
     PackageFactView,
     PackageFileView,
@@ -89,7 +91,7 @@ from codaf.validation.file_checks import MAX_BYTES
 from codaf.validation.gateway import AuthExpired, GatewayError, TemporaryFailure
 from codaf.validation.log_checks import USER_AGENT_HELP
 from codaf.validation.record import RecordError, Row, Snapshot
-from codaf.validation.status import FILE_SOURCES, Basis, Observation, _is_current
+from codaf.validation.status import FILE_SOURCES, Observation, _is_current
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +108,10 @@ _STEPS: Final[dict[str, tuple[Literal["you", "app", "databricks"], str]]] = {
     "wait_for_demo": ("app", "Your demo is being read."),
     "confirm_points": ("you", "Confirm what the demo shows, or correct it."),
     "confirm_track": ("you", "Confirm the partner type. It decides which checklist applies."),
-    "fix_item": ("you", "The evidence speaks against this item: {title}. Fix it or show more."),
+    "fix_item": (  # ``_fix`` has better words, by what it is that speaks against the item
+        "you", "The evidence speaks against this item: {title}. It counts until you fix or remove"
+        " it."
+    ),
     "prove_item": ("you", "Show more for this item: {title}."),
     "wait_for_checks": ("app", "Your evidence is being compared with the checklist."),
     "check_again": (
@@ -118,9 +123,11 @@ _STEPS: Final[dict[str, tuple[Literal["you", "app", "databricks"], str]]] = {
     ),
     "review_package": ("you", "Read exactly what will be sent, then approve it."),
     "send_package": ("you", "Send the package you approved."),
+    # Nothing tells Databricks, so it is still the partner's turn, until a receipt exists (#381)
     "wait_for_databricks": (
-        "databricks",
-        "Ready for Databricks to review. A partner engineer makes the final decision.",
+        "you",
+        "Databricks does not have your package yet. Tell your Databricks partner contact, often"
+        " your partner engineer, that it is ready.",
     ),
 }
 
@@ -164,6 +171,46 @@ def _step(code: Any, item: Any = None, words: tuple[Any, str] | None = None) -> 
         code=code, who=who, text=text.format(title=item.title) if item else text,
         item_id=item.id if item else None,
     )
+
+
+_FIX_FILE = "A file you uploaded speaks against this item: {title}. It counts until you remove it."
+_FIX_FILES = (
+    "Files you uploaded speak against this item: {title}. They count until you remove them."
+)
+_FIX_CODE = "Your code speaks against this item: {title}. Fix it, then check your latest code."
+_FIX_LOGS = (
+    "Your logs speak against this item: {title}. Fix it, run the product again, then check your"
+    f" logs. What it did in the last {log_checks.WINDOW.days} days counts."
+)
+_FIX_SET_UP = (
+    "What is set up in your workspace speaks against this item: {title}. Change it, then check"
+    " your logs."
+)
+
+
+def _fix(now: Snapshot, item: Any) -> NextStepView:
+    """What clears this item: more proof beside what speaks against it never does (#439). The words
+    name no file: the agent reads them, and a name is the partner's."""
+    against = [o for o in _counting(now)
+               if o["item_id"] == item.id and o["observation"] == "contradicts"]
+    logs = [o for o in against if o["source"] == "log"]
+    # An uploaded bundle is a file to remove; its next version is another upload
+    code = [o for o in against if o["source"] == "repo" and not now.cycle["source_file_id"]]
+    files = len(against) - len(logs) - len(code)
+    check = log_checks.CHECKS.get(item.id)
+    logs_words = _FIX_LOGS if check is None or check.tables else _FIX_SET_UP
+    found = [(name, words) for name, there, words in (
+        ("your files", files, _FIX_FILES if files > 1 else _FIX_FILE),
+        ("your code", code, _FIX_CODE),
+        ("your logs", logs, logs_words),
+    ) if there]
+    if len(found) < 2:
+        return _step("fix_item", item, ("you", found[0][1]) if found else None)
+    *first, last = (name for name, _ in found)
+    return _step("fix_item", item, ("you", (
+        f"{', '.join(first).capitalize()} and {last} speak against this item: {{title}}."
+        " Each of them counts until you fix or remove it."
+    )))
 
 
 def _comparing(now: Snapshot) -> tuple[Any, str] | None:
@@ -391,7 +438,7 @@ def stage_and_next_step(
             return "prove", step
         for r in must:
             if r.status in _BAD:
-                return "prove", _step("fix_item", r.item)
+                return "prove", _fix(now, r.item)
         if signed_out:
             return "prove", _step("wait_for_checks", words=_SIGN_IN_AGAIN)
         if busy:
@@ -410,7 +457,7 @@ def stage_and_next_step(
             return "prove", _step("prove_item", first.item)
         # Only a failed item that is not must-pass can still hold the score down, or no item at all
         bad = next((r.item for r in rest if r.status in _BAD), None)
-        return "prove", _step("fix_item" if bad else "review_facts", bad)
+        return "prove", _fix(now, bad) if bad else _step("review_facts")
     if busy:
         return "review", _also_paused(now, _step("wait_for_checks", words=_comparing(now)))
     if package_approved:
@@ -418,6 +465,13 @@ def stage_and_next_step(
     if step := _never_compared(now) or _asked_otherwise(now):
         return "review", step
     return "review", _step("review_package")
+
+
+def sent_path(now: Snapshot) -> str | None:
+    """Where the package that was sent is: a file in the partner's own outbox. An approved row can
+    have a path too, from a send that failed."""
+    row = now.package
+    return row["outbox_path"] if row is not None and row["state"] == "written" else None
 
 
 # --- Views ------------------------------------------------------------------------------------
@@ -484,24 +538,23 @@ def _evidence_view(row: Row) -> EvidenceView:
     )
 
 
-def _evidence(now: Snapshot) -> dict[str, list[EvidenceView]]:
-    """Per item, the newest answer about each subject that still counts, as ``status.py`` picks
-    them: a log answer replaces the one before it whatever its window."""
-    basis = Basis(
-        facts={},  # they decide which items apply, not which answers count
-        checked_files=frozenset(f["file_id"] for f in now.files if f["state"] == "checked"),
-        commit_sha=now.cycle["commit_sha"],
-        user_agent_product=now.validation["user_agent_product"],
-    )
+def _counting(now: Snapshot) -> list[Row]:
+    """The newest answer about each subject that still counts, as ``status.py`` picks them: a log
+    answer replaces the one before it whatever its window."""
     newest: dict[tuple[str, str, str], Row] = {}
     for o in now.observations:  # oldest first
         seen = Observation(o["observation_id"], o["item_id"], o["source"], o["subject"],
                            o["observation"], o["evidence"])
-        if _is_current(seen, basis):
+        if _is_current(seen, now.basis):
             newest[o["item_id"], o["source"], "" if o["source"] == "log" else o["subject"]] = o
+    return list(newest.values())
+
+
+def _evidence(now: Snapshot) -> dict[str, list[EvidenceView]]:
+    """Per item, the answers its status rests on."""
     shown: dict[str, list[EvidenceView]] = {}
-    for (item_id, _, _), row in newest.items():
-        shown.setdefault(item_id, []).append(_evidence_view(row))
+    for row in _counting(now):
+        shown.setdefault(row["item_id"], []).append(_evidence_view(row))
     return shown
 
 
@@ -567,6 +620,7 @@ def validation_view(
             NotComparedView(**n) for n in compared.by_evidence(compared.not_compared(now))
         ],
         check_note=_check_note(now),
+        package_path=sent_path(now),
         outbox_leftover=leftover,
         cycle=ValidationCycleView(
             cycle_id=cycle["cycle_id"],
@@ -653,6 +707,20 @@ def _manifest_view(manifest: dict[str, Any]) -> PackageManifestView:
         removed_files=files(manifest["withdrawn_files"]),
         not_compared=[NotComparedView(**n) for n in manifest["not_compared"]]
         if "not_compared" in manifest else None,
+        earlier_contradictions=[
+            PackageEarlierView(
+                check_number=e["check"],
+                items=[
+                    PackageEarlierItemView(
+                        item_id=i["id"],
+                        **{k: i[k] for k in ("title", "must_pass", "moments")},
+                    )
+                    for i in e["items"]
+                ],
+                **{k: e[k] for k in ("source", "file_id", "name", "sha256", "commit_sha", "why")},
+            )
+            for e in manifest["earlier_contradictions"]
+        ] if "earlier_contradictions" in manifest else None,
         points=[
             PackagePointView(**{k: p[k] for k in PackagePointView.model_fields})
             for p in manifest["points"]
@@ -754,6 +822,10 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
     "reason_needed": (422, "Say why this does not apply. The partner engineer will read it."),
     "one_source_needed": (422, "Choose either a repository or an uploaded git bundle."),
     "bad_repo": (422, "Give a public GitHub repository, such as owner/name."),
+    "source_unchanged": (
+        409, "This code is saved already, so nothing changed, and newer commits are not looked at."
+        " To have your newest code read, choose \"Check my latest code\". It starts a new check."
+    ),
     "bad_commit": (422, "Give the full 40-character commit id."),
     "bad_file_kind": (422, "Choose what the file is: a demo, a diagram, a git bundle or other."),
     "bad_start": (422, "Give the start time in seconds, zero or more."),
@@ -1352,8 +1424,14 @@ async def answer_point(
 
 @router.put("/{validation_id}/source", response_model=ValidationView)
 async def set_source(validation_id: Id, body: SourceBody, request: Request) -> ValidationView:
-    """Saving the same repo again changes nothing. To review newer code, open a new cycle."""
-    return await _write(request, record.set_source, validation_id, **body.model_dump())
+    """Saving the same repo again changes nothing, and is refused as ``source_unchanged`` so that
+    the owner hears it. To review newer code, open a new cycle."""
+
+    async def change(*args: Any, **given: Any) -> None:
+        if not await record.set_source(*args, **given):
+            raise RecordError("source_unchanged")
+
+    return await _write(request, change, validation_id, **body.model_dump())
 
 
 @router.post("/{validation_id}/items/{item_id}/claim", response_model=ValidationView)
@@ -1397,6 +1475,7 @@ async def _package_view(db: DbTarget, validation_id: str, request: Request) -> P
         approved_at=_at(settled.get("approved_at")),
         # On an approved row it is when a write began that did not end well
         written_at=_at(settled.get("written_at")) if state == "written" else None,
+        package_path=sent_path(now),
     )
 
 
