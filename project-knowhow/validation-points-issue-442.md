@@ -16,7 +16,9 @@ Code: `update_point`, `read_as` and `was_edited` in `backend/codaf/validation/re
 - **Left-out points are listed only for demos in the package.** A withdrawn demo takes its points along, because
   removing it also dismisses points nobody had answered. A new check copies them, because the demo is not read
   again. A point that the partner added and then left out is not listed: the reader never said it.
-- **`unanswered` at an item is worked out from the answers**, not from the status (#455). It is empty for an item
-  that does not apply, also when it has a second question that nobody answered.
+- **A token in the reader's text is replaced when the package is built** (`without_secrets`, with the patterns of #444),
+  in `read_as` and in all of `left_out_points`. The partner can change none of those, so refusing them, as
+  `refuse_secrets` does for the rest, would leave no way out. A point that stands is refused until it is reworded or
+  left out. A new field with text that the partner cannot change needs the same. The record keeps the text as it was.
 - **The reader's text of a left-out point is sent.** The page says so where the partner decides. Who does not want
   that removes the clip.

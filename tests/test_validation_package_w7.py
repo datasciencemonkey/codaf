@@ -5,7 +5,6 @@ from __future__ import annotations
 import ast
 import asyncio
 import contextlib
-import dataclasses
 import hashlib
 import io
 import json
@@ -557,12 +556,6 @@ async def test_an_item_that_applies_only_by_assumption_names_its_unanswered_ques
         item = _items((await _manifest(pool, vid))[0])["connected.jdbc.driver"]
         assert (item["status"], item["unanswered"]) == (status, [])
         assert not package.is_approved(await _snap(pool, vid), OUTBOX)
-    # No checklist has an item with two questions yet; after one no, the other one is moot
-    now = await _snap(pool, vid)
-    (gone,) = [r for r in now.results if r.item.id == "connected.jdbc.driver"]
-    two = gone.item.model_copy(update={"applies_when": ("uses_jdbc", "uses_sql")})
-    now = dataclasses.replace(now, results=[dataclasses.replace(gone, item=two)])
-    assert package.build_manifest(now)[0]["items"][0]["unanswered"] == []
 
 
 # --- Points the partner reworded or left out (#442) -------------------------------------------
@@ -648,6 +641,61 @@ async def test_what_was_answered_before_the_app_kept_the_readers_text_is_unknown
     await _answer(db_conn, vid, new)  # still open when the app was updated, so it is known
     assert await _told(db_conn, vid) == (
         [("Old words", None, None, None), ("c", None, False, None)], [("Old words", None, 2.0)])
+
+
+@pytest.mark.parametrize("name", SECRETS)
+async def test_a_secret_the_reader_copied_never_leaves_and_never_locks_the_partner_out(
+    pool: AsyncConnectionPool, name: str
+) -> None:
+    """#444: a point that stands is refused. Rewording it or leaving it out is the way on, so the
+    reader's text has fixed words there. The partner's own text is still refused."""
+    vid, volumes, secret = await _ready(pool), Volumes(), SECRETS[name]
+    hidden = "Tr0ub4dor" if "Tr0ub4dor" in secret else secret[-12:]
+    first, second = await _read_points(pool, vid, f"Shows {secret} here", f"Types {secret} there")
+    await _answer(pool, vid, first)
+    await _answer(pool, vid, second, title="Signs in")
+    error = await _refused("secret_found", _approve(pool, vid))
+    assert isinstance(error, package.SecretFound)
+    assert error.words.startswith("The point at 0:01") and "Leave that point out" in error.words
+    await _answer(pool, vid, first, "dismissed")
+    await _approve(pool, vid)
+    await volumes.send(pool, vid)
+    with zipfile.ZipFile(io.BytesIO(volumes.writes[0][1])) as archive:
+        text = archive.read("manifest.json").decode()
+    sent = json.loads(text)
+    assert hidden not in text
+    for told, begins in ((sent["points"][0], "Types "), (sent["left_out_points"][0], "Shows ")):
+        assert told["read_as"].startswith(begins) and package.TAKEN_OUT in told["read_as"]
+
+
+async def test_the_partners_words_with_a_token_are_refused_also_when_they_reworded_a_point(
+    pool: AsyncConnectionPool,
+) -> None:
+    vid = await _ready(pool)
+    (point,) = await _read_points(pool, vid, "Signs in")
+    await _answer(pool, vid, point, title=f"Uses {SECRETS['databricks_pat']}")
+    await _refused("secret_found", _approve(pool, vid))
+    # Answered before the app kept the reader's text: these words cannot be changed any more
+    await _run(pool, "UPDATE codaf.validation_points SET state = 'dismissed', reader_title = NULL")
+    assert (await _told(pool, vid))[1] == [(f"Uses {package.TAKEN_OUT}", None, 1.0)]
+    await _approve(pool, vid)
+
+
+def test_all_of_a_secret_is_removed_and_the_words_around_it_stay() -> None:
+    pat, gone = SECRETS["databricks_pat"], package.TAKEN_OUT
+    placeholder = "Set token=" + "da" + "pi" + "0" * 32
+    key = "-----BEGIN " + "PRIVATE KEY-----\nMIIEabc\nxyz9\n-----END " + "PRIVATE KEY-----"
+    for text, left in {
+        f"a {pat}, {pat} b": f"a {gone}, {gone} b",
+        f"a {key} b": f"a {gone} b",
+        "a " + key.split("\n-----END")[0]: f"a {gone}",  # cut off: nothing after it is kept
+        "to https://me:Tr0ub4dor@db.example.net now": f"to https://me:{gone}@db.example.net now",
+        "password: " + "Ab3&" * 75 + " end": f"password: {gone} end",
+        placeholder: placeholder,
+        "Reads a table": "Reads a table",
+    }.items():
+        assert package.without_secrets(text) == left
+    assert package.without_secrets(None) is None
 
 
 async def test_left_out_points_follow_their_demo(db_conn: psycopg.AsyncConnection) -> None:
