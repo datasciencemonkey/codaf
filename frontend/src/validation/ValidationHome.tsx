@@ -8,6 +8,7 @@ import type { Notice } from "../state/useSession";
 import "../floor/floor.css";
 import "../floor/home.styles.css";
 import { NewValidation } from "./NewValidation";
+import { ReviewedAgainst } from "./ReviewedAgainst";
 import { TaskList } from "./TaskList";
 import { useValidationList } from "./useValidation";
 import { ValidationPage } from "./ValidationPage";
@@ -123,6 +124,7 @@ function FirstVisit({ unreachable, onRetry, notice, onDismissNotice, onAskAgent,
               PartyFact helps you prepare for Databricks partner validation. It gathers the proof that your product works
               with Databricks, and a Databricks partner engineer makes the final decision.
             </p>
+            <ReviewedAgainst type={null} />
             <div className="fp-home-actions">
               <a className="fp-val-lava fp-val-ask" href={newHref}>
                 Start a validation

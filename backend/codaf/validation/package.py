@@ -544,9 +544,16 @@ def is_approved(now: Snapshot, outbox: str | None, approved: dict[str, Any] | No
         and package["state"] == "approved"
         and now.is_open
         and now.can_send
-        and package["outbox_path"] in (None, _path_in(outbox, package))
+        and not outbox_changed(now, outbox)
         and package["manifest_sha256"] == as_approved(now, approved)[1]
     )
+
+
+def outbox_changed(now: Snapshot, outbox: str | None) -> bool:
+    """The approved package may have a zip in another outbox than the one in use, so it cannot be
+    sent any more, though its contents are the approved ones."""
+    package = now.package
+    return package is not None and package["outbox_path"] not in (None, _path_in(outbox, package))
 
 
 async def approve(

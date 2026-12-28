@@ -20,7 +20,16 @@ Code: `ItemResult.unanswered` and `can_send` in `backend/codaf/validation/status
   A checklist with such an item that is no must-have could be sent without the answer.
 - **After a no, what spoke against the item is still under the item**, as `not_applicable` with its evidence, and older
   entries stay in `earlier_contradictions`. `compared.no_longer_counts` never looks at the answers: keep it so.
-- **The renewal alert "no longer holds"** (`runner.py`) does not look at `unanswered` yet.
+- **The renewal alert "no longer holds"** (`runner.py`) waits for the answer too: a yes starts a pass, which tells it.
+  "Needs newer evidence" does not wait, because with enough points the step never asks, and nothing else would say it.
+- **A failed or paused check never keeps the question back (#480)**, but only the question of the next item to show is
+  asked. Asking every open one first would put up to 26 of them before "Check again".
+- **Two tries in a row that failed are enough (`_given_up`).** After that the step asks to show the item another way, or
+  says what can help when every way failed. Without this, a check that can never work held the partner for ever.
+- **A missing SQL warehouse holds nobody, from its first pause on.** That pause lasts up to 21 minutes, twice, and many
+  partners cannot start one. The step for an item the logs could show, and the review step, say that the logs were not
+  searched. The package says it in the same words while the search pauses, runs again and ends: `runner.py` keeps the
+  code during a try, or an approval would end with each one.
 
 On the page (`ItemQuestion` in `QuestionSet.tsx`, `answerFirst` in `questions.ts`):
 
@@ -28,6 +37,10 @@ On the page (`ItemQuestion` in `QuestionSet.tsx`, `answerFirst` in `questions.ts
 - **A question is once on the page.** `QuestionsPanel` leaves out the one in the step, also from a group with unsaved
   choices: saved later, such a choice would replace the answer given in the step.
 - **Other such items are under "Answer first"**, not "Fix first", with the question in the row and no way to clear them yet.
+- **A choice that is not saved is shared by every form that shows its question (#480)**, by `unsaved` in
+  `QuestionSet.tsx`: an open row and the list cannot hold different ones. Only the form it was made in saves it and asks
+  for its reason, so neither form can turn off the other's button, or store a reason for another question.
+- **Under "Answer first", only a must-have stops a send.** A sentence about sending has to say so.
 - **`PackageDesk` says before the approval** how many questions had no answer. The package names them at each item (`unanswered`, #487).
 - **To see it:** `npm run dev:fake`, then `#validations/question?fake=validationWaits`. A fake validation that is stuck on
   an item with a question needs that answer in its `facts`, or the step asks for it.
