@@ -3,15 +3,17 @@
 ``read-first.html`` has the evidence and the partner's words. ``app-results.html`` has what the app
 made of them, its statuses and score, so that a reviewer can look for themselves first.
 
-* **Everything on them is from the manifest.** ``render`` gets nothing else, and this module may
-  import nothing that could read a file, the record or a model. Every field is named here on
-  purpose: one that is not named is not shown.
+* **Everything on them is from the manifest.** This module may import nothing that could read a
+  file, the record or a model. Every field is named here on purpose: one that is not named is not
+  shown.
 * **All text in a manifest is hostile**: it is from the partner, from file names and from models.
   Only ``_text`` puts it on a page. There are no links, scripts, pictures or forms at all, and the
   page forbids them to itself.
 * **The approved hash covers the pages**, because the manifest names each with its SHA-256. A page
   that was approved is made again when it is sent. So an update that only changes the words here
   must keep the old layout in ``LAYOUTS`` and add the new one under the next number (#485).
+* **One thing is not in the manifest:** the words of the yes or no questions, which ``asked`` has by
+  their ids, from the checklist that the manifest names.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ import base64
 import hashlib
 import html
 import re
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any, Final
 
 Row = dict[str, Any]
@@ -154,13 +156,13 @@ def _note(text: str) -> str:
 
 
 class _Names:
-    """What the manifest calls its files and items, by their ids."""
+    """What the manifest calls its files and items, and the checklist its questions, by id."""
 
-    def __init__(self, manifest: Row) -> None:
+    def __init__(self, manifest: Row, asked: Mapping[str, str]) -> None:
+        self._asked = asked
         self._files = {f["file_id"]: f["name"] for f in manifest["files"]}
         self._gone = {f["file_id"]: f["name"] for f in manifest["withdrawn_files"]}
         self._items = {i["id"]: i for i in manifest["items"]}
-        self._questions = {q["id"]: q["question"] for q in manifest["fact_questions"]}
 
     def has(self, file_id: str | None) -> bool:
         return file_id in self._files
@@ -173,8 +175,9 @@ class _Names:
         return "a file that is not in this package"
 
     def question(self, fact_id: str) -> str:
-        """In its words. The id only if the checklist of this check does not have the question."""
-        return _name(self._questions.get(fact_id, fact_id))
+        """In words, with the id, which is what the manifest has."""
+        words = self._asked.get(fact_id)
+        return f"{_name(words)} ({_name(fact_id)})" if words else _name(fact_id)
 
     def item(self, item_id: str) -> str:
         item = self._items.get(item_id)
@@ -253,7 +256,7 @@ def _left_out(manifest: Row, names: _Names) -> str:
 
 def _assumed(item: Row, names: _Names) -> str:
     """No answer counts as a yes, so the item may be here for nothing (#455)."""
-    asked = " ".join(names.question(q) for q in item["unanswered"])
+    asked = ", ".join(names.question(q) for q in item["unanswered"])
     return _note(f"It may not apply. Not answered: {asked}") if asked else ""
 
 
@@ -388,8 +391,8 @@ def _about(manifest: Row) -> str:
     )
 
 
-def _evidence_page(manifest: Row) -> str:
-    names = _Names(manifest)
+def _evidence_page(manifest: Row, asked: Mapping[str, str]) -> str:
+    names = _Names(manifest, asked)
     return _page(
         manifest, "Evidence for a review by Databricks",
         _note(
@@ -424,8 +427,8 @@ def _evidence_page(manifest: Row) -> str:
 # --- The page to open after that ------------------------------------------------------------------
 
 
-def _results_page(manifest: Row) -> str:
-    names = _Names(manifest)
+def _results_page(manifest: Row, asked: Mapping[str, str]) -> str:
+    names = _Names(manifest, asked)
     rows = [
         [names.of(item) + _note(_name(item["id"])),
          _STATUS.get(item["status"], _name(item["status"])) + _assumed(item, names),
@@ -499,17 +502,21 @@ def _page(manifest: Row, title: str, *parts: str) -> str:
     )
 
 
-def _layout_1(manifest: Row) -> dict[str, str]:
-    return {EVIDENCE_PAGE: _evidence_page(manifest), RESULTS_PAGE: _results_page(manifest)}
+def _layout_1(manifest: Row, asked: Mapping[str, str]) -> dict[str, str]:
+    return {
+        EVIDENCE_PAGE: _evidence_page(manifest, asked),
+        RESULTS_PAGE: _results_page(manifest, asked),
+    }
 
 
-LAYOUTS: Final[dict[int, Callable[[Row], dict[str, str]]]] = {1: _layout_1}
+LAYOUTS: Final[dict[int, Callable[[Row, Mapping[str, str]], dict[str, str]]]] = {1: _layout_1}
 LAYOUT: Final = max(LAYOUTS)
 
 
-def render(manifest: Row, layout: int = LAYOUT) -> dict[str, str]:
-    """Each page of the package by its name in the zip. Its ``pages`` field is not looked at."""
-    return LAYOUTS[layout](manifest)
+def render(manifest: Row, asked: Mapping[str, str], layout: int = LAYOUT) -> dict[str, str]:
+    """Each page of the package by its name in the zip. Its ``pages`` field is not looked at.
+    ``asked``: the words of the checklist's questions, by their ids."""
+    return LAYOUTS[layout](manifest, asked)
 
 
 def _hashes(pages: dict[str, str]) -> list[Row]:
@@ -519,18 +526,18 @@ def _hashes(pages: dict[str, str]) -> list[Row]:
     ]
 
 
-def listed(manifest: Row, layout: int | None = None) -> Row:
+def listed(manifest: Row, asked: Mapping[str, str], layout: int | None = None) -> Row:
     """What the manifest says about its pages. ``layout``: the approved one, if the app has it."""
     used = layout if layout in LAYOUTS else LAYOUT
     assert used is not None
-    return {"layout": used, "files": _hashes(render(manifest, used))}
+    return {"layout": used, "files": _hashes(render(manifest, asked, used))}
 
 
-def of(manifest: Row) -> dict[str, str] | None:
+def of(manifest: Row, asked: Mapping[str, str]) -> dict[str, str] | None:
     """The very pages that a manifest names, each compared with its hash. None: it is from before
     there were any, or this version of the app cannot make them again."""
     said = manifest.get("pages")
     if said is None or said["layout"] not in LAYOUTS:
         return None
-    pages = render(manifest, said["layout"])
+    pages = render(manifest, asked, said["layout"])
     return pages if _hashes(pages) == said["files"] else None

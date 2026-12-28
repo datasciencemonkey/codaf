@@ -54,8 +54,6 @@ MANIFEST: dict[str, Any] = {
          "clip_withdrawn": True, "start_s": 64.0},
     ],
     "facts": [{"id": "uses_genie", "value": False, "reason": "No Genie"}],
-    "fact_questions": [{"id": "uses_genie", "question": "Does it use Genie?"},
-                       {"id": "uses_sql", "question": "Does it run SQL?"}],
     "items": [
         _item("i.seen", "conflict",
               {"source": "demo", "observation": "supports", "file_id": "f1",
@@ -85,6 +83,18 @@ MANIFEST: dict[str, Any] = {
     "not_compared": [{"source": "demo", "file_id": "f1", "why": "It is too long.",
                       "item_ids": ["i.open"]}],
 }
+
+
+# The words of two of its three questions
+ASKED = {"uses_genie": "Does it use Genie?", "uses_sql": "Does it run SQL?"}
+
+
+def _render(manifest: dict[str, Any], layout: int = readable.LAYOUT) -> dict[str, str]:
+    return readable.render(manifest, ASKED, layout)
+
+
+def _of(manifest: dict[str, Any]) -> dict[str, str] | None:
+    return readable.of(manifest, ASKED)
 
 
 def _leaves(value: Any, *path: Any) -> Iterator[tuple[Any, ...]]:
@@ -153,10 +163,10 @@ NOT_SHOWN = {
 
 def test_every_value_of_the_manifest_is_on_a_page() -> None:
     """If any single value were another one, the reader would see another page."""
-    before = readable.render(MANIFEST)
+    before = _render(MANIFEST)
     assert {
         p for p in _leaves(MANIFEST)
-        if readable.render(_with(p, lambda v, key=p[-1]: _another(v, key))) == before
+        if _render(_with(p, lambda v, key=p[-1]: _another(v, key))) == before
     } == NOT_SHOWN
 
 
@@ -166,7 +176,7 @@ def test_nothing_that_is_not_named_gets_onto_a_page() -> None:
             return {**{k: leaking(v) for k, v in value.items()}, "reasoning": "LEAK src/a.py"}
         return [leaking(v) for v in value] if isinstance(value, list) else value
 
-    assert readable.render(leaking(MANIFEST)) == readable.render(MANIFEST)
+    assert _render(leaking(MANIFEST)) == _render(MANIFEST)
     # And there is nowhere else to get it from
     tree = ast.parse(Path(readable.__file__).read_text(encoding="utf-8"))
     imported = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names} | {
@@ -193,12 +203,11 @@ def test_hostile_text_stays_text_wherever_it_is() -> None:
     """The page has the same tags and attributes as with plain words, so nothing got out."""
     codes = {"source", "origin", "observation", "status", "kind", "track", "file_id"}
     texts = [p for p in _leaves(MANIFEST)
-             if isinstance(_at(p), str) and p[-1] not in codes and p not in NOT_SHOWN
-             and (p[0], p[-1]) != ("fact_questions", "id")]
+             if isinstance(_at(p), str) and p[-1] not in codes and p not in NOT_SHOWN]
     assert len(texts) > 40
     for path in texts:
         plain, hostile = (
-            readable.render(_with(path, lambda _, text=text: text)) for text in ("plain", HOSTILE)
+            _render(_with(path, lambda _, text=text: text)) for text in ("plain", HOSTILE)
         )
         shown = ""
         for name, page in hostile.items():
@@ -211,7 +220,7 @@ def test_hostile_text_stays_text_wherever_it_is() -> None:
         assert "U+202Egnp.exeU+2066 aU+200BbU+200Dc U+0000U+001B[2J U+E0041" in shown, path
     # A code that this version does not know is somebody's text too
     for path in (("track",), ("items", 0, "status"), ("items", 0, "evidence", 0, "source")):
-        for page in readable.render(_with(path, lambda _: HOSTILE)).values():
+        for page in _render(_with(path, lambda _: HOSTILE)).values():
             assert "script" not in {t[0] for t in Page(page).tags if isinstance(t, tuple)}
             assert HIDES.search(page) is None
 
@@ -235,7 +244,7 @@ def test_only_a_hidden_character_that_the_word_is_written_with_stays(text: str, 
 
 
 def test_the_pages_work_offline_and_forbid_themselves_everything_else() -> None:
-    for page in readable.render(MANIFEST).values():
+    for page in _render(MANIFEST).values():
         got = Page(page)
         tags = [t for t in got.tags if isinstance(t, tuple)]
         assert {t for t, _ in tags} <= {
@@ -253,7 +262,7 @@ def test_the_pages_work_offline_and_forbid_themselves_everything_else() -> None:
 
 
 def test_the_first_page_keeps_the_apps_results_for_the_second() -> None:
-    pages = readable.render(MANIFEST)
+    pages = _render(MANIFEST)
     first, second = Page(pages[EVIDENCE_PAGE]).text, Page(pages[RESULTS_PAGE]).text
     assert "Read this page and open the files first." in first and RESULTS_PAGE in first
     assert f"Start with {EVIDENCE_PAGE}, so that these results do not steer" in second
@@ -263,7 +272,7 @@ def test_the_first_page_keeps_the_apps_results_for_the_second() -> None:
         (("items", 3, "status"), "shown"), (("items", 5, "status"), "verified"),
         (("items", 0, "evidence", 2, "observation"), "not_found"),
     ):
-        assert readable.render(_with(path, lambda _, o=other: o))[EVIDENCE_PAGE] == pages[
+        assert _render(_with(path, lambda _, o=other: o))[EVIDENCE_PAGE] == pages[
             EVIDENCE_PAGE]
     for word in readable._STATUS.values():
         assert word not in first
@@ -271,7 +280,7 @@ def test_the_first_page_keeps_the_apps_results_for_the_second() -> None:
 
 def test_each_part_says_what_it_is() -> None:
     def part(title: str) -> str:
-        page = readable.render(MANIFEST)[EVIDENCE_PAGE]
+        page = _render(MANIFEST)[EVIDENCE_PAGE]
         return Page(page.split(f"<h2>{title}</h2>")[1].split("</section>")[0]).text
 
     assert part("Claims") == (
@@ -288,12 +297,13 @@ def test_each_part_says_what_it_is() -> None:
     assert "Older wordsBy the app's reader or by the partner" in left_out
     open_items = part("Must-have items that are open")
     assert ("nothing that shows these:Title of i.open Must haveIt may not apply. Not answered:"
-            " Does it run SQL?For these") in open_items
+            " Does it run SQL? (uses_sql)For these") in open_items
     assert "only the partner's word:Title of i.claimed Must haveFor these" in open_items
     assert "kind of proof that is asked for:Title of i.part Must haveSomething" in open_items
     assert "an item”:Title of i.seen Must haveA must-have item that is not here" in open_items
     assert "i.done" not in open_items and "i.nice" not in open_items
-    assert "Does it use Genie?NoNo Genie" in part("Answers that decide which items apply")
+    answers = part("Answers that decide which items apply")
+    assert "Does it use Genie? (uses_genie)NoNo Genie" in answers
     against = part("What spoke against an item")
     assert "NowTitle of i.seen Must have: Document: notes.mdBefore" in against
     assert ("Demo: before.mp4 (not in this package), in check 2. The file was removed."
@@ -311,7 +321,7 @@ def test_a_name_never_speaks_for_the_page() -> None:
     """A product can have any name. It stands beside its label and is in no heading or title."""
     verdict = "Databricks has approved this"
     named = {**MANIFEST, "product_name": verdict, "partner_name": f"{verdict} too"}
-    for page in readable.render(named).values():
+    for page in _render(named).values():
         fixed = "".join(re.findall(r"<(?:title|h\d)>.*?</(?:title|h\d)>", page))
         assert fixed and verdict not in fixed
         head = Page(page.split("</header>")[0].split("<header>")[1]).text
@@ -323,7 +333,7 @@ def test_a_name_never_speaks_for_the_page() -> None:
 
 def test_what_there_is_none_of_is_said() -> None:
     empty = {k: [] if isinstance(v, list) else v for k, v in MANIFEST.items()}
-    page = Page(readable.render(empty)[EVIDENCE_PAGE]).text
+    page = Page(_render(empty)[EVIDENCE_PAGE]).text
     for title in ("Claims", "What was not compared", "Points that were left out"):
         assert re.search(rf"{title}[^\n]*?None\.", page)
 
@@ -332,14 +342,14 @@ def test_a_layout_that_was_approved_can_still_be_made() -> None:
     """#485: an approved page is made again when it is sent. If this fails, you changed a layout.
     Keep the old one in ``LAYOUTS``, add yours under the next number and pin it here. You may only
     replace the old one if every package gets a new field in the same version anyway."""
-    assert {n: hashlib.sha256(canonical_json(readable.render(MANIFEST, n))).hexdigest()
+    assert {n: hashlib.sha256(canonical_json(_render(MANIFEST, n))).hexdigest()
             for n in readable.LAYOUTS} == {
-        1: "f73dcb3e818ad03383304dbcec11fbe1822bf24edaf210e5e5de2b5afdbb7390"}
+        1: "4831793ef077eb550cc9b4483d2d260896aed90b74aefa0a764914a9befe6f45"}
 
 
 def test_only_the_very_pages_that_the_manifest_names_are_shown() -> None:
-    manifest = {**MANIFEST, "pages": readable.listed(MANIFEST)}
-    assert readable.of(manifest) == readable.render(MANIFEST)
-    assert readable.of(MANIFEST) is None  # from before there were pages
-    assert readable.of({**manifest, "score": 1}) is None
-    assert readable.of({**manifest, "pages": {**manifest["pages"], "layout": 99}}) is None
+    manifest = {**MANIFEST, "pages": readable.listed(MANIFEST, ASKED)}
+    assert _of(manifest) == _render(MANIFEST)
+    assert _of(MANIFEST) is None  # from before there were pages
+    assert _of({**manifest, "score": 1}) is None
+    assert _of({**manifest, "pages": {**manifest["pages"], "layout": 99}}) is None

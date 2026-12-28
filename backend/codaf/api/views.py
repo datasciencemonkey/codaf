@@ -1539,11 +1539,6 @@ class PackageEarlierView(View):
     items: list[PackageEarlierItemView]
 
 
-class PackageQuestionView(View):
-    fact_id: str
-    question: str = Field(description="As the checklist of this check has it")
-
-
 class PackagePageHashView(View):
     entry: str = Field(description="Its name inside the zip")
     sha256: str
@@ -1592,10 +1587,6 @@ class PackageManifestView(View):
     facts: list[PackageFactView]
     items: list[PackageItemView]
     pages: PackagePagesView | None = Field(description="Null: a package from before it had any")
-    fact_questions: list[PackageQuestionView] | None = Field(
-        description="The words of the questions that facts and items name by id. Null: a package"
-        " from before it had them"
-    )
     commit_sha: str | None
     app_version: str = Field(
         description="Of the app that built it. Once approved, of the one that ran then: an update"

@@ -255,19 +255,6 @@ def _earlier_contradictions(snapshot: Snapshot) -> list[Row]:
     return [grouped[key] for key in sorted(grouped)]
 
 
-def _fact_questions(snapshot: Snapshot, manifest: dict[str, Any]) -> list[Row]:
-    """The words of each question that the package names by its id: answered, or not answered and
-    so decided for an item. From the checklist version of this check, which is never edited, so an
-    update does not change them."""
-    named = {f["id"] for f in manifest["facts"]} | {
-        fact for item in manifest["items"] for fact in item["unanswered"]
-    }
-    return [
-        {"id": f.id, "question": f.question}
-        for f in (snapshot.checklist.facts if snapshot.checklist else ()) if f.id in named
-    ]
-
-
 TAKEN_OUT = "[a password or token was removed]"
 _REST_OF_TOKEN = re.compile(r"[A-Za-z0-9_+/=-]*")
 _REST_OF_PASSWORD = re.compile(r"[^\s\"'`,;@]*")
@@ -408,10 +395,22 @@ def build_manifest(
             m for m in compared.not_compared(snapshot) if m["file_id"] in (None, *included)
         ]),
     }
-    manifest["fact_questions"] = _fact_questions(snapshot, manifest)
     # Made from the rest of it. With their hashes in here, the approval is of the pages too (#450)
-    manifest["pages"] = readable.listed(manifest, layout)
+    manifest["pages"] = readable.listed(manifest, _asked_in(manifest), layout)
     return manifest, hashlib.sha256(canonical_json(manifest)).hexdigest()
+
+
+def _asked_in(manifest: dict[str, Any]) -> dict[str, str]:
+    """The words of the questions, by their ids, from the manifest's own checklist. That version is
+    never edited, so an update does not change the pages of an approved package."""
+    with contextlib.suppress(LookupError, TypeError):
+        return {f.id: f.question for f in load_ref(manifest["checklist"]["id"])[0].facts}
+    return {}
+
+
+def pages_of(manifest: dict[str, Any]) -> dict[str, str] | None:
+    """The very pages that a manifest names, see ``readable.of``."""
+    return readable.of(manifest, _asked_in(manifest))
 
 
 # --- What an approval still covers (#485) --------------------------------------------------------
@@ -855,7 +854,7 @@ async def _build_zip(
     """The manifest, its pages and the files, each file read again from the private volume and
     compared with its hash. Stored, not compressed, and with no dates, so the same manifest gives
     the same bytes."""
-    pages = readable.of(manifest)
+    pages = pages_of(manifest)
     if pages is None:  # not the ones that were approved
         raise RecordError("package_changed")
     with zipfile.ZipFile(content, "w", zipfile.ZIP_STORED) as archive:
