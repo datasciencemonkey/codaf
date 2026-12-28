@@ -1375,6 +1375,66 @@ class _Seen:
 _PAST_FIRST_RUN = "window.localStorage.setItem('pf-first-run-done', '1')"
 
 
+class _InTheAppOnly:
+    """The test's own scripts run in every frame. In one that may do nothing (#450) they would
+    fail on the storage, and that error would look like the page's own."""
+
+    def __init__(self, ctx: Any) -> None:
+        self.ctx = ctx
+
+    def add_init_script(self, script: str) -> None:
+        self.ctx.add_init_script(f"if (window.origin !== 'null') {{ {script}\n}}")
+
+
+def _ground(page: Any) -> tuple[int, ...]:
+    """The colour that is really drawn at the left edge of the page, beside the column."""
+    clip = {"x": 6, "y": 200, "width": 1, "height": 1}
+    data, at, packed = page.screenshot(clip=clip), 8, b""
+    while at < len(data):
+        size = int.from_bytes(data[at : at + 4])
+        if data[at + 4 : at + 8] == b"IDAT":
+            packed += data[at + 8 : at + 8 + size]
+        at += size + 12
+    return tuple(zlib.decompress(packed)[1:4])
+
+
+def _presses_reach_approve(ctx: Any, url: str) -> None:
+    """Straight after the second page was opened and closed, at both sizes: Chrome keeps the frame
+    of a closed fold where it was, and it caught every press on what is there now (#450). In a tab
+    of its own, where the press is counted and approves nothing."""
+    page = ctx.new_page()
+    page.goto(url)
+    pages = page.get_by_role("region", name="The pages Databricks reads")
+    pages.wait_for()
+    # At a phone's width an open panel covers the page
+    fold = page.get_by_role("button", name="Collapse to the composer", exact=True)
+    if fold.is_visible():
+        fold.click()
+    page.evaluate("""() => {
+      window.__pressed = 0;
+      window.__count = (e) => {
+        if (!e.target.closest('button')?.textContent.includes('Approve this package')) return;
+        e.stopImmediatePropagation(); e.preventDefault(); window.__pressed += 1;
+      };
+      window.addEventListener('click', window.__count, true);
+    }""")
+    results = pages.get_by_text("app-results.html")
+    approve = page.get_by_role("button", name="Approve this package")
+    for number, (width, height) in enumerate([(390, 844), (1440, 900)] * 3, 1):
+        page.set_viewport_size({"width": width, "height": height})
+        # No scroll between the fold and the press: Approve comes to where the frame was
+        approve.evaluate("e => scrollBy(0, e.getBoundingClientRect().top - innerHeight + 180)")
+        results.click()
+        pages.frame_locator("iframe").nth(1).get_by_text("Open this after").wait_for()
+        page.wait_for_timeout(300)  # until the frame is drawn, as for somebody who looks at it
+        results.click()
+        at = approve.bounding_box()
+        page.mouse.click(at["x"] + at["width"] / 2, at["y"] + at["height"] / 2)
+        assert page.evaluate("window.__pressed") == number, (width, number, at)
+        assert pages.locator("iframe").count() == 1
+    page.close()
+
+
 def _open_page(
     browser: Any,
     origin: str,
@@ -1385,11 +1445,12 @@ def _open_page(
     init: str | None = None,
 ) -> tuple[Any, Any]:
     ctx = browser.new_context(viewport={"width": size[0], "height": size[1]})
-    developer_view(ctx)
-    ctx.add_init_script(f"window.localStorage.setItem('codaf-theme', '{theme}')")
+    setup = _InTheAppOnly(ctx)
+    developer_view(setup)
+    setup.add_init_script(f"window.localStorage.setItem('codaf-theme', '{theme}')")
     ctx.add_init_script(_CSP_PROBE)
     if init:
-        ctx.add_init_script(init)
+        setup.add_init_script(init)
     page = ctx.new_page()
     page.on("console", lambda m: seen.console.append(m.text) if m.type == "error" else None)
     page.on("pageerror", lambda e: seen.page.append(str(e)))
@@ -2377,6 +2438,33 @@ def _check_validation_screens_379(
             other.get_by_role("textbox", name="What it does with Databricks").fill("Changed.")
             other.get_by_role("button", name="Save the description").click()
             page.get_by_role("button", name="Show what changed").click()
+            # The very pages that Databricks gets are read before the approval (#450)
+            pages = page.get_by_role("region", name="The pages Databricks reads")
+            first = pages.frame_locator("iframe").first
+            first.get_by_text("Read this page and open the files first.").wait_for()
+            assert "Changed." in first.locator("blockquote").first.inner_text()
+            assert first.locator("body").evaluate("() => origin") == "null"  # cut off from the app
+            pages.scroll_into_view_if_needed()
+            _shot("pages")
+            # The page keeps the theme's ground with a white page of the package on it
+            shown = page.evaluate("document.documentElement.dataset.theme")
+            for look, is_right in (
+                ("dark", lambda c: max(c) < 90), ("light", lambda c: min(c) > 200),
+            ):
+                page.evaluate("t => { document.documentElement.dataset.theme = t }", look)
+                assert is_right(_ground(page)), (look, _ground(page))
+            page.evaluate("t => { document.documentElement.dataset.theme = t }", shown)
+            pages.get_by_role("button", name="Open the whole page").click()
+            whole = page.get_by_role("dialog", name="To read first: the evidence")
+            end = whole.frame_locator("iframe").get_by_text("About this package")
+            end.scroll_into_view_if_needed()
+            _shot("whole-page")
+            whole.get_by_role("button", name=re.compile("^Close")).click()
+            whole.wait_for(state="detached")
+            pages.get_by_text("app-results.html").click()
+            read = pages.locator("iframe").evaluate_all("all => all.map(f => f.srcdoc)")
+            pages.get_by_text("app-results.html").click()
+            _presses_reach_approve(ctx, page.url)
             page.get_by_role("button", name="Approve this package").click()
             hold = page.get_by_role("button", name="Hold to send")
             hold.scroll_into_view_if_needed()
@@ -2420,7 +2508,10 @@ def _check_validation_screens_379(
                 ]
                 (left_out,) = manifest["left_out_points"]
                 assert (left_out["read_as"][:16], left_out["start_s"]) == ("Runs a SQL query", 44)
-                # The manifest, its two pages (#450), the demo and the diagram
+                assert [
+                    package.read(name).decode() for name in ("read-first.html", "app-results.html")
+                ] == read
+                # The manifest, its two pages, the demo and the diagram
                 assert len(package.namelist()) == 5
             files_api.files.clear()
             other.close()

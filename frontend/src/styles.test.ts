@@ -265,6 +265,16 @@ describe("the palette (#161)", () => {
     expect([...missing]).toEqual([]);
   });
 
+  it("gives each class of the validation screens one rule, so that a new thing cannot take the class of an old one", () => {
+    // A frame got the class of the whole page: the page was white in the dark theme and as high as the frame (#450)
+    const sheets = Object.entries(componentCss).filter(([f]) => f.startsWith("./validation/")).map(([, sheet]) => sheet);
+    const rules = [...sheets.join("\n").replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/(?<!,\n)^\.(fp-[a-z0-9-]+) \{/gm)].map((m) => m[1]);
+    expect(rules.length).toBeGreaterThan(50);
+    // In two rules since before this test, for the same thing. The list only shrinks
+    const before = ["fp-val-check-body", "fp-val-field", "fp-val-soon", "fp-val-tasks"];
+    expect(rules.filter((c, n) => rules.indexOf(c) !== n && !before.includes(c))).toEqual([]);
+  });
+
   it("puts no relative selector inside :is(), :where() or :not(), where the browser drops it unseen", () => {
     // `.x :is(.a, > .b)` matched only `.a`: a focused shipped run's mark landed in a stray grid cell (#260)
     const all = { "./styles.css": css, "./floor/floor.css": floorCss, ...componentCss };
