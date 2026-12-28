@@ -1226,6 +1226,19 @@ span.fp-val-time {
   overflow-wrap: anywhere;
 }
 
+.fp-val-titles {
+  display: grid;
+  gap: var(--space-1);
+  margin: var(--space-1) 0 0;
+  padding: 0 0 0 var(--space-3);
+  border-left: 1px solid var(--rule);
+  list-style: none;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
 .fp-val-plain[hidden] {
   display: none;
 }

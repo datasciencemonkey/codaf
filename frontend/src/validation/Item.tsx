@@ -109,10 +109,13 @@ const WAY: Readonly<Record<Way | "ask", string>> = {
   ask: "Ask a colleague",
 };
 
-/** Asks the server to look again at everything that is not settled. */
-export function CheckAgain({ primary, label = "Check again" }: { primary: boolean; label?: string }) {
-  const { write } = usePage();
+const CHECK_AGAIN = "Check again";
+/** Asks the server to look again at everything that is not settled, unless that would bring nothing. */
+export function CheckAgain({ primary, label = CHECK_AGAIN }: { primary: boolean; label?: string }) {
+  const { view, write } = usePage();
   const { busy, error, run } = useDoing();
+  const vain = label === CHECK_AGAIN ? view.check_note : null;
+  if (vain) return <p className="fp-val-lede">{vain}</p>;
   return (
     <>
       <div className="fp-val-row fp-val-actions">
@@ -203,18 +206,20 @@ function Ask({ item, onNote }: { item: ChecklistItem; onNote(): void }) {
 
 function Logs({ primary }: { primary: boolean }) {
   const { view } = usePage();
-  const { logsAt } = waitsOf(view, "prove");
+  const { logsAt, logsHeld } = waitsOf(view, "prove");
   if (!view.user_agent_product) return <UserAgentForm primary={primary} />;
   return (
     <>
       <p className="fp-val-note">We look for <span className="fp-val-mono">{view.user_agent_product}</span>. {logsAt ? `There is nothing from it in the logs yet. The app looks again ${atAbout(logsAt)}.` : "New log lines can take a few hours to arrive."}</p>
-      <CheckAgain primary={primary} label="Check my logs" />
+      {/* The server keeps the time it has set: a press before it would search nothing */}
+      {!logsHeld && <CheckAgain primary={primary} label="Check my logs" />}
     </>
   );
 }
 
 /** The easiest way is open; the others are one press away. */
 export function Ways({ item, primary, startOpen }: { item: ChecklistItem; primary: boolean; startOpen: boolean }) {
+  const { view } = usePage();
   const proofs = waysToShow(item);
   // A colleague can help with anything that is still the partner's to answer, shown already or not
   const ways: (Way | "ask")[] = ["databricks", "not_applicable"].includes(item.status) ? [] : [...proofs, "ask"];
@@ -230,6 +235,8 @@ export function Ways({ item, primary, startOpen }: { item: ChecklistItem; primar
     if (document.activeElement === document.body) box.current?.querySelector<HTMLElement>("input:not([hidden]), textarea, button")?.focus();
   }, [picked]);
   if (ways.length === 0) return null;
+  // Until the logs are searched again there is nothing to press there, so nothing to choose "or" from
+  const waiting = way === "log" && view.user_agent_product !== null && waitsOf(view, "prove").logsHeld;
   return (
     <div className="fp-val-ways" ref={box}>
       {way === "demo" && <UploadBox key="demo" kind="demo" primary={primary} />}
@@ -241,7 +248,7 @@ export function Ways({ item, primary, startOpen }: { item: ChecklistItem; primar
       {way === "ask" && <Ask item={item} onNote={() => setPicked("tell")} />}
       {ways.some((w) => w !== way) && (
         <div className="fp-val-row" role="group" aria-label={way ? "Other ways to show it" : "Ways to show it"}>
-          {way && <span className="fp-val-note">Or</span>}
+          {way && !waiting && <span className="fp-val-note">Or</span>}
           {ways.filter((w) => w !== way).map((w) => (
             <button key={w} type="button" className="fp-val-quiet" onClick={() => setPicked(w)}>
               {w === "tell" && item.who === "partner_confirms" ? "Confirm it in your words" : WAY[w]}

@@ -135,12 +135,15 @@ function Body() {
         </>
       )}
       {(shown === "review" || shown === "send") && view.sent_at === null && !["review_package", "send_package"].includes(step) && (
-        <Panel
-          title="Before anything is sent"
-          note="You read the package first: your description, your demo and files, your answers and each item's evidence. Your code never goes in. Nothing is sent until you approve it and then send it."
-        >
-          <Stops stops={view.stops} />
-        </Panel>
+        <>
+          <ChecksPanel part="prove" />
+          <Panel
+            title="Before anything is sent"
+            note="You read the package first: your description, your demo and files, your answers and each item's evidence. Your code never goes in. Nothing is sent until you approve it and then send it."
+          >
+            <Stops stops={view.stops} />
+          </Panel>
+        </>
       )}
       {(shown === "review" || shown === "send") && view.sent_at !== null && <SentPanel />}
     </>

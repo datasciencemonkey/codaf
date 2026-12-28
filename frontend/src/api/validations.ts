@@ -25,6 +25,7 @@ export type FileKind = ValidationFile["kind"];
 export type PartnerType = NonNullable<ValidationView["track"]>;
 export type Manifest = Schemas["PackageManifestView"];
 export type PackageView = Schemas["PackageView"];
+export type NotCompared = NonNullable<ValidationView["not_compared"]>[number];
 export type Work = ValidationView["work"][number];
 export type Stop = ValidationView["stops"][number];
 export type ValidationSettings = Schemas["ValidationSettingsView"];

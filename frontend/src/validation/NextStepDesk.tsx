@@ -10,8 +10,11 @@ import { PartnerTypeForm } from "./PartnerType";
 import { PointReview } from "./Points";
 import { UploadBox } from "./UploadBox";
 import { AskAdmin, ComparisonBar } from "./Waits";
-import { atAbout, stepRetriesAt, waitsOf } from "./waits";
+import { asksToCheck, atAbout, comparisonPaused, SIGNED_OUT, stepRetriesAt, waitsOf } from "./waits";
 import { SENT } from "./words";
+
+/** How the server says how far the comparison is. */
+const COUNT = / \d+ of \d+ items? done\./;
 
 /** The steps that are about one package. */
 const PACKAGE: readonly NextStep["code"][] = ["review_package", "send_package"];
@@ -48,7 +51,7 @@ export function NextStepDesk({ onShowAnswers }: { onShowAnswers(): void }) {
   const [who, text] = sent ? (["databricks", SENT] as const) : [step.who, step.text];
   const mine = who === "you";
   // Read out when the step changes, not at every item that is counted: the bar has the count
-  const said = text.replace(/ \d+ of \d+ items? done\./, "");
+  const said = text.replace(COUNT, "");
   return (
     <section className="fp-val-desk" ref={desk} aria-labelledby="val-next" data-who={who} onClickCapture={() => (acted.current = true)} onKeyDownCapture={() => (acted.current = true)}>
       <p className="fp-val-desk-who">
@@ -80,15 +83,27 @@ function Shots() {
   );
 }
 
+/** What to ask an admin for, if anything, and the one button. */
+function AskAndCheck() {
+  const { view } = usePage();
+  return (
+    <>
+      <AskAdmin needs={[...new Set([...waitsOf(view, "show").needs, ...waitsOf(view, "prove").needs])]} />
+      <CheckAgain primary />
+    </>
+  );
+}
+
 function Waiting() {
   const { view } = usePage();
   const at = stepRetriesAt(view);
   const comparison = view.next_step.code === "wait_for_checks" ? view.comparison : null;
+  const paused = at !== null || comparisonPaused(view);
   return (
     <>
-      {comparison && <ComparisonBar comparison={comparison} paused={at !== null} />}
-      {at && <p className="fp-val-lede">The next try is {atAbout(at)}.{comparison && ` ${comparison.items_compared} of ${comparison.items_to_compare} items are done.`}</p>}
-      <p className="fp-val-lede">{comparison && !at && "This is the longest step. "}This page updates by itself. You can leave it and come back.</p>
+      {comparison && <ComparisonBar comparison={comparison} paused={paused} />}
+      {at && <p className="fp-val-lede">The next try is {atAbout(at)}.{comparison && !COUNT.test(view.next_step.text) && ` ${comparison.items_compared} of ${comparison.items_to_compare} items are done.`}</p>}
+      <p className="fp-val-lede">{comparison && !paused && "This is the longest step. "}This page updates by itself. You can leave it and come back.</p>
     </>
   );
 }
@@ -126,14 +141,19 @@ function Task({ step, onShowAnswers, sent, onSent, onLate }: TaskProps) {
     case "wait_for_demo":
     case "wait_for_checks":
       // Paused until the owner is signed in again
-      if (step.who === "you") {
+      if (step.who === "you" || step.text.includes(SIGNED_OUT)) {
         return (
           <div className="fp-val-row fp-val-actions">
             <Go type="button" primary onClick={() => window.location.reload()}>Reload the page</Go>
           </div>
         );
       }
-      return <Waiting />;
+      return (
+        <>
+          <Waiting />
+          {asksToCheck(view) && <AskAndCheck />}
+        </>
+      );
     case "confirm_points":
       return <PointReview />;
     case "confirm_track":
@@ -154,8 +174,9 @@ function Task({ step, onShowAnswers, sent, onSent, onLate }: TaskProps) {
     case "check_again":
       return (
         <>
-          <AskAdmin needs={[...new Set([...waitsOf(view, "show").needs, ...waitsOf(view, "prove").needs])]} />
-          <CheckAgain primary />
+          {/* The step can say that one may still send, and no package is here before this check is over */}
+          {view.stage === "review" && view.check_note === null && <p className="fp-val-lede">Your package comes after this check, unless it finds something to fix.</p>}
+          <AskAndCheck />
         </>
       );
     case "review_facts":

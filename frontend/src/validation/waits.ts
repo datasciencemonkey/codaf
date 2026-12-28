@@ -1,4 +1,5 @@
-import type { ChecklistItem, ValidationView, Work } from "../api/validations";
+import type { ChecklistItem, NotCompared, ValidationView, Work } from "../api/validations";
+import { nameText, NOT_A_FILE, titlesOf } from "./words";
 
 /**
  * What the background work of a check waits for (#379), from the open validation alone. The next
@@ -15,7 +16,6 @@ const PART: Readonly<Record<Work["kind"], "show" | "prove">> = {
   log_check: "prove",
 };
 
-/** The same subjects as the server's own words for a pause. */
 const WHAT: Readonly<Record<Work["kind"], string>> = {
   check_file: "Checking your file",
   read_demo: "Reading your demo",
@@ -25,6 +25,19 @@ const WHAT: Readonly<Record<Work["kind"], string>> = {
   repo_review: "Reading your code",
   log_check: "Searching your logs",
 };
+
+/** How the server's words for a pause begin (`_trying_again`); a test holds this to them. */
+export const SUBJECT: Readonly<Partial<Record<Work["kind"], string>>> = {
+  check_file: "Checking your file",
+  read_demo: "Reading your demo",
+  match_evidence: "Comparing your evidence",
+  read_diagram: "Comparing your evidence",
+  repo_review: "Comparing your evidence",
+  log_check: "Comparing your evidence",
+};
+
+/** What the server says when only the owner's sign-in is missing, alone or after another wait. */
+export const SIGNED_OUT = "Your sign-in to Databricks has expired, so this is paused.";
 
 const NO_ACCESS = "You do not have the access it needs.";
 const NO_WAREHOUSE = "No SQL warehouse was running.";
@@ -48,6 +61,8 @@ export interface Waits {
   retries: { what: string; at: string }[];
   /** When the logs, which had nothing yet, are searched again. */
   logsAt: string | null;
+  /** The logs keep that time, so a press would search nothing. Not when an item failed: that one is searched at once. */
+  logsHeld: boolean;
   /** What to ask an admin for, each once. */
   needs: string[];
   /** Items that could not be checked, by reason. */
@@ -78,15 +93,20 @@ export function whyUnchecked(view: ValidationView, item: ChecklistItem): string 
   return code === undefined ? null : whyNot(code);
 }
 
+/** The step asks for "Check again" itself, or the server added that to a wait for something else. */
+export const asksToCheck = ({ next_step: { code, text } }: ValidationView) =>
+  code === "check_again" || (code.startsWith("wait_for_") && /\bcheck again\.$/.test(text));
+
 export function waitsOf(view: ValidationView, part: "show" | "prove"): Waits {
-  const { code, item_id: asked } = view.next_step;
+  const { item_id: asked } = view.next_step;
   const rows = current(view).filter((w) => PART[w.kind] === part);
   // Said by the step already, or the step asks for it to be started again now
-  const told = code === "check_again" ? rows.map((w) => w.kind) : stepRetriesAt(view) !== null ? WAITS[code]! : [];
+  const said = asksToCheck(view) ? rows : told(view);
   const paused = rows.filter((w) => w.state === "waiting" && isTime(w.tries_again_at)).sort((a, b) => Date.parse(a.tries_again_at!) - Date.parse(b.tries_again_at!));
+  const quiet = paused.find((w) => !w.error_code);
   const retries = new Map<string, string>();
   for (const w of paused) {
-    if (!w.error_code || told.includes(w.kind)) continue;
+    if (!w.error_code || said.includes(w)) continue;
     const what = WAREHOUSE.includes(w.error_code) ? "No SQL warehouse is running, so your logs were not searched. Start one." : `${WHAT[w.kind]} hit a temporary problem. You don't need to do anything.`;
     if (!retries.has(what)) retries.set(what, w.tries_again_at!);
   }
@@ -99,27 +119,48 @@ export function waitsOf(view: ValidationView, part: "show" | "prove"): Waits {
   }
   return {
     retries: [...retries].map(([what, at]) => ({ what, at })),
-    logsAt: paused.find((w) => !w.error_code)?.tries_again_at ?? null,
+    logsAt: quiet?.tries_again_at ?? null,
+    logsHeld: quiet !== undefined && !quiet.failed_items?.length,
     needs: [...new Set(stopped.flatMap((w) => (w.needs ? [w.needs] : [])))],
     unchecked: [...unchecked].map(([why, titles]) => ({ why, titles })),
   };
 }
 
-const WAITS: Partial<Record<ValidationView["next_step"]["code"], readonly Work["kind"][]>> = {
-  wait_for_files: ["check_file"],
-  wait_for_demo: ["read_demo"],
-  wait_for_checks: ["match_evidence", "read_diagram", "repo_review", "log_check"],
-};
+/** The rows whose pause the step's own words tell. The server may add it to another wait. */
+function told(view: ValidationView): Work[] {
+  const { text } = view.next_step;
+  return current(view).filter((w) => w.state === "waiting" && w.error_code && isTime(w.tries_again_at) && SUBJECT[w.kind] && text.includes(`${SUBJECT[w.kind]} hit a temporary problem`));
+}
 
 /** When the step itself is paused by a temporary problem, which its words then say: the next try. */
 export function stepRetriesAt(view: ValidationView): string | null {
-  const kinds = WAITS[view.next_step.code] ?? [];
-  const all = current(view);
-  const rows = all.filter((w) => kinds.includes(w.kind));
-  // The comparison waits for everything; a file or the demo only for its own work, as on the server
-  const holding = view.next_step.code === "wait_for_checks" ? all : rows;
-  if (view.next_step.who !== "app" || holding.some((w) => w.state === "ready" || w.state === "running")) return null;
-  return rows.filter((w) => w.state === "waiting" && w.error_code && isTime(w.tries_again_at)).map((w) => w.tries_again_at!).sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null;
+  return told(view).map((w) => w.tries_again_at!).sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null;
+}
+
+const FROM: Readonly<Record<NotCompared["source"], readonly Work["kind"][]>> = {
+  demo: ["match_evidence"],
+  document: ["match_evidence", "read_diagram"],
+  diagram: ["read_diagram"],
+  repo: ["repo_review"],
+  log: ["log_check"],
+  partner: [],
+};
+
+/**
+ * Evidence that was not compared with some items, and that nothing is working on. The server lists
+ * what is only not compared yet as well, and what waits to be tried again: that is no gap.
+ */
+export function gapsOf(view: ValidationView): { key: string; what: string; why: string; titles: string[] }[] {
+  const active = current(view).filter((w) => ["ready", "running", "waiting"].includes(w.state));
+  return (view.not_compared ?? []).flatMap((n) => {
+    if (active.some((w) => FROM[n.source].includes(w.kind) && (n.file_id === null || w.file_id === n.file_id))) return [];
+    // An item whose logs failed is listed with its own reason
+    const told = n.source === "log" ? view.items.filter((i) => whyUnchecked(view, i)).map((i) => i.item_id) : [];
+    const titles = titlesOf(n.item_ids.filter((id) => !told.includes(id)), view.items);
+    const file = view.files.find((f) => f.file_id === n.file_id);
+    const what = file ? nameText(file.name) : NOT_A_FILE[n.source];
+    return titles.length ? [{ key: `${n.source}:${n.file_id}:${n.why}`, what, why: n.why, titles }] : [];
+  });
 }
 
 /** "at about 2:05 PM", with the day when it is not today, and the date from a week on. */

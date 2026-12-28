@@ -1,7 +1,7 @@
 import { Fragment, type ReactNode } from "react";
 import type { Fact, Manifest, Stop } from "../api/validations";
 import { Said } from "./parts";
-import { clock, EVIDENCE_FROM, EVIDENCE_SAYS, FILE_NAME, megabytes, nameText, STATUS, STOP, typeName } from "./words";
+import { clock, EVIDENCE_FROM, EVIDENCE_SAYS, FILE_NAME, megabytes, nameText, NOT_A_FILE, STATUS, STOP, titlesOf, typeName } from "./words";
 
 /** Every reason nothing can be sent yet, in words. A code this build does not know is left out. */
 export function Stops({ stops }: { stops: readonly string[] }) {
@@ -15,7 +15,7 @@ export function Stops({ stops }: { stops: readonly string[] }) {
   );
 }
 
-export type Part = "description" | "files" | "points" | "facts" | "items" | "told" | "withdrawn" | "details";
+export type Part = "description" | "files" | "points" | "facts" | "uncompared" | "items" | "told" | "withdrawn" | "details";
 
 /** The package in the parts the screen shows, so that what changed can be named. */
 const partsOf = (m: Manifest): Record<Part, unknown> => ({
@@ -23,6 +23,7 @@ const partsOf = (m: Manifest): Record<Part, unknown> => ({
   files: m.files,
   points: m.points,
   facts: m.facts,
+  uncompared: m.not_compared ?? [],
   items: [m.score, m.items.map(({ claim: _, ...i }) => i)],
   told: m.items.map((i) => i.claim),
   withdrawn: m.removed_files,
@@ -54,6 +55,19 @@ function Fold({ part, title, count, changed, open = false, children }: { part: P
   );
 }
 
+/** The first items by name, and the rest one press away. */
+const FIRST = 5;
+function Titles({ titles }: { titles: readonly string[] }) {
+  const rest = titles.slice(FIRST);
+  const list = (some: readonly string[]) => <ul className="fp-val-titles">{some.map((t) => <li key={t}>{t}</li>)}</ul>;
+  return (
+    <>
+      {list(titles.slice(0, FIRST))}
+      {rest.length > 0 && <details className="fp-val-fold"><summary>and {many(rest.length, "more item")}</summary>{list(rest)}</details>}
+    </>
+  );
+}
+
 const whereIs = (at: number | null, file: string | null) =>
   at === null ? (file ? `In ${file}` : "Not in a demo") : `At ${clock(at)}${file ? ` in ${file}` : ""}`;
 
@@ -67,6 +81,7 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
     const file = m.files.find((f) => f.file_id === id);
     return file ? nameText(file.name) : gone ? `${nameText(gone.name)}, which you withdrew` : "a file that is not in this package";
   };
+  const uncompared = m.not_compared ?? [];
   const told = m.items.filter((i) => i.claim !== null);
   const size = m.files.reduce((sum, f) => sum + f.size_bytes, 0);
   return (
@@ -78,6 +93,19 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
       <Fold part="files" title="Your files" count={`${many(m.files.length, "file")}, ${megabytes(size)}`} changed={changed} open>
         <ul className="fp-val-plain">{m.files.map((f) => <li key={f.file_id}>{nameText(f.name)} <span className="fp-val-note">{FILE_NAME[f.kind]}, {megabytes(f.size_bytes)}</span></li>)}</ul>
       </Fold>
+      {uncompared.length > 0 || changed.includes("uncompared") ? (
+        <Fold part="uncompared" title="What was not compared" count={uncompared.length === 0 ? "nothing now" : undefined} changed={changed} open>
+          <p className="fp-val-note">This could speak for or against the items under it, but it was not compared with them. Databricks will see this too.</p>
+          <ul className="fp-val-plain">
+            {uncompared.map((n) => (
+              <li key={`${n.source}:${n.file_id}:${n.why}`}>
+                <strong>{n.file_id ? nameOf(n.file_id) : NOT_A_FILE[n.source]}.</strong> {n.why}
+                <Titles titles={titlesOf(n.item_ids, m.items)} />
+              </li>
+            ))}
+          </ul>
+        </Fold>
+      ) : null}
       <Fold part="points" title="What your demo shows" count={many(m.points.length, "point")} changed={changed}>
         {AUTHORS.map(({ by, source }) => {
           const points = m.points.filter((p) => p.source === source);
@@ -139,7 +167,7 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
             <li key={f.file_id}>
               {nameText(f.name)} <span className="fp-val-note">{FILE_NAME[f.kind]}, {megabytes(f.size_bytes)}</span>
               {(f.contradicted ?? []).length > 0 && (
-                <span className="fp-val-seen">It spoke against: {f.contradicted!.map((id) => m.items.find((i) => i.item_id === id)?.title ?? id).join(", ")}</span>
+                <span className="fp-val-seen">It spoke against: {titlesOf(f.contradicted!, m.items).join(", ")}</span>
               )}
             </li>
           ))}</ul>

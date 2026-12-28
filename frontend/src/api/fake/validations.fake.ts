@@ -31,6 +31,9 @@ export interface FakeValidation {
   work: ValidationView["work"];
   /** How far the comparison is; the step's words count along, as the server's do. */
   comparison: ValidationView["comparison"];
+  /** Evidence that was not compared, and why checking again would bring nothing. */
+  notCompared: NonNullable<ValidationView["not_compared"]>;
+  checkNote: string | null;
   /** The server's own words for a step that waits for a reason, in place of the usual ones. */
   says: [NextStep["who"], string] | null;
   /** The step those words belong to, when it is not the one worked out below. */
@@ -97,7 +100,7 @@ const EXPECTATIONS =
 
 const blank = (id: string, product: string, over: Partial<FakeValidation> = {}): FakeValidation => ({
   id, partner: "Acme", product, createdAt: AT, track: null, proposed: null, expectations: null, userAgent: null, repo: null,
-  facts: {}, points: [], files: [], evidence: {}, work: [], alerts: [], sentAt: null, cycle: 1, commit: null, approved: null, sent: null, leftover: null, comparison: null, says: null, code: null, ...over,
+  facts: {}, points: [], files: [], evidence: {}, work: [], alerts: [], sentAt: null, cycle: 1, commit: null, approved: null, sent: null, leftover: null, comparison: null, notCompared: [], checkNote: null, says: null, code: null, ...over,
 });
 
 const moment = (start_s: number, what: string, on_screen: string | null = null) => ({ start_s, end_s: start_s + 5, what, on_screen });
@@ -153,6 +156,14 @@ export function everyStage(): FakeValidation[] {
 const GRANTS = "GRANT USE CATALOG ON CATALOG system TO `owner@example.com`;\nGRANT USE SCHEMA ON SCHEMA system.access TO `owner@example.com`;\nGRANT SELECT ON TABLE system.access.audit TO `owner@example.com`;";
 const PAUSED = "hit a temporary problem. The app tries it again by itself within 5 minutes. You don't need to do anything.";
 
+const GAPS = (items: string[]): NonNullable<ValidationView["not_compared"]> => [
+  { source: "demo", file_id: "demo1", why: "The check did not finish because of an error.", item_ids: items },
+  { source: "repo", file_id: null, why: "The check needs access that the app did not have.", item_ids: items.slice(0, 2) },
+];
+
+const CHANGED = (items: number) =>
+  `Your description or a moment you added changed after your evidence was compared, so the answer for ${items} checklist item${items === 1 ? "" : "s"} could be different now. Check again.`;
+
 /** One validation for every reason to wait (#377), and what went wrong behind the next step. */
 export function everyWait(now: number): FakeValidation[] {
   const at = (minutes: number) => new Date(now + minutes * 60_000).toISOString();
@@ -179,6 +190,27 @@ export function everyWait(now: number): FakeValidation[] {
       work: [{ ...work("match_evidence", "failed", "demo1"), error_code: "needs_grant", needs: "Ask a workspace admin for access to the model acme-video-reader." }], evidence: { ...PROVED, ...against },
     }),
     one("unchecked", "Acme Logs", { work: [{ ...work("log_check", "done", null), failed_items: failed }] }),
+    // Pending work is listed as well, and is no gap
+    one("pending", "Acme Soon", { work: [work("match_evidence", "running", "demo1")], comparison: { items_compared: 3, items_to_compare: 40 }, notCompared: [{ source: "demo", file_id: "demo1", why: "It was not compared yet.", item_ids: logs }] }),
+    { ...ready("gap", "Acme Gap"), notCompared: GAPS(logs), code: "check_again", says: ["you", `A recording and your code were not compared with ${logs.length} checklist items. Check again. If that does not help, you can still send, and the package says what was not compared.`] },
+    one("gapBehind", "Acme Other", { notCompared: GAPS(logs), evidence: { ...PROVED, ...against } }),
+    one("gapVain", "Acme Vain", { notCompared: GAPS(logs), evidence: { ...PROVED, ...against }, checkNote: "Nothing changed since the last check, so checking again would give the same answers. Upload another file, correct a moment or change an answer first." }),
+    { ...ready("gapPackage", "Acme Package"), notCompared: GAPS(logs) },
+    // The words the evidence was compared with changed: before the package, and before an item to fix
+    { ...ready("changed", "Acme Words"), code: "check_again", says: ["you", CHANGED(12)] },
+    one("changedBehind", "Acme Reword", { evidence: { ...PROVED, ...against }, code: "check_again", says: ["you", CHANGED(1)] }),
+    one("alsoPaused", "Acme Both", {
+      work: [work("check_file", "ready", "guide"), paused("match_evidence", "demo1")], code: "wait_for_checks", comparison: { items_compared: 3, items_to_compare: 8 }, says: ["app", `Your evidence is being compared with the checklist. 3 of 8 items done. Comparing your evidence ${PAUSED}`],
+    }),
+    // Something else is busy, and the logs wait for a person
+    ...([
+      ["alsoGrant", "Acme Both Access", { error_code: "needs_grant", needs: GRANTS }, "A check needs access that you do not have. Ask an admin for it, then check again."],
+      ["alsoWarehouse", "Acme Both Off", { error_code: "no_running_warehouse" }, "No SQL warehouse is running, so your logs were not searched. Start one, then check again."],
+    ] as const).map(([id, product, over, why]) => one(id, product, {
+      work: [work("check_file", "ready", "guide"), paused("log_check", null, over)], code: "wait_for_files", says: ["app", `Your files are being checked. ${why}`],
+    })),
+    // The logs have nothing for some items yet, and could not be searched for others
+    one("logsPartly", "Acme Partly", { work: [paused("log_check", null, { error_code: null, tries_again_at: at(60), failed_items: failed })] }),
     one("signedOut", "Acme Away", {
       work: [{ ...work("match_evidence", "waiting", "demo1"), waiting_for: "owner" }],
       code: "wait_for_checks", says: ["you", "Your sign-in to Databricks has expired, so this is paused. Reload the page to go on."],
@@ -236,7 +268,7 @@ function manifestOf(v: FakeValidation, view: ValidationView): Manifest {
         source: e.source, answer: e.answer, file_id: e.file_id, moments: e.moments.map(({ start_s, end_s }) => ({ start_s, end_s })),
       })),
     })),
-    commit_sha: v.commit, app_version: "0.1.0", format_version: "partyfact-package@1", validation_id: v.id, cycle_id: `${v.id}-c${v.cycle}`,
+    not_compared: v.notCompared, commit_sha: v.commit, app_version: "0.1.0", format_version: "partyfact-package@1", validation_id: v.id, cycle_id: `${v.id}-c${v.cycle}`,
     origin: v.cycle > 1 ? "repeated" : "first",
   };
 }
@@ -357,7 +389,7 @@ export function validationView(v: FakeValidation): ValidationView {
     score, can_send: stops.length === 0, items_verified: counted.filter((i) => i.status === "verified").length, items_total: counted.length,
     cycle_number: v.cycle, sent_at: v.sentAt, track_confirmed_at: v.track ? AT : null, proposed_track: v.proposed?.[0] ?? null,
     proposed_track_reason: v.proposed?.[1] ?? null, expectations: v.expectations, expectations_confirmed_at: v.expectations ? AT : null,
-    user_agent_product: v.userAgent, stops, comparison: v.comparison,
+    user_agent_product: v.userAgent, stops, comparison: v.comparison, not_compared: v.notCompared, check_note: v.checkNote,
     cycle: {
       cycle_id: `${v.id}-c${v.cycle}`, number: v.cycle, origin: v.cycle > 1 ? "repeated" : "first", is_open: !v.sentAt, started_at: AT, checklist: v.track ? `${v.track}@1` : null,
       checklist_status: v.track ? "draft" : null, checklist_changed: false, repo: v.repo, source_file_id: null, commit_sha: v.commit,
