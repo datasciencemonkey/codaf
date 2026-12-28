@@ -86,7 +86,7 @@ function useHeld(next: readonly Fact[], elsewhere: ReadonlySet<string>) {
  * can be changed while they are being saved, or the change would be lost. `primary`: it is the next
  * step, whose title has the question already.
  */
-function Group({ facts, because, primary = false, note = "Not sure about one? Leave it empty: its items stay on your list.", onTouch, onSaved }: { facts: readonly Fact[]; primary?: boolean; note?: string; because?: Readonly<Record<string, string>>; onTouch?(): void; onSaved?(tookOff: number): void }) {
+export function Group({ facts, because, primary = false, note = "Not sure about one? Leave it empty: its items stay on your list.", onTouch, onSaved }: { facts: readonly Fact[]; primary?: boolean; note?: string; because?: Readonly<Record<string, string>>; onTouch?(): void; onSaved?(tookOff: number): void }) {
   const { id: validation, view, write } = usePage();
   const form = useId();
   const choices = useSyncExternalStore(listen, useCallback(() => choicesOf(validation), [validation]));
