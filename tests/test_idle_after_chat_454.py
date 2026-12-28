@@ -17,6 +17,7 @@ import httpx2
 import psycopg
 import pytest
 import pytest_asyncio
+from databricks_agentkit.runtime.types import Invocation, InvocationStatus
 from tests.agentbricks_support import FakeGateway, text
 from tests.test_agentbricks_main_agent_182 import _agent, _run, _turn, ab_engine, seeded
 from tests.test_database_restarts_446 import counted
@@ -160,6 +161,15 @@ async def test_a_turn_left_by_a_crash_is_found_although_it_is_not_stale_at_the_s
     assert not await both_ended()
     await until(both_ended)
     assert await silent_minutes(monkeypatch) == []
+
+
+def test_the_finished_statuses_are_the_ones_the_store_names() -> None:
+    """If an update adds one, name it in ``queued_invocation_ids``: the app would never go quiet."""
+    finished = {
+        s.value for s in InvocationStatus
+        if Invocation("i", s, attempt=1, request=None, response=None).is_terminal
+    }
+    assert finished == {"COMPLETED", "FAILED"}
 
 
 async def test_a_turn_with_a_status_an_update_adds_keeps_the_looks_going(
