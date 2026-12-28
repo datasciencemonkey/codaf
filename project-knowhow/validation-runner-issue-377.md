@@ -19,11 +19,11 @@ Code: `backend/codaf/validation/runner.py`. Tests: `tests/test_validation_runner
 - **Remember more than one refused token.** Two old tabs taking turns with two dead tokens would each look new to a cache that remembers one.
 - **Dates are judged by the database's clock**, and the timer is a number of seconds that the database returns. Comparing them with the app's clock would loop when the two differ. The timer is never under 1 second.
 - **A passed `valid_until` stays in the row**, so the next date leaves out validations already marked `lapsed`. Otherwise the timer would fire for ever.
-- **Reset `retries` only on a new answer.** Resetting on any write retries a handler that writes, then fails, for ever.
+- **Reset `retries` and `attempt` only on a new answer.** Resetting on any write retries a handler that writes, then fails, for ever. `attempt` also counts lost connections, so without the reset a long comparison ended for good after five of them (#446).
 - **Cancelling is a request.** `asyncio.timeout` and `await task` last as long as a handler that ignores it, so a handler is a task of its own, waited for with `asyncio.wait(timeout=...)`. `asyncio.run` waits for such a task again at process exit, after the lease is free.
 - **A left-behind handler is refused by the row, not only by a flag:** `store` locks the work row and needs it `running` with this pass's epoch, and the row has moved on.
 - **A handler stuck inside a `store` call holds its transaction:** the work row, the validation and the epoch row, which would block the next leader too. `Store.abort` closes that connection and gives it to the pool, which replaces it. Wait for the connection's own lock before closing: a socket closed under a waiting statement can have its number reused.
-- **A pass that gives up sets one late try**, 15 minutes later or at the next date if that is sooner. The row that kicked it would otherwise wait for the owner after a short outage. A late try gets no other.
+- **A pass that gives up always sets a late try** (#446): 15 minutes later, then 30, then every hour, or at the next date if that is sooner. It cannot know whether a row is ready or running, and a row without a timer waits for the owner to come back.
 - **A date that cannot be handled is tried again after 15 minutes, then twice as long each time, up to a day.** Its date has passed, so arming the timer from it would try every second.
 - **A `CancelledError` from inside a handler is not a shutdown.** Check `current_task().cancelling()`, or one library's cancelled call ends the runner silently.
 - **To prove "no statements", count `psycopg.AsyncConnection.wait` and `connect`.** Every query, `BEGIN` and `COMMIT` goes through `wait`, whichever cursor sent it.

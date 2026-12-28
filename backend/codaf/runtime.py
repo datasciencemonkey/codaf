@@ -14,6 +14,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 import httpx2
+from psycopg import AsyncConnection
 from psycopg.conninfo import make_conninfo
 from psycopg_pool import AsyncConnectionPool
 
@@ -65,6 +66,8 @@ from codaf.protocols import CredentialBroker
 
 logger = logging.getLogger(__name__)
 
+POOL_CHECK_SECONDS = 5.0  # a connection that was cut without a word never answers
+
 
 def resolve_pg_dsn(env: Mapping[str, str] | None = None) -> str | None:
     """Resolve Postgres DSN from CODAF_DATABASE_URL, DATABASE_URL, or standard PG* env vars."""
@@ -88,6 +91,33 @@ def resolve_pg_dsn(env: Mapping[str, str] | None = None) -> str | None:
     if sslmode:
         params["sslmode"] = sslmode
     return make_conninfo(**params)
+
+
+def make_pool(conninfo: Any) -> AsyncConnectionPool:
+    """The app's pool, not yet open. It asks a connection whether it still works before it lends it.
+
+    Nothing is asked while nobody borrows, so an idle app stays silent.
+    """
+
+    async def check(conn: AsyncConnection[Any]) -> None:
+        try:
+            async with asyncio.timeout(POOL_CHECK_SECONDS):
+                await AsyncConnectionPool.check_connection(conn)
+        except Exception:
+            # A restart or a sleep ends them all. One by one, the pool would wait twice as long
+            # after each, and give up after about six.
+            await pool.drain()
+            raise
+
+    pool = AsyncConnectionPool(
+        conninfo=conninfo,
+        min_size=2,
+        max_size=12,
+        open=False,
+        kwargs={"autocommit": True},
+        check=check,
+    )
+    return pool
 
 
 # --- Component registration hook (PartyFact spec §18, #137) -----------------------------------
@@ -243,13 +273,7 @@ async def bootstrap_runtime(
         return make_conninfo(**params)
 
     dsn_source: Any = _conninfo_factory if sp_provider is not None else effective_dsn
-    pool = AsyncConnectionPool(
-        conninfo=dsn_source,
-        min_size=2,
-        max_size=12,
-        open=False,
-        kwargs={"autocommit": True},
-    )
+    pool = make_pool(dsn_source)
     in_databricks_apps = any(
         bool(os.environ.get(k)) for k in ("DATABRICKS_APP_NAME", "DATABRICKS_APP_PORT")
     )

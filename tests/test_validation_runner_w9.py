@@ -410,25 +410,25 @@ async def test_what_a_pass_that_gave_up_waits_for(rig: Rig, when: str) -> None:
             made.kick("test")
         await fail(2)
     assert rig.clock.pending == [900]
-    passes = rig.passes
-    rig.clock.advance(900)
-    await fail(passes + 1)
-    # One late try, not a poll: after it only a known date is left
-    left = [about(known[0] - 155 - 900 - 155)] if when == "ahead" else []
-    assert rig.clock.pending == left
+    # Later and later, up to an hour, but never without a timer: a row may be running (#446)
+    for late, after in ((900, 1800), (1800, 3600), (3600, 3600)):
+        rig.clock.advance(late)
+        await fail(rig.passes + 1)
+        assert rig.clock.pending == [after]
     made.kick("owner")
-    await fail(passes + 2)
+    passes = rig.passes
+    await fail(passes + 1)
     assert rig.clock.pending == [900]
     # The database is back in time for the late try, which finds what the owner added
     made._lease_dsn = good
     await rig.make_due()
     await rig.work("w2")
     rig.clock.advance(900)
-    await rig.settled(passes + 3)
+    await rig.settled(passes + 2)
     assert rig.clock.pending == [] and (await rig.row("w2"))["state"] == "done"
 
 
-async def test_an_old_late_timer_does_not_take_the_late_try_of_a_newer_kick(rig: Rig) -> None:
+async def test_an_old_late_timer_does_not_make_the_try_of_a_newer_kick_later(rig: Rig) -> None:
     await rig.validation()
     made = rig.make()
     made._lease_dsn = "host=/nonexistent connect_timeout=2"
@@ -1168,7 +1168,8 @@ async def test_a_killed_pass_resumes_without_repeating_a_stored_item(rig: Rig) -
     await rig.make(do).start()
     await rig.settled(2)
     row = await rig.row()
-    assert (row["state"], row["attempt"]) == ("done", 1)
+    # An answer came since, so the crash no longer counts
+    assert (row["state"], row["attempt"]) == ("done", 0)
     assert asked == ["a", "b", "b", "c"]
     assert await rig.scalar("SELECT count(*) FROM codaf.validation_observations") == 3
 
