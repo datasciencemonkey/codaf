@@ -21,5 +21,6 @@ Code: `backend/codaf/validation/readable.py`, `build_manifest` in `package.py`. 
 - **Only `_text` puts a value on a page.** The test puts the same hostile text in every field and compares the tags with
   those for plain words. There are no links, not even to the files in the zip: in the app they would lead nowhere.
 - **In the app the page is untrusted.** Show `pages[].html` only in a frame with an empty `sandbox`.
-- **Questions are shown by their id**, because the manifest does not have their words.
+- **Questions are shown in words from layout 2 on.** The manifest has only their ids; `render` gets the words from the
+  checklist that it names (#451).
 - **`pages` is made from the other fields**, so `changes` names it only when nothing else is different.

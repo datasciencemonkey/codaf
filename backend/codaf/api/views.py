@@ -1119,7 +1119,7 @@ ValidationStatus = Literal[
 ValidationStop = Literal[
     "track_not_confirmed", "expectations_not_confirmed", "no_demo", "no_diagram",
     "must_pass_failed", "must_pass_conflict", "score_too_low", "already_sent",
-    "question_unanswered", "points_not_confirmed",
+    "question_unanswered", "points_not_confirmed", "still_checking",
 ]
 ValidationFileKind = Literal["demo", "diagram", "repo_bundle", "other"]
 EvidenceSource = Literal["repo", "log", "demo", "diagram", "document", "partner"]
@@ -1530,6 +1530,9 @@ class PackageEvidenceView(View):
     answer: EvidenceAnswer
     file_id: str | None
     moments: list[PackageMomentView]
+    from_check: int | None = Field(
+        description="The earlier check that found it, if this one did not look again. Null: it did"
+    )
 
 
 class PackageItemView(View):
@@ -1538,6 +1541,9 @@ class PackageItemView(View):
     must_pass: bool | None
     status: ValidationStatus
     claim: str | None = Field(description="The partner's words. Databricks will check it")
+    claim_from_check: int | None = Field(
+        description="The earlier check in which they said it. Null: in this one"
+    )
     evidence: list[PackageEvidenceView]
     unanswered: list[str] | None = Field(
         description="The questions (fact ids) that nobody answered and that decide whether this"

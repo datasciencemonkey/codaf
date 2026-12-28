@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, Final
 from codaf.interfaces.main_agent import DEFAULT_MAIN_AGENT_MODEL
 from codaf.validation.gateway import EVIDENCE_MODEL
 from codaf.validation.log_checks import CHECKS
+from codaf.validation.status import Observation, _is_current
 
 if TYPE_CHECKING:
     from codaf.validation.record import Snapshot
@@ -121,11 +122,13 @@ def asked_the_same(asked: str, before: str, after: str) -> str:
 
 def _answers(now: Snapshot, source: str, subject: str | None) -> list[Row]:
     """The answers of ``source`` about ``subject``; the logs have none, but a name they were
-    searched for."""
+    searched for. A search of an earlier check counts until this one was made, and is no reason
+    not to make it."""
     return [
         o for o in now.observations
         if o["source"] == source and (
             o["evidence"].get("user_agent") in (None, now.basis.user_agent_product)
+            and not o["evidence"].get("from_check")
             if source == "log" else o["subject"] == subject
         )
     ]
@@ -219,6 +222,47 @@ def owed(
         return []
     wanted = set(given.get("item_ids") or ()) - answered(now, *reads, work_id=work_id)
     return [r.item.id for r in now.results if r.item.id in wanted and r.status != "not_applicable"]
+
+
+def counting(now: Snapshot) -> list[Row]:
+    """The answers that count: the newest about each subject, as ``status.py`` picks them. A log
+    answer replaces the one before it whatever its window."""
+    newest: dict[tuple[str, str, str], Row] = {}
+    for o in now.observations:  # oldest first
+        seen = Observation(o["observation_id"], o["item_id"], o["source"], o["subject"],
+                           o["observation"], o["evidence"])
+        if _is_current(seen, now.basis):
+            newest[o["item_id"], o["source"], "" if o["source"] == "log" else o["subject"]] = o
+    return list(newest.values())
+
+
+def unfinished(now: Snapshot) -> list[Row]:
+    """The search of the logs and the review of the code that a check after the first still owes.
+    Until each was made once, what is known about them is from an earlier check, so nothing may be
+    approved or sent.
+
+    One that failed for good, or that found no rows yet and looks again later, was made: a check
+    that can never work holds nobody up.
+    """
+    if now.cycle["number"] == 1 or not now.is_open:
+        return []
+    rows: dict[str, list[Row]] = {}
+    for w in now.work:  # oldest first
+        given = w["input"]
+        if (
+            w["kind"] in ("log_check", "repo_review") and w["state"] != "cancelled"
+            and _reads(now, w["kind"], given) is not None
+            and given.get("user_agent") in (None, now.validation["user_agent_product"])
+            and given.get("commit_sha") in (None, now.cycle["commit_sha"])
+        ):
+            rows.setdefault(w["kind"], []).append(w)
+    owed = []
+    for its in rows.values():
+        waits = [w for w in its if w["state"] in ("ready", "running") or w["state"] == "waiting"
+                 and (w["error_code"] or w["waiting_for"] == "owner")]
+        if len(waits) == len(its):
+            owed.append(its[-1])
+    return owed
 
 
 def _subjects(now: Snapshot) -> list[tuple[str, str | None, str | None]]:
@@ -321,7 +365,7 @@ def _all_answers(now: Snapshot) -> Iterable[Row]:
     for o in now.observations:
         file = files.get(o["subject"]) or {}
         yield {
-            **o, "check": now.cycle["number"], "commit_sha": now.cycle["commit_sha"],
+            **o, "check": now.cycle["number"], "commit_sha": now.basis.commit_sha,
             "checklist": now.cycle["checklist"], "file_name": file.get("name"),
             "file_kind": file.get("kind"), "file_sha256": file.get("sha256"),
             "file_state": file.get("state"),
@@ -350,8 +394,11 @@ def no_longer_counts(now: Snapshot) -> list[tuple[Row, str]]:
             continue
         row = answers[last]
         first = row["evidence"].get("from_check")
-        if first and source == "repo" and row["commit_sha"] is None:
-            continue  # brought along, and the newest commit was not looked up yet
+        if (
+            first and source == "repo" and row["commit_sha"] is None
+            and row["check"] != now.cycle["number"]
+        ):
+            continue  # that check ended before it looked up the newest commit
         evidence = (item_id, source, row["file_sha256"] or about)
         why = _replaced(now, row, answers[last + 1] if last + 1 < len(answers) else None)
         if why is None:

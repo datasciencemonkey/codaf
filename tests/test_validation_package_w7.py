@@ -149,7 +149,7 @@ async def test_the_manifest_holds_what_the_design_lists_and_nothing_private(
     assert b"leak" not in text.lower() and OWNER.encode() not in text
     assert b"/Volumes" not in text
     # Nor on the pages (#450), which have the same rule: no code, no path of it, no reasoning
-    pages = readable.render(manifest)
+    pages = readable.render(manifest, {})
     for page in pages.values():
         assert "leak" not in page.lower() and OWNER not in page and "/Volumes" not in page
         assert "src/" not in page
@@ -207,6 +207,7 @@ async def test_a_package_says_only_that_a_check_was_repeated(
     vid, volumes = await _ready(pool), Volumes()
     assert (await _manifest(pool, vid))[0]["origin"] == "first"
     await _run(pool, "UPDATE codaf.validation_cycles SET origin = %s, number = 2", origin)
+    await _looked_at(pool)
     build = package.build_manifest
 
     def older(now: record.Snapshot, **given: Any) -> tuple[dict[str, Any], str]:
@@ -324,10 +325,33 @@ async def _code_changed(db: Any, vid: str) -> None:
     await record.set_source(db, vid, repo="acme/leak2", owner=OWNER)
 
 
+async def _looked_at(db: Any) -> None:
+    """The searches and reviews of a new check are done, and gave no answer."""
+    async with record.acquire_connection(db) as conn:
+        await conn.execute(
+            "UPDATE codaf.validation_work SET state = 'done', waiting_for = NULL, due_at = NULL")
+
+
 async def _latest_code(db: Any, vid: str) -> None:
     await record.set_source(db, vid, repo="acme/leak", commit_sha=COMMIT, owner=OWNER)
     await _observe(db, vid, CODE_ITEM, "repo", COMMIT, "contradicts")
     await record.open_resubmit(db, vid, owner=OWNER)
+    assert await _earlier(db, vid) == []  # it stands until the newest commit is known (#451)
+    async with record.acquire_connection(db) as conn:
+        await conn.execute(
+            "UPDATE codaf.validation_cycles SET commit_sha = %s WHERE number = 2", ("e" * 40,))
+
+
+async def _everything_again(db: Any, vid: str) -> None:
+    await _said_again(db, vid, "contradicts")
+    await record.open_resubmit(db, vid, everything=True, owner=OWNER)
+
+
+async def _logs_of_a_new_check(db: Any, vid: str) -> None:
+    await _observe(db, vid, BULK_ITEM, "log", "1/2", "contradicts", user_agent=AGENT)
+    await record.open_resubmit(db, vid, owner=OWNER)
+    assert await _earlier(db, vid) == []
+    await _observe(db, vid, BULK_ITEM, "log", "3/4", "not_found", user_agent=AGENT)
 
 
 async def _bundle_removed(db: Any, vid: str) -> None:
@@ -373,11 +397,10 @@ async def _other_agent(db: Any, vid: str) -> None:
 
 
 async def _new_check_after_sending(db: Any, vid: str) -> None:
-    """The logs: they are searched again. What a file or the code said comes along (#451)."""
-    await _observe(db, vid, BULK_ITEM, "log", "1/2", "contradicts", user_agent=AGENT)
+    await _said_again(db, vid, "contradicts")
     snap = await _snap(db, vid)
     assert await record.mark_sent(db, snap.cycle["cycle_id"], owner=OWNER)
-    await record.open_resubmit(db, vid, owner=OWNER)
+    await record.open_resubmit(db, vid, everything=True, owner=OWNER)
 
 
 @pytest.mark.parametrize(("clear", "source", "why"), [
@@ -389,10 +412,12 @@ async def _new_check_after_sending(db: Any, vid: str) -> None:
     (_other_agent, "log", "The logs are now searched for another User-Agent."),
     (_code_changed, "repo", "That code is no longer the code under review."),
     (_bundle_removed, "repo", "That code is no longer the code under review."),
-    (_latest_code, "repo", "A new check was started after this."),
+    (_latest_code, "repo", "That code is no longer the code under review."),
+    (_logs_of_a_new_check, "log", "A later search of the logs gave another answer."),
+    (_everything_again, "demo", "A new check was started after this."),
     (_type_there_and_back, "demo",
      "The partner type was changed after this, and a new check was started."),
-    (_new_check_after_sending, "log",
+    (_new_check_after_sending, "demo",
      "The package of that check was written, and a new check was started after this."),
 ], ids=lambda given: getattr(given, "__name__", None))
 async def test_each_way_a_contradiction_goes_leaves_one_entry_with_its_reason(
@@ -1055,6 +1080,7 @@ async def _asked(db: Any, vid: str, words: str, answer: str | None = None) -> No
     now = await _snap(db, vid)
     assert await record.mark_sent(db, now.cycle["cycle_id"], owner=OWNER)
     await record.add_questions(db, vid, [{"words": words}], owner=OWNER)
+    await _looked_at(db)
     if answer:
         (question,) = (await _snap(db, vid)).questions
         await record.answer_question(db, vid, question["question_id"], answer, owner=OWNER)
@@ -1194,10 +1220,10 @@ async def test_an_update_of_the_app_takes_back_no_approval(
         await volumes.send(pool, vid)
 
     monkeypatch.setattr(package, "__version__", "99.0.0")
-    monkeypatch.setitem(readable.LAYOUTS, 2, lambda manifest: {"read-first.html": "Other words"})
-    monkeypatch.setattr(readable, "LAYOUT", 2)
+    monkeypatch.setitem(readable.LAYOUTS, 99, lambda *_: {"read-first.html": "Other words"})
+    monkeypatch.setattr(readable, "LAYOUT", 99)
     now = (await _manifest(pool, vid))[0]
-    assert (now["app_version"], now["pages"]["layout"]) == ("99.0.0", 2)  # what is new says so
+    assert (now["app_version"], now["pages"]["layout"]) == ("99.0.0", 99)  # what is new says so
     assert await _stands(pool, vid)
     assert await package.approve(pool, vid, sha256, owner=OWNER) == package_id
     volumes.on_write = None
@@ -1236,8 +1262,8 @@ async def test_an_approval_of_other_pages_is_asked_for_again(
             before.setattr(package, "build_manifest", without_pages)
         await _approve(pool, vid)
     if approved_before == "the layout was dropped":
-        monkeypatch.setattr(readable, "LAYOUTS", {2: lambda manifest: {"a.html": "Other"}})
-        monkeypatch.setattr(readable, "LAYOUT", 2)
+        monkeypatch.setattr(readable, "LAYOUTS", {99: lambda *_: {"a.html": "Other"}})
+        monkeypatch.setattr(readable, "LAYOUT", 99)
     now = await _snap(pool, vid)
     approved = await package.approved_manifest(pool, now)
     assert approved is not None and not await _stands(pool, vid)
@@ -1472,6 +1498,7 @@ async def test_a_crash_after_the_write_neither_loses_nor_doubles_the_package(
     # Approved again for another outbox after a crash: a new row, and the old one still remembers
     other = await _ready_again(pool, vid)
     volumes.on_write = _raise
+    await _looked_at(pool)
     await _approve(pool, other)
     with pytest.raises(ConnectionError):
         await volumes.send(pool, other)

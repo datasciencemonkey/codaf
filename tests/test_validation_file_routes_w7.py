@@ -358,11 +358,14 @@ def _sent_from(shown: dict[str, Any]) -> dict[str, Any]:
         for e in item["evidence"]:
             absent = () if e["source"] == "demo" else ("moments",)
             absent += () if e["source"] in FILE_SOURCES else ("file_id",)
+            absent += ("from_check",) if e["from_check"] is None else ()
             evidence.append(renamed(without(e, *absent), answer="observation"))
         if item["claim"] is not None:
-            claims.append({"item_id": item["item_id"], "words": item["claim"]})
+            said = {"from_check": item["claim_from_check"]} if item["claim_from_check"] else {}
+            claims.append({"item_id": item["item_id"], "words": item["claim"], **said})
         items.append(renamed(
-            {**{k: v for k, v in item.items() if k != "claim"}, "evidence": evidence}, item_id="id"
+            {**{k: v for k, v in item.items()
+                if k not in ("claim", "claim_from_check")}, "evidence": evidence}, item_id="id"
         ))
     plain = {k: v for k, v in shown.items()
              if k not in ("checklist_sha256", "removed_files", "questions")}

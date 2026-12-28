@@ -3821,6 +3821,18 @@
               "pattern": "^[A-Za-z0-9._-]{1,128}$",
               "title": "Validation Id"
             }
+          },
+          {
+            "name": "everything",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Compare all evidence again, also what did not change",
+              "default": false,
+              "title": "Everything"
+            },
+            "description": "Compare all evidence again, also what did not change"
           }
         ],
         "responses": {
@@ -9135,6 +9147,18 @@
             },
             "type": "array",
             "title": "Moments"
+          },
+          "from_check": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Check",
+            "description": "The earlier check that found it, if this one did not look again. Null: it did"
           }
         },
         "additionalProperties": false,
@@ -9143,7 +9167,8 @@
           "source",
           "answer",
           "file_id",
-          "moments"
+          "moments",
+          "from_check"
         ],
         "title": "PackageEvidenceView",
         "description": "Only where an answer came from: no code, repo path or reasoning leaves the install."
@@ -9297,6 +9322,18 @@
             "title": "Claim",
             "description": "The partner's words. Databricks will check it"
           },
+          "claim_from_check": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Claim From Check",
+            "description": "The earlier check in which they said it. Null: in this one"
+          },
           "evidence": {
             "items": {
               "$ref": "#/components/schemas/PackageEvidenceView"
@@ -9328,6 +9365,7 @@
           "must_pass",
           "status",
           "claim",
+          "claim_from_check",
           "evidence",
           "unanswered"
         ],
@@ -9957,7 +9995,8 @@
                 "score_too_low",
                 "already_sent",
                 "question_unanswered",
-                "points_not_confirmed"
+                "points_not_confirmed",
+                "still_checking"
               ]
             },
             "type": "array",
@@ -12920,7 +12959,8 @@
                 "score_too_low",
                 "already_sent",
                 "question_unanswered",
-                "points_not_confirmed"
+                "points_not_confirmed",
+                "still_checking"
               ]
             },
             "type": "array",
@@ -13335,7 +13375,8 @@
                 "score_too_low",
                 "already_sent",
                 "question_unanswered",
-                "points_not_confirmed"
+                "points_not_confirmed",
+                "still_checking"
               ]
             },
             "type": "array",

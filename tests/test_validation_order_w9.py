@@ -190,7 +190,9 @@ class World:
         # No answer yet, or the last one was about other moments
         last = {(o["item_id"], o["source"], "" if o["source"] == "log" else o["subject"],
                  o["evidence"].get("user_agent")): o["evidence"].get("read")
-                for o in now.observations if o["observation"] != "unusable"}
+                for o in now.observations if o["observation"] != "unusable"
+                # A search of the check before counts, and is made again
+                and not (o["source"] == "log" and o["evidence"].get("from_check"))}
         due = {r.item.id for r in now.results if r.status != "not_applicable"}
         reads = {(source, subject): what for source, subject, what, _ in read}
         missing = {
@@ -875,7 +877,8 @@ async def test_any_order_ends_like_comparing_everything_at_once(
                     await record.confirm_expectations(
                         case.db, case.vid, roll.choice(("It syncs", "It shares")), owner=OWNER)
                 elif what == "new check":
-                    await record.open_resubmit(case.db, case.vid, owner=OWNER)
+                    await record.open_resubmit(
+                        case.db, case.vid, everything=roll.random() < 0.3, owner=OWNER)
                 elif what == "check":
                     await record.request_check(case.db, case.vid, owner=OWNER)
                 elif what == "moment" and not now.points:

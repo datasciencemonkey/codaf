@@ -40,7 +40,7 @@ import re
 import tempfile
 import zipfile
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator
-from typing import Any, BinaryIO, Protocol, TypeVar
+from typing import Any, BinaryIO, Final, Protocol, TypeVar
 
 import httpx
 import psycopg
@@ -171,7 +171,7 @@ def _moments(evidence: Any) -> list[dict[str, float | None]]:
     ]
 
 
-def _evidence(snapshot: Snapshot) -> tuple[dict[str, list[Row]], dict[str, str]]:
+def _evidence(snapshot: Snapshot) -> tuple[dict[str, list[Row]], list[Row]]:
     """Per item, what each source answered; and the partner's own words, which are not evidence.
 
     Only answers that count toward the status are listed: the newest about each subject.
@@ -185,12 +185,16 @@ def _evidence(snapshot: Snapshot) -> tuple[dict[str, list[Row]], dict[str, str]]
         if _is_current(obs, snapshot.basis):
             newest[obs.item_id, obs.source, "" if obs.source == "log" else obs.subject] = row
     listed: dict[str, list[Row]] = {}
-    claims: dict[str, str] = {}
+    claims: list[Row] = []
     for (item_id, source, subject), row in sorted(newest.items(), key=lambda pair: pair[0]):
+        first = row["evidence"].get("from_check")
         if source == "partner":
-            claims[item_id] = row["evidence"]["words"]
+            claims.append({"item_id": item_id, "words": row["evidence"]["words"],
+                           **({"from_check": first} if first else {})})
             continue
         entry = {"source": source, "observation": row["observation"]}
+        if first:  # not looked at in this check, because it is the same as then (#451)
+            entry["from_check"] = first
         if source in FILE_SOURCES:
             entry["file_id"] = subject
         if source == "demo":
@@ -345,7 +349,8 @@ def build_manifest(
         "checklist": {"id": checklist.ref, "sha256": snapshot.checklist_sha256}
         if checklist else None,
         "score": snapshot.score,
-        "commit_sha": cycle["commit_sha"],
+        # Of what the code says below: an earlier check's, if the newest could not be looked up
+        "commit_sha": snapshot.basis.commit_sha,
         "expectations": validation["expectations"],
         "points": [
             {"title": p["title"], "detail": p["detail"], "source": p["source"],
@@ -381,7 +386,7 @@ def build_manifest(
              "unanswered": list(r.unanswered)}
             for r in snapshot.results
         ],
-        "claims": [{"item_id": i, "words": words} for i, words in sorted(claims.items())],
+        "claims": claims,
         # What this check answers (#451). The app has no link to Databricks: this is only the
         # partner's copy of what they were asked. Left out when there is none, so that a package
         # approved before this keeps its hash
@@ -405,8 +410,21 @@ def build_manifest(
         ]),
     }
     # Made from the rest of it. With their hashes in here, the approval is of the pages too (#450)
-    manifest["pages"] = readable.listed(manifest, layout)
+    manifest["pages"] = readable.listed(manifest, _asked_in(manifest), layout)
     return manifest, hashlib.sha256(canonical_json(manifest)).hexdigest()
+
+
+def _asked_in(manifest: dict[str, Any]) -> dict[str, str]:
+    """The words of the questions, by their ids, from the manifest's own checklist. They are not in
+    the manifest: that would end the approvals from before they were on the pages."""
+    with contextlib.suppress(LookupError, TypeError):
+        return {f.id: f.question for f in load_ref(manifest["checklist"]["id"])[0].facts}
+    return {}
+
+
+def pages_of(manifest: dict[str, Any]) -> dict[str, str] | None:
+    """The very pages that a manifest names, see ``readable.of``."""
+    return readable.of(manifest, _asked_in(manifest))
 
 
 # --- What an approval still covers (#485) --------------------------------------------------------
@@ -430,10 +448,15 @@ def as_approved(now: Snapshot, approved: dict[str, Any]) -> tuple[dict[str, Any]
     )
 
 
+# Fields that are only there when they say something. One that comes or goes is another value
+_SOMETIMES: Final = {"questions_copied_by_partner", "from_check"}
+
+
 def _in_both(value: Any, other: Any) -> Any:
     """``value`` without the fields that ``other`` does not have."""
     if isinstance(value, dict) and isinstance(other, dict):
-        return {k: _in_both(v, other[k]) for k, v in value.items() if k in other}
+        return {k: _in_both(v, other.get(k)) for k, v in value.items()
+                if k in other or k in _SOMETIMES}
     if isinstance(value, list) and isinstance(other, list) and len(value) == len(other):
         return [_in_both(a, b) for a, b in zip(value, other, strict=True)]
     return value
@@ -448,9 +471,10 @@ def changes(approved: dict[str, Any], manifest: dict[str, Any]) -> list[Row]:
     they are named only if they are new, or if nothing else is different.
     """
     found = [
-        {"field": field, "by_update": field not in approved or field not in manifest
-         or _in_both(approved[field], manifest[field])
-         == _in_both(manifest[field], approved[field])}
+        {"field": field, "by_update": field not in _SOMETIMES and (
+            field not in approved or field not in manifest
+            or _in_both(approved[field], manifest[field])
+            == _in_both(manifest[field], approved[field]))}
         for field in sorted((approved.keys() | manifest.keys()) - {"app_version", "pages"})
         if field not in approved or field not in manifest or approved[field] != manifest[field]
     ]
@@ -852,7 +876,8 @@ async def _build_zip(
     the same bytes."""
     with zipfile.ZipFile(content, "w", zipfile.ZIP_STORED) as archive:
         archive.writestr(_entry("manifest.json"), canonical_json(manifest))
-        for name, page in readable.render(manifest, manifest["pages"]["layout"]).items():
+        pages = readable.render(manifest, _asked_in(manifest), manifest["pages"]["layout"])
+        for name, page in pages.items():
             archive.writestr(_entry(name), page.encode())
         for file in files:
             entry = _entry(entry_name(file["file_id"], file["name"]))

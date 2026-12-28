@@ -669,7 +669,7 @@ async def test_the_owner_takes_a_validation_through_every_working_route(
         view = await _ok(client, "POST", f"{at}/alerts/{alert['alert_id']}/seen")
         assert view["alerts"] == []
 
-        view = await _ok(client, "POST", f"{at}/cycles", status=201)
+        view = await _ok(client, "POST", f"{at}/cycles?everything=true", status=201)
         assert (view["cycle"]["number"], view["cycle"]["origin"]) == (2, "repeated")
         docs = _item(view, "connected.docs")
         assert (docs["status"], docs["evidence"][0]["from_check"]) == ("claimed", 1)

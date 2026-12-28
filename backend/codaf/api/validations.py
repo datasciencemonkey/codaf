@@ -95,12 +95,12 @@ from codaf.api.views import (
 )
 from codaf.db.pool import DbTarget, request_db_connection
 from codaf.observability import emit_security_audit
-from codaf.validation import compared, log_checks, package, readable, record, volumes
+from codaf.validation import compared, log_checks, package, record, volumes
 from codaf.validation.file_checks import MAX_BYTES, MAX_DEMO_SECONDS, secret_in
 from codaf.validation.gateway import AuthExpired, GatewayError, TemporaryFailure
 from codaf.validation.log_checks import USER_AGENT_HELP
 from codaf.validation.record import RecordError, Row, Snapshot
-from codaf.validation.status import FILE_SOURCES, ItemResult, Observation, _is_current
+from codaf.validation.status import FILE_SOURCES, ItemResult
 
 logger = logging.getLogger(__name__)
 
@@ -246,7 +246,7 @@ _FIX_SET_UP = (
 def _fix(now: Snapshot, item: Any) -> NextStepView:
     """What clears this item: more proof beside what speaks against it never does (#439). The words
     name no file: the agent reads them, and a name is the partner's."""
-    against = [o for o in _counting(now)
+    against = [o for o in compared.counting(now)
                if o["item_id"] == item.id and o["observation"] == "contradicts"]
     logs = [o for o in against if o["source"] == "log"]
     # An uploaded bundle is a file to remove; its next version is another upload
@@ -413,6 +413,36 @@ def _asked_otherwise(now: Snapshot) -> NextStepView | None:
     ))) if items else None
 
 
+def _looking_again(now: Snapshot) -> NextStepView | None:
+    """What the logs and the code say is from an earlier check, and this one has not looked yet."""
+    rows = compared.unfinished(now)
+    if not rows:
+        return None
+    if any(w["waiting_for"] == "owner" for w in rows):
+        return _step("wait_for_checks", words=_SIGN_IN_AGAIN)
+    if any(w["state"] in ("ready", "running") for w in rows):
+        return _step("wait_for_checks", words=_comparing(now))
+    if any(w["error_code"] in _WHY_FAILED for w in rows):
+        return _check_again(rows)
+    return _step("wait_for_checks", words=_trying_again("Comparing your evidence", rows))
+
+
+def _is_from_before(now: Snapshot, item: Any) -> tuple[bool, list[Row]]:
+    """Whether all that speaks against an item is what an earlier check read in the logs or the
+    code, and the rows that failed to look again only once."""
+    against = [o for o in compared.counting(now)
+               if o["item_id"] == item.id and o["observation"] == "contradicts"]
+    if not all(o["source"] in ("log", "repo") and o["evidence"].get("from_check")
+               for o in against):
+        return False, []
+    sources = {o["source"] for o in against}
+    return True, [
+        m["row"] for m in compared.not_compared(now) if m["item_id"] == item.id
+        and m["source"] in sources and m["row"] and m["row"]["state"] == "failed"
+        and m["tries"] < 2
+    ]
+
+
 def _also_paused(now: Snapshot, step: NextStepView) -> NextStepView:
     """While only something else is busy, say as well that the comparison is paused."""
     rows = [w for w in _readers(now, "waiting")
@@ -503,9 +533,15 @@ def stage_and_next_step(
                 return "prove", _ask(now, r)
         if step := _asked_otherwise(now):  # it may be how the owner fixed one
             return "prove", step
+        looks = _looking_again(now)
         for r in must:
             if r.status in _BAD:
-                return "prove", _fix(now, r.item)
+                before, failed_once = _is_from_before(now, r.item)
+                if before and looks:
+                    continue  # it may be fixed already
+                return "prove", _check_again(failed_once) if failed_once else _fix(now, r.item)
+        if looks and any(r.status in _BAD for r in must):
+            return "prove", looks
         if signed_out:
             return "prove", _step("wait_for_checks", words=_SIGN_IN_AGAIN)
         if busy:
@@ -527,6 +563,8 @@ def stage_and_next_step(
         return "prove", _about(now, bad) if bad else _step("review_facts")
     if busy:
         return "review", _also_paused(now, _step("wait_for_checks", words=_comparing(now)))
+    if step := _looking_again(now):
+        return "review", step
     if package_approved:
         return "send", _step("send_package")
     if step := _never_compared(now) or _asked_otherwise(now):
@@ -606,22 +644,10 @@ def _evidence_view(row: Row) -> EvidenceView:
     )
 
 
-def _counting(now: Snapshot) -> list[Row]:
-    """The newest answer about each subject that still counts, as ``status.py`` picks them: a log
-    answer replaces the one before it whatever its window."""
-    newest: dict[tuple[str, str, str], Row] = {}
-    for o in now.observations:  # oldest first
-        seen = Observation(o["observation_id"], o["item_id"], o["source"], o["subject"],
-                           o["observation"], o["evidence"])
-        if _is_current(seen, now.basis):
-            newest[o["item_id"], o["source"], "" if o["source"] == "log" else o["subject"]] = o
-    return list(newest.values())
-
-
 def _evidence(now: Snapshot) -> dict[str, list[EvidenceView]]:
     """Per item, the answers its status rests on."""
     shown: dict[str, list[EvidenceView]] = {}
-    for row in _counting(now):
+    for row in compared.counting(now):
         shown.setdefault(row["item_id"], []).append(_evidence_view(row))
     return shown
 
@@ -776,7 +802,7 @@ def _manifest_view(manifest: dict[str, Any]) -> PackageManifestView:
             PackageFileView(**{k: f.get(k) for k in PackageFileView.model_fields}) for f in rows
         ]
 
-    claims = {c["item_id"]: c["words"] for c in manifest["claims"]}
+    claims = {c["item_id"]: c for c in manifest["claims"]}
     return PackageManifestView(
         **{k: manifest[k] for k in (
             "partner_name", "product_name", "track", "cycle_number", "score", "expectations",
@@ -823,11 +849,13 @@ def _manifest_view(manifest: dict[str, Any]) -> PackageManifestView:
         items=[
             PackageItemView(
                 item_id=i["id"], title=i["title"], must_pass=i["must_pass"], status=i["status"],
-                claim=claims.get(i["id"]), unanswered=i.get("unanswered"),
+                claim=claims.get(i["id"], {}).get("words"),
+                claim_from_check=claims.get(i["id"], {}).get("from_check"),
+                unanswered=i.get("unanswered"),
                 evidence=[
                     PackageEvidenceView(
                         source=e["source"], answer=e["observation"], file_id=e.get("file_id"),
-                        moments=e.get("moments", []),
+                        moments=e.get("moments", []), from_check=e.get("from_check"),
                     )
                     for e in i["evidence"]
                 ],
@@ -1033,6 +1061,13 @@ _POINTS_FIRST = (
 )
 
 
+_LOOKING_AGAIN = (
+    "Your logs or your code are still being looked at again in this check. What an earlier check"
+    " found there can have changed, so approve the package once that is done. It holds you up only"
+    " once: if it cannot be done, you can go on without it."
+)
+
+
 def _refusal(code: str, *, words: str | None = None, **more: Any) -> JSONResponse:
     if code not in ANSWERS:
         logger.error("No answer for the refusal %s", code)
@@ -1059,7 +1094,10 @@ class _Route(APIRoute):
             try:
                 return await handle(request)
             except package.CannotSend as exc:
-                words = _POINTS_FIRST if "points_not_confirmed" in exc.stops else None
+                words = (
+                    _POINTS_FIRST if "points_not_confirmed" in exc.stops
+                    else _LOOKING_AGAIN if exc.stops == ["still_checking"] else None
+                )
                 return _refusal(exc.code, words=words, stops=exc.stops)
             except package.SecretFound as exc:
                 return _refusal(exc.code, words=exc.words)
@@ -1378,15 +1416,20 @@ async def stream_validation(validation_id: Id) -> AsyncIterator[ValidationChange
 
 
 @router.post("/{validation_id}/cycles", response_model=ValidationView, status_code=201)
-async def open_cycle(validation_id: Id, request: Request) -> ValidationView:
+async def open_cycle(
+    validation_id: Id, request: Request,
+    everything: Annotated[
+        bool, Query(description="Compare all evidence again, also what did not change")
+    ] = False,
+) -> ValidationView:
     """What a "Check my latest code" button calls: start a new round of checking.
 
     Saving the same repo again keeps the commit that was reviewed, so this is how a newer commit is
     looked at. The new cycle keeps the files, confirmed points, facts, repo, what the partner said,
-    and the answers about what did not change. The logs are searched again. An unsent cycle is
-    closed.
+    and the answers that count. The logs are searched again and the newest commit is looked up, and
+    nothing can be sent before that. An unsent cycle is closed.
     """
-    return await _write(request, record.open_resubmit, validation_id)
+    return await _write(request, record.open_resubmit, validation_id, everything=everything)
 
 
 @router.post("/{validation_id}/questions", response_model=ValidationView, status_code=201)
@@ -1679,7 +1722,7 @@ async def _package_view(db: DbTarget, validation_id: str, request: Request) -> P
         stops=_stops(now),
         approval_ended=ended,
         pages=[PackagePageView(entry=name, html=page) for name, page in pages.items()]
-        if (pages := readable.of(manifest)) is not None else None,
+        if (pages := package.pages_of(manifest)) is not None else None,
         approved_at=_at(settled.get("approved_at")),
         # On an approved row it is when a write began that did not end well
         written_at=_at(settled.get("written_at")) if state == "written" else None,
