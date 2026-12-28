@@ -8895,6 +8895,18 @@
             "title": "Title",
             "description": "Untrusted: only without read_as. The words as they were when it was left out, by the reader or by the partner"
           },
+          "answered": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answered",
+            "description": "False: the partner withdrew the clip before answering this. Null: not known"
+          },
           "file_id": {
             "anyOf": [
               {
@@ -8905,6 +8917,18 @@
               }
             ],
             "title": "File Id"
+          },
+          "clip_withdrawn": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clip Withdrawn",
+            "description": "Its clip was withdrawn, so it is not in this package. Null: not said"
           },
           "start_s": {
             "anyOf": [
@@ -8923,11 +8947,13 @@
         "required": [
           "read_as",
           "title",
+          "answered",
           "file_id",
+          "clip_withdrawn",
           "start_s"
         ],
         "title": "PackageLeftOutPointView",
-        "description": "What the reader saw in a demo of this package, and the partner left out. It stops nothing."
+        "description": "What the reader saw in a demo and is not among the points. Of a demo in this package, or of a\nwithdrawn one that a point is from. It stops nothing."
       },
       "PackageManifestView": {
         "properties": {
@@ -9239,6 +9265,18 @@
             ],
             "title": "File Id"
           },
+          "clip_withdrawn": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clip Withdrawn",
+            "description": "Its clip was withdrawn, so it is not in this package. Null: not said"
+          },
           "start_s": {
             "anyOf": [
               {
@@ -9260,6 +9298,7 @@
           "edited",
           "read_as",
           "file_id",
+          "clip_withdrawn",
           "start_s"
         ],
         "title": "PackagePointView"
@@ -9299,7 +9338,8 @@
                 "must_pass_conflict",
                 "score_too_low",
                 "already_sent",
-                "question_unanswered"
+                "question_unanswered",
+                "points_not_confirmed"
               ]
             },
             "type": "array",
@@ -12218,7 +12258,8 @@
                 "must_pass_conflict",
                 "score_too_low",
                 "already_sent",
-                "question_unanswered"
+                "question_unanswered",
+                "points_not_confirmed"
               ]
             },
             "type": "array",
@@ -12632,7 +12673,8 @@
                 "must_pass_conflict",
                 "score_too_low",
                 "already_sent",
-                "question_unanswered"
+                "question_unanswered",
+                "points_not_confirmed"
               ]
             },
             "type": "array",

@@ -63,7 +63,9 @@ describe("what the package shows", () => {
     const body = (name: string) => new RegExp(`\\ndef ${name}\\([\\s\\S]*?(?=\\n(?:def |async def |class |# ---))`).exec(name === "by_evidence" ? compared : builder)![0];
     const keys = [...["build_manifest", "_withdrawn", "_item_of", "_earlier_contradictions", "moment_times", "by_evidence"].map(body).join("\n").matchAll(/"(\w+)": /g)].map((m) => m[1]);
     const evidence = [...body("_evidence").matchAll(/entry(?:\["(\w+)"\]| = \{([^}]*)\})/g)].flatMap((m) => (m[1] ? [m[1]] : [...m[2].matchAll(/"(\w+)":/g)].map((k) => k[1])));
-    expect([...new Set([...keys, ...evidence])].sort()).toEqual(Object.keys(FIELDS).sort());
+    // The server writes these before the page can show them (#442). The page's own change takes this line out
+    const COMING = ["clip_withdrawn", "answered"];
+    expect([...new Set([...keys, ...evidence])].filter((k) => !COMING.includes(k)).sort()).toEqual(Object.keys(FIELDS).sort());
     const shown = textOf(manifest);
     for (const [field, text] of Object.entries(FIELDS)) expect(shown, field).toContain(text);
   });
