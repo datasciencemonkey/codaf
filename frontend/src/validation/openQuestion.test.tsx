@@ -98,6 +98,59 @@ it("asks in the row of another such item too, before any way to clear it", async
   await waitFor(() => expect(document.querySelector("[data-group=ask]")).toBeNull());
 });
 
+it("shows one unsaved choice wherever its question is, and saves the reason given with it", async () => {
+  const m2m = "connected.oauth.m2m";
+  const { v } = open((v) => {
+    v.evidence[m2m] = [noEvidence({ answer: "contradicts", file_id: "demo1" })];
+    delete v.facts.uses_jdbc;
+  });
+  await heading(/^Answer this first: Does the product connect to Databricks on its own/);
+  const row = document.querySelector<HTMLElement>("[data-group=ask]")!;
+  const head = within(row).getByRole("button", { name: /^Writes to managed tables by default/ });
+  fireEvent.click(head);
+  const places = () => screen.getAllByRole("radiogroup", { name: QUESTION, hidden: true });
+  const chosen = () => places().map((g) => (within(g).getAllByRole("radio", { hidden: true }) as HTMLInputElement[]).map((r) => r.checked));
+  expect(places()).toHaveLength(2);
+  const inRow = places().find((g) => row.contains(g))!;
+  const inList = places().find((g) => !row.contains(g))!;
+  const list = within(inList.closest("form")!);
+
+  fireEvent.click(within(inList).getByRole("radio", { name: "No", hidden: true }));
+  expect(chosen()).toEqual([[false, true], [false, true]]);
+  fireEvent.change(list.getByLabelText(/^Why not/), { target: { value: "From the list." } });
+  fireEvent.click(within(inRow).getByRole("radio", { name: "Yes" }));
+  expect(chosen()).toEqual([[true, false], [true, false]]);
+  fireEvent.click(within(inRow).getByRole("radio", { name: "No" }));
+
+  // The button is off, and a screen reader hears why
+  const why = within(row).getAllByRole("status").find((s) => s.textContent === "Say why not first.")!;
+  expect(why).toBeTruthy();
+  fireEvent.change(within(row).getByLabelText(/^Why not/), { target: { value: "From the row." } });
+  expect(why.isConnected && why.textContent).toBe("");
+  await act(async () => fireEvent.click(within(row).getByRole("button", { name: "Save my answer" })));
+  await waitFor(() => expect(v.facts.writes_data).toMatchObject({ value: false, reason: "From the row." }));
+  // What is left in the list does not replace it with its own reason
+  await act(async () => void fireEvent.submit(inList.closest("form") ?? document.createElement("form")));
+  expect(v.facts.writes_data.reason).toBe("From the row.");
+});
+
+it("forgets an unsaved choice once no form shows its question", async () => {
+  open((v) => (v.evidence["connected.oauth.m2m"] = [noEvidence({ answer: "contradicts", file_id: "demo1" })]));
+  await heading(/^Answer this first: Does the product connect to Databricks on its own/);
+  const answer = () => desk().getAllByRole("radio") as HTMLInputElement[];
+  fireEvent.click(answer()[0]);
+  expect(answer().map((r) => r.checked)).toEqual([true, false]);
+  const go = (hash: string) => act(async () => {
+    window.history.replaceState(null, "", hash);
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+  await go("#validations");
+  await waitFor(() => expect(screen.queryByRole("heading", { level: 3, name: /^Answer this first/ })).toBeNull());
+  await go("#validations/question");
+  await heading(/^Answer this first: Does the product connect to Databricks on its own/);
+  expect(answer().map((r) => r.checked)).toEqual([false, false]);
+});
+
 it("says before the approval which answers were only assumed", async () => {
   open((v) => {
     delete v.facts.uses_jdbc;

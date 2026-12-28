@@ -37,7 +37,7 @@ export function NewCheck({ primary = false }: { primary?: boolean }) {
         Your description, files, confirmed points and answers stay. Every item is checked again, so the score starts over.
         {told > 0 && ` What you told us in words about ${told} ${told === 1 ? "item" : "items"} does not carry over: copy it first if you need it.`}
         {view.next_step.code === "send_package" && " The package you approved is not sent."}
-        {view.sent_at && " What you already sent is not changed."}
+        {view.sent_at && " The package in your outbox stays as it is."}
       </p>
       <div className="fp-val-row fp-val-actions">
         <button ref={cancel} type="button" className="fp-text-btn" disabled={busy} onClick={close}>Cancel</button>

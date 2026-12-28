@@ -33,6 +33,10 @@ On the page (`ItemQuestion` in `QuestionSet.tsx`, `answerFirst` in `questions.ts
 - **A question is once on the page.** `QuestionsPanel` leaves out the one in the step, also from a group with unsaved
   choices: saved later, such a choice would replace the answer given in the step.
 - **Other such items are under "Answer first"**, not "Fix first", with the question in the row and no way to clear them yet.
+- **A choice that is not saved is shared by every form that shows its question (#480)**, by `unsaved` in
+  `QuestionSet.tsx`: an open row and the list cannot hold different ones. The reason is not shared, and goes only with
+  answers given or saved in the same form.
+- **Under "Answer first", only a must-have stops a send.** A sentence about sending has to say so.
 - **`PackageDesk` says before the approval** how many questions had no answer, because the package does not.
 - **To see it:** `npm run dev:fake`, then `#validations/question?fake=validationWaits`. A fake validation that is stuck on
   an item with a question needs that answer in its `facts`, or the step asks for it.
