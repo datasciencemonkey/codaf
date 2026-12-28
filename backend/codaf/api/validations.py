@@ -841,6 +841,23 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
     "volume_role_conflict": (
         409, "One of these volumes was already used for the other role. Choose another volume."
     ),
+    "outbox_not_empty": (
+        409, "The volume for approved packages has something else in it, maybe your uploads, so it"
+        " is not used. Choose a new or empty volume for them. If the deployment set it, ask"
+        " whoever deployed this app."
+    ),
+    "outbox_too_full": (
+        409, "The volume for approved packages has too many files to look through, so it is not"
+        " used. Choose a new or empty volume for them."
+    ),
+    "outbox_not_listed": (
+        409, "The app could not look inside the volume for approved packages, so it is not used."
+        " Ask its owner for READ VOLUME and WRITE VOLUME, or choose another volume."
+    ),
+    "outbox_not_found": (
+        409, "The volume for approved packages is not there, or you cannot see it. Create it"
+        " first, or choose another volume."
+    ),
     "same_volume": (422, "The private volume and the outbox must be two different volumes."),
     "bad_volume_path": (422, "Write the volume as /Volumes/<catalog>/<schema>/<volume>."),
     "unknown_track": (422, "Choose one of the partner types on the screen."),
@@ -1190,6 +1207,12 @@ async def put_settings(body: ValidationSettingsBody, request: Request) -> Valida
     ):
         if fixed is not None and record.parse_volume(asked) != fixed:
             raise RecordError("set_by_deploy")
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        await record.check_volume_roles(conn, body.private_volume, body.outbox_volume)
+        known = await record.is_outbox(conn, body.outbox_volume)
+    if not known:
+        await volumes.check_outbox(body.outbox_volume, **_access(request))
     async with request_db_connection(request) as conn:
         assert conn is not None
         saved = await record.put_settings(conn, **body.model_dump(), updated_by=owner)
@@ -1565,6 +1588,9 @@ async def send_package(
     outbox = await _outbox(pool, request)
     if outbox is None:
         raise RecordError("volumes_not_set")
+    # Before the first write there: the deployment may have set it, or files came since it was saved
+    if not await record.is_outbox(pool, outbox):
+        await volumes.check_outbox(outbox, **access)
     await package.send(
         pool, validation_id, body.manifest_sha256, owner=_owner(request), **deploy,
         read_private=partial(volumes.download, **access),

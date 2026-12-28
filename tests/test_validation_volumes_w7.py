@@ -317,3 +317,117 @@ async def test_a_range_that_makes_no_sense_is_not_sent(start: int, end: int) -> 
 async def test_bytes_from_another_place_are_not_served_as_the_range(reply: httpx.Response) -> None:
     with pytest.raises(PermanentFailure, match="bad_range_reply"):
         await volumes.read_range(PATH, 2, 4, **FakeVolume(lambda request: reply).access)
+
+
+# --- what a volume holds before it becomes the outbox (#445) -----------------------------------
+
+OUTBOX = "/Volumes/main/partner/outbox"
+A, B = "0a" * 16, "f9" * 16
+
+
+def entry(name: str, is_directory: bool | None = False) -> dict[str, Any]:
+    kind = {} if is_directory is None else {"is_directory": is_directory}
+    return {"path": f"{OUTBOX}/{name}", "name": name, **kind}
+
+
+PACKAGES = [entry(f"{A}-{B}.zip"), entry(f"{B}-{A}.zip", None), entry(f"{A}.zip")]
+
+
+async def look(reply: Callable[[httpx.Request], httpx.Response]) -> FakeVolume:
+    fake = FakeVolume(reply)
+    await volumes.check_outbox("/Volumes/Main/partner/outbox", **fake.access)
+    return fake
+
+
+async def looked(status: int = 200, **reply: Any) -> str:
+    """How the volume was refused, or "accepted"."""
+    try:
+        fake = await look(lambda _: httpx.Response(status, **reply))
+    except (RecordError, GatewayError) as error:
+        assert "Volumes" not in repr(error) and TOKEN not in repr(error)
+        return error.code
+    (request,) = fake.requests
+    assert request.method == "GET"
+    assert request.url.path == f"/api/2.0/fs/directories{OUTBOX}"
+    return "accepted"
+
+
+async def test_only_an_empty_volume_or_one_with_only_packages_can_be_the_outbox() -> None:
+    assert await looked(json={}) == await looked(json={"contents": []}) == "accepted"
+    assert await looked(json={"contents": PACKAGES}) == "accepted"
+
+
+@pytest.mark.parametrize("other", [
+    entry("validations", True), entry("report.pdf"), entry(f"{A}-{B}.zip", True),
+    entry(f"{A}-{B}.zip.txt"), entry(f"{A}-{B}.ZIP"), entry(f"{A[:-1]}-{B}.zip"),
+    entry(f"copy {A}-{B}.zip"), entry(f"{A}-{B}.zip\n"), entry("backup.zip"), entry(A), entry(""),
+    {"name": f"{A}.zip"}, {"path": 5}, f"{OUTBOX}/{A}.zip", None,
+], ids=str)
+async def test_anything_else_in_the_volume_refuses_it(other: Any) -> None:
+    assert await looked(json={"contents": [*PACKAGES, other]}) == "outbox_not_empty"
+
+
+@pytest.mark.parametrize(("status", "reply", "code"), [
+    (403, {}, "outbox_not_listed"), (400, {}, "outbox_not_listed"), (302, {}, "outbox_not_listed"),
+    (404, {}, "outbox_not_found"), (401, {}, "http_401"), (429, {}, "http_429"),
+    (503, {}, "http_503"), (200, {"content": b"<html>"}, "outbox_not_listed"),
+    (200, {"json": []}, "outbox_not_listed"),
+    (200, {"json": {"contents": {}}}, "outbox_not_listed"),
+    (200, {"json": {"contents": None}}, "outbox_not_listed"),
+    (200, {"json": {"next_page_token": 5}}, "outbox_not_listed"),
+    (200, {"content": b"[" * 100_000}, "outbox_not_listed"),
+])
+async def test_a_volume_that_cannot_be_listed_is_refused(
+    status: int, reply: dict[str, Any], code: str
+) -> None:
+    assert await looked(status, **reply) == code
+
+
+async def test_every_page_is_looked_at_and_the_first_other_file_ends_it() -> None:
+    pages = {"": (PACKAGES, "p2"), "p2": ([], "p3"), "p3": (PACKAGES, "")}
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        entries, more = pages[request.url.params.get("page_token", "")]
+        return httpx.Response(200, json={"contents": entries, "next_page_token": more})
+
+    assert len((await look(reply)).requests) == 3
+    pages["p3"] = ([entry("notes.md")], "p4")  # there is no p4 to ask for
+    with pytest.raises(RecordError, match="outbox_not_empty"):
+        await look(reply)
+
+
+async def test_a_volume_with_very_many_files_takes_bounded_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked = 0
+
+    def endless(_: httpx.Request) -> httpx.Response:
+        nonlocal asked
+        asked += 1
+        assert asked <= 2 * volumes.MAX_LIST_PAGES
+        return httpx.Response(200, json={"contents": PACKAGES, "next_page_token": "again"})
+
+    with pytest.raises(RecordError, match="outbox_too_full"):
+        await look(endless)
+    assert asked == volumes.MAX_LIST_PAGES
+    full = {"contents": [entry("x" * 255 + ".zip")] * volumes.LIST_PAGE}
+    assert len(httpx.Response(200, json=full).content) < volumes.MAX_LIST_BYTES
+    monkeypatch.setattr(volumes, "MAX_LIST_BYTES", 100)
+    assert await looked(json={"contents": PACKAGES}) == "outbox_not_listed"
+
+
+async def test_a_listing_that_never_ends_is_given_up_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Slow(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            await asyncio.sleep(5)
+            return httpx.Response(200, json={})
+
+    monkeypatch.setattr(volumes, "LIST_SECONDS", 0.05)
+    with pytest.raises(TemporaryFailure, match="timeout"):
+        await volumes.check_outbox(OUTBOX, host=HOST, token=TOKEN, transport=Slow())
+
+
+async def test_looking_at_a_volume_logs_no_path(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.DEBUG):
+        assert await looked(json={}) == "accepted"
+    assert "Volumes" not in caplog.text

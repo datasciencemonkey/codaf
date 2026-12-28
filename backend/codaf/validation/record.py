@@ -281,6 +281,16 @@ async def check_volume_roles(
         raise RecordError("volume_role_conflict")
 
 
+async def is_outbox(db: DbTarget, volume: str) -> bool:
+    """A package was sent there, or was about to be. Until then ``volumes.check_outbox`` looks at
+    what the volume holds: this database may be newer than the volume (#445)."""
+    async with acquire_connection(db) as conn:
+        return await _one(
+            conn, "SELECT 1 AS yes FROM codaf.validation_volume_roles"
+            " WHERE volume = %s AND role = 'outbox'", parse_volume(volume),
+        ) is not None
+
+
 # LOCK ORDER. A transaction takes the locks it needs from this list, always from the top down:
 #   1. the settings row (``_hold_settings``; ``put_settings``)
 #   2. the validation's row (``_lock``, and all that call it); never two validations in one go
