@@ -223,18 +223,18 @@ class _Handlers:
         clip uploaded as ``other`` is watched like a demo."""
         now = await self._snapshot(work)
         file = _file(now, work)
-        items = _unanswered(now, work)
-        if not items:
+        if not _unanswered(now, work):
             return
         content, checked = await self._open(file, token)
         is_clip = checked.duration_s is not None
         source = "demo" if is_clip else record.FILE_SOURCE[file["kind"]]
-        expectations = now.validation["expectations"] or ""
-        points = _confirmed(now, file["file_id"])
-        for item in items:
+        async for now, item in self._each(work):
+            _file(now, work)  # or it was removed meanwhile
+            expectations = now.validation["expectations"] or ""
             if is_clip:
                 answer = await demo.match(
-                    content, checked.duration_s or 0.0, item, expectations, points,
+                    content, checked.duration_s or 0.0, item, expectations,
+                    _confirmed(now, file["file_id"]),
                     media_type=checked.media_type, has_sound=checked.has_sound, **self._as(token),
                 )
             else:
@@ -245,8 +245,7 @@ class _Handlers:
 
     async def repo_review(self, work: Work, token: str, store: Store) -> None:
         now = await self._snapshot(work)
-        items = _unanswered(now, work)
-        if not items:
+        if not _unanswered(now, work):
             return
         async with self._source(now, work, token) as source:
             newest = work.input.get("commit_sha") or await repo_source.resolve_head(source)
@@ -254,7 +253,7 @@ class _Handlers:
             if commit is None:
                 return  # the source changed, or another row reviews this commit
             async with repo_source.commit_tree(source, commit) as tree:
-                for item in items:
+                async for now, item in self._each(work):
                     try:
                         answer = await review.review_item(
                             tree, item, now.validation["expectations"] or "", token=token,
@@ -280,6 +279,8 @@ class _Handlers:
                 window = answer[1].get("window") or f"{today}/{today}"
                 await _observe(store, item_id, "log", window, answer)
 
+        if not items:
+            return
         try:
             found = await log_checks.run_log_check(
                 items, user_agent=work.input.get("user_agent"),
@@ -313,6 +314,18 @@ class _Handlers:
         if now.cycle["cycle_id"] != work.cycle_id or not now.is_open:
             raise WorkEnded
         return now
+
+    async def _each(self, work: Work) -> AsyncIterator[tuple[Snapshot, dict[str, Any]]]:
+        """The row's items one by one, with the record as it is at that moment: an answer given
+        meanwhile can rule an item out, and its model call would be for nothing."""
+        given: set[str] = set()
+        while True:
+            now = await self._snapshot(work)
+            item = next((i for i in _unanswered(now, work) if i["id"] not in given), None)
+            if item is None:
+                return
+            given.add(item["id"])
+            yield now, item
 
     async def _open(self, file: Row, token: str) -> tuple[bytes, CheckedFile]:
         """The stored file, checked against what was uploaded every time it is read.
@@ -401,11 +414,13 @@ def _file(now: Snapshot, work: Work, *, state: str | None = "checked") -> Row:
 
 
 def _unanswered(now: Snapshot, work: Work) -> list[dict[str, Any]]:
-    """The row's items that it has no answer for yet, whatever that answer was about."""
+    """The row's items that count and that it has no answer for yet, whatever that was about."""
     answered = {o["item_id"] for o in now.observations if o["work_id"] == work.work_id}
     wanted = set(work.input.get("item_ids") or ()) - answered
-    items = now.checklist.items if now.checklist else ()
-    return [item.model_dump(mode="json") for item in items if item.id in wanted]
+    return [
+        r.item.model_dump(mode="json") for r in now.results
+        if r.item.id in wanted and r.status != "not_applicable"
+    ]
 
 
 def _confirmed(now: Snapshot, file_id: str | None = None) -> list[dict[str, Any]]:

@@ -1337,7 +1337,18 @@ class ValidationWorkView(View):
         description="log_check: items that could not be checked, also while it waits for others."
         " Null when there are none"
     )
+    tries_again_at: str | None = Field(
+        description="When a paused row goes on by itself. With an error_code it hit a temporary"
+        " problem; without one there was nothing to read yet"
+    )
     updated_at: str
+
+
+class ComparisonView(View):
+    """How far the comparison of the evidence with the checklist is."""
+
+    items_compared: int
+    items_to_compare: int = Field(description="All of them, the compared ones included")
 
 
 class AlertView(View):
@@ -1359,6 +1370,9 @@ class ValidationView(ValidationProgress):
     expectations_confirmed_at: str | None
     user_agent_product: str | None = Field(description="What the logs are searched for")
     stops: list[ValidationStop] = Field(description="Everything that keeps can_send false")
+    comparison: ComparisonView | None = Field(
+        description="Null when nothing is being compared. It changes with every answer"
+    )
     cycle: ValidationCycleView
     items: list[ChecklistItemView] = Field(description="Empty until a track is confirmed")
     facts: list[FactView]

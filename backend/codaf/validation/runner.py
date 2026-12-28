@@ -58,7 +58,9 @@ AT_ONCE = 2
 MAX_ATTEMPTS = 5  # crashes one row may be part of
 MAX_POLLS = 24
 POLL_SECONDS = 3600.0
-RETRY_SECONDS = (60.0, 300.0, 900.0)  # a row's temporary errors
+# A row's temporary errors. Most are over in seconds (a dropped connection, a busy model). A limit
+# per minute has passed by the second try. The last two are for an outage. 21 minutes in all.
+RETRY_SECONDS = (10.0, 60.0, 300.0, 900.0)
 PASS_RETRY_SECONDS = (5.0, 30.0, 120.0)  # a pass that ended in an error, such as a lost database
 LEASE_RETRY_SECONDS = 30.0  # another process holds the lease, as in a redeploy
 LEASE_RETRIES = 10
@@ -78,8 +80,11 @@ LATE_RETRY_SECONDS = 900.0
 # A date the database says is not quite due yet must not be asked about in a tight loop
 MIN_TIMER_SECONDS = 1.0
 
-# Whether a row's work still counts: its cycle is open, and the file it reads was not withdrawn
-_LIVE = """(c.sent_at IS NULL AND c.closed_at IS NULL AND NOT EXISTS (
+# Whether a row's work still counts: its cycle is open and has the checklist the row is about, and
+# the file it reads was not withdrawn
+_LIVE = """(c.sent_at IS NULL AND c.closed_at IS NULL
+  AND COALESCE(w.input ->> 'checklist' = c.checklist, w.input ->> 'checklist' IS NULL)
+  AND NOT EXISTS (
     SELECT 1 FROM codaf.validation_files f
     WHERE f.file_id = w.input ->> 'file_id' AND f.state IN ('removed', 'rejected')))"""
 
@@ -621,10 +626,11 @@ class ValidationRunner:
             self._changed(row["validation_id"])
 
     async def _run_ready(self, fence: _Fence) -> None:
-        """Run rows until none is ready. A kick meanwhile fills a free place at once: a small
-        file must not wait for a long video that is being read beside it."""
+        """Run rows until none is ready. A kick meanwhile, or a row that is due again, fills a
+        free place at once: neither must wait for a long video that is being read beside it."""
         running: set[asyncio.Task[None]] = set()
         kicked = asyncio.create_task(self._wake.wait())
+        due: asyncio.Task[None] | None = None
         again = False
         try:
             while True:
@@ -632,18 +638,28 @@ class ValidationRunner:
                     running.add(asyncio.create_task(self._run_row(fence, work)))
                 if not running:
                     return
+                if due is not None:
+                    due.cancel()
+                    due = None
+                # With no free place, the end of a row comes first anyway
+                if len(running) < AT_ONCE and (wait := await self._next_row()) is not None:
+                    due = asyncio.create_task(self._clock.sleep(max(wait, MIN_TIMER_SECONDS)))
+                timers = {kicked} if due is None else {kicked, due}
                 done, _ = await asyncio.wait(
-                    {*running, kicked}, return_when=asyncio.FIRST_COMPLETED
+                    {*running, *timers}, return_when=asyncio.FIRST_COMPLETED
                 )
                 running -= done
-                for task in done - {kicked}:
+                for task in done - timers:
                     task.result()
                 if kicked in done:
                     self._wake.clear()
                     kicked, again = asyncio.create_task(self._wake.wait()), True
+                if done & timers:
                     await self._reclaim_and_wake(fence)
         finally:
             kicked.cancel()
+            if due is not None:
+                due.cancel()
             if again:
                 self._wake.set()  # it still is one more pass
             for task in running:
@@ -659,7 +675,8 @@ class ValidationRunner:
                     f"""
                     UPDATE codaf.validation_work w
                     SET state = CASE WHEN {_LIVE} THEN 'running' ELSE 'cancelled' END,
-                        leader_epoch = %s, error_code = NULL, updated_at = NOW()
+                        leader_epoch = %s, error_code = NULL, updated_at = NOW(),
+                        input = w.input - 'again'
                     FROM codaf.validation_cycles c
                     WHERE c.cycle_id = w.cycle_id AND w.work_id = (
                       SELECT work_id FROM codaf.validation_work WHERE state = 'ready'
@@ -791,14 +808,19 @@ class ValidationRunner:
         polls: int | None = None,
         retries: int | None = None,
     ) -> None:
+        """Work that was added while the row ran (``again``) may have come too late for this run,
+        so then it is ready once more instead of over."""
         async with fence.tx(lock_seconds=MOVE_LOCK_SECONDS) as tx:
             await tx.execute(
-                "UPDATE codaf.validation_work SET state = %s, waiting_for = %s,"
+                "UPDATE codaf.validation_work SET state = CASE WHEN %s::text IN"
+                " ('done', 'cancelled') AND input ? 'again' THEN 'ready' ELSE %s END,"
+                " waiting_for = %s,"
                 " due_at = NOW() + make_interval(secs => %s), error_code = %s,"
                 " polls = COALESCE(%s, polls), retries = COALESCE(%s, retries),"
                 " leader_epoch = NULL, updated_at = NOW() WHERE work_id = %s AND state = 'running'"
                 " AND leader_epoch = %s",
-                (state, waiting_for, seconds, error, polls, retries, work.work_id, fence.epoch),
+                (state, state, waiting_for, seconds, error, polls, retries, work.work_id,
+                 fence.epoch),
             )
         self._changed(work.validation_id)
 
@@ -863,6 +885,17 @@ class ValidationRunner:
                 else:
                     self._changed(row["validation_id"])
         return good
+
+    async def _next_row(self) -> float | None:
+        """Seconds until the first paused row is due, by the database's clock. Only read, so it
+        needs no fence."""
+        async with self._db.connection() as conn:
+            (row,) = await _rows(
+                conn,
+                "SELECT EXTRACT(EPOCH FROM min(due_at) - NOW())::float8 AS seconds"
+                " FROM codaf.validation_work WHERE state = 'waiting' AND waiting_for = 'time'",
+            )
+        return row["seconds"]
 
     async def _next_date(self, fence: _Fence, *, ahead_only: bool = False) -> float | None:
         """Seconds until the earliest date, by the database's clock: it also decides what is due.
