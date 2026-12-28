@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from codaf.part import AgentPart, Part
 from codaf.validation.prompt import VALIDATION_SYSTEM_PROMPT
+from codaf.validation.startup import ValidationRuntime
 
 
 class ValidationAgent(AgentPart):
@@ -12,4 +13,4 @@ class ValidationAgent(AgentPart):
     system_prompt = VALIDATION_SYSTEM_PROMPT
 
 
-PART = Part(name="validation", agent=lambda _ctx: ValidationAgent())
+PART = Part(name="validation", agent=lambda _ctx: ValidationAgent(), runtime=ValidationRuntime)

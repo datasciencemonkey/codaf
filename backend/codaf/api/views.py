@@ -1310,6 +1310,11 @@ class FileView(View):
     received_at: str
 
 
+class WorkItemErrorView(View):
+    item_id: str
+    error_code: str
+
+
 class ValidationWorkView(View):
     """One piece of background work of this cycle."""
 
@@ -1324,6 +1329,14 @@ class ValidationWorkView(View):
     )
     file_id: str | None
     error_code: str | None
+    needs: str | None = Field(
+        description="What to ask an admin for, when access is missing: a sentence, or the exact"
+        " SQL to run. It can name the owner, so show it only to them"
+    )
+    failed_items: list[WorkItemErrorView] | None = Field(
+        description="log_check: items that could not be checked, also while it waits for others."
+        " Null when there are none"
+    )
     updated_at: str
 
 

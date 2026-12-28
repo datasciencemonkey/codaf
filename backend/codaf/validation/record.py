@@ -31,6 +31,7 @@ from psycopg_pool import AsyncConnectionPool
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.github.public_repo import repo_slug
 from codaf.validation.checklist import Checklist, Item, current_version, load_checklist, load_ref
+from codaf.validation.log_checks import CHECKS
 from codaf.validation.status import Basis, ItemResult, Observation, can_send, evaluate, score
 
 Row = dict[str, Any]
@@ -1018,6 +1019,14 @@ async def request_check(db: DbTarget, validation_id: str, *, owner: str) -> list
     """The owner pressed Check: create work for everything that is not settled yet."""
     async with _tx(db) as conn:
         _, cycle = await _lock_open(conn, validation_id, owner)
+        # Do not leave the owner waiting out a pause after an error. Logs that have no rows yet
+        # have no error, and keep their hour.
+        await conn.execute(
+            "UPDATE codaf.validation_work SET state = 'ready', waiting_for = NULL, due_at = NULL,"
+            " updated_at = NOW() WHERE cycle_id = %s AND state = 'waiting'"
+            " AND waiting_for = 'time' AND error_code IS NOT NULL",
+            (cycle["cycle_id"],),
+        )
         return await create_work_for(conn, "check", cycle_id=cycle["cycle_id"])
 
 
@@ -1270,10 +1279,10 @@ def _plan(event: Event, now: Snapshot, file_id: str | None) -> list[tuple[str, d
     def read_file(fid: str, everything: bool) -> list[tuple[str, dict[str, Any]]]:
         """Compare one checked file with the checklist, once a track is confirmed."""
         file = checked[fid]
-        source = FILE_SOURCE.get(file["kind"])
-        # No reader takes a clip that was uploaded as `other`
+        # A clip is watched like a demo, whatever it was uploaded as
         is_clip = (file["media_type"] or "").startswith("video/")
-        if source is None or (source != "demo" and is_clip):
+        source = "demo" if is_clip else FILE_SOURCE.get(file["kind"])
+        if source is None:
             return []
         items = _items_to_check(now, source, everything=everything)
         kind = "match_evidence" if source == "demo" else "read_diagram"
@@ -1287,8 +1296,12 @@ def _plan(event: Event, now: Snapshot, file_id: str | None) -> list[tuple[str, d
 
     def search_logs(everything: bool) -> list[tuple[str, dict[str, Any]]]:
         product = now.validation["user_agent_product"]
-        items = _items_to_check(now, "log", everything=everything) if product else []
-        given = {"user_agent": product, "checklist": ref, "target": f"{ref}|{product}",
+        # Only what a query can decide; without a User-Agent, only what is not found by it
+        items = [
+            i for i in _items_to_check(now, "log", everything=everything)
+            if i in CHECKS and (product or not CHECKS[i].tables)
+        ]
+        given = {"user_agent": product, "checklist": ref, "target": f"{ref}|{product or ''}",
                  "item_ids": items}
         return [("log_check", given)] if items else []
 
