@@ -1119,6 +1119,7 @@ ValidationStatus = Literal[
 ValidationStop = Literal[
     "track_not_confirmed", "expectations_not_confirmed", "no_demo", "no_diagram",
     "must_pass_failed", "must_pass_conflict", "score_too_low", "already_sent",
+    "question_unanswered",
 ]
 ValidationFileKind = Literal["demo", "diagram", "repo_bundle", "other"]
 EvidenceSource = Literal["repo", "log", "demo", "diagram", "document", "partner"]
@@ -1158,13 +1159,18 @@ class NextStepView(View):
         "describe_expectations", "upload_demo", "upload_diagram", "wait_for_files",
         "wait_for_demo", "confirm_points", "confirm_track", "fix_item", "prove_item",
         "wait_for_checks", "check_again", "review_facts", "review_package", "send_package",
-        "wait_for_databricks",
+        "wait_for_databricks", "answer_question",
     ] = Field(
         description="check_again: a check failed or never ran, and only the owner's Check starts it"
     )
     text: str
     who: Literal["you", "app", "databricks"] = Field(description="Who acts next")
-    item_id: str | None = Field(description="The checklist item, for fix_item and prove_item")
+    item_id: str | None = Field(
+        description="The checklist item, for fix_item, prove_item and answer_question"
+    )
+    fact_id: str | None = Field(
+        description="The question to answer, for answer_question. item_id applies only if it is yes"
+    )
 
 
 class ValidationProgress(View):
