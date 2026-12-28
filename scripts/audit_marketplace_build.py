@@ -74,6 +74,9 @@ LABS_ONLY_FLAGS = {
 LABS_TARGET = "dev"
 # #373: a listing boots from app.yaml, so the edition is written there, exactly once and "false"
 OFF_IN_APP_YAML = "CODAF_DEVELOPER_MODE"
+# #448: exactly this. Without it a version that never started replaces a working one, and
+# /api/health/ready would fail an install that is up but not ready. 300 s is the maximum.
+APP_YAML_HEALTH_CHECK = {"path": "/api/health", "timeout_seconds": 300}
 MANIFEST_NAMES = frozenset({"manifest.yaml", "manifest.yml"})  # at the root, any case
 # #348: a Marketplace listing boots from app.yaml, so these never appear there, not even "false"
 ABSENT_FROM_APP_YAML = ("CODAF_ENABLE_RUN_TERMINAL", "CODAF_ENABLE_LOCAL_TERMINAL")
@@ -260,6 +263,10 @@ def _audit_app_yaml_flags(app_yaml: dict[str, Any]) -> list[str]:
     variants = [e for e in env if e.get("name") == "CODAF_BUILD_VARIANT"]
     if len(variants) != 1 or str(variants[0].get("value")).strip().lower() != "marketplace":
         errors.append('app.yaml env must set CODAF_BUILD_VARIANT exactly once, to "marketplace"')
+    if app_yaml.get("health_check") != APP_YAML_HEALTH_CHECK:
+        errors.append(
+            "app.yaml health_check must be exactly path: /api/health and timeout_seconds: 300"
+        )
     return errors
 
 

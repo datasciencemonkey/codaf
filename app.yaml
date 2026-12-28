@@ -7,6 +7,12 @@ command:
   - -m
   - codaf.server
 
+# Databricks waits for a 2xx here before it switches to a new version (#448). The app listens only
+# when its migrations are done. Never /api/health/ready: a locked install must still get its screen.
+health_check:
+  path: /api/health
+  timeout_seconds: 300
+
 env:
   - name: PYTHONPATH
     value: backend
