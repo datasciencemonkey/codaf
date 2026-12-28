@@ -118,9 +118,11 @@ _STEPS: Final[dict[str, tuple[Literal["you", "app", "databricks"], str]]] = {
     ),
     "review_package": ("you", "Read exactly what will be sent, then approve it."),
     "send_package": ("you", "Send the package you approved."),
+    # Nothing tells Databricks, so it is still the partner's turn, until a receipt exists (#381)
     "wait_for_databricks": (
-        "databricks",
-        "Ready for Databricks to review. A partner engineer makes the final decision.",
+        "you",
+        "Databricks does not have your package yet. Tell your Databricks partner contact, often"
+        " your partner engineer, that it is ready.",
     ),
 }
 
@@ -420,6 +422,13 @@ def stage_and_next_step(
     return "review", _step("review_package")
 
 
+def sent_path(now: Snapshot) -> str | None:
+    """Where the package that was sent is: a file in the partner's own outbox. An approved row can
+    have a path too, from a send that failed."""
+    row = now.package
+    return row["outbox_path"] if row is not None and row["state"] == "written" else None
+
+
 # --- Views ------------------------------------------------------------------------------------
 
 _V = TypeVar("_V", bound=View)
@@ -567,6 +576,7 @@ def validation_view(
             NotComparedView(**n) for n in compared.by_evidence(compared.not_compared(now))
         ],
         check_note=_check_note(now),
+        package_path=sent_path(now),
         outbox_leftover=leftover,
         cycle=ValidationCycleView(
             cycle_id=cycle["cycle_id"],
@@ -1397,6 +1407,7 @@ async def _package_view(db: DbTarget, validation_id: str, request: Request) -> P
         approved_at=_at(settled.get("approved_at")),
         # On an approved row it is when a write began that did not end well
         written_at=_at(settled.get("written_at")) if state == "written" else None,
+        package_path=sent_path(now),
     )
 
 
