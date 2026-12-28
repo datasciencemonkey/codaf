@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi, type FakeApi } from "../api/fake";
 import { FloorShell } from "../floor/FloorShell";
+import { waysFor } from "./Item";
 import { atAbout, gapsOf, stepRetriesAt, waitsOf } from "./waits";
 import { noEvidence, validationView } from "../api/fake/validations.fake";
 
@@ -428,4 +429,18 @@ it("offers to reload when the sign-in has expired, and says nothing about waitin
   await open("signedOut");
   expect(within(desk()).getByRole("button", { name: "Reload the page" })).toBeTruthy();
   expect(within(desk()).queryByText(/updates by itself/)).toBeNull();
+});
+
+it("opens the logs last once two searches failed, unless they are what speaks against the item", () => {
+  const ways = (states: string[], against = false) => {
+    const v = view("behind");
+    const row = { ...v.work[0], kind: "log_check" as const, file_id: null };
+    v.work = states.map((state) => ({ ...row, state: state as typeof row.state }));
+    const item = { ...v.items.find((i) => i.item_id === "connected.telemetry.sql")!, status: "open" as const };
+    return waysFor(v, { ...item, evidence: against ? [noEvidence({ answer: "contradicts", source: "log" })] : [] });
+  };
+  expect(ways(["failed"])).toEqual(["log", "repo", "tell"]);
+  expect(ways(["failed", "failed"])).toEqual(["repo", "log", "tell"]);
+  expect(ways(["failed", "failed", "done"])).toEqual(["log", "repo", "tell"]);
+  expect(ways(["failed", "failed"], true)[0]).toBe("log");
 });

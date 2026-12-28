@@ -508,7 +508,7 @@ export function validationRoutes(world: ValidationsWorld, changed: (id: string) 
     (m: RegExpMatchArray, body: Body, query: URLSearchParams): Answer => {
       const v = world.list.find((x) => x.id === decodeURIComponent(m[1]));
       if (!v) return GONE;
-      if (v.sentAt) return refuse(409, "no_open_cycle", "This was already sent. Start a new check to change anything.");
+      if (v.sentAt) return refuse(409, "no_open_cycle", "A package of this check is already in your outbox. Start a new check to change anything.");
       const refused = change(v, m, body, query);
       if (refused) return refused;
       changed(v.id);
@@ -627,7 +627,7 @@ export function validationRoutes(world: ValidationsWorld, changed: (id: string) 
     ["POST", on("/package/send"), (m, body) => {
       const v = world.list.find((x) => x.id === decodeURIComponent(m[1]));
       if (!v) return GONE;
-      if (v.sent && v.sent.manifest_sha256 !== body.manifest_sha256) return refuse(409, "no_open_cycle", "This was already sent. Start a new check to change anything.");
+      if (v.sent && v.sent.manifest_sha256 !== body.manifest_sha256) return refuse(409, "no_open_cycle", "A package of this check is already in your outbox. Start a new check to change anything.");
       if (v.sent) return { status: 200, body: v.sent };
       const told = world.sendAnswers;
       world.sendAnswers = null;
