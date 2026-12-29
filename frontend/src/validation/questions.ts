@@ -106,9 +106,6 @@ export function mention(factId: string, view: ValidationView): Omit<Mentioned, "
   return told ? { word: told, at: null } : null;
 }
 
-/** The description has the word for this, whatever it says about it. */
-export const namedIn = (factId: string, view: Pick<ValidationView, "expectations">) => Object.hasOwn(WORDS, factId) && WORDS[factId].test(view.expectations ?? "");
-
 export function questionsFor(view: ValidationView): Questions {
   const out: Questions = { ask: [], mentioned: [], answered: [] };
   for (const fact of view.facts) {

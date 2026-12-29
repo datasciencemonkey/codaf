@@ -1,13 +1,15 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import agentState from "../../../backend/codaf/validation/agent_state.py?raw";
+import serverWords from "../../../backend/codaf/validation/interview_words.py?raw";
 import builtOn from "../../../backend/codaf/validation/checklists/built_on.v1.json";
 import connected from "../../../backend/codaf/validation/checklists/connected_isv.v1.json";
 import sharing from "../../../backend/codaf/validation/checklists/delta_sharing.v1.json";
 import mcp from "../../../backend/codaf/validation/checklists/mcpm.v2.json";
+import { LIST_WORDS } from "../api/fake/interview.fake";
 import type { PartnerType, ValidationView } from "../api/validations";
 import { FRAMEWORK_PAGE, reviewedAgainst, REVIEWS_PAGE } from "./framework";
-import { clipsInWords, ONLY_IF, OTHER_PART, planText, recordingPlan, recordingQuestions } from "./recording";
+import { clipsInWords, ONLY_IF, OTHER_PART, planText, recordingPlan } from "./recording";
 
 // What to record, before the first upload (#449), from the checklists the server really has. In node,
 // because only there may a test read a file outside frontend/.
@@ -29,7 +31,6 @@ function viewOf(track: PartnerType, { answers = {}, says = "" }: { answers?: Rec
 const all = (track: PartnerType) => Object.fromEntries(LISTS[track].facts.map((f) => [f.id, true]));
 const shotsOf = (view: ValidationView) => recordingPlan(view).parts.flatMap((p) => p.shots);
 const ids = (view: ValidationView) => shotsOf(view).map((s) => s.item.item_id);
-const asked = (view: ValidationView) => recordingQuestions(view).map((f) => f.fact_id);
 
 describe("the plan", () => {
   it.each(TYPES)("shows every %s item that a demo can show, with words for the camera, answered or not", (track) => {
@@ -58,15 +59,6 @@ describe("the plan", () => {
     const others = LISTS[track].items.filter((i) => !i.id.endsWith(".diagram") && i.proof.length > 0 && !i.proof.some((g: string[]) => g.includes("demo"))).map((i) => i.title);
     expect(recordingPlan(viewOf(track, { answers: all(track) })).elsewhere.flatMap((e) => e.titles)).toEqual(expect.arrayContaining(others));
     expect(planText(recordingPlan(viewOf(track, { answers: all(track) })), viewOf(track))).not.toContain("An architecture diagram");
-  });
-
-  it("asks at most three questions that most products can answer, and a rare one only when it is named", () => {
-    expect(asked(viewOf("connected_isv"))).toEqual(["has_users", "touches_data", "uses_genie"]);
-    expect(asked(viewOf("connected_isv", { says: "A person signs in and it shows Genie answers." }))).toEqual(["touches_data", "runs_unattended", "writes_data"]);
-    expect(asked(viewOf("connected_isv", { says: "It may use Lakebase later." }))).toEqual(["uses_lakebase", "has_users", "touches_data"]);
-    expect(asked(viewOf("built_on"))).toEqual(["uses_genie", "is_agent"]);
-    expect(asked(viewOf("delta_sharing"))).toEqual(["embeds_sharing"]);
-    expect(asked(viewOf("mcpm"))).toEqual([]);
   });
 
   it("keeps sign-in in sight without an answer, takes away what a no rules out, and names the rest", () => {
@@ -100,4 +92,8 @@ it("says what the review is based on in the agent's own words, for every type", 
   const server = agentState.replace(/"\s*\n\s*"/g, "");
   for (const type of [null, ...TYPES]) expect(server).toContain(`"${reviewedAgainst(type)}"`);
   for (const page of [FRAMEWORK_PAGE, REVIEWS_PAGE]) expect(server).toContain(`"${page}"`);
+});
+
+it("has the lines of the card (#568) in the server's own words on the fake backend", () => {
+  for (const [fact, words] of Object.entries(LIST_WORDS)) expect(serverWords).toContain(`"${fact}": "${words}"`);
 });

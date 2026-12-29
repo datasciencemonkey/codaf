@@ -5,6 +5,7 @@ import { createFakeApi, type FakeApi } from "../api/fake";
 import { noEvidence } from "../api/fake/validations.fake";
 import { FloorShell } from "../floor/FloorShell";
 import { ONLY_READ } from "./Item";
+import { ON_ITS_WAY_MS } from "./UnseenList";
 
 // The validation screens (#379) on the fake backend, through the real client.
 
@@ -55,10 +56,17 @@ describe("from nothing to a demo", () => {
     await next("Say in your own words what the integration should do.");
     expect(window.location.hash).toMatch(/^#validations\/val_/);
     const id = window.location.hash.split("/")[1];
-    type("What it does with Databricks", "A person signs in and queries tables.");
+    await screen.findByRole("textbox", { name: /^What it does with Databricks/ });
+    type(/^What it does with Databricks/, "A person signs in and queries tables.");
+    const pick = await screen.findByRole("radio", { name: /^Connected product/ });
+    await act(async () => void fireEvent.click(pick));
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Run SQL on Databricks" }));
     type("The User-Agent your product sends (optional)", "SomeDriver/3 (Acme_Sync/1.2)");
     expect(screen.getByText(/We will look for Acme_Sync/)).toBeTruthy();
-    await press("Save the description");
+    await press("Show the summary");
+    await screen.findByRole("button", { name: "Accept" });
+    await act(async () => new Promise((done) => setTimeout(done, ON_ITS_WAY_MS + 50))); // in sight long enough to count as read
+    await press("Accept");
     const title = await next(/^Upload a recording/);
     expect(world(api, id)).toMatchObject({ userAgent: "Acme_Sync", expectations: "A person signs in and queries tables." });
     // The keyboard goes with the step
@@ -100,18 +108,16 @@ describe("from nothing to a demo", () => {
     await press("No, leave it out");
     await screen.findByText("4 of 4, at 1:11");
     await press("Yes, that is right");
-    await next(/^Confirm the partner type/);
+    // Three things are enough: what comes next is the package
+    await next(/^Read exactly what will be sent/);
     expect(world(api, id).points.map((p) => [p.state, p.title.slice(0, 10)])).toEqual([
       ["confirmed", "Signs in t"], ["confirmed", "Lists only"], ["dismissed", "Runs a SQL"], ["confirmed", "Writes the"],
     ]);
     // A reworded one is the partner's, over what we had written (#442)
     await press(/^Show/);
-    const reworded = screen.getByText("Lists only the tables it was given").closest("li")!;
+    const reworded = within(screen.getByRole("region", { name: "Your demo" })).getByText("Lists only the tables it was given").closest("li")!;
     expect(reworded.textContent).toMatch(/givenYour wordsLists the catalogs.*Agent-written text/);
-    fireEvent.click(screen.getByRole("radio", { name: /^Connected product/ }));
-    await press("Confirm Connected product");
-    // Three things are enough: what comes next is the package
-    await next(/^Read exactly what will be sent/);
+    await press(/^Review/);
     await waitFor(() => expect(lava().length).toBe(1));
     expect(((await screen.findByRole("button", { name: "Approve this package" })) as HTMLButtonElement).disabled).toBe(false);
   });

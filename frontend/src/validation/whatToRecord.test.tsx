@@ -1,9 +1,10 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi, type FakeApi } from "../api/fake";
 import { FloorShell } from "../floor/FloorShell";
 import { FRAMEWORK, FRAMEWORK_PAGE, reviewedAgainst, REVIEWS_PAGE } from "./framework";
+import { ON_ITS_WAY_MS } from "./UnseenList";
 
 
 describe("before the first upload", () => {
@@ -15,10 +16,6 @@ describe("before the first upload", () => {
   const press = async (name: string | RegExp) => {
     const found = await screen.findByRole("button", { name });
     await act(async () => fireEvent.click(found));
-  };
-  const pick = async (question: RegExp, answer: string) => {
-    const group = await desk().findByRole("radiogroup", { name: question });
-    fireEvent.click(within(group).getByRole("radio", { name: answer }));
   };
   const copied = vi.fn(async () => {});
 
@@ -33,7 +30,7 @@ describe("before the first upload", () => {
     window.history.replaceState(null, "", window.location.pathname);
   });
 
-  it("tells what the review is based on, asks at most three questions, and turns the answers into a plan", async () => {
+  it("tells what the review is based on, and what to record, and leads to the card for what depends on it", async () => {
     const api = createFakeApi("validations");
     open(api, "/record");
     const link = await screen.findByRole("link", { name: new RegExp(`^${FRAMEWORK.replace(/[()]/g, "\\$&")}`) });
@@ -42,26 +39,11 @@ describe("before the first upload", () => {
     expect(screen.queryByRole("checkbox")).toBeNull();
     // The recording can be chosen at any time, and stays the one Lava fill
     expect((await desk().findByRole("button", { name: "Choose a recording" })).className).toContain("fp-next-action");
-    expect(desk().getAllByRole("radiogroup").length).toBe(3);
-    expect(desk().queryByRole("heading", { name: "What to record" })).toBeNull();
     // Above everything else in the step, for whoever has one already
     expect(document.querySelector(".fp-val-upload")!.compareDocumentPosition(document.querySelector(".fp-val-plan")!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
 
-    // Saved one by one: the questions stay until the last one is saved
-    await pick(/show answers from Genie/, "Yes");
-    await pick(/on its own/, "No");
-    fireEvent.change(desk().getByRole("textbox", { name: /^Why not/ }), { target: { value: "Not used." } });
-    const second = "PUT /api/validations/record/facts/runs_unattended";
-    api.fake.world.failures[second] = { status: 503, body: { detail: { code: "database_unavailable", message: "Try again." } } };
-    await press("Save answers");
-    await desk().findByText("1 of 2 answers saved. The rest are still here.");
-    delete api.fake.world.failures[second];
-    await press("Save the rest");
-    const title = await desk().findByRole("heading", { name: "What to record" });
-    expect(document.activeElement).toBe(title);
     expect(desk().queryByRole("radiogroup")).toBeNull();
-    expect(desk().getByRole("heading", { name: "Genie and agents" })).toBeTruthy();
-    expect(desk().getByText(/open the link\.$/).textContent).toContain("Only a recording can show this.");
+    expect(desk().getByText(/^Only if your product does this/)).toBeTruthy();
     // Code and logs are named in one place, and right there it says that they are not needed
     const others = desk().getByText(/^\d+ things a video cannot show$/).closest("details")!;
     expect(others.textContent).toContain("You can share these later. You do not need to.With your code or your logs");
@@ -73,15 +55,19 @@ describe("before the first upload", () => {
     expect(text).toMatch(/^What to record for Acme Scribe\n\nShow the product being connected[^\n]*\nRecord one short clip/);
     expect(text).toContain("up to 24 MB. All clips together: up to 15 minutes.");
     expect(text).toContain("\n1. Connect it to Databricks\n- ");
-  });
 
-  it("goes to the plan when the questions are skipped, and stays there after a reload", async () => {
-    const { unmount } = open(createFakeApi("validations"), "/record");
-    await press("Skip to the list");
-    expect(document.activeElement).toBe(await desk().findByRole("heading", { name: "What to record" }));
-    unmount();
-    open(createFakeApi("validations"), "/record");
-    await screen.findByRole("heading", { name: "What to record" });
+    // The card opens with its fields, and what it says is in the plan
+    await press("Say what it does");
+    fireEvent.click(await screen.findByRole("checkbox", { name: /^Show answers from Genie/ }));
+    await press("Show the summary");
+    await screen.findByRole("button", { name: "Accept" });
+    await act(async () => new Promise((done) => setTimeout(done, ON_ITS_WAY_MS + 50))); // in sight long enough to count as read
+    await press("Accept");
+    expect(await desk().findByRole("heading", { name: "Genie and agents" })).toBeTruthy();
+    expect(desk().getByText(/open the link\.$/).textContent).toContain("Only a recording can show this.");
+    expect(desk().queryByText(/^Only if your product does this/)).toBeNull();
+    expect(desk().queryByRole("button", { name: "Say what it does" })).toBeNull();
+    await waitFor(() => expect(document.activeElement?.id).toBe("val-next"));
   });
 
   it("gives a short general plan without a type, and the type's own once it is chosen", async () => {
@@ -89,17 +75,17 @@ describe("before the first upload", () => {
     await screen.findByRole("heading", { name: /^Upload a recording/ });
     await desk().findByText("Use it the way a customer would.");
     expect(document.querySelector(".fp-val-basis")!.textContent).toContain("Each partner type has a checklist here.");
-    // The keyboard goes into the form, back to its button, and on to what the choice brings
     await press("Choose your partner type");
-    expect((document.activeElement as HTMLInputElement).type).toBe("radio");
-    await press("Cancel");
-    expect(document.activeElement).toBe(desk().getByRole("button", { name: "Choose your partner type" }));
-    await press("Choose your partner type");
-    fireEvent.click(desk().getByRole("radio", { name: /^Connected product/ }));
-    await press("Confirm Connected product");
-    expect(document.activeElement).toBe(await desk().findByRole("heading", { name: /questions? first$/ }));
+    const type = await screen.findByRole("radio", { name: /^Connected product/ });
+    expect((document.activeElement as HTMLElement).textContent).toBe("Acme Loader, by Acme");
+    await act(async () => void fireEvent.click(type));
+    await screen.findByRole("checkbox", { name: "Use Lakebase" });
+    await press("Show the summary");
+    await screen.findByRole("button", { name: "Accept" });
+    await act(async () => new Promise((done) => setTimeout(done, ON_ITS_WAY_MS + 50))); // in sight long enough to count as read
+    await press("Accept");
+    expect(await desk().findByRole("heading", { name: "Connect it to Databricks" })).toBeTruthy();
     expect(desk().queryByText("Use it the way a customer would.")).toBeNull();
-    expect(desk().getByRole("button", { name: "Choose a recording" })).toBeTruthy();
   });
 
   it("links the page about the reviews too, for a type that the framework's own page does not name", async () => {

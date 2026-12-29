@@ -63,7 +63,7 @@ it("names on one line each what a partner must know before approving, and says n
 it.each(["review", "approved", "sent", "record"])("says no sentence twice: %s", async (id) => {
   open(id);
   await screen.findByRole("region", { name: /^(Read exactly|Send the package|Your package was|Upload a recording)/ });
-  if (id === "record") await click(await screen.findByRole("button", { name: "Skip to the list" }));
+  if (id === "record") await screen.findByRole("heading", { name: "What to record" });
   else await screen.findByText(/^(The pages Databricks reads|You approved this|Show it)/);
   expect(twice()).toEqual([]);
 });
@@ -104,7 +104,7 @@ it("says what a change of the description does, only where there is something to
   open("review");
   await click(await screen.findByRole("button", { name: /^Describe/ }));
   const note = /^After a change you may be asked/;
-  await click(await screen.findByRole("button", { name: "Change it" }));
+  await click(await within(await screen.findByRole("region", { name: "What your product does" })).findByRole("button", { name: "Change something" }));
   expect(screen.getByText(note)).toBeTruthy();
   expect(screen.queryByText(/^Three or four sentences do/)).toBeNull(); // in its place
   cleanup();
@@ -142,8 +142,7 @@ it("shows a copied question once, and what stays in a new check only where one s
 
 it("keeps what depends on the product under one line of the recording list", async () => {
   open("record");
-  await click(await screen.findByRole("button", { name: "Skip to the list" }));
-  const line = screen.getByText(/^Only if your product does this/);
+  const line = await screen.findByText(/^Only if your product does this/);
   const fold = line.closest("details")!;
   expect(fold.open).toBe(false);
   expect(main()).not.toMatch(/\nIf /);
