@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { createPortal } from "react-dom";
 import type { PackageView } from "../api/validations";
 import { Overlay } from "../floor/Overlay";
 
@@ -43,12 +42,9 @@ function Sheet({ page, first }: { page: Page; first: boolean }) {
           </div>
         </div>
       )}
-      {createPortal(
-        <Overlay open={whole} kind="sheet" title={titleOf(page)} onClose={() => setWhole(false)}>
-          {whole && <div className="fp-val-whole"><Paper page={page} /></div>}
-        </Overlay>,
-        document.body
-      )}
+      <Overlay open={whole} kind="sheet" title={titleOf(page)} onClose={() => setWhole(false)}>
+        {whole && <div className="fp-val-whole"><Paper page={page} /></div>}
+      </Overlay>
     </details>
   );
 }

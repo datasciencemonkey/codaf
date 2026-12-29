@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useOverlayPresence } from "../motion/useMotion";
 import { CloseIcon, SearchIcon } from "./Icons";
+import { ModalHost } from "./Modal";
+import { useModal } from "./useModal";
 
 export interface PaletteCommand {
   id: string;
@@ -43,11 +46,8 @@ export function CommandPalette({ open, onClose, commands }: Props) {
     );
   }, [commands, query]);
 
-  useEffect(() => {
-    if (open) {
-      setTimeout(() => inputRef.current?.focus(), 0);
-    }
-  }, [open]);
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  useModal({ isOpen: open, hostRef, focusRef: inputRef, onClose });
 
   useEffect(() => {
     if (activeIndex >= filtered.length) {
@@ -69,91 +69,91 @@ export function CommandPalette({ open, onClose, commands }: Props) {
 
   const execute = (cmd: PaletteCommand | undefined) => {
     if (!cmd) return;
-    onClose();
+    // Closed first, all the way: a command may move the focus, and the page is inert until then
+    flushSync(onClose);
     cmd.run();
   };
 
   return (
-    <div
-      ref={backdropRef}
-      className="codaf-palette-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Command Palette"
-      data-testid="command-palette"
-      inert={!open}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div ref={panelRef} className="codaf-palette">
-        <div className="codaf-palette-head">
-          <SearchIcon size={16} />
-          <input
-            ref={inputRef}
-            aria-label="Filter commands"
-            placeholder="Go to a view or a repo's runs, or run an action..."
-            value={query}
-            onChange={(e) => {
-              // Enter runs the best (first) match: a row hovered before typing never keeps the
-              // selection (Chrome fires mouseenter on rows that open under a resting pointer)
-              setQuery(e.target.value);
-              setActiveIndex(0);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                e.preventDefault();
-                onClose();
-              } else if (e.key === "ArrowDown") {
-                e.preventDefault();
-                setActiveIndex((i) => (filtered.length ? (i + 1) % filtered.length : 0));
-              } else if (e.key === "ArrowUp") {
-                e.preventDefault();
-                setActiveIndex((i) =>
-                  filtered.length ? (i - 1 + filtered.length) % filtered.length : 0
-                );
-              } else if (e.key === "Enter") {
-                e.preventDefault();
-                execute(filtered[activeIndex]);
-              }
-            }}
-          />
-          <button
-            type="button"
-            className="btn-ghost btn-icon"
-            aria-label="Close command palette"
-            onClick={onClose}
-          >
-            <CloseIcon size={15} />
-          </button>
-        </div>
+    <ModalHost hostRef={hostRef} isOpen={open}>
+      <div
+        ref={backdropRef}
+        className="codaf-palette-backdrop"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Command Palette"
+        data-testid="command-palette"
+        inert={!open}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+      >
+        <div ref={panelRef} className="codaf-palette">
+          <div className="codaf-palette-head">
+            <SearchIcon size={16} />
+            <input
+              ref={inputRef}
+              aria-label="Filter commands"
+              placeholder="Go to a view or a repo's runs, or run an action..."
+              value={query}
+              onChange={(e) => {
+                // Enter runs the best (first) match: a row hovered before typing never keeps the
+                // selection (Chrome fires mouseenter on rows that open under a resting pointer)
+                setQuery(e.target.value);
+                setActiveIndex(0);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setActiveIndex((i) => (filtered.length ? (i + 1) % filtered.length : 0));
+                } else if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setActiveIndex((i) =>
+                    filtered.length ? (i - 1 + filtered.length) % filtered.length : 0
+                  );
+                } else if (e.key === "Enter") {
+                  e.preventDefault();
+                  execute(filtered[activeIndex]);
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="btn-ghost btn-icon"
+              aria-label="Close command palette"
+              onClick={onClose}
+            >
+              <CloseIcon size={15} />
+            </button>
+          </div>
 
-        <div className="codaf-palette-list" role="listbox">
-          {filtered.length === 0 ? (
-            <div className="codaf-palette-empty">No matching commands for “{query}”.</div>
-          ) : (
-            filtered.map((cmd, idx) => (
-              <button
-                key={cmd.id}
-                type="button"
-                role="option"
-                aria-selected={idx === activeIndex}
-                className={`codaf-palette-item ${idx === activeIndex ? "is-selected" : ""}`}
-                title={cmd.label}
-                onMouseEnter={() => setActiveIndex(idx)}
-                onClick={() => execute(cmd)}
-              >
-                <span className="codaf-palette-label">
-                  <span className="codaf-palette-group">{cmd.group}</span>
-                  <span className="codaf-palette-text">{cmd.label}</span>
-                </span>
-                {cmd.hint && <span className="codaf-palette-hint">{cmd.hint}</span>}
-                {cmd.shortcut && <kbd className="codaf-kbd">{cmd.shortcut}</kbd>}
-              </button>
-            ))
-          )}
+          <div className="codaf-palette-list" role="listbox">
+            {filtered.length === 0 ? (
+              <div className="codaf-palette-empty">No matching commands for “{query}”.</div>
+            ) : (
+              filtered.map((cmd, idx) => (
+                <button
+                  key={cmd.id}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === activeIndex}
+                  className={`codaf-palette-item ${idx === activeIndex ? "is-selected" : ""}`}
+                  title={cmd.label}
+                  onMouseEnter={() => setActiveIndex(idx)}
+                  onClick={() => execute(cmd)}
+                >
+                  <span className="codaf-palette-label">
+                    <span className="codaf-palette-group">{cmd.group}</span>
+                    <span className="codaf-palette-text">{cmd.label}</span>
+                  </span>
+                  {cmd.hint && <span className="codaf-palette-hint">{cmd.hint}</span>}
+                  {cmd.shortcut && <kbd className="codaf-kbd">{cmd.shortcut}</kbd>}
+                </button>
+              ))
+            )}
+          </div>
         </div>
       </div>
-    </div>
+    </ModalHost>
   );
 }
