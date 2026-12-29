@@ -65,15 +65,14 @@ Code: `frontend/src/validation/`, `frontend/src/api/validations.ts`. Tests: `scr
   waits for. In the package everything is shown, open, before the approval; null is an older package.
 - **`check_note` takes the place of "Check again"**: null shows the button, text shows the note. The server leaves it
   null when a search of the logs failed. "Check my logs" at an item stays, because it only searches the logs.
-- **No package during `check_again` in the review stage.** The server's words can say "you can still send", so
-  the step adds that the package comes after the check. After a check that failed the step moves on by itself.
+- **`check_again` is only about a file that could not be checked (#567).** What was not compared is a sentence in the review step.
 - **The title can have the count already** ("3 of 8 items done."), also when the server adds a pause to it. `COUNT`
   in `NextStepDesk.tsx` knows it, and the lines below then leave it out.
 - **Item ids can be older than the checklist:** `titlesOf` in `words.ts` gives titles, and says how many are gone.
 - **A test about a time runs at noon:** just before midnight "in 5 minutes" names the next day.
-- **A wait can end with "check again."** when a person has to start a warehouse or ask for access. `asksToCheck`
-  knows it by those words, a test holds them to the server's, and the step then has the button.
-- **To see every wait:** `npm run dev:fake`, then `#validations?fake=validationWaits`.
+- **The review step's words can name "check again" or a reload.** `namesCheck` and `namesReload` know them, a test holds them to
+  the server's, and "Your checks" then has the button.
+- **To see every wait:** `npm run dev:fake`, then `#validations?fake=validationWaits`. What waits behind a step is with the full checklist.
 - **What the review is based on is written twice** (#449): `framework.ts` and `agent_state.py`. A test compares
   them. The wording is held to Databricks' public review page for each type; never say that a checklist covers the framework.
 - **What to record** (`recording.ts`): the checklist says which items count and what proves them, and `FILM` has the
