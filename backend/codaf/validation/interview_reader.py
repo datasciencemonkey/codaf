@@ -33,10 +33,12 @@ from codaf.validation.interview import (
     Summary,
     Talk,
     may_ask,
+    message_with,
     summary,
     taken_back,
     were_said,
     with_doubts,
+    with_the_noes,
 )
 from codaf.validation.interview_words import LIST_WORDS
 
@@ -69,6 +71,11 @@ _RULES: Final = (
     " do not know the name: a notebook or a script on a cluster is Python, a run or a pipeline in"
     " the workspace is a job, a database inside Databricks is Lakebase, and a page that explains"
     " data in words, takes prompts or answers questions can be Genie.\n"
+    "\"check\" names the message that a no comes from. Read all of it. Doubt the line also if"
+    " \"partner said\" is no answer to exactly this line, or if any sentence of that message tells"
+    " of a case in which the product does it, even without a word such as \"but\": \"It doesn't run"
+    " unattended. Refreshes happen at 2am with a stored credential.\" A short or loosely worded no"
+    " is still a no.\n"
     "Each message shows what it was asked. A plain answer to that question is about that question"
     " and says nothing against an earlier line. But \"we are building it\" and the like are no"
     " plain answer to a yes or no question: they can be an addition to the no before, so doubt"
@@ -133,10 +140,20 @@ def _shown(talk: Talk, drafted: Summary) -> str:
         question = f"the question just before was about: {about}" if about else "no question before"
         blocks.append(data(f"message {number}, {question}", message.text))
         before = asked.get(message.turn_id, ())
+    noes = {f: a.quote for f, a in talk.draft.answers.items()
+            if (a.waits or a.value == "no") and a.source in ("said", "description")}
+
+    def check(fact: str) -> dict[str, str]:
+        if fact not in noes:
+            return {}
+        number = message_with(talk, noes[fact])
+        return {"check": f"message {number}" if number else "the partner's own description"}
+
     lines = [
         json.dumps({
             "id": fact, "product does this": says, "what": LIST_WORDS[fact],
             "partner said": line.quote if fact == line.fact_ids[0] else None,
+            **check(fact),
         }, ensure_ascii=False)
         for says, part in (("no", drafted.does_not), ("yes", drafted.does))
         for line in part for fact in line.fact_ids
@@ -157,13 +174,15 @@ def with_second_look(
     cannot come back when the agent sends its old note again. ``next_question`` does not know of
     this question: a doubt is asked about although its point was asked before.
 
-    Without a second look (``None``) fixed words decide which noes the next message took back.
+    A no that waited for the second reader holds now. Without a second look (``None``) it stays "not
+    clear yet", and fixed words decide which of the others the next message took back.
     """
+    before = with_the_noes(talk.draft) if doubts else talk.draft
     doubts = doubts or Doubts(taken_back(talk), tip=False)
     # Only questions that the summary has, so that no answer is made up for another type's
     known = {f.id for f in checklist.facts} if checklist else talk.draft.answers.keys()
     facts = doubts.facts & known
-    draft = with_doubts(talk.draft, facts, may_ask=False, at=at)
+    draft = with_doubts(before, facts, may_ask=False, at=at)
     if doubts.tip:
         draft = replace(draft, tip=None)
     if not may_ask(talk):

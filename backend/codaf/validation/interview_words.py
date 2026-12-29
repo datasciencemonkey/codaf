@@ -246,6 +246,13 @@ _ONLY_MAYBE = re.compile(
     r"|later|roadmap|may|maybe|might|could|perhaps|possibly|probably|depends|optional(?:ly)?"
     r"|unsure|not (?:sure|certain)|no idea|(?:do not|don't|dont|not) know|i (?:think|guess))\b"
 )
+# A limit, which ``_ONLY_MAYBE`` does not have: a yes can have one
+_ONLY_THERE = re.compile(
+    # "No, only metadata" names what it does do
+    r"(?:^|[,;:.-] ?)(?:only|just)\b"
+    r"|\b(?:(?:only|just) (?:for|in|on|by|with|when|during)|most(?:ly)?|usually|normally|generally"
+    r"|yet|but|however|until|currently|today|now|by default|believe)\b"
+)
 _BARE_NO = re.compile(
     r"(?:no|nope|nah|never|not at all|not really)"
     r"(?:,? (?:we|it|they) (?:[a-z]+n't|do not|does not))?"
@@ -282,6 +289,14 @@ def no_or_unknown(sentence: str) -> bool:
     """The whole answer is a no, or that they do not know."""
     text = plain(sentence).strip(" .,;:!?")
     return bool(_BARE_NO.fullmatch(text) or _DO_NOT_KNOW.search(text))
+
+
+def says_no(sentence: str) -> bool:
+    """It has a word of denial, and none of an exception, a limit or a doubt. Whether it is a no
+    to this thing is for the second reader."""
+    text = plain(sentence)
+    return bool(_SAYS_NO.search(text)) and not (
+        _ONLY_MAYBE.search(text) or _ONLY_THERE.search(text) or text.rstrip().endswith("?"))
 
 
 def half_no(sentence: str, fact_id: str | None = None) -> bool:

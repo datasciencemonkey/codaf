@@ -413,7 +413,7 @@ def _edited(before: Interview, card: Card) -> Talk:
     at, answers, hints = datetime.now(UTC).isoformat(), dict(draft.answers), dict(draft.hints)
     for fact, value in card.choices.items():
         kept = answers.get(fact)
-        if kept is not None and kept.value == value:
+        if kept is not None and kept.value == value and not kept.waits:
             continue  # with their own words, or where the demo shows it
         answers[fact] = Answer(
             value, "card", None, kept.file_id if kept else None, kept.at_s if kept else None, at)

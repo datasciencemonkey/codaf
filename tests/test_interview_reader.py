@@ -27,6 +27,7 @@ from codaf.validation.interview import (
     Talk,
     summary,
     take,
+    with_the_noes,
 )
 from codaf.validation.interview_reader import Doubts, read_again, with_second_look
 from test_validation_rewording_514 import replies
@@ -191,6 +192,30 @@ def test_a_doubtful_tip_goes_and_without_a_second_look_fixed_words_decide() -> N
     [genie] = with_second_look(talk := _talk("Sorry, that was wrong."), None, CONNECTED, at="x")[1]
     assert genie == GENIE and GENIE in _on_the_list(talk)
     assert with_second_look(_talk(LATER), None, CONNECTED, at="later")[1] == ()
+
+
+async def test_a_no_that_waits_holds_only_after_the_second_look() -> None:
+    said = "It has no service principal. Refreshes happen at 2am with a stored credential."
+    talk = Talk(Draft(track="connected_isv", description="Acme"), (Heard("t0", said),))
+    draft, _ = take(talk, [Given("runs_unattended", "no", "It has no service principal")],
+                    points=(), turn_id="t0", at="now")
+    talk = replace(talk, draft=draft)
+    assert draft.answers["runs_unattended"].waits
+    card = summary(replace(talk, draft=with_the_noes(draft)), CONNECTED)
+    sent: list[Any] = []
+    doubts = await read_again(talk, card, host="https://workspace.example.com", token="t",
+                              transport=replies(_reply(), sent))
+    # The reader is told which line to check, and where
+    lines = [line for line in json.dumps(sent[0]).split("\\n") if "check" in line and "id" in line]
+    assert any("runs_unattended" in line and "message 1" in line for line in lines)
+
+    def value(found: Doubts | None) -> tuple[str, bool]:
+        after = with_second_look(talk, found, CONNECTED, at="x")[0].answers["runs_unattended"]
+        return after.value, after.waits
+
+    assert value(doubts) == ("no", False)
+    assert value(Doubts(frozenset({"runs_unattended"}), tip=False)) == ("unclear", False)
+    assert value(None) == ("unclear", True)
 
 
 async def test_the_words_are_looked_for_in_a_thread(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -19,6 +19,7 @@ from tests.test_validation_record_w2 import OWNER, _new, _upload
 from codaf.a2ui.engine import A2UIEngine
 from codaf.agentbricks.agent import AgentBricksMainAgent
 from codaf.agentbricks.store import AGENTBRICKS_SCHEMA, build_engine
+from codaf.api.validation_interview import _interview_view
 from codaf.interfaces.main_agent import MainAgentTurn
 from codaf.validation import interview_store as store
 from codaf.validation import interview_tool, record
@@ -515,3 +516,25 @@ def test_the_turn_says_which_validation_is_open() -> None:
     for odd in ("", "../x", "a\x00", "x" * 129, 7):
         with pytest.raises(ValueError):
             TurnRequest(prompt="x", validation_id=odd)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("reads", [True, False])
+async def test_a_no_in_other_words_is_on_the_card_with_its_quote_once_it_was_read(
+    rig: Rig, reads: bool
+) -> None:
+    if not reads:
+        rig.reads = lambda talk, card: None
+    words = "There's no AI agent acting on its own."
+    await rig.says(FIRST, KNOWN)
+
+    async def line() -> tuple[str, str | None]:
+        card = _interview_view(await rig.now())
+        return next((part, one.quote) for part in ("does", "does_not", "not_clear")
+                    for one in getattr(card, part) if "is_agent" in one.fact_ids)
+
+    reply = await rig.says(words, _answer("is_agent", "no", words))
+    assert not reply["not_noted"]
+    assert rig.read_with or await line() == ("not_clear", words)
+    while not rig.read_with:
+        reply = await rig.says("I don't know.", {"tip": "Show the sync."}, {})
+    assert await line() == ("does_not" if reads else "not_clear", words)

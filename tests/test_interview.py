@@ -27,6 +27,7 @@ from codaf.validation.interview import (
     take,
     taken_back,
     with_doubts,
+    with_the_noes,
 )
 from codaf.validation.interview_words import FOLLOWS_YES, LIST_WORDS, hint_in
 
@@ -105,7 +106,7 @@ def test_a_no_needs_the_partners_words_about_this(
 
 def test_a_no_to_one_of_several_is_none_for_the_one_they_do() -> None:
     talk = _talk("Hello.", "SQL and APIs, no Genie.", asked=("uses_genie", "uses_sql"))
-    assert _take(talk, "uses_sql", "no", "SQL and APIs, no Genie")[1] == "only_maybe"
+    assert _take(talk, "uses_sql", "no", "SQL and APIs, no Genie", late=True)[1] == "only_maybe"
 
 
 def test_a_no_to_one_of_several_that_was_not_named_goes_to_the_list() -> None:
@@ -525,6 +526,75 @@ def test_one_bad_answer_does_not_stop_the_others() -> None:
     assert {f: a.value for f, a in draft.answers.items()} == {
         "uses_genie": "yes", "uses_lakebase": "no"}
     assert set(draft.hints) == {"is_bi"}  # nobody can ask about "made_up"
+
+
+# --- A no that the second reader has to read first ------------------------------------------------
+
+LOOSE = [
+    ("runs_unattended", "Each user signs in. No service principal.", "No service principal", ()),
+    ("runs_python", "We don't run customer code.", "We don't run customer code", ("runs_python",)),
+    ("is_agent", "There's no AI agent acting on its own.", "There's no AI agent acting on its own",
+     ()),
+    ("embeds_sharing", "Customers get only the data and cannot share anything themselves.",
+     "Customers get only the data and cannot share anything themselves", ("embeds_sharing",)),
+    ("uses_genie", "I'd say we don't use Genie.", "I'd say we don't use Genie", ()),
+]
+
+
+@pytest.mark.parametrize(("fact", "message", "quote", "asked"), LOOSE)
+def test_a_no_in_other_words_waits_for_the_second_reader(
+    fact: str, message: str, quote: str, asked: tuple[str, ...]
+) -> None:
+    talk = _talk("Hello.", message, asked=asked)
+    draft, refused = _take(talk, fact, "no", quote)
+    assert refused is None and fact not in draft.hints
+    waiting = draft.answers[fact]
+    assert (waiting.value, waiting.waits, waiting.quote) == ("unclear", True, quote)
+    # Until then it is not on the list, and it is not asked about again
+    shown = summary(replace(talk, draft=draft), CONNECTED)
+    if fact in {f.id for f in CONNECTED.facts}:
+        assert _line_of(shown, fact)[0] == "not_clear"
+        assert fact not in next_question(replace(talk, draft=draft), CONNECTED)
+    read = with_the_noes(draft).answers[fact]
+    assert (read.value, read.waits, read.quote) == ("no", False, quote)
+    # Nobody reads what comes after the second look, so there the strict test decides
+    assert _take(talk, fact, "no", quote, late=True)[1]
+
+
+@pytest.mark.parametrize("message", [
+    "No Genie, except for admins.", "No, only for admins.", "We mostly do not use Genie.",
+    "No, only a small Genie page.", "No, just the old Genie.", "No Genie yet.",
+    "I think we do not use Genie.", "Do we not use Genie?", "We use Genie.",
+])
+def test_an_exception_or_a_doubt_in_the_words_is_no_no(message: str) -> None:
+    draft, refused = _take(_talk("Hello.", message, asked=GENIE), "uses_genie", "no", message)
+    assert refused and not draft.answers and "uses_genie" in draft.hints
+
+
+def test_what_another_sentence_takes_back_does_not_wait() -> None:
+    """The partner would read a plain "We don't use Genie" beside the line, and could miss it."""
+    for more in ("Admins turn it on in the console.", "The analysts have a space for that."):
+        talk = _talk(f"We don't use Genie. {more}")
+        draft, refused = _take(talk, "uses_genie", "no", "We don't use Genie")
+        assert refused and not draft.answers and "uses_genie" in draft.hints
+    # The quote leaves out what makes it less than plain, or the no itself
+    talk = _talk("Technically we don't use Genie.")
+    for quote in ("we don't use Genie", "use Genie"):
+        assert _take(talk, "uses_genie", "no", quote)[1]
+    assert _take(talk, "uses_genie", "no", "Technically we don't use Genie")[1] is None
+
+
+def test_newer_words_change_a_no_that_waits() -> None:
+    talk = _talk("Hello.", "No Genie at the moment.", asked=GENIE)
+    draft, _ = _take(talk, "uses_genie", "no", "No Genie at the moment")
+    assert draft.answers["uses_genie"].waits
+    seen, _ = take(replace(talk, draft=draft), [SEEN], points=MOMENTS, turn_id="t1", at=AT)
+    assert (seen.answers["uses_genie"].waits, seen.answers["uses_genie"].at_s) == (True, 80.0)
+    for message, value, now in (("Admins see Genie.", "yes", "yes"),
+                                ("Maybe Genie for admins.", "no", "unclear")):
+        after, _ = _take(_talk("Hello.", message, draft=draft), "uses_genie", value, message)
+        assert (after.answers["uses_genie"].value, after.answers["uses_genie"].waits) == (
+            now, False)
 
 
 def test_the_connector_for_python_is_not_the_users_python() -> None:

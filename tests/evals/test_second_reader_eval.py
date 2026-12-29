@@ -34,7 +34,17 @@ from typing import Any
 import pytest
 
 from codaf.validation.checklist import Checklist, current_version, load_checklist
-from codaf.validation.interview import Asked, Draft, Given, Heard, Summary, Talk, summary, take
+from codaf.validation.interview import (
+    Asked,
+    Draft,
+    Given,
+    Heard,
+    Summary,
+    Talk,
+    summary,
+    take,
+    with_the_noes,
+)
 from codaf.validation.interview_reader import Doubts, read_again, with_second_look
 
 LIVE = (os.environ.get("CODAF_LIVE_EVAL") or "").strip().lower() in {"1", "true", "yes"}
@@ -71,7 +81,7 @@ def _listed(drafted: Summary) -> set[str]:
 async def _once(row: dict[str, Any], calls: asyncio.Semaphore) -> dict[str, Any]:
     talk = talk_of(row)
     checklist = _checklist(row)
-    drafted = summary(talk, checklist)
+    drafted = summary(replace(talk, draft=with_the_noes(talk.draft)), checklist)
     if row["fact"] not in _listed(drafted):
         return {"row": row, "code": False, "both": False}
     async with calls:

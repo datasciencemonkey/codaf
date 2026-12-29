@@ -39,6 +39,7 @@ from codaf.validation.interview import (
     summary,
     take,
     were_said,
+    with_the_noes,
 )
 from codaf.validation.interview_reader import Doubts, read_again, with_second_look
 from codaf.validation.interview_skills import skill_text
@@ -321,7 +322,8 @@ def _ask_about(talk: Talk, checklist: Checklist | None, before: tuple[str, ...])
     draft = talk.draft
     if before:
         fields = {TYPE: draft.track, DESCRIPTION: draft.description, USER_AGENT: draft.user_agent}
-        waiting = {f for line in summary(talk, checklist).not_clear for f in line.fact_ids}
+        waiting = {f for line in summary(talk, checklist).not_clear for f in line.fact_ids
+                   if f not in draft.answers or not draft.answers[f].waits}
         left = tuple(p for p in before if (fields[p] is None if p in fields else p in waiting))
         if left:
             return left
@@ -443,7 +445,8 @@ async def _look_again(
     """The talk is over: the second reader reads it, once. With what it makes the agent ask, and
     their earlier words about that. The card is ready in any case."""
     seen = interview.talk
-    doubts = await second_reader(seen, interview.summary)
+    doubts = await second_reader(seen, summary(
+        replace(seen, draft=with_the_noes(seen.draft)), interview.checklist))
     if doubts is not None:  # what they chose on the card can be newer than what they said
         doubts = replace(doubts, facts=frozenset(
             f for f in doubts.facts

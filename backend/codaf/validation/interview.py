@@ -37,6 +37,7 @@ from codaf.validation.interview_words import (
     hints_at,
     no_or_unknown,
     plain,
+    says_no,
 )
 from codaf.validation.log_checks import CHECKS
 
@@ -59,6 +60,8 @@ class Answer:
     file_id: str | None
     at_s: float | None
     heard_at: str
+    # "unclear" until the second reader has read it, and then a no: see ``with_the_noes``
+    waits: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -246,7 +249,8 @@ def _find(given: Given, places: Sequence[_Place], points: Sequence[Row]) -> _Fou
 def _why_not(
     given: Given, found: _Found | None, places: Sequence[_Place], *, late: bool
 ) -> str | None:
-    """The code of ``Refused``, or None: it counts."""
+    """The code of ``Refused``, "waits" for a no that the second reader has to read first, or None:
+    it counts."""
     fact = given.fact_id
     if fact not in LIST_WORDS:
         return "unknown"
@@ -265,6 +269,13 @@ def _why_not(
         again = late and any(takes_back(fact, _message(p.text)) for p in places[:found.age])
         return "only_maybe" if again else None
     about = asked or any(hints_at(fact, s) for s in found.sentences)
+    # Its wording is not plain, and the partner reads that in the quote beside the line. What only
+    # the rest of the message shows they could miss, so then it stays open
+    if about and not late and all(
+        says_no(" ".join(words)) and not is_no(fact, words, range(len(words)), asked=asked)
+        for words in (found.sentences, [plain(given.quote)])
+    ):
+        return "waits"
     return "only_maybe" if about and half else "not_about_this"
 
 
@@ -272,11 +283,12 @@ def _stands(answer: Answer | None) -> bool:
     """The partner said it, or chose it on the card. The demo does not change that. "I don't know"
     and a doubt are open to it."""
     return answer is not None and answer.source != "demo" and not (
-        answer.value == "unclear" and answer.source in ("said", "description"))
+        not answer.waits and answer.value == "unclear" and answer.source in ("said", "description"))
 
 
 def _opened(answer: Answer, at: str) -> Answer:
-    return replace(answer, value="unclear", source="said", quote=None, heard_at=at)
+    return replace(
+        answer, value="unclear", source="said", quote=None, heard_at=at, waits=False)
 
 
 def take(
@@ -287,6 +299,10 @@ def take(
 
     ``points`` are the demo's moments, each with ``clip_withdrawn`` (``record.clip_withdrawn``).
     A refused answer becomes a hint, so it is asked or stays open.
+
+    A no that passes the strict test of ``interview_noes`` is a no at once. When its own
+    words do not pass, it waits: it is not clear until the second reader has read it, and stays
+    so when no reader ran.
 
     Whether a later message takes a no back is for the second reader, or for ``taken_back`` when it
     did not run. ``late``: it has read the talk already, so nobody reads this message again. Then a
@@ -311,7 +327,20 @@ def take(
     for one, found, code in sorted(judged, key=_weight):
         _merge(answers, hints, one, found, code, at)
     return replace(talk.draft, answers=answers, hints=hints), tuple(
-        Refused(one.fact_id, code) for one, _, code in judged if code)
+        Refused(one.fact_id, code) for one, _, code in judged if code and code != "waits")
+
+
+def with_the_noes(draft: Draft) -> Draft:
+    """The draft with each no that waits: what the second reader reads, and what holds after it."""
+    return replace(draft, answers={
+        f: replace(a, value="no", waits=False) if a.waits else a
+        for f, a in draft.answers.items()})
+
+
+def message_with(talk: Talk, quote: str | None) -> int:
+    """The number of the newest message with this quote, from 1. 0: it is in the description."""
+    return next((i for i in range(len(talk.heard), 0, -1)
+                 if _quoted(quote, _readable(talk.heard[i - 1].text))), 0)
 
 
 def taken_back(talk: Talk) -> frozenset[str]:
@@ -333,10 +362,12 @@ def taken_back(talk: Talk) -> frozenset[str]:
         if answer.value == "no" and answer.source != "card" and is_back(f, answer.quote))
 
 
-def _weight(judged: tuple[Given, _Found | None, str | None]) -> tuple[int, bool, int]:
-    """The last one stays: the newest words, then what holds, then a no in the same words."""
+def _weight(judged: tuple[Given, _Found | None, str | None]) -> tuple[int, int, int]:
+    """The last one stays: the newest words, then what holds, then a no that waits, then a no in the
+    same words."""
     one, found, code = judged
-    return -(found.age if found else 0), code is None, ("unsure", "yes", "no").index(one.value)
+    holds = {None: 2, "waits": 1}.get(code, 0)
+    return -(found.age if found else 0), holds, ("unsure", "yes", "no").index(one.value)
 
 
 def _merge(
@@ -351,21 +382,21 @@ def _merge(
         # The partner is believed. Where the demo shows it stays beside their answer
         if code is None:
             answers[fact] = replace(kept, file_id=found.file_id, at_s=found.at_s)
-    elif code is None:
+    elif code in (None, "waits"):
         if kept and kept.source == "demo" and one.value == "unsure":
             return  # they do not know, and the demo shows it
         clip = kept if kept and one.point_id is None else found
         hints.pop(fact, None)
         answers[fact] = Answer(
-            "unclear" if one.value == "unsure" else one.value, found.place.source, quote,
-            clip.file_id, clip.at_s, at)
+            "unclear" if code or one.value == "unsure" else one.value, found.place.source, quote,
+            clip.file_id, clip.at_s, at, waits=code is not None)
     elif kept is None:
         others = found.place.answers - {fact} if found else ()
         if one.value == "no" and others and only_others(fact, found.message, others):
             return  # "Only SQL": the partner confirms the others in the list
         hints[fact] = quote if found else ""  # never words that nobody said
     elif code == "only_maybe" and kept.source != "demo" and (
-        kept.value == "no" or (kept.value, one.value) == ("yes", "no")
+        kept.value == "no" or kept.waits or (kept.value, one.value) == ("yes", "no")
     ):
         # Newer words with a doubt: a no does not stand, and neither does a yes after half a no
         answers[fact] = _opened(kept, at)
@@ -530,6 +561,7 @@ def with_doubts(draft: Draft, doubts: Collection[str], *, may_ask: bool, at: str
             hints[fact] = quote or ""
         else:
             hints.pop(fact, None)
-            answers[fact] = replace(before, value="unclear", heard_at=at) if before else Answer(
+            answers[fact] = replace(
+                before, value="unclear", heard_at=at, waits=False) if before else Answer(
                 "unclear", "said", None, None, None, at)
     return replace(draft, answers=answers, hints=hints)
