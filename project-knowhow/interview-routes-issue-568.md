@@ -8,7 +8,7 @@ are in [`interview-draft-issue-568.md`](interview-draft-issue-568.md).
 
 - **"Fill it in myself" needs two saves.** A new validation has no type, so its card has no lines. Save `track` first: the reply
   has a line for every question of that type. Then save the texts and a choice for every fact id, then press.
-- **Show the card that came back from the last save, and press with its `digest`.** The digest of a card before a save is old.
+- **Show the card that came back from the last save, and press with its `digest`.** The digest of a card before a save is old. The reply of a save can be a newer card than the one that was saved from, with lines this page never showed: never keep your own lines and take only the digest.
 - **A line can have two fact ids** (Genie, Genie One). A no is a no to each. A yes is one to the first: send only that, and
   the other comes back as a line of its own.
 - **Null or left out means unchanged.** An emptied name or description is refused, because the old text would come
