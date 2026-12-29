@@ -33,6 +33,7 @@ const count = (states: Record<string, string>, state: string) => Object.values(s
 describe("Confirm the rest", () => {
   it("stands after the whole list, and covers what is in it but the one with a token", async () => {
     const { sent, states } = await open();
+    expect(within(list()).getByRole("heading").textContent).toMatch(/^Also without your answer: 39 points/);
     expect(document.querySelector(".fp-val-review")!.textContent).toContain("1 of 40, at 0:08"); // not the clip that was removed
     const rows = within(list()).getAllByRole("listitem");
     expect(rows).toHaveLength(39);
@@ -47,6 +48,18 @@ describe("Confirm the rest", () => {
     expect(document.querySelector(".fp-val-review")!.textContent).toMatch(/25 of 40.*What looks like a password or a token was seen here/);
     expect(screen.queryByRole("button", { name: /^Confirm the rest/ })).toBeNull();
     expect(document.activeElement!.textContent).toContain("Is this right?");
+  });
+
+  it("can be reached from the top of the list, which confirms nothing", async () => {
+    const { sent, states } = await open();
+    await press("Go to the end of the list");
+    expect(document.activeElement!.textContent).toBe("The one at the top is among them. You can take it back.");
+    await press(/^Confirm the rest/); // the second half of a double press
+    expect([sent, count(states(), "confirmed")]).toEqual([[], 0]);
+    await act(async () => void (await new Promise((done) => window.setTimeout(done, 510))));
+    await press(/^Confirm the rest/);
+    expect(count(states(), "confirmed")).toBe(39);
+    expect(screen.queryByRole("heading", { name: /^Also without/ })).toBeNull();
   });
 
   it("keeps every other answer, and new words that are not saved", async () => {
@@ -114,6 +127,7 @@ it("keeps the points of a removed clip in one closed line, each with what became
   const rows = [...fold.querySelectorAll("li")].map((r) => r.textContent!);
   expect(rows.map((r) => /You left this out\./.test(r))).toEqual([false, false, true, false]);
   expect(rows.map((r) => /You did not answer this one\./.test(r))).toEqual([false, false, false, true]);
+  expect([...fold.querySelectorAll("li button")].map((b) => b.textContent)).toEqual(["Leave out", "Leave out"]);
 });
 
 describe("the marks on the time line", () => {

@@ -27,12 +27,12 @@ export interface Questions {
 export const GROUP = 3;
 
 /**
- * Not a bare word that other things have too (#532): "User-Agent" is no agent, a page "loads", and nearly every product
- * shows lineage or a dashboard somewhere. A word that says too little only means that the question is asked.
+ * Not a bare word that other things have too (#532): "User-Agent" is no agent, and a page "loads". When in doubt a question has no
+ * word here and is asked: "is a data catalog" can be about Unity Catalog, and a guardrail or data quality about another product.
  */
 const WORDS: Readonly<Record<string, RegExp>> = {
-  uses_sql: /\b(?:sql(?! server)|serverless warehouse|(?:runs?|sends?|executes?) (?:[\w-]+ ){0,2}quer(?:y|ies))\b/i,
-  uses_api: /\b(?:apis?(?![ -](?:keys?|tokens?)\b)|sdk|cli)\b/i,
+  uses_sql: /\b(?:(?<!azure )sql(?! server| database)|serverless warehouse|(?:runs?|sends?|executes?) (?:[\w-]+ ){0,2}quer(?:y|ies))\b/i,
+  uses_api: /\b(?:apis?(?![ -](?:keys?|tokens?|secrets?)\b)|sdk|cli)\b/i,
   uses_jdbc: /\bjdbc\b/i,
   uses_lakebase: /\blakebase\b/i,
   uses_iceberg: /\biceberg\b/i,
@@ -40,22 +40,19 @@ const WORDS: Readonly<Record<string, RegExp>> = {
   has_users: /\b(?:signs? in|signed in|log(?:s|ged)? in|single sign-on)\b/i,
   runs_unattended: /\b(?:service principal|unattended|on a schedule|scheduled|overnight)\b/i,
   touches_data: /\b(?:tables?|catalogs?|schemas?)\b/i,
-  writes_data: /\b(?:(?:writes?|loads?|ingests?|saves?) (?:[\w-]+ ){0,5}(?:to|into|in) (?:[\w-]+ ){0,3}(?:databricks|unity catalog|delta|lakehouse|(?:managed )?tables?|volumes?)|copy into)\b/i,
+  writes_data: /\b(?:(?:writes?|loads?|ingests?) (?:[\w-]+ ){0,5}(?:to|into) (?:[\w-]+ ){0,3}(?:databricks|unity catalog|delta|lakehouse|(?:managed )?tables?|volumes?)|copy into)\b/i,
   stages_files: /\b(?:stag(?:es?|ing) (?:[\w-]+ ){0,2}files?|staged files?|staging (?:volume|location|area))\b/i,
-  has_connector_list: /\b(?:connector (?:list|gallery|page)|list of (?:connectors|data sources)|(?:chooses?|picks?|selects?) an? (?:connector|data source))\b/i,
+  has_connector_list: /\b(?:connector (?:list|gallery|page)|(?:chooses?|picks?|selects?) a data source)\b/i,
   uses_genie: /\bgenie\b/i,
   uses_genie_one: /\bgenie one\b/i,
-  is_agent: /\b(?:(?:ai|autonomous|conversational) (?:agents?|assistants?)|chatbots?)\b/i,
-  is_guardrail: /\b(?:ai guardrails?|guardrail (?:product|service)|is an? (?:[\w-]+ )?guardrail)\b/i,
-  is_bi: /\b(?:bi (?:tool|product|platform)|business intelligence|(?:builds?|creates?|draws?|publish(?:es)?) (?:[\w-]+ ){0,2}(?:dashboards?|charts?|visuali[sz]ations?))\b/i,
-  runs_python: /\b(?:(?:runs?|executes?|submits?) (?:[\w-]+ ){0,3}python(?! sdk)|python (?:notebooks?|udfs?))\b/i,
+  is_agent: /\b(?:ai agent|chatbot)\b/i,
+  is_bi: /\b(?:builds?|creates?|draws?|publish(?:es)?) (?:[\w-]+ ){0,2}(?:dashboards?|charts?|visuali[sz]ations?)\b/i,
+  runs_python: /\b(?:runs?|executes?|submits?) (?:(?!on |in |with )[\w'’-]+ ){0,3}python (?:code|notebooks?|udfs?)\b/i,
   uses_metric_views: /\bmetric views?\b/i,
   is_transform: /\b(?:transforms?|transformations?|cleans?(?! up))\b/i,
   is_reverse_etl: /\breverse etl\b/i,
   is_orchestrator: /\b(?:orchestrat\w+|starts? jobs?|runs? jobs?)\b/i,
-  is_catalog: /\b(?:(?:data catalog|metadata|lineage) (?:tool|product|platform)|(?:is|as) an? (?:[\w-]+ )?data catalog)\b/i,
-  is_observability: /\b(?:(?:observability|data quality) (?:tool|product|platform)|cost monitoring|monitors? (?:[\w-]+ ){0,3}(?:data quality|costs?|jobs?))\b/i,
-  is_data_security: /\b(?:row-level security|column masks?|(?:manages?|sets?|creates?|applies) (?:[\w-]+ ){0,3}(?:row filters?|access polic(?:y|ies)))\b/i,
+  is_data_security: /\b(?:manages?|sets?|creates?) (?:[\w-]+ ){0,3}(?:row filters?|column masks?|access polic(?:y|ies))\b/i,
   is_data_privacy: /\b(?:(?:encrypts?|tokeni[sz]es?) (?:[\w-]+ ){0,3}(?:columns?|fields?|values?)|(?:column|field|data) (?:encryption|tokeni[sz]ation))\b/i,
   embeds_sharing: /\b(?:opensharing|delta sharing)\b/i,
 };

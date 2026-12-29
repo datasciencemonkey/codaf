@@ -57,29 +57,40 @@ const many = (n: number) => `${n} ${n === 1 ? "point" : "points"}`;
 function TheRest({ waiting, now, changed, onLook, onAnswered }: { waiting: readonly Point[]; now: Point; changed: string | null; onLook(point: Point): void; onAnswered(ids: readonly string[]): void }) {
   const { write, read, setAtOnce } = usePage();
   const { busy, error, run } = useDoing();
+  const end = useRef<HTMLParagraphElement>(null);
+  const jumped = useRef(-Infinity);
   const others = waiting.filter((p) => p !== now);
   if (others.length === 0) return null;
   const covered = waiting.filter((p) => p.point_id !== changed && !p.own_look);
   const ids = covered.map((p) => p.point_id);
   const except = now.point_id === changed ? "Not the one at the top: its new words are not saved." : now.own_look ? "Not the one at the top: it needs its own look." : null;
-  const confirm = () =>
+  const jump = () => {
+    jumped.current = performance.now();
+    end.current?.scrollIntoView?.({ block: "center" });
+    end.current?.focus({ preventScroll: true }); // the line before the button, so that no key held down presses it
+  };
+  const confirm = () => {
+    // The second press of a double press on the jump can land here
+    if (performance.now() - jumped.current < 500) return;
     void run(() => write((api, id) => api.answerPoints(id, { state: "confirmed", point_ids: ids }))).then((ok) => {
       if (!ok) return read(); // it can be that the list is not what it was
       setAtOnce(ids);
       onAnswered(ids);
     });
+  };
   return (
     <section className="fp-val-rest" aria-label="Also without your answer">
-      <h4 className="fp-val-ask-title">Also without your answer<span className="fp-val-ask-n">{others.length}</span></h4>
+      <h4 className="fp-val-ask-title">Also without your answer<span className="fp-visually-hidden">: {many(others.length)}</span><span className="fp-val-ask-n" aria-hidden="true">{others.length}</span></h4>
+      {ids.length > 0 && <button type="button" className="fp-text-btn fp-val-start" onClick={jump}>Go to the end of the list</button>}
       <ul className="fp-val-points">
         {others.map((p) => <RestRow key={p.point_id} point={p} busy={busy} note={p.point_id === changed ? "You changed the words of this one and did not save them." : p.own_look ? LOOK : null} onLook={() => onLook(p)} onAnswered={() => onAnswered([p.point_id])} />)}
       </ul>
       {ids.length > 0 && (
         <>
+          <p className="fp-val-note" ref={end} tabIndex={-1}>{except ?? "The one at the top is among them."} You can take it back.</p>
           <div className="fp-val-row fp-val-actions">
             <Go type="button" primary={false} busy={busy} busyLabel="Saving" onClick={confirm}>Confirm the rest: {many(ids.length)}</Go>
           </div>
-          <p className="fp-val-note">{except ?? "The one at the top is among them."} You can take it back.</p>
         </>
       )}
       <Outcome error={error} />
@@ -307,11 +318,12 @@ function PointRow({ point, onPlay }: { point: Point; onPlay: (() => void) | null
       <div>
         <Said by={point.source === "partner" || point.edited ? "partner" : point.edited === null ? "either" : "agent"}><p>{fullText(point)}</p>{besides(point) && <p className="fp-val-seen">{besides(point)}</p>}</Said>
         {point.edited && point.read_as && <Said by="agent"><p className="fp-val-seen">{point.read_as}</p></Said>}
-        {point.clip_withdrawn && out && <p className="fp-val-note">{point.answered === false ? "You did not answer this one." : point.answered ? "You left this out." : "You left this out, or did not answer it."}</p>}
+        {point.clip_withdrawn && point.state !== "confirmed" && <p className="fp-val-note">{point.answered === false ? "You did not answer this one." : point.answered ? "You left this out." : "You left this out, or did not answer it."}</p>}
         {point.start_s === null && !out && <p className="fp-val-note">Not in a demo yet. Add a short clip that shows it.</p>}
         <Outcome error={error} />
       </div>
-      {editable && (
+      {/* Of a removed clip nothing is confirmed any more */}
+      {editable && !(point.clip_withdrawn && point.state !== "confirmed") && (
         <button type="button" className="fp-text-btn" disabled={busy} aria-label={`${out ? "Put back" : "Leave out"}: ${point.title}`}
           onClick={() => void run(() => write((api, id) => api.answerPoint(id, point.point_id, { state: out ? "confirmed" : "dismissed" })))}>
           {out ? "Put back" : "Leave out"}
@@ -372,7 +384,7 @@ export function DemoPanel({ player = true }: { player?: boolean }) {
       {gone.length > 0 && (
         <details className="fp-val-fold">
           <summary>{many(gone.length)} not listed, because you removed the clip</summary>
-          <p className="fp-val-note">The package still has the ones you confirmed, and says that their clip was removed. Leave out what should not be in it.</p>
+          <p className="fp-val-note">The package still has the ones you confirmed, and says that their clip was removed. Leave out what should not be in it. It cannot be put back.</p>
           <ul className="fp-val-points">{gone.map(row)}</ul>
         </details>
       )}
