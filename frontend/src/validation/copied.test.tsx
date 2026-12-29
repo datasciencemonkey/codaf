@@ -138,7 +138,7 @@ it("says before the approval that a copied question has no answer, holds nothing
   await look(api);
   await heading("Read exactly what will be sent, then approve it. A question you copied in from Databricks has no answer yet.");
   expect((await screen.findByRole<HTMLButtonElement>("button", { name: "Approve this package" })).disabled).toBe(false);
-  const box = await screen.findByRole("region", { name: "What would help most" });
+  const box = await screen.findByRole("region", { name: "Questions without an answer" });
   await act(async () => fireEvent.click(within(box).getByRole("button", { name: "Answer it", hidden: true })));
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("region", { name: "Questions you copied in" })));
 });

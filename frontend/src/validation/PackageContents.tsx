@@ -41,6 +41,17 @@ export function changedParts(before: Manifest, after: Manifest): Part[] {
   return (Object.keys(a) as Part[]).filter((p) => JSON.stringify(a[p]) !== JSON.stringify(b[p]));
 }
 
+/** What is new in a package besides the partner's own yes to these items (#567), and what that makes of a status (`status.py`). */
+export function changedBesides(before: Manifest, after: Manifest, yes: ReadonlySet<string>): Part[] {
+  const was = new Map(before.items.map((i) => [i.item_id, i]));
+  const items = after.items.map((i) => {
+    const old = yes.has(i.item_id) && was.get(i.item_id);
+    const said = old && (old.status === "open" || old.status === "unclear" ? "claimed" : old.status);
+    return old ? { ...i, status: i.status === said ? old.status : i.status, claim: old.claim, claim_from_check: old.claim_from_check } : i;
+  });
+  return changedParts(before, { ...after, score: before.score, items });
+}
+
 /** The parts that share one line while nothing in them changed. */
 const REST: readonly Part[] = ["description", "files", "facts", "told", "details"];
 /** Those that the summary names, so that they need no line of their own under it. */
