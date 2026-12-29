@@ -70,7 +70,7 @@ function usePackage() {
  * `onLate` hears that another one went out before this one: then there is nothing left to send here.
  */
 export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: PackageView | null; onShowMore(at: ListPart): void; onSent(sent: PackageView): void; onLate(error: ApiError): void }) {
-  const { id, view, read } = usePage();
+  const { id, view, read, setOlder } = usePage();
   const { validations } = useApi();
   const latest = usePackage();
   const [shown, setShown] = useState<PackageView | null>(null);
@@ -94,6 +94,12 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
     if (written) onSent(written);
   }, [written, onSent]);
 
+  const stale = !written && now !== null && shown !== null && now.manifest_sha256 !== shown.manifest_sha256;
+  useEffect(() => {
+    setOlder(stale);
+    return () => setOlder(false);
+  }, [stale, setOlder]);
+
   if (written) {
     return <Folded line="See what is in it" pkg={written} facts={view.facts} />;
   }
@@ -107,7 +113,6 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
       </>
     );
   }
-  const stale = now !== null && now.manifest_sha256 !== shown.manifest_sha256;
   // Approved counts only for what is on screen, and only while the server says so
   const approved = !stale && now?.state === "approved";
   // Approved once, and then the contents became others

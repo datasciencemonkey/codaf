@@ -2,6 +2,7 @@ import { useId, useState } from "react";
 import type { ChecklistItem } from "../api/validations";
 import { checklistGroups, type ItemGroup } from "./checklistModel";
 import { EvidenceList, ItemStatusLine, needs, standing, Ways } from "./Item";
+import { OlderPackage } from "./OlderPackage";
 import { usePage } from "./page";
 import { Mark, Panel, Score } from "./parts";
 import { answerFirst, openQuestions, questionsFor } from "./questions";
@@ -55,6 +56,8 @@ function ItemRow({ item }: { item: ChecklistItem }) {
 }
 
 function Group({ group }: { group: ItemGroup }) {
+  // What was saved for an item can move it to another group, so its own row cannot say this
+  const [saves, setSaves] = useState(0);
   const [more, setMore] = useState(false);
   useArrive((l) => l.place?.kind === "item" && group.items.slice(group.first).some((i) => l.place?.kind === "item" && i.item_id === l.place.item), () => setMore(true));
   const folded = group.first === 0;
@@ -68,7 +71,7 @@ function Group({ group }: { group: ItemGroup }) {
     </button>
   );
   return (
-    <section className="fp-val-group" aria-labelledby={id} data-group={group.id} data-folded={folded || undefined}>
+    <section className="fp-val-group" aria-labelledby={id} data-group={group.id} data-folded={folded || undefined} onSubmit={() => setSaves(saves + 1)}>
       <div className="fp-val-group-head">
         <h4 className="fp-val-group-title" id={id}>
           {group.title} <span className="fp-count">{group.items.length}</span>
@@ -76,6 +79,7 @@ function Group({ group }: { group: ItemGroup }) {
         {folded && toggle}
       </div>
       {(!folded || more) && <p className="fp-val-note">{group.note}</p>}
+      {saves > 0 && <p className="fp-val-older" role="status"><OlderPackage key={saves} /></p>}
       {shown.length > 0 && <ul className="fp-val-checks">{shown.map((i) => <ItemRow key={i.item_id} item={i} />)}</ul>}
       {!folded && (rest > 0 || more) && toggle}
     </section>

@@ -26,9 +26,10 @@ export function ValidationPage({ id, href, listHref, onCard }: { id: string; hre
   useStepCard(view, href, onCard);
   const settings = useSettings();
   const [atOnce, setAtOnce] = useState<readonly string[]>([]);
+  const [older, setOlder] = useState(false);
   const page = useMemo<Page | null>(
-    () => view && { id, view, write, read, atOnce, setAtOnce, editable: view.cycle.is_open, settings: settings.view, settingsError: settings.error, readSettings: settings.read, onSettings: settings.put },
-    [id, view, write, read, atOnce, settings.view, settings.error, settings.read, settings.put]
+    () => view && { id, view, write, read, atOnce, setAtOnce, older, setOlder, editable: view.cycle.is_open, settings: settings.view, settingsError: settings.error, readSettings: settings.read, onSettings: settings.put },
+    [id, view, write, read, atOnce, older, settings.view, settings.error, settings.read, settings.put]
   );
   const back = (
     <a className="fp-val-back" href={listHref}>
@@ -164,8 +165,6 @@ function Body() {
   const step = view.next_step.code;
   // Below a package, or it would push Approve down
   const packing = step === "review_package" || step === "send_package";
-  // An empty list of what we did not see does not mean that we saw everything: the reason stands here (#567)
-  const uncompared = view.unseen?.length === 0 && (view.not_compared ?? []).some((n) => n.file_id !== null);
   const late = shown === "review" || shown === "send";
   return (
     <GoingTo value={going}>
@@ -199,7 +198,7 @@ function Body() {
       )}
       {late && view.sent_at !== null && <><AskedPanel onOpened={() => showMore("copied")} /><SentPanel /></>}
       {/* In the review the summary of the package names the rest */}
-      {(full || (late && (!packing || namesCheck(view) || namesReload(view) || uncompared))) && <ChecksPanel part="prove" />}
+      {(full || (late && (!packing || namesCheck(view) || namesReload(view)))) && <ChecksPanel part="prove" />}
       <FullChecklist open={full} onOpen={setFull} asked={asked} />
     </GoingTo>
   );

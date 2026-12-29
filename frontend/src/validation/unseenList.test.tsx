@@ -214,7 +214,7 @@ it("lets the package be approved after a yes that did not get through", async ()
   expect(button("Approve this package").disabled).toBe(false);
 });
 
-it("says why there is no list when a file could not be compared, before and after the approval", async () => {
+it("says why there is no list when a file could not be compared, in the package itself", async () => {
   const { v } = await review(2);
   await list();
   const why = "The reader looked at it and gave no usable answer.";
@@ -224,13 +224,27 @@ it("says why there is no list when a file could not be compared, before and afte
     v.checkNote = "Nothing changed since the last check.";
     v.evidence = Object.fromEntries(Object.entries(v.evidence).map(([id, all]) => [id, all.filter((e) => e.source !== "demo")]));
   });
-  const checks = () => within(screen.getByRole("region", { name: "Your checks" })).getByText(why);
-  await waitFor(checks);
-  expect(screen.queryByRole("region", { name: NAME })).toBeNull();
+  await waitFor(() => expect(screen.queryByRole("region", { name: NAME })).toBeNull());
   await press("Show what changed");
-  await press("Approve this package");
-  await screen.findByRole("button", { name: "Hold to send" });
-  checks();
+  const summary = screen.getByRole("region", { name: "What Databricks reads first" });
+  expect(within(summary).getByText("Not compared by the app").closest("dl > div")!.textContent).toContain(why);
+});
+
+it("puts no package on screen by itself while a change from the checklist waits there, and says so until it is shown", async () => {
+  const { now } = await review(2, "prove");
+  await press("See the full checklist");
+  const answers = within(screen.getByRole("region", { name: /^(Make your list shorter|Your answers)$/ }));
+  fireEvent.click(answers.getAllByRole("radio", { name: "Yes" })[0]);
+  fireEvent.click(answers.getAllByRole("button", { name: "Save answers" })[0]);
+  await screen.findByText(/^Your package above changed\./);
+  const by = now().score_by_word ?? 0;
+  await press("Yes, it does all of these");
+  await waitFor(() => expect(now().score_by_word ?? 0).toBeGreaterThan(by));
+  await screen.findByRole("group", { name: "What we did not see in your demo" });
+  expect(screen.getByText(/^Your package above changed\./)).toBeTruthy();
+  await press("Show what changed");
+  expect(screen.queryByText(/^Your package above changed\./)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Show what changed" })).toBeNull();
 });
 
 it("is gone once the package is approved, though nobody answered", async () => {

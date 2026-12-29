@@ -193,7 +193,7 @@ function Tell({ item, onDone }: { item: ChecklistItem; onDone(): void }) {
         <label htmlFor={`${id}-from`}>Who supplied the answer or the file, if not you</label>
         <input id={`${id}-from`} className="fp-val-input" value={from} maxLength={120} placeholder="Dana, platform team" autoComplete="off" onChange={(e) => setFrom(e.target.value)} />
         <p className="fp-val-note">
-          Both go into the package.{item.who === "partner_confirms" ? "" : " Your word earns half the points. A clip or a file that shows it earns all."}
+          Both go into the package.{/* With half of it shown already, the word adds nothing */}{item.who === "partner_confirms" || item.status === "partly" ? "" : " Your word earns half the points. A clip or a file that shows it earns all."}
         </p>
       </div>
       <div className="fp-val-row fp-val-actions"><Go primary={false} busy={busy} busyLabel="Saving" disabled={!words.trim()}>Save what you said</Go></div>

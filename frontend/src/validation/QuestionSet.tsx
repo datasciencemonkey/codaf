@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { ChecklistItem, Fact } from "../api/validations";
+import { OlderPackage } from "./OlderPackage";
 import { usePage } from "./page";
 import { Go, Outcome, Panel } from "./parts";
 import { answerFirst, becauseOf, GROUP, itemsBehind, itemsLeft, mention, questionsFor } from "./questions";
@@ -207,7 +208,7 @@ export function QuestionsPanel({ ref: panel }: { ref: RefObject<HTMLElement | nu
   const mentioned = all.mentioned.filter((m) => !left.includes(m.fact));
   const { answered } = all;
   const [later, setLater] = useState<readonly string[]>([]);
-  const [took, setTook] = useState<{ off: number } | null>(null);
+  const [took, setTook] = useState<{ off: number; at: number } | null>(null);
   const said = useRef<HTMLParagraphElement>(null);
   // The answers that had focus are gone once saved: what came of them is next to read
   useEffect(() => {
@@ -219,7 +220,7 @@ export function QuestionsPanel({ ref: panel }: { ref: RefObject<HTMLElement | nu
   const now = asked.facts;
   const done = (group: { release(): void }) => (off: number) => {
     group.release();
-    setTook({ off });
+    setTook({ off, at: Date.now() });
   };
   // The reason stays beside a question that was just answered, until its group is done
   const because = useRef<Record<string, string>>({});
@@ -244,7 +245,7 @@ export function QuestionsPanel({ ref: panel }: { ref: RefObject<HTMLElement | nu
         ) : undefined
       }
     >
-      <p className="fp-val-took" role="status" tabIndex={-1} ref={said}>{took === null ? "" : took.off > 0 ? `Saved. That took ${off(took.off)} off your list.` : "Saved."}</p>
+      <p className="fp-val-took" role="status" tabIndex={-1} ref={said}>{took === null ? "" : took.off > 0 ? `Saved. That took ${off(took.off)} off your list. ` : "Saved. "}{took && <OlderPackage key={took.at} />}</p>
       {editable && now.length > 0 && <Group key={asked.key} facts={now} onTouch={asked.hold} onSaved={done(asked)} />}
       {editable && taken.facts.length > 0 && (
         <details className="fp-val-fold">

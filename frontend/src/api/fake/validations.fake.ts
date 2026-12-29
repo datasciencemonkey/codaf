@@ -382,7 +382,7 @@ function manifestOf(v: FakeValidation, view: ValidationView): Manifest {
     not_compared: v.notCompared, earlier_contradictions: structuredClone(v.earlier), commit_sha: v.commit, app_version: "0.1.0", format_version: "partyfact-package@1", validation_id: v.id, cycle_id: `${v.id}-c${v.cycle}`,
     origin: v.cycle > 1 ? "repeated" : "first", pages: null,
   };
-  return { ...manifest, pages: { layout: 2, files: pagesOf(manifest).map((p) => ({ entry: p.entry, sha256: hex(p.html) })) } };
+  return { ...manifest, pages: { layout: 3, files: pagesOf(manifest).map((p) => ({ entry: p.entry, sha256: hex(p.html) })) } };
 }
 
 /** `readable.render`, in short: the server's own pages are longer. */
@@ -399,9 +399,16 @@ function pagesOf(m: Manifest): NonNullable<PackageView["pages"]> {
 function summaryOf(m: Manifest): PackageView["summary"] {
   const must = (...statuses: string[]) => m.items.filter((i) => i.must_pass && statuses.includes(i.status)).map((i) => [{ text: i.title, kind: "name" as const }]);
   const line = (text: string, under: { text: string; kind: "name" }[][] = [], fold: string | null = null) => ({ parts: text ? [{ text, kind: "text" as const }] : [], under, fold });
-  const [open, off] = [must("open", "unclear", "claimed"), must("not_applicable")];
+  const off = must("not_applicable");
+  const gaps = ([
+    ["Something speaks against:", ["failed", "conflict"]],
+    ["There is only the partner's word for:", ["claimed"]],
+    ["There is something, but not every kind of proof that is asked for:", ["partly", "shown"]],
+    ["The partner said nothing about these, and the app found nothing that shows them:", ["open", "unclear"]],
+    ["The app cannot check these, only Databricks can:", ["databricks"]],
+  ] as const).map(([text, statuses]) => line(text, must(...statuses))).filter((l) => l.under.length > 0);
   return [
-    { title: "Open must-haves", lines: [open.length > 0 ? line("The app found nothing that shows:", open) : line("None.")] },
+    { title: "To go through with the partner", lines: [...gaps, line(`${gaps.length > 0 ? "Every other item" : "Nothing. Every item"} has each kind of proof that is asked for, as the app counts it, or was taken off by a No.`)] },
     { title: "Must-haves taken off by a No", lines: off.length > 0 ? [line(`${off.length}, with nothing about them in the evidence.`), line("", off, "Each No with its reason")] : [line("None.")] },
     { title: "Not compared by the app", lines: [...(m.not_compared ?? []).map((n) => line(`${n.why} ${n.file_id ? m.files.find((f) => f.file_id === n.file_id)?.name : n.source}, with ${n.item_ids.length} items.`)), ...(m.not_compared?.length ? [] : [line("None.")])] },
     { title: "The checklist", lines: [line(`${m.checklist} is a draft. Its items can still change.`)] },
