@@ -26,3 +26,11 @@ Code: `seen_secrets`, `refuse_seen` and `answer_seen` in `backend/codaf/validati
   to look.
 - **An md or txt file is also read in full** at upload and at send. There the partner's word does not help: they can
   edit it.
+
+# On the page
+
+- **The box is at the top of the package** (`SeenSecrets.tsx`). Between the pages and Approve it pushed Approve off a
+  phone's screen, and the partner heard of the stop only at the end.
+- **A press right after a jump over the pages' frames is lost.** Chrome sends it to the sandboxed frame at its old
+  place, and the page gets no event at all. Seen in the Chrome journey, which jumped 1,500 pixels and clicked at once.
+  If "Show what changed" seems to do nothing there, log the pointer events before you suspect the page.
