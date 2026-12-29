@@ -203,7 +203,7 @@ NOT_SHOWN = {
 
 # A place has a second or a page. The first layout is from before the partner could say this (#510)
 NOT_SHOWN_IN = {
-    3: {("partner_says_not_real", 0, "page")}, 2: {("partner_says_not_real", 0, "page")},
+    **{n: {("partner_says_not_real", 0, "page")} for n in (2, 3, 4)},
     1: {p for p in _leaves(MANIFEST) if p[0] == "partner_says_not_real"},
 }
 
@@ -211,10 +211,11 @@ NOT_SHOWN_IN = {
 @pytest.mark.parametrize("layout", readable.LAYOUTS)
 def test_every_value_of_the_manifest_is_on_a_page(layout: int) -> None:
     """If any single value were another one, the reader would see another page."""
-    before = _render(MANIFEST, layout)
+    manifest = _no_and_demo(MANIFEST) if layout >= 4 else MANIFEST
+    before = _render(manifest, layout)
     assert {
-        p for p in _leaves(MANIFEST)
-        if _render(_with(p, lambda v, key=p[-1]: _another(v, key)), layout) == before
+        p for p in _leaves(manifest)
+        if _render(_with(p, lambda v, key=p[-1]: _another(v, key), manifest), layout) == before
     } == NOT_SHOWN | NOT_SHOWN_IN[layout]
 
 
@@ -465,13 +466,20 @@ def test_a_layout_that_was_approved_can_still_be_made() -> None:
     Keep the old one in ``LAYOUTS``, add yours under the next number and pin it here. You may only
     replace the old one if every package gets a new field in the same version anyway."""
     # Layout 3 has words of its own for logs (#502) and for an older description (#514)
-    of = {1: MANIFEST, 2: MANIFEST, 3: {**_reworded(MANIFEST), "not_compared": [
-        *MANIFEST["not_compared"], NO_LOGS]}}
+    of_3 = {**_reworded(MANIFEST), "not_compared": [*MANIFEST["not_compared"], NO_LOGS]}
+    # And the fourth for a No that the demo seems to speak against (#568)
+    of = {1: MANIFEST, 2: MANIFEST, 3: of_3, 4: _no_and_demo(of_3)}
     assert {n: hashlib.sha256(canonical_json(_render(of[n], n))).hexdigest()
             for n in readable.LAYOUTS} == {
         1: "e04ec2f0f15bf8e6a3c923b40845d980cea6b3d69ee93f26b94109d90953a2e8",
         2: "4a62716df7039eaaaaf59f637ff0cf01026d343d46f9261b21e51051d87d8134",
-        3: "9ee9a54a492d92353037687bf168ea7286922c0fe086f6cc3f01c0f06e1f082e"}
+        3: "9ee9a54a492d92353037687bf168ea7286922c0fe086f6cc3f01c0f06e1f082e",
+        4: "9f22c13b67820055f4875b4a8c9ecf6859d077034e02534b2d32a15071ecabf7"}
+
+
+def _no_and_demo(manifest: dict[str, Any]) -> dict[str, Any]:
+    """The demo seems to show what its first answer says no to."""
+    return _with(("facts", 0), lambda f: {**f, "file_id": "f1", "start_s": 134.0}, manifest)
 
 
 def _reworded(manifest: dict[str, Any]) -> dict[str, Any]:

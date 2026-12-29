@@ -28,6 +28,7 @@ from codaf.validation.interview_words import (
     FOLLOWS_YES,
     LIST_GROUPS,
     LIST_WORDS,
+    NAMES,
     ONE_OF,
     half_no,
     hint_in,
@@ -339,6 +340,25 @@ def _merge(
     ):
         # Newer words with a doubt: a no does not stand, and neither does a yes after half a no
         answers[fact] = _opened(kept, at)
+
+
+def demo_shows(fact_id: str, points: Sequence[Row]) -> Row | None:
+    """The first moment of the demo that speaks of this very thing and does not say no to it.
+    ``points`` as for ``take``.
+
+    By the names of the thing, not by its hints: those are wide on purpose. Not by what is written
+    on the screen either, where a menu names what nobody uses."""
+    if fact_id not in NAMES:
+        return None
+    for point in points:
+        if point["state"] == "dismissed" or point["clip_withdrawn"] is not False or (
+            point["file_id"] is None or point["start_s"] is None
+        ):
+            continue
+        if any(NAMES[fact_id].search(sentence) and not half_no(sentence, fact_id)
+               for name in ("title", "detail") for sentence in _message(_readable(point[name]))):
+            return point
+    return None
 
 
 # --- The summary, and what is asked next ---------------------------------------------------------

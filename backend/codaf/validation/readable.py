@@ -1064,10 +1064,17 @@ class _DigestOf3(_Digest):
                    *_joined(self.question(q) for q in item["unanswered"])]
                   if item["unanswered"] else []),
             ])
+        no_and_demo = [[
+            _n(self.terms.questions.get(f["id"], f["id"])), _t(" The partner says No, because "),
+            _short(f["reason"]), _t(". The demo seems to show it: "),
+            *self.place({"source": "demo", "file_id": f["file_id"]}),
+            _t(f", at {_clock(f['start_s'])}"),
+        ] for f in self.manifest["facts"] if "start_s" in f]
         for_databricks = [self.title(i, must=False) for i in self.manifest["items"]
                           if i["must_pass"] and i["status"] == "databricks"]
         found = [
             *_lines([_t("Something speaks against:")], kinds["against"]),
+            *_lines([_t("The partner says No, and the demo seems to show it:")], no_and_demo),
             *_lines([_t("There is only the partner's word for:")], kinds["word"]),
             *_lines([_t("There is something, but not every kind of proof that is asked for:")],
                     kinds["part"]),
@@ -1312,24 +1319,33 @@ def _layout_2(manifest: Row, terms: Terms) -> dict[str, str]:
     }
 
 
-def _layout_3(manifest: Row, terms: Terms) -> dict[str, str]:
+def _layout_3(manifest: Row, terms: Terms, layout: int = 3) -> dict[str, str]:
     """The second, with every gap and disagreement first, and the score in two parts (#567). An
     answer that was found with another description says so (#514)."""
     return {
-        EVIDENCE_PAGE: _short_evidence_page(manifest, terms, 3, _NamesOf3),
+        EVIDENCE_PAGE: _short_evidence_page(manifest, terms, layout, _NamesOf3),
         RESULTS_PAGE: _results_page(
             manifest, terms.questions, _marked, _STYLE + _MARK, _NamesOf3,
             _score(manifest, terms)),
     }
 
 
+def _layout_4(manifest: Row, terms: Terms) -> dict[str, str]:
+    """The third, with each No that the demo seems to speak against (#568). Only a manifest for this
+    layout says so (``facts``), so the third is what it was."""
+    return _layout_3(manifest, terms, 4)
+
+
 LAYOUTS: Final[dict[int, Callable[[Row, Terms], dict[str, str]]]] = {
     1: _layout_1,  # its first page has no summary; only for what was approved with it
     2: _layout_2,  # the same: both were deployed, so neither is ever changed
     3: _layout_3,
+    4: _layout_4,
 }
 # The first with the partner's word in the score, so its manifest has the whole of it
 FIRST_WITH_WORD: Final = 3
+# The first with a No that the demo seems to speak against, so only from here on ``facts`` says it
+FIRST_WITH_NO_AND_DEMO: Final = 4
 LAYOUT: Final = max(LAYOUTS)
 
 

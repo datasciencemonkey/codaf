@@ -653,6 +653,12 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
     "draft_changed": (
         409, "This list changed since you saw it, so nothing was saved. Look at the list again."
     ),
+    "card_changed": (
+        409, "This summary changed since you saw it, so nothing was saved. Look at it again."
+    ),
+    "draft_incomplete": (
+        409, "The description or the type of your product is missing. Fill it in and try again."
+    ),
     "point_needs_look": (
         409, "One of these moments shows what looks like a password or a token, so nothing was"
         " saved. Answer that one by itself."

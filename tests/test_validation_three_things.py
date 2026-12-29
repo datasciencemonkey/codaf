@@ -77,7 +77,8 @@ def _before_the_update() -> record.Snapshot:
          "checklist": ref, "checklist_sha256": load_ref(ref)[1], "repo": None, "commit_sha": None,
          "source_file_id": None, "started_at": THEN, "sent_at": None, "closed_at": None,
          "told_at": None, "last_sent": None},
-        [{"fact_id": "uses_genie", "value": False, "reason": "No Genie", "answered_at": THEN}],
+        [{"fact_id": "uses_genie", "value": False, "reason": "No Genie", "answered_at": THEN,
+          "shown_sha256": None, "shown_at_s": None}],
         files,
         [{"point_id": "p1", "file_id": "f1", "withdrawn_file_id": None, "source": "demo",
           "state": "confirmed", "title": "It syncs", "detail": None, "start_s": 1.0,
@@ -339,7 +340,7 @@ async def test_to_go_through_with_the_partner(db_conn: psycopg.AsyncConnection) 
     await record.add_claim(db_conn, vid, word, "People use OAuth", owner=OWNER)
     await _observe(db_conn, vid, word, "demo", "demo1", "not_found")
     manifest, _ = await _manifest(db_conn, vid)
-    assert manifest["pages"]["layout"] == 3
+    assert manifest["pages"]["layout"] == 4
     title = {i["id"]: i["title"] for i in manifest["items"]}
     summary = package.summary_of(manifest)
     assert summary is not None

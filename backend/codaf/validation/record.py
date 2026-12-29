@@ -34,7 +34,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.github.public_repo import repo_slug
-from codaf.validation import compared
+from codaf.validation import compared, plan_number
 from codaf.validation.checklist import Checklist, Item, current_version, load_checklist, load_ref
 from codaf.validation.compared import FILE_SOURCE as FILE_SOURCE
 from codaf.validation.file_checks import CLIP_ENDINGS, MAX_DEMO_SECONDS, kinds_in
@@ -500,8 +500,10 @@ async def _next_cycle(
     )
     await conn.execute(
         "INSERT INTO codaf.validation_facts"
-        " (cycle_id, fact_id, team_id, launched_by, factory_id, value, reason, answered_at)"
-        " SELECT %s, fact_id, team_id, launched_by, factory_id, value, reason, answered_at"
+        " (cycle_id, fact_id, team_id, launched_by, factory_id, value, reason, answered_at,"
+        " shown_sha256, shown_at_s)"
+        " SELECT %s, fact_id, team_id, launched_by, factory_id, value, reason, answered_at,"
+        " shown_sha256, shown_at_s"
         " FROM codaf.validation_facts WHERE cycle_id = %s",
         (cycle_id, previous["cycle_id"]),
     )
@@ -1058,6 +1060,8 @@ async def confirm_track(db: DbTarget, validation_id: str, track: str, *, owner: 
             await _bring_back(conn, validation, cycle_id, track)
             await _bring_back_code(conn, validation)
             await _forget_wordings(conn, validation_id)
+            await plan_number.answers_changed(
+                conn, validation, "type", validation["track"], track)
             await create_work_for(conn, "track_confirmed", cycle_id=cycle_id)
             return cycle_id
     except psycopg.errors.UniqueViolation:
@@ -1166,8 +1170,11 @@ async def set_fact(
     value: bool,
     reason: str | None = None,
     *,
+    shown: tuple[str, float] | None = None,
     owner: str,
 ) -> None:
+    """``shown``: the contents (SHA-256) and the second of a clip that seems to show what the
+    partner says no to. Their answer stands all the same."""
     reason = _text("reason", reason, 1000) if reason and reason.strip() else None
     if not value and reason is None:
         raise RecordError("reason_needed")
@@ -1181,19 +1188,66 @@ async def set_fact(
         before = await _one(
             conn,
             "DELETE FROM codaf.validation_facts WHERE cycle_id = %s AND fact_id = %s"
+            " RETURNING value, shown_sha256, shown_at_s",
+            cycle["cycle_id"], fact_id,
+        )
+        if shown is None and before is not None and not value and before["shown_sha256"]:
+            shown = before["shown_sha256"], before["shown_at_s"]  # still a no, in other words
+        await _insert(
+            conn, "validation_facts", validation, cycle_id=cycle["cycle_id"], fact_id=fact_id,
+            value=value, reason=reason, shown_sha256=shown[0] if shown else None,
+            shown_at_s=shown[1] if shown else None,
+        )
+        was = before["value"] if before else None
+        if was is not value:
+            await plan_number.answers_changed(conn, validation, fact_id, was, value)
+        if value and was is False:
+            await _count_again(conn, cycle, checklist, fact_id)
+
+
+async def clear_fact(db: DbTarget, validation_id: str, fact_id: str, *, owner: str) -> None:
+    """Back to "not answered", when the partner is not sure any more. Its items count again."""
+    async with _tx(db) as conn:
+        validation, cycle = await _lock_open(conn, validation_id, owner)
+        before = await _one(
+            conn,
+            "DELETE FROM codaf.validation_facts WHERE cycle_id = %s AND fact_id = %s"
             " RETURNING value",
             cycle["cycle_id"], fact_id,
         )
-        await _insert(
-            conn, "validation_facts", validation, cycle_id=cycle["cycle_id"], fact_id=fact_id,
-            value=value, reason=reason,
-        )
-        if value and before is not None and not before["value"]:
-            # What this ruled out was skipped, or never asked for
-            await create_work_for(
-                conn, "items_count_again", cycle_id=cycle["cycle_id"],
-                only={i.id for i in checklist.items if fact_id in i.applies_when},
+        if before is None:
+            return
+        await plan_number.answers_changed(conn, validation, fact_id, before["value"], None)
+        if not before["value"]:
+            await _count_again(conn, cycle, load_ref(cycle["checklist"])[0], fact_id)
+
+
+async def _count_again(
+    conn: psycopg.AsyncConnection, cycle: Row, checklist: Checklist, fact_id: str
+) -> None:
+    """What a No ruled out was skipped, or never asked for."""
+    await create_work_for(
+        conn, "items_count_again", cycle_id=cycle["cycle_id"],
+        only={i.id for i in checklist.items if fact_id in i.applies_when},
+    )
+
+
+async def set_names(
+    db: DbTarget, validation_id: str, partner_name: str, product_name: str, *, owner: str
+) -> None:
+    """Until the package is sent. A package that was sent keeps the names it has."""
+    partner_name = _text("partner_name", partner_name, 80)
+    product_name = _text("product_name", product_name, 120)
+    try:
+        async with _tx(db) as conn:
+            await _lock_open(conn, validation_id, owner)
+            await conn.execute(
+                "UPDATE codaf.validations SET partner_name = %s, product_name = %s"
+                " WHERE validation_id = %s",
+                (partner_name, product_name, validation_id),
             )
+    except psycopg.errors.UniqueViolation:
+        raise RecordError("validation_exists") from None
 
 
 async def set_source(
@@ -1723,6 +1777,22 @@ async def get_validation(db: DbTarget, validation_id: str, *, owner: str) -> Sna
         if row is None:
             raise RecordError("not_found")
         return (await _snapshots(conn, [row], evidence=True))[0]
+
+
+async def snapshot_in(
+    conn: psycopg.AsyncConnection, validation_id: str, *, owner: str, lock: bool = True
+) -> Snapshot:
+    """As ``get_validation``, in the caller's transaction and without what each observation cites.
+    ``lock``: nobody else changes the validation until that ends."""
+    if lock:
+        row: Row | None = await _lock(conn, validation_id, owner)
+    else:
+        row = await _one(
+            conn, "SELECT * FROM codaf.validations WHERE validation_id = %s AND launched_by = %s",
+            validation_id, owner)
+    if row is None:
+        raise RecordError("not_found")
+    return (await _snapshots(conn, [row], evidence=False))[0]
 
 
 async def list_validations(db: DbTarget, *, owner: str) -> list[Snapshot]:
