@@ -357,7 +357,8 @@ ORDINARY = [
     "my_github_pat_rotation_2026_schedule", "test_github_pat_is_refused_in_version_2",
     "MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQAPILSRVGDG" + "AK" + "IA" + "LPDAQFEVVHSLAKWKR",
     "task-CustomerOnboardingWithSharedTables2026FinalVersion.pdf",
-    "task-proj-Q3-2026-Report-Final-v2",
+    "task-proj-Q3-2026-Report-Final-v21",
+    "disk-Q3b2X1-2026-Review-Of-All-Tables", "MKT" + "AK" + "IA" + "LPDAQFEVVHSLAKWKR",
     "MFRGGZDFMZTWQ2LKNNWG23TPOB" + "AK" + "IA" + "OJ2XG5DVOZ3XQ6LZ" + "MFRGG",  # base32
     "overdose_" + "0123456789abcdef" * 2, "task-" + "-" * 60 + "1",
     "KEY_" + "da" + "pi" + "0" * 32, "MY_" + "AK" + "IA" + "IOSFODNN7EXAMPLE_KEY",
@@ -396,6 +397,10 @@ def test_a_token_is_found_when_something_is_glued_to_it(name: str) -> None:
         left = file_checks.without_secrets(text)
         assert left is not None and left.startswith(f"Use {before}{file_checks.TAKEN_OUT}")
         assert left.endswith(" here") and secret[-6:] not in left
+
+
+def test_a_token_that_stands_alone_needs_no_capital() -> None:
+    assert file_checks.secret_in("Use gh" + "p_" + "a1b2" * 9) == "github_token"
 
 
 def test_a_name_that_ends_like_a_token_starts_does_not_hide_the_token_after_it() -> None:
