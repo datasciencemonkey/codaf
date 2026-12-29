@@ -43,6 +43,7 @@ EXPECTED_TABLES: frozenset[str] = frozenset(
         "validation_settings",
         "validation_leader",
         "validation_volume_roles",
+        "validation_questions",
     }
 )
 
@@ -1310,6 +1311,27 @@ MIGRATION_V213_SQL: tuple[str, ...] = (
     """,
 )
 
+MIGRATION_V214_SQL: tuple[str, ...] = (
+    # #451: what the partner copied in from Databricks after a send, as they pasted it, and their
+    # answer. `checklist` names `item_id`: the partner type can be changed later. `after_check` is
+    # the check whose package was the last one sent. A question keeps its id in the next check.
+    f"""
+    CREATE TABLE IF NOT EXISTS codaf.validation_questions (
+        question_id TEXT NOT NULL,
+        cycle_id TEXT NOT NULL REFERENCES codaf.validation_cycles (cycle_id),
+        {_OWNED},
+        position BIGSERIAL,
+        item_id TEXT,
+        checklist TEXT NOT NULL,
+        words TEXT NOT NULL CHECK (char_length(words) BETWEEN 1 AND 4000),
+        answer TEXT CHECK (char_length(answer) BETWEEN 1 AND 4000),
+        after_check INT NOT NULL CHECK (after_check >= 1),
+        added_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (cycle_id, question_id)
+    )
+    """,
+)
+
 # --- Migration numbering (PartyFact spec §18, #137) -------------------------------------------
 # Versions 1..LEGACY_MAX_VERSION predate PartyFact and are frozen: never add another one there.
 # PartyFact build-plan issue N (the §18 build-plan number, NOT the GitHub issue number) appends
@@ -1397,6 +1419,7 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     (211, "validation_record", MIGRATION_V211_SQL),
     (212, "validation_volume_roles", MIGRATION_V212_SQL),
     (213, "validation_point_reader_text", MIGRATION_V213_SQL),
+    (214, "validation_questions", MIGRATION_V214_SQL),
 )
 
 

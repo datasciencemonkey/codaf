@@ -930,6 +930,12 @@ class ValidationRunner:
                     good = False
                 else:
                     self._changed(row["validation_id"])
+        if due:  # a date can give a cycle that is open new work, after this pass ran its rows
+            async with fence.tx() as tx:
+                if await _rows(
+                    tx, "SELECT 1 FROM codaf.validation_work WHERE state = 'ready' LIMIT 1"
+                ):
+                    self._wake.set()
         return good
 
     async def _next_row(self) -> float | None:

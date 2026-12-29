@@ -24,6 +24,7 @@ from psycopg_pool import AsyncConnectionPool
 import codaf
 from codaf.api.validations import stage_and_next_step
 from codaf.validation import compared, package, readable, record
+from codaf.validation.checklist import load_ref
 from codaf.validation.demo import MAX_POINTS
 from codaf.validation.gateway import AuthExpired, PermanentFailure, TemporaryFailure
 from test_validation_file_checks_w7 import SECRETS
@@ -209,6 +210,7 @@ async def test_a_package_says_only_that_a_check_was_repeated(
     vid, volumes = await _ready(pool), Volumes()
     assert (await _manifest(pool, vid))[0]["origin"] == "first"
     await _run(pool, "UPDATE codaf.validation_cycles SET origin = %s, number = 2", origin)
+    await _looked_at(pool)
     build = package.build_manifest
 
     def older(now: record.Snapshot, **given: Any) -> tuple[dict[str, Any], str]:
@@ -313,10 +315,9 @@ async def _said_again(db: Any, vid: str, answer: str = "supports") -> None:
         {"start_s": 73, "end_s": None, "what": "LEAK what", "on_screen": "LEAK screen"}])
 
 
-async def _type_there_and_back(db: Any, vid: str) -> None:
+async def _type_changed(db: Any, vid: str) -> None:
     await _said_again(db, vid, "contradicts")
     await record.confirm_track(db, vid, "mcpm", owner=OWNER)
-    await record.confirm_track(db, vid, "connected_isv", owner=OWNER)
 
 
 async def _code_changed(db: Any, vid: str) -> None:
@@ -326,10 +327,28 @@ async def _code_changed(db: Any, vid: str) -> None:
     await record.set_source(db, vid, repo="acme/leak2", owner=OWNER)
 
 
+async def _looked_at(db: Any) -> None:
+    """The searches and reviews of a new check are done, and gave no answer."""
+    async with record.acquire_connection(db) as conn:
+        await conn.execute(
+            "UPDATE codaf.validation_work SET state = 'done', waiting_for = NULL, due_at = NULL")
+
+
 async def _latest_code(db: Any, vid: str) -> None:
     await record.set_source(db, vid, repo="acme/leak", commit_sha=COMMIT, owner=OWNER)
     await _observe(db, vid, CODE_ITEM, "repo", COMMIT, "contradicts")
     await record.open_resubmit(db, vid, owner=OWNER)
+    assert await _earlier(db, vid) == []  # it stands until the newest commit is known (#451)
+    async with record.acquire_connection(db) as conn:
+        await conn.execute(
+            "UPDATE codaf.validation_cycles SET commit_sha = %s WHERE number = 2", ("e" * 40,))
+
+
+async def _logs_of_a_new_check(db: Any, vid: str) -> None:
+    await _observe(db, vid, BULK_ITEM, "log", "1/2", "contradicts", user_agent=AGENT)
+    await record.open_resubmit(db, vid, owner=OWNER)
+    assert await _earlier(db, vid) == []
+    await _observe(db, vid, BULK_ITEM, "log", "3/4", "not_found", user_agent=AGENT)
 
 
 async def _bundle_removed(db: Any, vid: str) -> None:
@@ -378,7 +397,9 @@ async def _new_check_after_sending(db: Any, vid: str) -> None:
     await _said_again(db, vid, "contradicts")
     snap = await _snap(db, vid)
     assert await record.mark_sent(db, snap.cycle["cycle_id"], owner=OWNER)
-    await record.open_resubmit(db, vid, owner=OWNER)
+    async with record.acquire_connection(db) as conn:
+        await conn.execute("UPDATE codaf.validations SET next_check_at = NOW()")
+    assert await record.open_renewal(db, vid)  # which starts from nothing
 
 
 @pytest.mark.parametrize(("clear", "source", "why"), [
@@ -390,8 +411,9 @@ async def _new_check_after_sending(db: Any, vid: str) -> None:
     (_other_agent, "log", "The logs are now searched for another User-Agent."),
     (_code_changed, "repo", "That code is no longer the code under review."),
     (_bundle_removed, "repo", "That code is no longer the code under review."),
-    (_latest_code, "repo", "A new check was started after this."),
-    (_type_there_and_back, "demo",
+    (_latest_code, "repo", "That code is no longer the code under review."),
+    (_logs_of_a_new_check, "log", "A later search of the logs gave another answer."),
+    (_type_changed, "demo",
      "The partner type was changed after this, and a new check was started."),
     (_new_check_after_sending, "demo",
      "The package of that check was written, and a new check was started after this."),
@@ -409,11 +431,13 @@ async def test_each_way_a_contradiction_goes_leaves_one_entry_with_its_reason(
     item = {"demo": DEMO_ITEM, "repo": CODE_ITEM, "log": BULK_ITEM}[source]
     now = await _snap(db_conn, vid)
     assert now.checklist is not None
-    title = next(i.title for i in now.checklist.items if i.id == item)
+    judged_by = load_ref("connected_isv@1")[0]  # also once the type is another one
+    title = next(i.title for i in judged_by.items if i.id == item)
     assert [(i["id"], i["title"], i["must_pass"]) for i in left["items"]] == [(item, title, True)]
     if source == "demo":
         checked = {f["file_id"] for f in now.files}
-        assert left["file_id"] in checked and left["name"] == "demo1.bin"  # the copy, if copied
+        assert not checked or left["file_id"] in checked  # the copy, if copied
+        assert left["name"] == "demo1.bin"
         assert left["sha256"] == hashlib.sha256(_bytes("demo1")).hexdigest()
         assert left["items"][0]["moments"] == [{"start_s": 73.0, "end_s": None}]
     else:
@@ -437,7 +461,7 @@ async def test_what_still_speaks_against_an_item_is_not_called_earlier(
     await _observe(db_conn, vid, DEMO_ITEM, "demo", "demo1", "unusable")
     assert await _earlier(db_conn, vid) == []
     await record.open_resubmit(db_conn, vid, owner=OWNER)
-    assert [e["check"] for e in await _earlier(db_conn, vid)] == [1]
+    assert await _earlier(db_conn, vid) == []  # the answer came along with the copy
     copy = next(f["file_id"] for f in (await _snap(db_conn, vid)).files if f["kind"] == "demo")
     await _observe(db_conn, vid, DEMO_ITEM, "demo", copy, "contradicts")
     assert await _earlier(db_conn, vid) == []
@@ -1052,6 +1076,16 @@ async def _removed(db: Any, vid: str, name: str) -> None:
     await record.remove_file(db, vid, "gone1", owner=OWNER)
 
 
+async def _asked(db: Any, vid: str, words: str, answer: str | None = None) -> None:
+    now = await _snap(db, vid)
+    assert await record.mark_sent(db, now.cycle["cycle_id"], owner=OWNER)
+    await record.add_questions(db, vid, [{"words": words}], owner=OWNER)
+    await _looked_at(db)
+    if answer:
+        (question,) = (await _snap(db, vid)).questions
+        await record.answer_question(db, vid, question["question_id"], answer, owner=OWNER)
+
+
 # Every field of a package that holds words of the partner's, how a text gets there, and how the
 # refusal names it
 TYPED: dict[str, tuple[Callable[[Any, str, str], Awaitable[Any]], str]] = {
@@ -1073,6 +1107,11 @@ TYPED: dict[str, tuple[Callable[[Any, str, str], Awaitable[Any]], str]] = {
     "claims.words": (
         lambda db, vid, t: record.add_claim(db, vid, DOCS_ITEM, t, owner=OWNER),
         "What you told us about \u201c"),
+    "questions.words": (
+        lambda db, vid, t: _asked(db, vid, t), "A question you copied in from Databricks"),
+    "questions.answer": (
+        lambda db, vid, t: _asked(db, vid, "Why?", t),
+        "Your answer to a question from Databricks"),
     "files.name": (
         lambda db, vid, t: _add_file(db, vid, "extra1", "other", name=t),
         "The name of one of your files"),
@@ -1494,6 +1533,7 @@ async def test_a_crash_after_the_write_neither_loses_nor_doubles_the_package(
     # Approved again for another outbox after a crash: a new row, and the old one still remembers
     other = await _ready_again(pool, vid)
     volumes.on_write = _raise
+    await _looked_at(pool)
     await _approve(pool, other)
     with pytest.raises(ConnectionError):
         await volumes.send(pool, other)

@@ -19,7 +19,7 @@ import math
 import re
 import uuid
 from collections.abc import AsyncIterator, Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Final, Literal
 
@@ -52,6 +52,7 @@ RUNNER_ONLY = frozenset({
 })
 # In place of an owner. Not None, so a request that lost its owner is refused, not let through.
 _RUNNER: Final = object()
+MAX_QUESTIONS = 20  # copied in from Databricks, for one check
 LOCK_SECONDS = 10.0  # how long a request waits for another change to the same validation
 _FILE_PATH_RE = re.compile(r"(/Volumes/[^/]+/[^/]+/[^/]+)((?:/(?!\.{1,2}(?:/|$))[A-Za-z0-9._-]+)+)")
 _VOLUME_RE = re.compile(r"/Volumes/([A-Za-z0-9_-]+)/([A-Za-z0-9_-]+)/([A-Za-z0-9_-]+)")
@@ -89,10 +90,29 @@ class Snapshot:
     # The answers of the checks before this one, wherever one of them spoke against an item, with
     # the check and the file each is about (``compared.no_longer_counts``)
     earlier: Sequence[Row] = ()
+    # What the partner copied in from Databricks for this check to answer, oldest first (#451)
+    questions: Sequence[Row] = ()
 
     @property
     def is_open(self) -> bool:
         return self.cycle["sent_at"] is None and self.cycle["closed_at"] is None
+
+    @property
+    def brought_along(self) -> list[Row]:
+        """The answers that count now and that an earlier check gave. Not the partner's words, and
+        not about an item that does not apply: nobody asks about that one again."""
+        out = {r.item.id for r in self.results if r.status == "not_applicable"}
+        return [o for o in compared.counting(self) if o["evidence"].get("from_check")
+                and o["source"] != "partner" and o["item_id"] not in out]
+
+    @property
+    def never_looked_at(self) -> list[Row]:
+        """Of ``brought_along``, those that this check did not even try to look at again. One that
+        it tried in vain is as if the check had started from nothing: the package says so."""
+        tried = compared.tried_in_vain(self)
+        return [o for o in self.brought_along if (
+            o["item_id"], o["source"],
+            o["subject"] if o["source"] in FILE_SOURCE.values() else None) not in tried]
 
     @property
     def progress(self) -> tuple[int, int]:
@@ -441,7 +461,8 @@ async def _next_cycle(
     was left out, or is still to be answered, comes along with its demo, which is not read again.
     Of a clip that was withdrawn, what was left out stays as long as a confirmed point does.
 
-    Observations, claims, the commit and packages are never copied: everything is checked again.
+    The commit and packages are never copied, and answers only by ``_start_again``. A question from
+    Databricks that no sent package answered comes along, whatever starts the next cycle.
     """
     cycle_id = _new_id()
     await _insert(
@@ -456,6 +477,15 @@ async def _next_cycle(
         " FROM codaf.validation_facts WHERE cycle_id = %s",
         (cycle_id, previous["cycle_id"]),
     )
+    if previous["sent_at"] is None:
+        await conn.execute(
+            "INSERT INTO codaf.validation_questions (cycle_id, question_id, team_id, launched_by,"
+            " factory_id, item_id, checklist, words, answer, after_check, added_at)"
+            " SELECT %s, question_id, team_id, launched_by, factory_id, item_id, checklist, words,"
+            " answer, after_check, added_at FROM codaf.validation_questions WHERE cycle_id = %s"
+            " ORDER BY position",
+            (cycle_id, previous["cycle_id"]),
+        )
     if origin == "renewal":
         return cycle_id
     copies: dict[str, str] = {}
@@ -471,9 +501,13 @@ async def _next_cycle(
             **{**file, "file_id": copies[file["file_id"]], "cycle_id": cycle_id},
         )
     points = await _all(
-        conn, "SELECT * FROM codaf.validation_points WHERE cycle_id = %s ORDER BY created_at",
+        conn,
+        "SELECT * FROM codaf.validation_points WHERE cycle_id = %s"
+        " ORDER BY start_s NULLS LAST, created_at, point_id",
         previous["cycle_id"],
     )
+    # In the same order as before, which is part of what a reader is asked with
+    point_ids = iter(sorted(_new_id() for _ in points))
     stays = {*copies, *(clip_of(p) for p in points if p["state"] == "confirmed")}
     for point in points:
         if point["state"] != "confirmed" and (
@@ -483,7 +517,7 @@ async def _next_cycle(
         copy = copies.get(point["file_id"])
         await _insert(
             conn, "validation_points", None,
-            **{**point, "point_id": _new_id(), "cycle_id": cycle_id, "file_id": copy,
+            **{**point, "point_id": next(point_ids), "cycle_id": cycle_id, "file_id": copy,
                "withdrawn_file_id": clip_of(point) if copy is None else None},
         )
     bundle = copies.get(previous["source_file_id"])
@@ -507,29 +541,230 @@ async def _newest_cycle(conn: psycopg.AsyncConnection, validation_id: str) -> Ro
     return cycle
 
 
-async def open_resubmit(db: DbTarget, validation_id: str, *, owner: str) -> str:
-    """Start again from the newest cycle, on the same checklist version; an unsent one closes."""
+async def open_resubmit(
+    db: DbTarget, validation_id: str, *, everything: bool = False, owner: str
+) -> str:
+    """Start again from the newest cycle, on the same checklist version; an unsent one closes.
+    With ``everything`` all evidence is asked about again, also what did not change."""
     async with _tx(db) as conn:
         validation = await _lock(conn, validation_id, owner)
-        if validation["track"] is None:
-            raise RecordError("track_not_confirmed")
-        previous = await _newest_cycle(conn, validation_id)
-        await _end_cycle(conn, previous["cycle_id"])
-        cycle_id = await _next_cycle(
-            conn, validation, previous, origin="resubmit", checklist=previous["checklist"],
-            checklist_sha256=previous["checklist_sha256"],
+        return await _start_again(
+            conn, validation, await _newest_cycle(conn, validation_id), everything=everything)
+
+
+async def _start_again(
+    conn: psycopg.AsyncConnection, validation: Row, previous: Row, *, everything: bool = False
+) -> str:
+    """The next cycle, with the files, the answers that count, and the partner's words for items.
+
+    So a model is asked only about what changed, and nothing that spoke against an item is gone
+    before it was looked at again. The logs are always searched again, and the newest commit is
+    looked up: until then their answers of the check before count, and nothing can be sent
+    (``compared.unfinished``).
+    """
+    if validation["track"] is None:
+        raise RecordError("track_not_confirmed")
+    before = (await _snapshots(conn, [validation], evidence=True))[0]
+    await _end_cycle(conn, previous["cycle_id"])
+    cycle_id = await _next_cycle(
+        conn, validation, previous, origin="resubmit", checklist=previous["checklist"],
+        checklist_sha256=previous["checklist_sha256"],
+    )
+    after = (await _snapshots(conn, [validation], evidence=False))[0]
+    await _carry_answers(conn, before, after)
+    if everything:
+        await _ask_everything_again(conn, cycle_id)
+    await create_work_for(conn, "cycle_copied", cycle_id=cycle_id)
+    return cycle_id
+
+
+async def _carry_answers(
+    conn: psycopg.AsyncConnection, before: Snapshot, after: Snapshot, *, unchanged: bool = True
+) -> None:
+    """Copy the answers that count. ``from_check`` in the evidence says which check gave each
+    first. ``unchanged``: the partner changed nothing between the two checks, so what was up to
+    date still is."""
+    paths = {f["volume_path"]: f["file_id"] for f in after.files if f["state"] == "checked"}
+    copies = {f["file_id"]: paths.get(f["volume_path"]) for f in before.files
+              if f["state"] == "checked"}
+    commit = before.basis.commit_sha
+    # The unusable ones only count how often it was tried
+    vain = [
+        o for o in before.observations if o["observation"] == "unusable"
+        and (o["subject"] in copies or o["source"] == "repo" and o["subject"] == commit)
+    ]
+    items = {r.item.id for r in after.results}
+    for o in sorted([*compared.counting(before), *vain], key=lambda o: o["observation_id"]):
+        source, subject = o["source"], o["subject"]
+        copy = copies.get(subject) if source in FILE_SOURCE.values() else subject
+        if copy is None or o["item_id"] not in items:
+            continue
+        evidence = {"from_check": before.cycle["number"], **o["evidence"]}
+        if source == "repo":
+            evidence["code_of"] = _code_of(before.cycle, before.files)
+        if unchanged and source != "log" and (asked := evidence.get("asked_with")):
+            evidence["asked_with"] = compared.asked_the_same(
+                asked, compared.asked_with(before, source, subject),
+                compared.asked_with(after, source, copy))
+        await conn.execute(
+            "INSERT INTO codaf.validation_observations (observation_key, cycle_id, team_id,"
+            " launched_by, factory_id, item_id, source, subject, observation, work_id, evidence,"
+            " observed_at) SELECT %s, %s, team_id, launched_by, factory_id, item_id, source, %s,"
+            " observation, work_id, %s, observed_at FROM codaf.validation_observations"
+            " WHERE observation_id = %s",
+            (f"{after.cycle['cycle_id']}:{o['observation_id']}", after.cycle["cycle_id"], copy,
+             Jsonb(evidence), o["observation_id"]),
         )
-        await create_work_for(conn, "cycle_copied", cycle_id=cycle_id)
+
+
+async def _ask_everything_again(conn: psycopg.AsyncConnection, cycle_id: str) -> None:
+    """All that a check brought along is asked again, by "Check everything again" and by the yearly
+    check. Nothing is taken away for it: an answer stands until a new one replaces it, because the
+    new look may not be possible, and then a known failure must not be gone. Call it before
+    ``create_work_for``."""
+    await conn.execute(
+        "DELETE FROM codaf.validation_observations WHERE cycle_id = %s"
+        " AND observation = 'unusable' AND evidence ? 'from_check'", (cycle_id,))
+    await conn.execute(
+        "UPDATE codaf.validation_observations SET evidence = evidence || '{\"ask_again\": true}'"
+        " WHERE cycle_id = %s AND source <> 'partner' AND evidence ? 'from_check'", (cycle_id,))
+    # The looks that were made, or could not be, are not those of this fresh start
+    # (``compared.unfinished``)
+    await conn.execute(
+        "UPDATE codaf.validation_work SET state = 'cancelled', waiting_for = NULL, due_at = NULL"
+        " WHERE cycle_id = %s AND kind IN ('log_check', 'repo_review')"
+        " AND state IN ('done', 'failed', 'waiting')", (cycle_id,))
+
+
+async def _bring_back(
+    conn: psycopg.AsyncConnection, validation: Row, cycle_id: str, track: str
+) -> None:
+    """The partner type is again one that an earlier check had: what that one found counts again.
+    Otherwise two changes of the type would clear what spoke against an item. If the checklist has
+    a new version since, it is all asked again."""
+    old = await _one(
+        conn,
+        "SELECT cycle_id, checklist FROM codaf.validation_cycles c WHERE validation_id = %s"
+        " AND cycle_id <> %s AND split_part(checklist, '@', 1) = %s AND EXISTS (SELECT 1 FROM"
+        " codaf.validation_observations o WHERE o.cycle_id = c.cycle_id)"
+        " ORDER BY number DESC LIMIT 1",
+        validation["validation_id"], cycle_id, track,
+    )
+    if old is None:
+        return
+    before = (await _snapshots(conn, [validation], evidence=True, cycle_id=old["cycle_id"]))[0]
+    after = (await _snapshots(conn, [validation], evidence=False))[0]
+    # A moment can have been changed while the type was another one
+    await _carry_answers(conn, before, after, unchanged=False)
+    if old["checklist"] != after.cycle["checklist"]:
+        await _ask_everything_again(conn, cycle_id)
+
+
+def _code_of(cycle: Row, files: Sequence[Row]) -> str | None:
+    """Which code a check looks at, by a name that stays the same in the next check."""
+    return cycle["repo"] or next(
+        (f["sha256"] for f in files if f["file_id"] == cycle["source_file_id"]), None)
+
+
+def _commit_in_use(cycle: Row, files: Sequence[Row], observations: Sequence[Row]) -> str | None:
+    """The commit under review. Until this check has looked up the newest one, the commit that the
+    answers it brought along are about: what the code said stands until it is read again."""
+    code = _code_of(cycle, files)
+    return cycle["commit_sha"] or next(
+        (o["subject"] for o in observations if code is not None and o["source"] == "repo"
+         and o["evidence"].get("from_check") and o["evidence"].get("code_of") == code), None)
+
+
+# --- What Databricks asked, as the partner copied it in (#451) --------------------------------
+# The app has no link to Databricks, so it never knows if these are Databricks' words, and no
+# reader is given them.
+
+
+async def add_questions(
+    db: DbTarget, validation_id: str, questions: Sequence[Mapping[str, Any]], *, owner: str
+) -> str:
+    """Record questions (``words``, and ``item_id`` or None) for the open check to answer. With
+    the last check sent, a new one opens for them. Returns the check's id.
+
+    The same question about the same item twice in one check is one: a page may ask again after an
+    answer it did not get.
+    """
+    asked = [(_text("question", q["words"], 4000), q.get("item_id")) for q in questions]
+    if not asked:
+        raise RecordError("question_empty")
+    async with _tx(db) as conn:
+        validation = await _lock(conn, validation_id, owner)
+        last_sent = (await _snapshots(conn, [validation], evidence=False))[0].cycle["last_sent"]
+        if last_sent is None:
+            raise RecordError("nothing_sent")
+        cycle = await _newest_cycle(conn, validation_id)
+        ref = cycle["checklist"]
+        items = {i.id for i in load_ref(ref)[0].items}
+        if any(item_id is not None and item_id not in items for _, item_id in asked):
+            raise RecordError("item_not_found")
+        cycle_id = str(cycle["cycle_id"])
+        if cycle["sent_at"] is not None or cycle["closed_at"] is not None:
+            cycle_id = await _start_again(conn, validation, cycle)
+        there = {
+            (q["words"], q["item_id"]) for q in await _all(
+                conn, "SELECT words, item_id FROM codaf.validation_questions WHERE cycle_id = %s",
+                cycle_id)
+        }
+        new = [q for q in dict.fromkeys(asked) if q not in there]
+        if len(there) + len(new) > MAX_QUESTIONS:
+            raise RecordError("too_many_questions")
+        for words, item_id in new:
+            await _insert(
+                conn, "validation_questions", validation, question_id=_new_id(),
+                cycle_id=cycle_id, item_id=item_id, checklist=ref, words=words,
+                after_check=last_sent,
+            )
         return cycle_id
+
+
+async def answer_question(
+    db: DbTarget, validation_id: str, question_id: str, answer: str, *, owner: str
+) -> None:
+    """The partner's answer, in their own words. It is sent, and earns no points."""
+    answer = _text("reply", answer, 4000)
+    await _change_question(
+        db, validation_id, question_id, "UPDATE codaf.validation_questions SET answer = %s",
+        answer, owner=owner)
+
+
+async def remove_question(
+    db: DbTarget, validation_id: str, question_id: str, *, owner: str
+) -> None:
+    """Take back what was copied in, such as by mistake. The check stays open."""
+    await _change_question(
+        db, validation_id, question_id, "DELETE FROM codaf.validation_questions", owner=owner)
+
+
+async def _change_question(
+    db: DbTarget, validation_id: str, question_id: str, change: str, *args: Any, owner: str
+) -> None:
+    async with _tx(db) as conn:
+        _, cycle = await _lock_open(conn, validation_id, owner)
+        done = await conn.execute(
+            change + " WHERE cycle_id = %s AND question_id = %s",  # type: ignore[arg-type]
+            (*args, cycle["cycle_id"], question_id),
+        )
+        if done.rowcount == 0:
+            raise RecordError("not_found")
 
 
 async def mark_sent(db: DbTarget, cycle_id: str, *, owner: str) -> bool:
     """Record that the open cycle's package was sent, and set the dates that follow from it.
 
     Not ``NOW()``: that is when the transaction began, before a write that can take minutes.
+    The dates count from when everything was looked at: with answers of an earlier check that this
+    one did not try to look at again, from the oldest of those. So such a check never puts off the
+    yearly one.
     """
     async with _tx(db) as conn:
         validation, _ = await _lock_cycle(conn, cycle_id, owner)
+        now = (await _snapshots(conn, [validation], evidence=False))[0]
+        looked_at = min((o["observed_at"] for o in now.never_looked_at), default=None)
         sent = await _one(
             conn,
             "UPDATE codaf.validation_cycles SET sent_at = clock_timestamp()"
@@ -539,10 +774,11 @@ async def mark_sent(db: DbTarget, cycle_id: str, *, owner: str) -> bool:
         if sent is None:
             return False
         await conn.execute(
-            "UPDATE codaf.validations SET valid_until = %s + INTERVAL '1 year',"
-            " next_check_at = %s + INTERVAL '1 year' - INTERVAL '30 days'"
+            "UPDATE codaf.validations SET"
+            " valid_until = GREATEST(valid_until, %s + INTERVAL '1 year'), next_check_at ="
+            " GREATEST(valid_until, %s + INTERVAL '1 year') - INTERVAL '30 days'"
             " WHERE validation_id = %s",
-            (sent["sent_at"], sent["sent_at"], validation["validation_id"]),
+            (*[looked_at or sent["sent_at"]] * 2, validation["validation_id"]),
         )
         await create_work_for(conn, "cycle_ended", cycle_id=cycle_id)
         return True
@@ -555,7 +791,8 @@ async def confirm_track(db: DbTarget, validation_id: str, track: str, *, owner: 
     """Confirm the partner type, and return the open cycle, which uses that type's checklist.
 
     Before anything was observed the open cycle just switches checklist. After that a change closes
-    it and opens a new one, so no answer is ever judged against another checklist.
+    it and opens a new one, so no answer is ever judged against another checklist. Going back to an
+    earlier type brings back what was found for it (``_bring_back``).
     """
     try:
         checklist, sha256 = load_checklist(track, current_version(track))
@@ -596,6 +833,7 @@ async def confirm_track(db: DbTarget, validation_id: str, track: str, *, owner: 
                 " WHERE cycle_id = %s AND NOT fact_id = ANY(%s)",
                 (cycle_id, [f.id for f in checklist.facts]),
             )
+            await _bring_back(conn, validation, cycle_id, track)
             await create_work_for(conn, "track_confirmed", cycle_id=cycle_id)
             return cycle_id
     except psycopg.errors.UniqueViolation:
@@ -1034,7 +1272,9 @@ _EARLIER = """
 SELECT c.validation_id, c.number AS "check", c.checklist, c.commit_sha, c.sent_at,
   c.closed_at, o.observation_id, o.item_id, o.source, o.subject, o.observation,
   jsonb_build_object('user_agent', o.evidence -> 'user_agent',
-    'asked_with', o.evidence -> 'asked_with', 'moments', o.evidence -> 'moments') AS evidence,
+    'asked_with', o.evidence -> 'asked_with', 'moments', o.evidence -> 'moments',
+    'from_check', o.evidence -> 'from_check',
+    'row_count', o.evidence -> 'row_count') AS evidence,
   f.name AS file_name, f.kind AS file_kind, f.sha256 AS file_sha256, f.state AS file_state
 FROM codaf.validation_cycles c
 JOIN codaf.validation_observations o ON o.cycle_id = c.cycle_id
@@ -1047,17 +1287,21 @@ ORDER BY c.number, o.observation_id
 
 
 async def _snapshots(
-    conn: psycopg.AsyncConnection, validations: Sequence[Row], *, evidence: bool
+    conn: psycopg.AsyncConnection, validations: Sequence[Row], *, evidence: bool,
+    cycle_id: str | None = None,
 ) -> list[Snapshot]:
-    """The same few queries for one validation as for all of them."""
+    """The same few queries for one validation as for all of them. ``cycle_id``: that cycle in
+    place of the newest."""
     ids = [v["validation_id"] for v in validations]
     cycles = {
         c["validation_id"]: c
         for c in await _all(
             conn,
-            "SELECT DISTINCT ON (validation_id) * FROM codaf.validation_cycles"
-            " WHERE validation_id = ANY(%s) ORDER BY validation_id, number DESC",
-            ids,
+            "SELECT DISTINCT ON (validation_id) *, MAX(number) FILTER (WHERE sent_at IS NOT NULL)"
+            " OVER (PARTITION BY validation_id) AS last_sent FROM codaf.validation_cycles"
+            " WHERE validation_id = ANY(%s) AND (%s::text IS NULL OR cycle_id = %s)"
+            " ORDER BY validation_id, number DESC",
+            ids, cycle_id, cycle_id,
         )
     }
     cycle_ids = [c["cycle_id"] for c in cycles.values()]
@@ -1088,7 +1332,8 @@ async def _snapshots(
         "SELECT observation_id, cycle_id, item_id, source, subject, observation, work_id,"
         " observed_at, CASE WHEN %s THEN evidence ELSE"
         " jsonb_build_object('user_agent', evidence -> 'user_agent',"
-        " 'asked_with', evidence -> 'asked_with') END AS evidence"
+        " 'asked_with', evidence -> 'asked_with', 'from_check', evidence -> 'from_check',"
+        " 'code_of', evidence -> 'code_of', 'ask_again', evidence -> 'ask_again') END AS evidence"
         " FROM codaf.validation_observations WHERE cycle_id = ANY(%s) ORDER BY observation_id",
         evidence, cycle_ids,
     )
@@ -1111,6 +1356,11 @@ async def _snapshots(
         " WHERE cycle_id = ANY(%s) ORDER BY cycle_id, created_at DESC, package_id",
         cycle_ids,
     )
+    questions = await by(
+        "cycle_id",
+        "SELECT * FROM codaf.validation_questions WHERE cycle_id = ANY(%s) ORDER BY position",
+        cycle_ids,
+    )
     earlier = await by("validation_id", _EARLIER, ids, cycle_ids) if evidence else {}
     return [
         _snapshot(
@@ -1118,7 +1368,7 @@ async def _snapshots(
             points.get(c["cycle_id"], []), observations.get(c["cycle_id"], []),
             work.get(c["cycle_id"], []), alerts.get(v["validation_id"], []),
             next(iter(packages.get(c["cycle_id"], [])), None),
-            earlier.get(v["validation_id"], []),
+            earlier.get(v["validation_id"], []), questions.get(c["cycle_id"], []),
         )
         for v in validations
         if (c := cycles.get(v["validation_id"])) is not None
@@ -1136,13 +1386,14 @@ def _snapshot(
     alerts: list[Row],
     package: Row | None = None,
     earlier: Sequence[Row] = (),
+    questions: Sequence[Row] = (),
 ) -> Snapshot:
     checklist, sha256 = load_ref(cycle["checklist"]) if cycle["checklist"] else (None, None)
     checked = [f for f in files if f["state"] == "checked"]
     basis = Basis(
         facts={f["fact_id"]: f["value"] for f in facts},
         checked_files=frozenset(f["file_id"] for f in checked),
-        commit_sha=cycle["commit_sha"],
+        commit_sha=_commit_in_use(cycle, files, observations),
         user_agent_product=validation["user_agent_product"],
     )
     results = evaluate(
@@ -1163,14 +1414,17 @@ def _snapshot(
         expectations_confirmed=validation["expectations_confirmed_at"] is not None,
         points_answered=all(p["state"] != "proposed" for p in points),
     )
-    return Snapshot(
+    now = Snapshot(
         validation=validation, cycle=cycle, checklist=checklist,
         checklist_sha256=sha256, checklist_changed=sha256 != cycle["checklist_sha256"],
         facts={f["fact_id"]: f for f in facts}, files=files, points=points,
         observations=observations, work=work, alerts=alerts, package=package,
         basis=basis, results=results, score=score(results), can_send=sendable, stops=stops,
-        earlier=earlier,
+        earlier=earlier, questions=questions,
     )
+    if compared.unfinished(now):
+        now = replace(now, can_send=False, stops=[*stops, "still_checking"])
+    return now
 
 
 async def request_check(db: DbTarget, validation_id: str, *, owner: str) -> list[str]:
@@ -1574,8 +1828,9 @@ def _plan(
 async def open_renewal(db: DbTarget, validation_id: str) -> str | None:
     """The runner's yearly check: a new cycle when ``next_check_at`` has passed, else None.
 
-    With a cycle already open, that one is the fresh check, so only the date is cleared. Creates no
-    work: a renewal waits for the partner's new demo.
+    With a cycle already open, that one becomes the fresh check, and the date is cleared. What it
+    brought along from an earlier one is asked again; its files and questions stay. A new cycle
+    gets no work: it waits for the partner's new demo.
     """
     async with _tx(db) as conn:
         validation = await _lock(conn, validation_id, _RUNNER)
@@ -1588,6 +1843,12 @@ async def open_renewal(db: DbTarget, validation_id: str) -> str | None:
             return None
         previous = await _newest_cycle(conn, validation_id)
         if previous["sent_at"] is None and previous["closed_at"] is None:
+            now = (await _snapshots(conn, [validation], evidence=False))[0]
+            if any(o["evidence"].get("from_check") and o["source"] != "partner"
+                   for o in now.observations):  # also of an item that may apply again later
+                await _ask_everything_again(conn, previous["cycle_id"])
+                await raise_alert(conn, previous["cycle_id"], "lapsed")
+                await create_work_for(conn, "cycle_copied", cycle_id=previous["cycle_id"])
             return None
         track = validation["track"]
         checklist, sha256 = load_checklist(track, current_version(track))

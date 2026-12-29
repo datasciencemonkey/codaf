@@ -20,15 +20,10 @@ from urllib.parse import quote, urlencode
 
 import psycopg
 
-from codaf.api.validations import (
-    _counting,
-    _package_approved,
-    sent_path,
-    stage_and_next_step,
-)
+from codaf.api.validations import _package_approved, sent_path, stage_and_next_step
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.security.untrusted_text import clip
-from codaf.validation import record
+from codaf.validation import compared, record
 from codaf.validation.checklist import TRACKS
 from codaf.validation.record import RecordError, Row, Snapshot
 
@@ -299,6 +294,8 @@ def _in_full(
             }
             for f in reversed(now.files) if f["state"] != "removed"  # the newest first
         ],
+        "questions_copied_from_databricks": list(_questions(now)),
+        "questions_open": sum(q["answer"] is None for q in now.questions),
         "may_be_sent": now.can_send and now.is_open,
         "package": _package(now),
     }
@@ -322,8 +319,19 @@ def _package(now: Snapshot) -> str:
     path = sent_path(now)
     return (
         f"{f'It is at {path}' if path else 'It is'} in the owner's own outbox volume. Databricks"
-        " does not have it yet, and nothing tells Databricks by itself."
+        " does not have it yet, and nothing tells Databricks by itself. If Databricks asks for"
+        " something, the owner copies it in on that screen, and a new check opens for it."
     )
+
+
+def _questions(now: Snapshot) -> Iterator[dict[str, Any]]:
+    """The open ones first: what is left out is cut from the end."""
+    for q in sorted(now.questions, key=lambda q: q["answer"] is not None)[:MAX_ROWS]:
+        yield {
+            "answered": q["answer"] is not None,
+            "item_id": q["item_id"],
+            "pasted_by_the_owner": untrusted(q["words"], 400),
+        }
 
 
 def _newest(work: list[Row], keep: Any) -> list[Row]:
@@ -385,7 +393,7 @@ def _against(now: Snapshot) -> dict[str, dict[str, Any]]:
     names of the files, or the agent takes back which one it was as soon as it is asked."""
     files = {f["file_id"]: f for f in now.files}
     found: dict[str, dict[str, Any]] = {}
-    for o in _counting(now):
+    for o in compared.counting(now):
         if o["observation"] != "contradicts":
             continue
         bundle = now.cycle["source_file_id"] if o["source"] == "repo" else None

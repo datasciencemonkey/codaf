@@ -11,6 +11,8 @@
   ``GET .../files/{file_id}/content`` plays a checked file back.
 * ``GET .../package`` is exactly what would be sent. ``approve`` and ``send`` go through
   ``validation/package.py``, the one door to the outbox; only this module may import it.
+* ``POST .../questions`` takes what the partner copied in from Databricks after a send. It opens
+  the next check, or adds to the open one. The app itself has no link to Databricks.
 * ``POST .../check`` creates work for everything that is not settled. A change that creates work,
   or sets a date, wakes the background runner (``validation/runner.py``) once it is committed.
 
@@ -54,6 +56,7 @@ from codaf.api.views import (
     ChecklistItemView,
     CitationView,
     ComparisonView,
+    CopiedQuestionView,
     EvidenceView,
     FactView,
     FileView,
@@ -73,6 +76,7 @@ from codaf.api.views import (
     PackagePagesView,
     PackagePageView,
     PackagePointView,
+    PackageQuestionView,
     PackageView,
     PointView,
     Track,
@@ -96,7 +100,7 @@ from codaf.validation.file_checks import MAX_BYTES, MAX_DEMO_SECONDS, secret_in
 from codaf.validation.gateway import AuthExpired, GatewayError, TemporaryFailure
 from codaf.validation.log_checks import USER_AGENT_HELP
 from codaf.validation.record import RecordError, Row, Snapshot
-from codaf.validation.status import FILE_SOURCES, ItemResult, Observation, _is_current
+from codaf.validation.status import FILE_SOURCES, ItemResult
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +127,10 @@ _STEPS: Final[dict[str, tuple[Literal["you", "app", "databricks"], str]]] = {
     # Before either of the two above, while nobody said whether the item applies (#455)
     "answer_question": (
         "you", "Answer this first: {question} This item depends on it: {title}."
+    ),
+    # A question that the partner copied in (#451). Another one than the checklist's own, above
+    "answer_databricks": (
+        "you", "Answer the question you copied in from Databricks. It is about this item: {title}."
     ),
     "wait_for_checks": ("app", "Your evidence is being compared with the checklist."),
     "check_again": (
@@ -180,8 +188,32 @@ def _step(code: Any, item: Any = None, words: tuple[Any, str] | None = None) -> 
     who, text = words or _STEPS[code]
     return NextStepView(
         code=code, who=who, text=text.format(title=item.title) if item else text,
-        item_id=item.id if item else None, fact_id=None,
+        item_id=item.id if item else None, fact_id=None, question_id=None,
     )
+
+
+def _answer_databricks(now: Snapshot) -> NextStepView | None:
+    """The first copied question without an answer. The words never repeat what was pasted: the
+    agent reads them too."""
+    asked = next((q for q in now.questions if q["answer"] is None), None)
+    if asked is None:
+        return None
+    items = {r.item.id: r.item for r in now.results}
+    item = items.get(asked["item_id"])
+    title = _question_title(asked)
+    words = _STEPS["answer_databricks"][1]
+    if title is None:
+        words = words.partition(" It is about")[0]
+    step = NextStepView(
+        code="answer_databricks", who="you", text=words.format(title=title),
+        item_id=item.id if item else None, fact_id=None, question_id=asked["question_id"],
+    )
+    return step
+
+
+def _question_title(asked: Row) -> str | None:
+    item_id = asked["item_id"]
+    return package._item_of(asked["checklist"], item_id)["title"] if item_id else None
 
 
 def _ask(now: Snapshot, result: ItemResult) -> NextStepView:
@@ -191,7 +223,7 @@ def _ask(now: Snapshot, result: ItemResult) -> NextStepView:
     questions = {f.id: f.question for f in now.checklist.facts} if now.checklist else {}
     who, text = _STEPS["answer_question"]
     return NextStepView(
-        code="answer_question", who=who, item_id=result.item.id, fact_id=fact_id,
+        code="answer_question", who=who, item_id=result.item.id, fact_id=fact_id, question_id=None,
         text=text.format(question=questions[fact_id], title=result.item.title),
     )
 
@@ -214,7 +246,7 @@ _FIX_SET_UP = (
 def _fix(now: Snapshot, item: Any) -> NextStepView:
     """What clears this item: more proof beside what speaks against it never does (#439). The words
     name no file: the agent reads them, and a name is the partner's."""
-    against = [o for o in _counting(now)
+    against = [o for o in compared.counting(now)
                if o["item_id"] == item.id and o["observation"] == "contradicts"]
     logs = [o for o in against if o["source"] == "log"]
     # An uploaded bundle is a file to remove; its next version is another upload
@@ -519,6 +551,34 @@ def _asked_otherwise(now: Snapshot) -> NextStepView | None:
     ))) if items else None
 
 
+def _looking_again(now: Snapshot) -> NextStepView | None:
+    """What the logs and the code say is from an earlier check, and this one has not looked yet."""
+    rows = compared.unfinished(now)
+    if not rows:
+        return None
+    if any(w["waiting_for"] == "owner" for w in rows):
+        return _step("wait_for_checks", words=_SIGN_IN_AGAIN)
+    if any(w["state"] in ("ready", "running") for w in rows):
+        return _step("wait_for_checks", words=_comparing(now))
+    return _step("wait_for_checks", words=_trying_again("Comparing your evidence", rows))
+
+
+def _is_from_before(now: Snapshot, item: Any) -> tuple[bool, list[Row]]:
+    """Whether all that speaks against an item is what an earlier check read in the logs or the
+    code, and the rows that failed to look again only once."""
+    against = [o for o in compared.counting(now)
+               if o["item_id"] == item.id and o["observation"] == "contradicts"]
+    if not all(o["source"] in ("log", "repo") and o["evidence"].get("from_check")
+               for o in against):
+        return False, []
+    sources = {o["source"] for o in against}
+    return True, [
+        m["row"] for m in compared.not_compared(now) if m["item_id"] == item.id
+        and m["source"] in sources and m["row"] and m["row"]["state"] == "failed"
+        and m["tries"] < 2
+    ]
+
+
 def _also_paused(now: Snapshot, step: NextStepView) -> NextStepView:
     """While only something else is busy, say as well that the comparison is paused."""
     rows = [w for w in _readers(now, "waiting")
@@ -608,6 +668,8 @@ def stage_and_next_step(
             "confirm_track", words=_SUGGESTION_COMES if "propose_track" in busy else None
         )
 
+    if asked := _answer_databricks(now):
+        return "prove", _also_paused(now, asked)
     if _PROVE_STOPS & set(now.stops):
         must = [r for r in now.results if r.item.must_pass]
         rest = [r for r in now.results if r.item.proof and not r.item.must_pass]
@@ -616,9 +678,15 @@ def stage_and_next_step(
                 return "prove", _ask(now, r)
         if step := _asked_otherwise(now):  # it may be how the owner fixed one
             return "prove", step
+        looks = _looking_again(now)
         for r in must:
             if r.status in _BAD:
-                return "prove", _fix(now, r.item)
+                before, failed_once = _is_from_before(now, r.item)
+                if before and looks:
+                    continue  # it may be fixed already
+                return "prove", _check_again(failed_once) if failed_once else _fix(now, r.item)
+        if looks and any(r.status in _BAD for r in must):
+            return "prove", looks
         if signed_out:
             return "prove", _step("wait_for_checks", words=_SIGN_IN_AGAIN)
         if busy:
@@ -648,6 +716,8 @@ def stage_and_next_step(
         return "prove", _about(now, bad) if bad else _step("review_facts")
     if busy:
         return "review", _also_paused(now, _step("wait_for_checks", words=_comparing(now)))
+    if step := _looking_again(now):
+        return "review", step
     if package_approved:
         return "send", _step("send_package")
     if step := _never_compared(now) or _asked_otherwise(now):
@@ -714,6 +784,7 @@ def _evidence_view(row: Row) -> EvidenceView:
         file_id=subject if source in FILE_SOURCES else None,
         commit_sha=subject if source == "repo" else None,
         words=_one(given.get("words"), str),
+        from_check=_one(given.get("from_check"), int),
         reasoning=_one(given.get("reasoning"), str),
         citations=_parts(CitationView, given.get("citations")),
         not_read=_strings(given.get("not_read")),
@@ -726,22 +797,10 @@ def _evidence_view(row: Row) -> EvidenceView:
     )
 
 
-def _counting(now: Snapshot) -> list[Row]:
-    """The newest answer about each subject that still counts, as ``status.py`` picks them: a log
-    answer replaces the one before it whatever its window."""
-    newest: dict[tuple[str, str, str], Row] = {}
-    for o in now.observations:  # oldest first
-        seen = Observation(o["observation_id"], o["item_id"], o["source"], o["subject"],
-                           o["observation"], o["evidence"])
-        if _is_current(seen, now.basis):
-            newest[o["item_id"], o["source"], "" if o["source"] == "log" else o["subject"]] = o
-    return list(newest.values())
-
-
 def _evidence(now: Snapshot) -> dict[str, list[EvidenceView]]:
     """Per item, the answers its status rests on."""
     shown: dict[str, list[EvidenceView]] = {}
-    for row in _counting(now):
+    for row in compared.counting(now):
         shown.setdefault(row["item_id"], []).append(_evidence_view(row))
     return shown
 
@@ -850,6 +909,14 @@ def validation_view(
             })
             for p in now.points
         ],
+        questions=[
+            CopiedQuestionView(
+                title=_question_title(q),
+                **{k: q[k] for k in ("question_id", "item_id", "words", "answer", "after_check")},
+            )
+            for q in now.questions
+        ],
+        last_sent_check=cycle["last_sent"],
         files=[
             FileView(**{**{k: f[k] for k in FileView.model_fields},
                         "received_at": f["received_at"].isoformat()})
@@ -888,7 +955,7 @@ def _manifest_view(manifest: dict[str, Any]) -> PackageManifestView:
             PackageFileView(**{k: f.get(k) for k in PackageFileView.model_fields}) for f in rows
         ]
 
-    claims = {c["item_id"]: c["words"] for c in manifest["claims"]}
+    claims = {c["item_id"]: c for c in manifest["claims"]}
     return PackageManifestView(
         **{k: manifest[k] for k in (
             "partner_name", "product_name", "track", "cycle_number", "score", "expectations",
@@ -924,6 +991,9 @@ def _manifest_view(manifest: dict[str, Any]) -> PackageManifestView:
         ],
         left_out_points=[PackageLeftOutPointView(**p) for p in manifest["left_out_points"]]
         if "left_out_points" in manifest else None,
+        questions=[
+            PackageQuestionView(**q) for q in manifest["questions_copied_by_partner"]
+        ] if "questions_copied_by_partner" in manifest else None,
         pages=PackagePagesView(**manifest["pages"]) if "pages" in manifest else None,
         facts=[
             PackageFactView(fact_id=f["id"], value=f["value"], reason=f["reason"])
@@ -932,11 +1002,13 @@ def _manifest_view(manifest: dict[str, Any]) -> PackageManifestView:
         items=[
             PackageItemView(
                 item_id=i["id"], title=i["title"], must_pass=i["must_pass"], status=i["status"],
-                claim=claims.get(i["id"]), unanswered=i.get("unanswered"),
+                claim=claims.get(i["id"], {}).get("words"),
+                claim_from_check=claims.get(i["id"], {}).get("from_check"),
+                unanswered=i.get("unanswered"),
                 evidence=[
                     PackageEvidenceView(
                         source=e["source"], answer=e["observation"], file_id=e.get("file_id"),
-                        moments=e.get("moments", []),
+                        moments=e.get("moments", []), from_check=e.get("from_check"),
                     )
                     for e in i["evidence"]
                 ],
@@ -969,6 +1041,8 @@ _TEXTS = {
     "expectations": "The description",
     "reason": "The reason",
     "claim": "The answer",
+    "question": "The question",
+    "reply": "Your answer",
     "file_name": "The file name",
     "title": "The title",
     "detail": "The detail",
@@ -1006,6 +1080,14 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
     "no_open_cycle": (
         409, "A package of this check is already in your outbox. Start a new check to change"
         " anything."
+    ),
+    "nothing_sent": (
+        409, "No package was put in your outbox yet, so there is nothing for Databricks to ask"
+        " about. Do that first."
+    ),
+    "too_many_questions": (
+        409, f"One check can answer {record.MAX_QUESTIONS} questions. Put some of them together,"
+        " or remove one."
     ),
     "track_not_confirmed": (409, "Confirm the partner type first."),
     "validation_exists": (
@@ -1136,6 +1218,13 @@ _POINTS_FIRST = (
 )
 
 
+_LOOKING_AGAIN = (
+    "Your logs or your code are still being looked at again in this check. What an earlier check"
+    " found there can have changed, so approve the package once that is done. It holds you up only"
+    " once: if it cannot be done, you can go on without it."
+)
+
+
 def _refusal(code: str, *, words: str | None = None, **more: Any) -> JSONResponse:
     if code not in ANSWERS:
         logger.error("No answer for the refusal %s", code)
@@ -1162,7 +1251,10 @@ class _Route(APIRoute):
             try:
                 return await handle(request)
             except package.CannotSend as exc:
-                words = _POINTS_FIRST if "points_not_confirmed" in exc.stops else None
+                words = (
+                    _POINTS_FIRST if "points_not_confirmed" in exc.stops
+                    else _LOOKING_AGAIN if exc.stops == ["still_checking"] else None
+                )
                 return _refusal(exc.code, words=words, stops=exc.stops)
             except package.SecretFound as exc:
                 return _refusal(exc.code, words=exc.words)
@@ -1265,6 +1357,19 @@ class ClaimBody(_Body):
     words: str = Field(description="At most 4000 characters")
 
 
+class CopiedQuestionBody(_Body):
+    words: str = Field(description="As the partner pasted it. At most 4000 characters")
+    item_id: str | None = Field(default=None, description="Left out: not about one item")
+
+
+class CopiedQuestionsBody(_Body):
+    questions: list[CopiedQuestionBody] = Field(description="At most 20 for one check")
+
+
+class QuestionAnswerBody(_Body):
+    answer: str = Field(description="At most 4000 characters")
+
+
 class ApprovePackageBody(_Body):
     manifest_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
@@ -1333,7 +1438,9 @@ async def _view(db: DbTarget, validation_id: str, request: Request) -> Validatio
 
 
 # Changes that neither create work nor set a date, so they give the runner no reason to look
-_NO_WORK = frozenset({record.mark_alert_seen, record.add_claim})
+_NO_WORK = frozenset({
+    record.mark_alert_seen, record.add_claim, record.answer_question, record.remove_question,
+})
 
 
 def _wake_runner(request: Request, reason: str) -> None:
@@ -1466,14 +1573,46 @@ async def stream_validation(validation_id: Id) -> AsyncIterator[ValidationChange
 
 
 @router.post("/{validation_id}/cycles", response_model=ValidationView, status_code=201)
-async def open_cycle(validation_id: Id, request: Request) -> ValidationView:
+async def open_cycle(
+    validation_id: Id, request: Request,
+    everything: Annotated[
+        bool, Query(description="Compare all evidence again, also what did not change")
+    ] = False,
+) -> ValidationView:
     """What a "Check my latest code" button calls: start a new round of checking.
 
     Saving the same repo again keeps the commit that was reviewed, so this is how a newer commit is
-    looked at. The new cycle keeps the files, confirmed points, facts and repo; every item is
-    checked again, and an unsent cycle is closed.
+    looked at. The new cycle keeps the files, confirmed points, facts, repo, what the partner said,
+    and the answers that count. The logs are searched again and the newest commit is looked up, and
+    nothing can be sent before that. An unsent cycle is closed.
     """
-    return await _write(request, record.open_resubmit, validation_id)
+    return await _write(request, record.open_resubmit, validation_id, everything=everything)
+
+
+@router.post("/{validation_id}/questions", response_model=ValidationView, status_code=201)
+async def add_questions(
+    validation_id: Id, body: CopiedQuestionsBody, request: Request
+) -> ValidationView:
+    """What Databricks asked after a send, as the partner copied it in. Opens a new check for it,
+    or adds to the open one."""
+    return await _write(
+        request, record.add_questions, validation_id,
+        [q.model_dump() for q in body.questions],
+    )
+
+
+@router.put("/{validation_id}/questions/{question_id}", response_model=ValidationView)
+async def answer_question(
+    validation_id: Id, question_id: Id, body: QuestionAnswerBody, request: Request
+) -> ValidationView:
+    return await _write(request, record.answer_question, validation_id, question_id, body.answer)
+
+
+@router.delete("/{validation_id}/questions/{question_id}", response_model=ValidationView)
+async def remove_question(
+    validation_id: Id, question_id: Id, request: Request
+) -> ValidationView:
+    return await _write(request, record.remove_question, validation_id, question_id)
 
 
 @router.post("/{validation_id}/alerts/{alert_id}/seen", response_model=ValidationView)

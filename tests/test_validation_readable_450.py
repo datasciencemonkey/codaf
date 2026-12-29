@@ -58,7 +58,8 @@ MANIFEST: dict[str, Any] = {
         _item("i.seen", "conflict",
               {"source": "demo", "observation": "supports", "file_id": "f1",
                "moments": [{"start_s": 61.0, "end_s": 69.0}]},
-              {"source": "document", "observation": "contradicts", "file_id": "f2"},
+              {"source": "document", "observation": "contradicts", "file_id": "f2",
+               "from_check": 2},
               {"source": "repo", "observation": "not_found"}),
         _item("i.open", "open", unanswered=["uses_sql"]),
         _item("i.claimed", "claimed"),
@@ -67,7 +68,13 @@ MANIFEST: dict[str, Any] = {
         _item("i.nice", "partly", {"source": "log", "observation": "supports"}, must_pass=False,
               unanswered=["uses_jobs"]),
     ],
-    "claims": [{"item_id": "i.claimed", "words": "We always do"}],
+    "claims": [{"item_id": "i.claimed", "words": "We always do", "from_check": 1}],
+    "questions_copied_by_partner": [
+        {"after_check": 2, "item_id": "i.seen", "title": "Title asked about",
+         "words": "How do people sign in?", "answer": "With OAuth"},
+        {"after_check": 1, "item_id": None, "title": None, "words": "Which regions?",
+         "answer": None},
+    ],
     "files": [_file("f1", "demo.mp4", "demo", entry="files/f1-demo.mp4"),
               _file("f2", "notes.md", "other", entry="files/f2-notes.md")],
     "withdrawn_files": [_file("f3", "old.png", "diagram", contradicted=["i.seen"])],
@@ -95,6 +102,14 @@ def _render(manifest: dict[str, Any], layout: int = readable.LAYOUT) -> dict[str
 
 def _of(manifest: dict[str, Any]) -> dict[str, str] | None:
     return readable.of(manifest, ASKED)
+
+
+def _before(value: Any) -> Any:
+    """A manifest from before a question could be copied in, or an answer brought along (#451)."""
+    if isinstance(value, dict):
+        return {k: _before(v) for k, v in value.items()
+                if k not in ("questions_copied_by_partner", "from_check")}
+    return [_before(v) for v in value] if isinstance(value, list) else value
 
 
 def _leaves(value: Any, *path: Any) -> Iterator[tuple[Any, ...]]:
@@ -157,6 +172,7 @@ NOT_SHOWN = {
     ("earlier_contradictions", 1, "items", 0, "id"), ("withdrawn_files", 0, "file_id"),
     ("points", 2, "file_id"), ("left_out_points", 1, "file_id"),  # of a withdrawn clip
     ("points", 0, "read_as"), ("points", 2, "read_as"), ("points", 3, "read_as"),  # not edited
+    ("questions_copied_by_partner", 0, "item_id"), ("questions_copied_by_partner", 1, "title"),
     ("points", 1, "source"), ("points", 3, "edited"), ("left_out_points", 0, "title"),
 }
 
@@ -285,7 +301,12 @@ def test_each_part_says_what_it_is() -> None:
 
     assert part("Claims") == (
         "What the partner told the app. These are claims, not evidence."
-        "Title of i.claimed Must haveWe always doThe partner's words")
+        "Title of i.claimed Must have (from check 1)We always doThe partner's words")
+    assert part("Questions that this package answers").endswith(
+        "Title asked aboutCopied in after check 2How do people sign in?Copied in by the"
+        " partner, as a question from DatabricksWith OAuthThe partner's wordsNot about one item"
+        "Copied in after check 1Which regions?Copied in by the partner, as a question"
+        " from DatabricksThe partner did not answer this in words.")
     shows = part("What the demo shows")
     assert "At 1:01 in demo.mp4Signs in\nWith OAuthWritten by the app's reader, a model" in shows
     assert ("Reads a tableThe partner's wordsThe partner reworded this. Before that it said:"
@@ -305,7 +326,7 @@ def test_each_part_says_what_it_is() -> None:
     answers = part("Answers that decide which items apply")
     assert "Does it use Genie? (uses_genie)NoNo Genie" in answers
     against = part("What spoke against an item")
-    assert "NowTitle of i.seen Must have: Document: notes.mdBefore" in against
+    assert "NowTitle of i.seen Must have: Document: notes.md (from check 2)Before" in against
     assert ("Demo: before.mp4 (not in this package), in check 2. The file was removed."
             "i.gone, at 1:15") in against
     assert f"Code, commit {'d' * 40}, in check 1." in against
@@ -329,6 +350,12 @@ def test_a_name_never_speaks_for_the_page() -> None:
             "Product, as the partner calls itCompany, as the partner calls it"
             f"{verdict}{verdict} too")
         assert page.count(verdict) == 2
+    # Nor does a question that was copied in, or the answer to it (#451)
+    asked = {**MANIFEST["questions_copied_by_partner"][0], "words": verdict, "answer": verdict}
+    page = _render({**MANIFEST, "questions_copied_by_partner": [asked]})[EVIDENCE_PAGE]
+    assert re.findall(rf"<blockquote><p[^>]*>{verdict}</p><footer>(.*?)</footer>", page) == [
+        "Copied in by the partner, as a question from Databricks", "The partner's words"]
+    assert page.count(verdict) == 2
 
 
 def test_what_there_is_none_of_is_said() -> None:
@@ -344,7 +371,24 @@ def test_a_layout_that_was_approved_can_still_be_made() -> None:
     replace the old one if every package gets a new field in the same version anyway."""
     assert {n: hashlib.sha256(canonical_json(_render(MANIFEST, n))).hexdigest()
             for n in readable.LAYOUTS} == {
-        1: "4831793ef077eb550cc9b4483d2d260896aed90b74aefa0a764914a9befe6f45"}
+        1: "e04ec2f0f15bf8e6a3c923b40845d980cea6b3d69ee93f26b94109d90953a2e8"}
+
+
+def test_a_package_that_answers_no_question_looks_as_it_did() -> None:
+    """The pages that #450 pinned, for a package without what #451 can add to one."""
+    assert hashlib.sha256(canonical_json(_render(_before(MANIFEST)))).hexdigest() == (
+        "4831793ef077eb550cc9b4483d2d260896aed90b74aefa0a764914a9befe6f45")
+
+
+def test_a_check_that_compared_nothing_again_says_so_in_one_line() -> None:
+    line = "In this check nothing was compared again"
+    manifest = copy.deepcopy(MANIFEST)
+    assert line not in str(_render(manifest))
+    for item in manifest["items"]:
+        for evidence in item["evidence"]:
+            evidence["from_check"] = 1
+    assert [page.count(line) for page in _render(manifest).values()] == [1, 1]
+    assert line not in str(_render(_before(MANIFEST)))
 
 
 def test_only_the_very_pages_that_the_manifest_names_are_shown() -> None:

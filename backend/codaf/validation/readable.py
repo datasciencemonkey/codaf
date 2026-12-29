@@ -155,6 +155,11 @@ def _note(text: str) -> str:
     return f'<p class="note">{text}</p>'
 
 
+def _from(row: Row) -> str:
+    """Which earlier check it is from, for what this one did not look at again (#451)."""
+    return f" (from check {_text(row['from_check'])})" if "from_check" in row else ""
+
+
 class _Names:
     """What the manifest calls its files and items, and the checklist its questions, by id."""
 
@@ -197,7 +202,7 @@ class _Names:
         return (
             _FROM.get(evidence["source"], _name(evidence["source"]))
             + (f": {self.file(file_id)}" if file_id else "")
-            + (f", at {_times(moments)}" if moments else "")
+            + (f", at {_times(moments)}" if moments else "") + _from(evidence)
         )
 
     def point(self, point: Row) -> str:
@@ -304,7 +309,8 @@ def _claims(manifest: Row, names: _Names) -> str:
     return _section(
         "Claims",
         _note("What the partner told the app. These are claims, not evidence."),
-        _list(names.item(c["item_id"]) + _words(c["words"], PARTNER) for c in manifest["claims"]),
+        _list(names.item(c["item_id"]) + _from(c) + _words(c["words"], PARTNER)
+              for c in manifest["claims"]),
     )
 
 
@@ -391,6 +397,41 @@ def _about(manifest: Row) -> str:
     )
 
 
+COPIED: Final = "Copied in by the partner, as a question from Databricks"
+
+
+def _questions(manifest: Row) -> str:
+    """Only if there are any: most packages answer none."""
+    asked = manifest.get("questions_copied_by_partner")
+    if not asked:
+        return ""
+    return _section(
+        "Questions that this package answers",
+        _note(
+            "This is the partner's own copy of what they were asked. The app has no link to"
+            " Databricks, so it cannot tell if these were the words."
+        ),
+        _list(
+            (_name(q["title"] or q["item_id"]) if q["item_id"] else "Not about one item")
+            + _note(f"Copied in after check {_text(q['after_check'])}")
+            + _words(q["words"], COPIED)
+            + (_note("The partner did not answer this in words.") if q["answer"] is None
+               else _words(q["answer"], PARTNER))
+            for q in asked
+        ),
+    )
+
+
+def _nothing_new(manifest: Row) -> str:
+    """One line, when all the evidence there is was found by an earlier check."""
+    found = [e for item in manifest["items"] for e in item["evidence"]]
+    if not found or not all("from_check" in e for e in found):
+        return ""
+    return _note(
+        "In this check nothing was compared again: all evidence here was found by an earlier one."
+    )
+
+
 def _evidence_page(manifest: Row, asked: Mapping[str, str]) -> str:
     names = _Names(manifest, asked)
     return _page(
@@ -402,11 +443,13 @@ def _evidence_page(manifest: Row, asked: Mapping[str, str]) -> str:
         '<div class="order"><p><strong>Read this page and open the files first.</strong> Then open'
         f" {RESULTS_PAGE}. The app's own statuses and score are there, apart from this page, so"
         " that you can look at the evidence before you see what the app made of it.</p></div>",
+        _nothing_new(manifest),
         _section(
             "Description",
             f"<p>{_name(_TRACKS.get(manifest['track'], manifest['track'] or 'No type'))}</p>",
             _words(manifest["expectations"] or "", PARTNER),
         ),
+        _questions(manifest),
         _section("Files", _table(["Name", "Kind", "Size", "Where in this package"], [
             [_name(f["name"]), _KINDS.get(f["kind"], "File"), _size(f["size_bytes"]),
              _name(f["entry"])]
@@ -447,6 +490,7 @@ def _results_page(manifest: Row, asked: Mapping[str, str]) -> str:
             "The app worked these out from the answers of its readers. Most of those are models,"
             " and they can be wrong. It is no verdict: only a Databricks partner engineer decides."
         ),
+        _nothing_new(manifest),
         _section(
             "Score", f"<p>{_text(manifest['score'])} of 100</p>",
             _note("How complete the evidence is by the app's count. Claims add nothing to it."),

@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, Final
 from codaf.interfaces.main_agent import DEFAULT_MAIN_AGENT_MODEL
 from codaf.validation.gateway import EVIDENCE_MODEL
 from codaf.validation.log_checks import CHECKS
+from codaf.validation.status import Observation, _is_current
 
 if TYPE_CHECKING:
     from codaf.validation.record import Snapshot
@@ -44,6 +45,10 @@ MAX_UNUSABLE: Final = 3
 # The proof source each kind of file is evidence for (a repo bundle is read as `repo`)
 FILE_SOURCE = {"demo": "demo", "diagram": "diagram", "other": "document"}
 
+# In place of what a model was asked with: a search ran over its whole window and found no rows. It
+# replaces what an earlier search said, but its row goes on looking, because logs come late
+NO_ROWS_YET: Final = "no_rows_yet"
+NO_WAREHOUSE: Final = ("no_running_warehouse", "warehouse_not_running")
 _WHY: Final[dict[str, str]] = {
     "needs_grant": "The check needs access that the app did not have.",
     "permission_denied": "The check needs access that the app did not have.",
@@ -66,6 +71,7 @@ _REWORDED = (
 )
 _ANOTHER = "It was compared again, and the answer was another one."
 _LATER_LOGS = "A later search of the logs gave another answer."
+_QUIET_LOGS = "The logs were searched again and had no rows."
 _OTHER_CODE = "That code is no longer the code under review."
 _OTHER_AGENT = "The logs are now searched for another User-Agent."
 _OTHER_TYPE = "The partner type was changed after this, and a new check was started."
@@ -112,14 +118,26 @@ def asked_with(now: Snapshot, source: str, subject: str | None) -> str:
     return ":".join(_sha(part) for part in (own, words, reader))
 
 
+def asked_the_same(asked: str, before: str, after: str) -> str:
+    """``asked`` for the next check's copy of the evidence. What was up to date in the check
+    before is up to date in the new one, and what was old stays old. The reader's part stays."""
+    parts = zip(asked.split(":"), before.split(":"), after.split(":"), strict=True)
+    own, words, (reader, _, _) = parts
+    return ":".join([*(new if was == then else was for was, then, new in (own, words)), reader])
+
+
 def _answers(now: Snapshot, source: str, subject: str | None) -> list[Row]:
     """The answers of ``source`` about ``subject``; the logs have none, but a name they were
-    searched for."""
+    searched for. A search of an earlier check counts until this one was made, and is no reason
+    not to make it. The same goes for a review, if everything is to be asked again (``ask_again``).
+    """
     return [
         o for o in now.observations
         if o["source"] == source and (
             o["evidence"].get("user_agent") in (None, now.basis.user_agent_product)
-            if source == "log" else o["subject"] == subject
+            and not o["evidence"].get("from_check")
+            and o["evidence"].get("asked_with") != NO_ROWS_YET
+            if source == "log" else o["subject"] == subject and not o["evidence"].get("ask_again")
         )
     ]
 
@@ -165,7 +183,8 @@ def answered(
     change by themselves, so for them only the row's own answers count.
     """
     if source == "log":
-        return {o["item_id"] for o in now.observations if work_id and o.get("work_id") == work_id}
+        return {o["item_id"] for o in now.observations if work_id and o.get("work_id") == work_id
+                and o["evidence"].get("asked_with") != NO_ROWS_YET}
     asked = asked_with(now, source, subject)
     answers = _answers(now, source, subject)
     done = {
@@ -212,6 +231,48 @@ def owed(
         return []
     wanted = set(given.get("item_ids") or ()) - answered(now, *reads, work_id=work_id)
     return [r.item.id for r in now.results if r.item.id in wanted and r.status != "not_applicable"]
+
+
+def counting(now: Snapshot) -> list[Row]:
+    """The answers that count: the newest about each subject, as ``status.py`` picks them. A log
+    answer replaces the one before it whatever its window."""
+    newest: dict[tuple[str, str, str], Row] = {}
+    for o in now.observations:  # oldest first
+        seen = Observation(o["observation_id"], o["item_id"], o["source"], o["subject"],
+                           o["observation"], o["evidence"])
+        if _is_current(seen, now.basis):
+            newest[o["item_id"], o["source"], "" if o["source"] == "log" else o["subject"]] = o
+    return list(newest.values())
+
+
+def unfinished(now: Snapshot) -> list[Row]:
+    """The search of the logs and the review of the code that a check after the first still owes.
+    Until each was made once, what is known about them is from an earlier check, so nothing may be
+    approved or sent.
+
+    One that failed for good, that found no rows yet and looks again later, or that had no
+    warehouse to run on was made: a check that can never work holds nobody up (#480).
+    """
+    if now.cycle["number"] == 1 or not now.is_open:
+        return []
+    rows: dict[str, list[Row]] = {}
+    for w in now.work:  # oldest first
+        given = w["input"]
+        if (
+            w["kind"] in ("log_check", "repo_review") and w["state"] != "cancelled"
+            and _reads(now, w["kind"], given) is not None
+            and given.get("user_agent") in (None, now.validation["user_agent_product"])
+            and given.get("commit_sha") in (None, now.cycle["commit_sha"])
+        ):
+            rows.setdefault(w["kind"], []).append(w)
+    owed = []
+    for its in rows.values():
+        waits = [w for w in its if w["error_code"] not in NO_WAREHOUSE and (
+            w["state"] in ("ready", "running")
+            or w["state"] == "waiting" and (w["error_code"] or w["waiting_for"] == "owner"))]
+        if len(waits) == len(its):
+            owed.append(its[-1])
+    return owed
 
 
 def _subjects(now: Snapshot) -> list[tuple[str, str | None, str | None]]:
@@ -297,6 +358,18 @@ def not_compared(now: Snapshot) -> list[Row]:
     return missing
 
 
+def tried_in_vain(now: Snapshot) -> set[tuple[str, str, str | None]]:
+    """Item, source and file of each look that this check tried and could not make: it failed for
+    good, had no warehouse, or gave no usable answer."""
+    return {
+        (m["item_id"], m["source"], m["file_id"]) for m in not_compared(now)
+        if (row := m["row"]) is not None and (
+            row["state"] == "failed" or row["error_code"] in NO_WAREHOUSE
+            or m["item_id"] in (row["input"].get("failed_items") or {})
+            or row["state"] == "done" and m["tries"] > 0)
+    }
+
+
 def by_evidence(missing: list[Row]) -> list[Row]:
     """``not_compared`` for a reader: per piece of evidence and reason, the items."""
     grouped: dict[tuple[str, str, str], list[str]] = {}
@@ -314,7 +387,7 @@ def _all_answers(now: Snapshot) -> Iterable[Row]:
     for o in now.observations:
         file = files.get(o["subject"]) or {}
         yield {
-            **o, "check": now.cycle["number"], "commit_sha": now.cycle["commit_sha"],
+            **o, "check": now.cycle["number"], "commit_sha": now.basis.commit_sha,
             "checklist": now.cycle["checklist"], "file_name": file.get("name"),
             "file_kind": file.get("kind"), "file_sha256": file.get("sha256"),
             "file_state": file.get("state"),
@@ -342,12 +415,18 @@ def no_longer_counts(now: Snapshot) -> list[tuple[Row, str]]:
         if last is None:
             continue
         row = answers[last]
+        first = row["evidence"].get("from_check")
+        if (
+            first and source == "repo" and row["commit_sha"] is None
+            and row["check"] != now.cycle["number"]
+        ):
+            continue  # that check ended before it looked up the newest commit
         evidence = (item_id, source, row["file_sha256"] or about)
         why = _replaced(now, row, answers[last + 1] if last + 1 < len(answers) else None)
         if why is None:
             still.add(evidence)
         else:
-            gone[evidence] = row, why
+            gone[evidence] = {**row, "check": first or row["check"]}, why
     return [gone[evidence] for evidence in gone if evidence not in still]
 
 
@@ -359,7 +438,7 @@ def _replaced(now: Snapshot, row: Row, later: Row | None) -> str | None:
         return _REMOVED
     if later is not None:
         if source == "log":
-            return _LATER_LOGS
+            return _LATER_LOGS if later["evidence"].get("row_count") != 0 else _QUIET_LOGS
         before, after = (_words(o["evidence"].get("asked_with")) for o in (row, later))
         return _REWORDED if before and after and before != after else _ANOTHER
     if source == "repo" and row["subject"] != row["commit_sha"]:

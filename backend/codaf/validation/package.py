@@ -40,7 +40,7 @@ import re
 import tempfile
 import zipfile
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator
-from typing import Any, BinaryIO, Protocol, TypeVar
+from typing import Any, BinaryIO, Final, Protocol, TypeVar
 
 import httpx
 import psycopg
@@ -171,7 +171,7 @@ def _moments(evidence: Any) -> list[dict[str, float | None]]:
     ]
 
 
-def _evidence(snapshot: Snapshot) -> tuple[dict[str, list[Row]], dict[str, str]]:
+def _evidence(snapshot: Snapshot) -> tuple[dict[str, list[Row]], list[Row]]:
     """Per item, what each source answered; and the partner's own words, which are not evidence.
 
     Only answers that count toward the status are listed: the newest about each subject.
@@ -185,12 +185,16 @@ def _evidence(snapshot: Snapshot) -> tuple[dict[str, list[Row]], dict[str, str]]
         if _is_current(obs, snapshot.basis):
             newest[obs.item_id, obs.source, "" if obs.source == "log" else obs.subject] = row
     listed: dict[str, list[Row]] = {}
-    claims: dict[str, str] = {}
+    claims: list[Row] = []
     for (item_id, source, subject), row in sorted(newest.items(), key=lambda pair: pair[0]):
+        first = row["evidence"].get("from_check")
         if source == "partner":
-            claims[item_id] = row["evidence"]["words"]
+            claims.append({"item_id": item_id, "words": row["evidence"]["words"],
+                           **({"from_check": first} if first else {})})
             continue
         entry = {"source": source, "observation": row["observation"]}
+        if first:  # not looked at in this check, because it is the same as then (#451)
+            entry["from_check"] = first
         if source in FILE_SOURCES:
             entry["file_id"] = subject
         if source == "demo":
@@ -345,7 +349,8 @@ def build_manifest(
         "checklist": {"id": checklist.ref, "sha256": snapshot.checklist_sha256}
         if checklist else None,
         "score": snapshot.score,
-        "commit_sha": cycle["commit_sha"],
+        # Of what the code says below: an earlier check's, if the newest could not be looked up
+        "commit_sha": snapshot.basis.commit_sha,
         "expectations": validation["expectations"],
         "points": [
             {"title": p["title"], "detail": p["detail"], "source": p["source"],
@@ -381,7 +386,16 @@ def build_manifest(
              "unanswered": list(r.unanswered)}
             for r in snapshot.results
         ],
-        "claims": [{"item_id": i, "words": words} for i, words in sorted(claims.items())],
+        "claims": claims,
+        # What this check answers (#451). The app has no link to Databricks: this is only the
+        # partner's copy of what they were asked. Left out when there is none, so that a package
+        # approved before this keeps its hash
+        **({"questions_copied_by_partner": [
+            {"after_check": q["after_check"], "item_id": q["item_id"],
+             "title": _item_of(q["checklist"], q["item_id"])["title"] if q["item_id"] else None,
+             "words": q["words"], "answer": q["answer"]}
+            for q in snapshot.questions
+        ]} if snapshot.questions else {}),
         "files": [
             {"file_id": f["file_id"], "name": _last_part(f["name"]), "kind": f["kind"],
              "size_bytes": f["size_bytes"], "sha256": f["sha256"],
@@ -434,10 +448,15 @@ def as_approved(now: Snapshot, approved: dict[str, Any]) -> tuple[dict[str, Any]
     )
 
 
+# Fields that are only there when they say something. One that comes or goes is another value
+_SOMETIMES: Final = {"questions_copied_by_partner", "from_check"}
+
+
 def _in_both(value: Any, other: Any) -> Any:
     """``value`` without the fields that ``other`` does not have."""
     if isinstance(value, dict) and isinstance(other, dict):
-        return {k: _in_both(v, other[k]) for k, v in value.items() if k in other}
+        return {k: _in_both(v, other.get(k)) for k, v in value.items()
+                if k in other or k in _SOMETIMES}
     if isinstance(value, list) and isinstance(other, list) and len(value) == len(other):
         return [_in_both(a, b) for a, b in zip(value, other, strict=True)]
     return value
@@ -452,9 +471,10 @@ def changes(approved: dict[str, Any], manifest: dict[str, Any]) -> list[Row]:
     they are named only if they are new, or if nothing else is different.
     """
     found = [
-        {"field": field, "by_update": field not in approved or field not in manifest
-         or _in_both(approved[field], manifest[field])
-         == _in_both(manifest[field], approved[field])}
+        {"field": field, "by_update": field not in _SOMETIMES and (
+            field not in approved or field not in manifest
+            or _in_both(approved[field], manifest[field])
+            == _in_both(manifest[field], approved[field]))}
         for field in sorted((approved.keys() | manifest.keys()) - {"app_version", "pages"})
         if field not in approved or field not in manifest or approved[field] != manifest[field]
     ]
@@ -503,6 +523,13 @@ def _where(path: tuple[Any, ...], manifest: dict[str, Any], now: Snapshot) -> tu
     if part == "claims":
         title = _item_of(now.cycle["checklist"], manifest["claims"][path[1]]["item_id"])["title"]
         return f"What you told us about \u201c{title}\u201d", "Tell us again without it."
+    if part == "questions_copied_by_partner":
+        if path[2] == "answer":
+            return "Your answer to a question from Databricks", "Change your answer under Prove."
+        return (
+            "A question you copied in from Databricks",
+            "Under Prove, remove the question and add it again without it.",
+        )
     if part == "files":
         return (
             "The name of one of your files",

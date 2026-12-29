@@ -77,7 +77,7 @@ def _snapshot(
             "cycle_id": "c", "number": 1, "checklist": REF if track else None,
             "checklist_sha256": load_ref(REF)[1] if track else None, "commit_sha": COMMIT,
             "repo": "acme/sync", "source_file_id": None,
-            "sent_at": NOW if sent else None, "closed_at": None,
+            "sent_at": NOW if sent else None, "closed_at": None, "last_sent": 1 if sent else None,
         },
         [{"fact_id": fact, "value": value} for fact, value in (facts or {}).items()],
         [{"file_id": kind, "kind": kind, "state": state} for kind, state in files.items()],
@@ -702,6 +702,9 @@ OF_ONE: list[tuple[str, str, Any]] = [
     ("PUT", "/points/{point_id}", {"state": "confirmed"}),
     ("PUT", "/source", {"repo": "acme/sync"}),
     ("POST", "/items/{item_id}/claim", {"words": "We do"}),
+    ("POST", "/questions", {"questions": [{"words": "How?", "item_id": "connected.docs"}]}),
+    ("PUT", "/questions/{question_id}", {"answer": "Like this"}),
+    ("DELETE", "/questions/{question_id}", None),
     ("POST", "/check", None),
     ("GET", "/package", None),
     ("POST", "/package/approve", {"manifest_sha256": "a" * 64}),
@@ -836,10 +839,10 @@ async def test_the_owner_takes_a_validation_through_every_working_route(
         view = await _ok(client, "POST", f"{at}/alerts/{alert['alert_id']}/seen")
         assert view["alerts"] == []
 
-        view = await _ok(client, "POST", f"{at}/cycles", status=201)
+        view = await _ok(client, "POST", f"{at}/cycles?everything=true", status=201)
         assert (view["cycle"]["number"], view["cycle"]["origin"]) == (2, "repeated")
-        # The claim is not carried over; the no, and its reason, are
-        assert _item(view, "connected.docs")["status"] == "open"
+        docs = _item(view, "connected.docs")
+        assert (docs["status"], docs["evidence"][0]["from_check"]) == ("claimed", 1)
         assert _item(view, "connected.jdbc.driver")["status"] == "not_applicable"
         assert await _ok(client, "GET", at) == view
 
@@ -880,7 +883,7 @@ async def test_someone_elses_validation_is_not_found_on_every_route(
     ids = {
         "file_id": "demo1", "point_id": before.points[0]["point_id"],
         "alert_id": str(before.alerts[0]["alert_id"]), "item_id": "connected.docs",
-        "fact_id": "uses_jdbc",
+        "fact_id": "uses_jdbc", "question_id": "q1",
     }
     app = _app(db_conn)
     listed = {
@@ -1007,7 +1010,8 @@ async def test_no_change_that_leaves_the_runner_asleep_creates_work(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
     source = {f.__name__: inspect.getsource(f) for f in validations._NO_WORK}
-    assert set(source) == {"mark_alert_seen", "add_claim"}
+    assert set(source) == {
+        "mark_alert_seen", "add_claim", "answer_question", "remove_question"}
     assert not any("create_work_for" in text for text in source.values())
 
 
@@ -1237,14 +1241,17 @@ async def test_an_open_page_gets_a_frame_after_every_write_and_no_other(
             db_conn, partner_name="Acme", product_name=name, launched_by=OWNER
         ) for name in ("Sync", "Other")
     ]
-    await record.confirm_track(db_conn, vid, "connected_isv", owner=OWNER)
+    first = await record.confirm_track(db_conn, vid, "connected_isv", owner=OWNER)
+    assert await record.mark_sent(db_conn, first, owner=OWNER)
+    await record.add_questions(db_conn, vid, [{"words": "Why?"}], owner=OWNER)
     await _upload(db_conn, vid, "demo1")
     point = await record.add_point(db_conn, vid, title="Reads", owner=OWNER)
     snap = await record.get_validation(db_conn, vid, owner=OWNER)
     await record.raise_alert(db_conn, snap.cycle["cycle_id"], "lapsed")
     alert = (await record.get_validation(db_conn, vid, owner=OWNER)).alerts[0]["alert_id"]
     ids = {"file_id": "demo1", "point_id": point, "alert_id": alert,
-           "item_id": "connected.docs", "fact_id": "uses_jdbc"}
+           "item_id": "connected.docs", "fact_id": "uses_jdbc",
+           "question_id": snap.questions[0]["question_id"]}
     changed = ("changed", {"validation_id": vid})
     writes = [w for w in OF_ONE
               if w[0] != "GET" and w[1].partition("?")[0] not in WITH_VOLUMES]
