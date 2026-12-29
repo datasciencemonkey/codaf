@@ -1902,6 +1902,7 @@ async def _package_view(db: DbTarget, validation_id: str, request: Request) -> P
         ],
         pages=[PackagePageView(entry=name, html=page) for name, page in pages.items()]
         if (pages := package.pages_of(manifest)) is not None else None,
+        summary=package.summary_of(manifest),  # type: ignore[arg-type]
         approved_at=_at(settled.get("approved_at")),
         # On an approved row it is when a write began that did not end well
         written_at=_at(settled.get("written_at")) if state == "written" else None,

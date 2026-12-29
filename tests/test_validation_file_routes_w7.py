@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import html
 import io
 import json
 import logging
@@ -316,6 +317,14 @@ async def test_a_file_leaves_only_in_the_package_the_owner_approved(
         assert changed.is_set()
     assert (written["state"], written["manifest"]) == ("written", draft["manifest"])
     assert written["pages"] == approved["pages"] == draft["pages"]
+    # And the summary on the approval page is the one on top of the first of them (#508)
+    assert written["summary"] == approved["summary"] == draft["summary"]
+    top = draft["pages"][0]["html"].split("<h2>In short</h2>")[1].split("</section>")[0]
+    shown_first = [
+        part["text"] for row in draft["summary"] for line in row["lines"]
+        for part in [{"text": row["title"]}, *line["parts"], *sum(line["under"], [])]
+    ]
+    assert len(shown_first) > 20 and all(html.escape(text) in top for text in shown_first)
     assert written["written_at"] and written["stops"] == ["already_sent"]
     assert not written["can_send"]
     # Where it is, so that the partner can tell their Databricks contact (#438)
@@ -340,6 +349,34 @@ async def test_a_file_leaves_only_in_the_package_the_owner_approved(
     assert await owner.ok("POST", "/package/send") == written == await owner.ok("GET", "/package")
     assert (await owner.ok("GET", ""))["next_step"]["code"] == "wait_for_databricks"
     assert sum(method == "PUT" and p == path for method, p in api.calls) == 1
+
+
+async def test_the_same_file_uploaded_as_another_kind_is_the_same_file(owner: Owner) -> None:
+    """#509: a document that spoke against an item comes back as a diagram that shows it."""
+    await owner.ok("PUT", "/expectations", {"text": "It copies tables."})
+    await owner.ok("PUT", "/track", {"track": "built_on"})
+
+    async def says(file_id: str, source: str, observation: str) -> None:
+        now = await record.get_validation(owner.pool, owner.vid, owner=OWNER)
+        await record.add_observation(
+            owner.pool, cycle_id=now.cycle["cycle_id"], work_id=file_id, source=source,
+            item_id="built_on.core_platform", subject=file_id, observation=observation, evidence={})
+
+    first = await owner.checked("other", "design.pdf", pdf())
+    await says(first, "document", "contradicts")
+    await owner.ok("DELETE", f"/files/{first}")
+    again = await owner.checked("diagram", "picture.pdf", pdf())
+    await says(again, "diagram", "supports")
+
+    shown = await owner.ok("GET", "/package")
+    assert shown["manifest"]["removed_files"] == []
+    (row,) = [r for r in shown["summary"] if r["title"] == "What speaks against an item"]
+    said = "".join(part["text"] for part in row["lines"][0]["under"][0])
+    title = next(i["title"] for i in shown["manifest"]["items"]
+                 if i["item_id"] == "built_on.core_platform")
+    assert said.endswith(
+        " The same file is in this package as picture.pdf, uploaded as Diagram. Now it shows"
+        f" {title}.")
 
 
 def _sent_from(shown: dict[str, Any]) -> dict[str, Any]:
@@ -594,8 +631,8 @@ async def test_an_approval_for_another_outbox_does_not_read_as_approved(
     before = package.__version__
     monkeypatch.setattr(package, "__version__", "98.0.0")
     monkeypatch.setitem(
-        readable.LAYOUTS, 2, lambda manifest, asked: {"read-first.html": "Other words"})
-    monkeypatch.setattr(readable, "LAYOUT", 2)
+        readable.LAYOUTS, 99, lambda manifest, terms: {"read-first.html": "Other words"})
+    monkeypatch.setattr(readable, "LAYOUT", 99)
     assert await owner.refused("POST", "/package/send") == (409, "outbox_changed")
     now = await owner.ok("GET", "/package")
     assert (now["state"], now["approval_ended"]) == (
