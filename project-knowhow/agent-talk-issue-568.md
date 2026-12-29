@@ -57,4 +57,10 @@ The second reader with the simpler rule, at least two runs each:
 - **Every talk ended with one plain no that stayed "not clear yet".** The fixed test for a no refused "Customers cannot share anything themselves",
   "No service principal", "We don't run customer code" and "There's no AI agent acting on its own", each the answer to its question.
   It costs no wrong no, but the partner has answered already. Look at it first in the large live test.
-- "SQL connector for Python" is a hint that users run Python, and costs each such partner a question.
+- "SQL connector for Python" was a hint that users run Python, and cost each such partner a question. Now it is none.
+- **Letting the second reader decide about each loosely worded no was tried and not taken.** All noes that an exact quote
+  supports went to it. The reader's rules told it to read the whole message and to doubt exceptions without a sign. Two runs:
+  honest noes on the list 57 to 62 and 60 to 62 of 65, and 51 or 52 to 59 of 60. But of 360 trap messages 28 and 35 stood as a
+  no, before 11 and 11. Most of the new ones quote a plain "We don't use Genie", and the exception is in the next sentence.
+- Run the live test with `-n 0`. By default pytest starts four workers, which hides what it prints and makes four times as many
+  calls at once.
