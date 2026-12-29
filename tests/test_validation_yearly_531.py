@@ -281,6 +281,36 @@ async def test_the_yearly_check_is_told_once(
     assert await told() == []
 
 
+@pytest.mark.parametrize("first", ["it ran out", "the yearly check"])
+async def test_what_was_sent_with_old_answers_brings_one_line(
+    case: Case, monkeypatch: pytest.MonkeyPatch, first: str  # noqa: F811
+) -> None:
+    """#549: after a send that held the date (#451) both dates can have passed. Whichever comes
+    first, the partner reads one line. Other alerts stay."""
+    world = await _sent(case, monkeypatch, "delta_sharing")
+
+    async def told() -> list[str]:
+        return [a.kind for a in validation_view(await case.now()).alerts]
+
+    async def runs_out() -> None:
+        await case.sql("UPDATE codaf.validations SET valid_until = NOW()")
+        await world.settle()
+        await world.settle()
+
+    if first == "it ran out":
+        await case.sql("UPDATE codaf.validations SET next_check_at = NOW() + INTERVAL '1 day'")
+        await runs_out()
+        assert await told() == ["time_to_check_again"]
+        cycle = (await case.now()).cycle["cycle_id"]
+        await record.raise_alert(case.db, cycle, "needs_new_evidence", SHARE)
+        await _year_passes(case, world)
+        assert await told() == ["needs_new_evidence", "new_check_started"]
+    else:
+        await _year_passes(case, world)
+        await runs_out()
+        assert await told() == ["new_check_started"]
+
+
 async def test_a_validation_that_ran_out_is_told_if_nothing_else_was(
     case: Case, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
@@ -344,6 +374,7 @@ async def test_no_order_of_events_leads_to_a_step_without_its_press(
     steps: collections.Counter[str] = collections.Counter()
     opened: set[tuple[str, str]] = set()
     bulk: collections.Counter[str] = collections.Counter()
+    told: collections.Counter[str] = collections.Counter()
     asleep: collections.Counter[str] = collections.Counter()
     for seed in range(SEEDS):
         roll = random.Random(seed)  # noqa: S311 - a test
@@ -374,6 +405,9 @@ async def test_no_order_of_events_leads_to_a_step_without_its_press(
             asleep[now.cycle["origin"]] += "check your logs" in step.text and bool(
                 compared.answered_against(now))
             opened.add((now.cycle["checklist"] or "", now.cycle["origin"]))
+            dates = [a["kind"] for a in now.alerts if a["kind"] in record._DATES]
+            assert len(dates) < 2, f"seed {seed}: {did}, {dates}"
+            told[now.cycle["origin"]] += len(dates)
             try:
                 await world.offered()
             except AssertionError as error:
@@ -434,6 +468,12 @@ async def test_no_order_of_events_leads_to_a_step_without_its_press(
                         db, vid, [{"words": "Why?", "item_id": None}], owner=OWNER)
                 elif what == "send" and now.can_send:
                     await record.mark_sent(db, now.cycle["cycle_id"], owner=OWNER)
+                elif what == "ran out":  # after a send if there can be one; the runner tells it
+                    if now.can_send:
+                        await record.mark_sent(db, now.cycle["cycle_id"], owner=OWNER)
+                    await case.sql("UPDATE codaf.validations SET valid_until = NOW()"
+                                   " WHERE validation_id = %s", vid)
+                    await world.settle()
                 elif what == "yearly":
                     await case.sql("UPDATE codaf.validations SET next_check_at = NOW()"
                                    " WHERE validation_id = %s", vid)
@@ -458,12 +498,13 @@ async def test_no_order_of_events_leads_to_a_step_without_its_press(
                 ("logs",) * 3 + ("press",) * 2 + ("send",) * 4 + ("yearly",) * 3 + ("show",) * 3
                 + ("confirm the rest",) * 2 + ("take back",) * 2
                 + ("upload", "remove", "remove demo", "agent", "code", "words", "answer", "tell",
-                   "due", "new check", "ask")))
+                   "due", "new check", "ask", "ran out", "ran out")))
             await look()
             if roll.random() < 0.8:
                 await world.settle()
     # Every partner type had a yearly check, and every kind of step that asks for something came up
     assert {ref.partition("@")[0] for ref, origin in opened if origin == "renewal"} == {*TYPES}
+    assert told["first"] and told["renewal"], told
     assert asleep["first"] and asleep["renewal"], asleep
     assert min(bulk["confirm the rest"], bulk["take back"]) > 5, bulk
     assert {*steps} >= {

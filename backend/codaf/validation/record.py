@@ -2537,7 +2537,9 @@ async def raise_alert(
     """Raise an alert once per cycle and item. False when it was raised before.
 
     The two about a date say the same to the partner, so they are told once for each package that
-    was sent (#531): a second one is stored as seen. ``mark_sent`` closes what is still open.
+    was sent (#531): a second one is stored as seen. ``mark_sent`` closes what is still open. The
+    start of the yearly check also says what an open "it ran out" of the package before it says
+    (#549), so that one is seen then.
     """
     async with _tx(db) as conn:
         told = kind in _DATES and await _one(
@@ -2558,6 +2560,11 @@ async def raise_alert(
             " FROM codaf.validation_cycles WHERE cycle_id = %s ON CONFLICT (alert_key) DO NOTHING",
             (f"{cycle_id}:{kind}:{item_id or ''}", kind, item_id, told, cycle_id),
         )
+        if done.rowcount and kind == "renewal_started" and not told:
+            await conn.execute(
+                "UPDATE codaf.validation_alerts SET seen_at = NOW() WHERE kind = 'lapsed'"
+                " AND seen_at IS NULL AND validation_id = (SELECT validation_id"
+                " FROM codaf.validation_cycles WHERE cycle_id = %s)", (cycle_id,))
         return done.rowcount == 1
 
 
