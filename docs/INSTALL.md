@@ -133,9 +133,11 @@ your partner type at the start, and the app lists what to record before you make
    your outbox was changed since, the app refuses and says so. Give it to your Databricks partner
    contact, often your partner engineer, with the message on the page. The message has the file's
    fingerprint (SHA-256) and the command that checks it: `shasum -a 256 validation-package.zip` on
-   a Mac or Linux, `Get-FileHash validation-package.zip` in PowerShell on Windows. Then press
-   **I told them**, and the app stops reminding you. That is only your own note, and you can take
-   it back.
+   a Mac or Linux, `Get-FileHash validation-package.zip` in PowerShell on Windows. Safari
+   may unpack a zip by itself: turn off *Open "safe" files after downloading* in its settings
+   first. Delete an older download too, or the new one is saved as `validation-package (1).zip`.
+   Then press **I told them**, and the app stops reminding you. That is only your own note, and
+   you can take it back.
 
 Checks run in the background, so you can close the page. They use your Databricks sign-in: if it
 expires, they pause until you open the app again. A log search with no rows yet looks again every

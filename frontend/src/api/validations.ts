@@ -101,6 +101,7 @@ export interface ValidationsApi {
 
 /** The server takes up to 5 minutes to check the largest package, and up to 30 to send it. */
 const DOWNLOAD_MS = 36 * 60_000;
+const NOT_THROUGH = "The download did not get through. A large package takes a while to check, so try again in a few minutes.";
 const UNREACHABLE = "Couldn't reach PartyFact. Try again.";
 
 /** The server's refusal, `{"detail": {code, message}}`, or a plain `detail` from the middleware. */
@@ -136,7 +137,11 @@ async function answer<T>(asked: Promise<Response>): Promise<T> {
 
 /** A whole zip, or an error: a sign-in page or half a file must never be saved as the package. */
 async function zip(asked: Promise<Response>): Promise<Blob> {
-  const resp = await accepted(asked);
+  const resp = await accepted(asked).catch((err: unknown) => {
+    // Not the server's own words: the line broke, or a proxy gave up while the server may still be reading
+    if (err instanceof ApiError && (err.status === 0 || (err.status >= 500 && !err.code))) throw new ApiError(err.status, NOT_THROUGH, "network");
+    throw err;
+  });
   if (resp.headers.get("Content-Type") !== "application/zip") throw new ApiError(resp.status, UNREACHABLE, "bad_body");
   const size = resp.headers.get("Content-Length");
   const file = await resp.blob().catch(() => null);

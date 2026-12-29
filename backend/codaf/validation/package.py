@@ -969,6 +969,15 @@ async def write_outbox(
     volumes._check_status(response, 200, 201, 204)
 
 
+@contextlib.contextmanager
+def _storing() -> Iterator[None]:
+    try:
+        yield
+    except OSError as error:
+        logger.error("The copy of a package was not stored: errno %s", error.errno)
+        raise RecordError("copy_not_stored") from None
+
+
 async def read_sent(
     path: str,
     zip_sha256: str,
@@ -982,17 +991,22 @@ async def read_sent(
 
     The copy is what was compared, so what is in the volume may change after that. It has no name
     on disk and is gone when it is closed, which is up to the caller. ``package_altered`` if it is
-    another file, ``package_gone`` if there is none.
+    another file, ``package_gone`` if there is none, ``copy_not_stored`` if the disk is full.
     """
-    check_outbox_path(path, parse_volume(path.rpartition("/")[0]))
+    try:
+        check_outbox_path(path, parse_volume(path.rpartition("/")[0]))
+    except RecordError:
+        raise RecordError("not_a_package") from None
     volumes._check_access(host, token)
-    copy = tempfile.TemporaryFile()  # noqa: SIM115 - the caller closes it
+    with _storing():
+        copy = tempfile.TemporaryFile()  # noqa: SIM115 - the caller closes it
     try:
         size, digest = 0, hashlib.sha256()
 
         def keep(chunk: bytes) -> None:
             digest.update(chunk)
-            copy.write(chunk)
+            with _storing():
+                copy.write(chunk)
 
         async with (
             asyncio.timeout(READ_SECONDS),
@@ -1009,10 +1023,12 @@ async def read_sent(
                 await _in_thread(keep, chunk)
         if digest.hexdigest() != zip_sha256:
             raise RecordError("package_altered")
-        copy.seek(0)
+        with _storing():
+            copy.seek(0)  # writes out what is still in the buffer
         return copy
     except BaseException as error:
-        copy.close()
+        with contextlib.suppress(OSError):  # it tries to write the rest once more
+            copy.close()
         if isinstance(error, httpx.HTTPError):
             raise volumes._failure(error) from None
         if isinstance(error, TimeoutError):
