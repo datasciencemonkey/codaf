@@ -58,7 +58,7 @@ from codaf.validation.file_checks import (
 )
 from codaf.validation.gateway import AuthExpired, GatewayError, PermanentFailure
 from codaf.validation.record import HeldForPackage, RecordError, Row, Snapshot, parse_volume
-from codaf.validation.status import FILE_SOURCES, Observation, _is_current
+from codaf.validation.status import FILE_SOURCES
 
 logger = logging.getLogger(__name__)
 
@@ -176,17 +176,12 @@ def _evidence(snapshot: Snapshot) -> tuple[dict[str, list[Row]], list[Row]]:
 
     Only answers that count toward the status are listed: the newest about each subject.
     """
-    newest: dict[tuple[str, str, str], Row] = {}
-    for row in snapshot.observations:
-        obs = Observation(
-            row["observation_id"], row["item_id"], row["source"], row["subject"],
-            row["observation"], row["evidence"],
-        )
-        if _is_current(obs, snapshot.basis):
-            newest[obs.item_id, obs.source, "" if obs.source == "log" else obs.subject] = row
     listed: dict[str, list[Row]] = {}
     claims: list[Row] = []
-    for (item_id, source, subject), row in sorted(newest.items(), key=lambda pair: pair[0]):
+    for row in sorted(
+        compared.counting(snapshot), key=lambda o: (o["item_id"], o["source"], o["subject"])
+    ):
+        item_id, source, subject = row["item_id"], row["source"], row["subject"]
         first = row["evidence"].get("from_check")
         if source == "partner":
             claims.append({"item_id": item_id, "words": row["evidence"]["words"],
@@ -204,7 +199,9 @@ def _evidence(snapshot: Snapshot) -> tuple[dict[str, list[Row]], list[Row]]:
 
 
 def _withdrawn(snapshot: Snapshot) -> list[Row]:
-    """Files the partner removed after a reader found that they contradicted an item."""
+    """Files the partner removed after a reader found that they contradicted an item. Not one whose
+    bytes are in this package under any name: ``earlier_contradictions`` links the two (#509)."""
+    here = {f["sha256"] for f in shareable_files(snapshot)}
     against: dict[str, set[str]] = {}
     for o in snapshot.observations:
         if o["source"] in FILE_SOURCES and o["observation"] == "contradicts":
@@ -215,6 +212,7 @@ def _withdrawn(snapshot: Snapshot) -> list[Row]:
          "contradicted": sorted(against[f["file_id"]])}
         for f in snapshot.files
         if f["kind"] in SHAREABLE_KINDS and f["state"] == "removed" and f["file_id"] in against
+        and f["sha256"] not in here
     ]
 
 
@@ -235,8 +233,10 @@ def _earlier_contradictions(snapshot: Snapshot) -> list[Row]:
     for row, why in compared.no_longer_counts(snapshot):
         source, is_file = row["source"], row["source"] in FILE_SOURCES
         named = is_file and row["file_kind"] in SHAREABLE_KINDS
-        # A new check has a copy of each file, and the copy is what this package holds
-        copy = here.get(row["file_sha256"]) if row["check"] != snapshot.cycle["number"] else None
+        # The same bytes in this package: a new check has a copy of each file, and a removed one can
+        # have been uploaded again, with any name
+        is_other = row["check"] != snapshot.cycle["number"] or row["file_state"] == "removed"
+        copy = here.get(row["file_sha256"]) if is_other else None
         subject = "" if source == "log" else row["subject"]  # two searches are the same logs
         entry = grouped.setdefault((row["check"], source, subject, why), {
             "check": row["check"],
@@ -410,21 +410,32 @@ def build_manifest(
         ]),
     }
     # Made from the rest of it. With their hashes in here, the approval is of the pages too (#450)
-    manifest["pages"] = readable.listed(manifest, _asked_in(manifest), layout)
+    manifest["pages"] = readable.listed(manifest, _terms(manifest), layout)
     return manifest, hashlib.sha256(canonical_json(manifest)).hexdigest()
 
 
-def _asked_in(manifest: dict[str, Any]) -> dict[str, str]:
-    """The words of the questions, by their ids, from the manifest's own checklist. That version is
-    never edited, so an update does not change the pages of an approved package."""
+def _terms(manifest: dict[str, Any]) -> readable.Terms:
+    """What the manifest's own checklist says about its questions and items. That version is never
+    edited, so an update does not change the pages of an approved package."""
     with contextlib.suppress(LookupError, TypeError):
-        return {f.id: f.question for f in load_ref(manifest["checklist"]["id"])[0].facts}
-    return {}
+        checklist = load_ref(manifest["checklist"]["id"])[0]
+        return readable.Terms(
+            questions={f.id: f.question for f in checklist.facts},
+            applies_when={i.id: i.applies_when for i in checklist.items},
+            proof={i.id: i.proof for i in checklist.items},
+            is_draft=checklist.status == "draft",
+        )
+    return readable.Terms()
 
 
 def pages_of(manifest: dict[str, Any]) -> dict[str, str] | None:
     """The very pages that a manifest names, see ``readable.of``."""
-    return readable.of(manifest, _asked_in(manifest))
+    return readable.of(manifest, _terms(manifest))
+
+
+def summary_of(manifest: dict[str, Any]) -> list[Row] | None:
+    """The summary on the first of those pages, or None if it has none (#508)."""
+    return readable.summary_of(manifest, _terms(manifest))
 
 
 # --- What an approval still covers (#485) --------------------------------------------------------

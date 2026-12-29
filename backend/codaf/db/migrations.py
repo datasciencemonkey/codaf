@@ -1332,7 +1332,7 @@ MIGRATION_V214_SQL: tuple[str, ...] = (
     """,
 )
 
-MIGRATION_V215_SQL: tuple[str, ...] = (
+MIGRATION_V216_SQL: tuple[str, ...] = (
     # #511: when the partner said that they told Databricks of this check's package. Their own
     # word, which they can take back: the app sees nothing of it.
     """
@@ -1429,7 +1429,7 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     (212, "validation_volume_roles", MIGRATION_V212_SQL),
     (213, "validation_point_reader_text", MIGRATION_V213_SQL),
     (214, "validation_questions", MIGRATION_V214_SQL),
-    (215, "validation_told_databricks", MIGRATION_V215_SQL),
+    (216, "validation_told_databricks", MIGRATION_V216_SQL),
 )
 
 

@@ -2589,6 +2589,18 @@ def _check_validation_screens_379(
             first = pages.frame_locator("iframe").first
             first.get_by_text("Read this page and open the files first.").wait_for()
             assert "Changed." in first.locator("blockquote").first.inner_text()
+            # What matters is on top of Review, in the very words of that page (#508)
+            words = "all => all.map(e => e.textContent)"
+            here = page.get_by_role("region", name="What Databricks reads first")
+            assert here.locator("dt").evaluate_all(words) == first.locator(
+                ".row > h3").evaluate_all(words)
+            told = here.locator("dd").evaluate_all(words)
+            assert told == first.locator(".row > div").evaluate_all(words)
+            assert here.locator("dd q").evaluate_all(words) == first.locator(
+                ".row q").evaluate_all(words)
+            assert "is a draft" in str(told) and "only a service signs in." in str(told).lower()
+            here.scroll_into_view_if_needed()
+            _shot("summary")
             assert first.locator("body").evaluate("() => origin") == "null"  # cut off from the app
             pages.scroll_into_view_if_needed()
             _shot("pages")

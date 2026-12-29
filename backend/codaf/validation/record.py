@@ -139,7 +139,7 @@ class Snapshot:
             given = w["input"]
             if w["kind"] not in EVIDENCE_KINDS or w["state"] in ("failed", "cancelled"):
                 continue
-            if given.get("file_id") not in (None, *self.basis.checked_files):
+            if not compared.still_counts(self, w["kind"], given):
                 continue
             # Logs that have no rows yet can take a day, and hold nothing up
             if tries_again_at(w) is not None and not w["error_code"]:
@@ -1414,13 +1414,7 @@ def _snapshot(
     )
     results = evaluate(
         checklist.items if checklist else (),
-        [
-            Observation(
-                o["observation_id"], o["item_id"], o["source"], o["subject"], o["observation"],
-                o["evidence"],
-            )
-            for o in observations
-        ],
+        map(Observation.of, observations),
         basis,
     )
     sendable, stops = can_send(
@@ -2065,9 +2059,7 @@ async def resolve_commit(db: DbTarget, work_id: str, commit_sha: str) -> str | N
         )
         assert work is not None
         made_for = work["input"]
-        if (made_for.get("repo"), made_for.get("file_id"), made_for.get("commit_sha")) != (
-            cycle["repo"], cycle["source_file_id"], cycle["commit_sha"]
-        ):
+        if not compared.same_code(cycle, made_for):
             return None
         if cycle["commit_sha"] is not None:
             return str(cycle["commit_sha"])

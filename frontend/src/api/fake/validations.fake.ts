@@ -356,7 +356,7 @@ function manifestOf(v: FakeValidation, view: ValidationView): Manifest {
     not_compared: v.notCompared, earlier_contradictions: structuredClone(v.earlier), commit_sha: v.commit, app_version: "0.1.0", format_version: "partyfact-package@1", validation_id: v.id, cycle_id: `${v.id}-c${v.cycle}`,
     origin: v.cycle > 1 ? "repeated" : "first", pages: null,
   };
-  return { ...manifest, pages: { layout: 1, files: pagesOf(manifest).map((p) => ({ entry: p.entry, sha256: hex(p.html) })) } };
+  return { ...manifest, pages: { layout: 2, files: pagesOf(manifest).map((p) => ({ entry: p.entry, sha256: hex(p.html) })) } };
 }
 
 /** `readable.render`, in short: the server's own pages are longer. */
@@ -369,6 +369,18 @@ function pagesOf(m: Manifest): NonNullable<PackageView["pages"]> {
   ];
 }
 
+/** `readable.summary`, in short: the server's own has more rows. */
+function summaryOf(m: Manifest): PackageView["summary"] {
+  const must = (...statuses: string[]) => m.items.filter((i) => i.must_pass && statuses.includes(i.status)).map((i) => [{ text: i.title, kind: "name" as const }]);
+  const line = (text: string, under: { text: string; kind: "name" }[][] = [], fold: string | null = null) => ({ parts: text ? [{ text, kind: "text" as const }] : [], under, fold });
+  const [open, off] = [must("open", "unclear", "claimed"), must("not_applicable")];
+  return [
+    { title: "Open must-haves", lines: [open.length > 0 ? line("The app found nothing that shows:", open) : line("None.")] },
+    { title: "Must-haves taken off by a No", lines: off.length > 0 ? [line(`${off.length}, with nothing about them in the evidence.`), line("", off, "Each No with its reason")] : [line("None.")] },
+    { title: "The checklist", lines: [line(`${m.checklist} is a draft. Its items can still change.`)] },
+  ];
+}
+
 function packageView(v: FakeValidation): PackageView {
   if (v.sent) return v.sent;
   const view = validationView(v);
@@ -378,7 +390,7 @@ function packageView(v: FakeValidation): PackageView {
   return {
     state: approved ? "approved" : "draft", manifest, manifest_sha256: sha, can_send: view.can_send, stops: view.stops,
     approved_at: approved ? AT : null, written_at: null, package_path: null,
-    approval_ended: approved ? null : v.ended ?? null, pages: pagesOf(manifest),
+    approval_ended: approved ? null : v.ended ?? null, pages: pagesOf(manifest), summary: summaryOf(manifest),
   };
 }
 const isApproved = (v: FakeValidation, sha: string) => v.approved === sha;
