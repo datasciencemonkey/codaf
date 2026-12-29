@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:f82950ee5c7e0aac28124b0e2bb247ef994918b4a17bc84d0475be6b3c090f14
+// shared/openapi.json sha256:4e74ea967166dea339cc1354a960cdd5bcdd607fa0ea30455c89c626d98dec88
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -7548,6 +7548,11 @@ export interface components {
             reject_code: string | null;
             /** Received At */
             received_at: string;
+            /**
+             * Seen Secrets
+             * @description Each place where a reader saw what looks like a password or a token, from the moment the file was read. Never what it was. Null: none
+             */
+            seen_secrets: components["schemas"]["SeenSecretView"][] | null;
         };
         /**
          * FloorStatsView
