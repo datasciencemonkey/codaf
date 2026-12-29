@@ -5,15 +5,16 @@ import { ALREADY_SENT, NOT_READY, type Fact, type PackageView } from "../api/val
 import { HoldButton } from "../components/HoldButton";
 import { ApprovalEnded, partsSince } from "./ApprovalEnded";
 import type { ListPart } from "./FullChecklist";
-import { MissingProof } from "./MissingProof";
 import { NewCheck } from "./NewCheck";
-import { changedParts, PackageContents, Stops, type Part } from "./PackageContents";
+import { NoAnswer } from "./NoAnswer";
+import { changedBesides, changedParts, PackageContents, Stops, type Part } from "./PackageContents";
 import { PackagePages } from "./PackagePages";
 import { PackageSummary } from "./PackageSummary";
 import { usePage } from "./page";
 import { Go, Outcome, Panel } from "./parts";
 import { itemsBehind } from "./questions";
 import { SeenSecrets, unanswered } from "./SeenSecrets";
+import { UnseenList } from "./UnseenList";
 import { useDoing, useReading } from "./useValidation";
 
 /** A 5xx that says for sure that nothing was sent. Any other one leaves it open. */
@@ -65,7 +66,7 @@ function usePackage() {
  * both name the hash of what is on screen, so nobody can send something they were not shown: another
  * tab may have changed and approved the package since, and this tab may not have heard of it.
  * `sent` is the package of this check once it went out: that stays true, whatever is read later.
- * `onShowMore` opens the full checklist, where more can be shown.
+ * `onShowMore` opens the full checklist, where a question is answered.
  * `onLate` hears that another one went out before this one: then there is nothing left to send here.
  */
 export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: PackageView | null; onShowMore(at: ListPart): void; onSent(sent: PackageView): void; onLate(error: ApiError): void }) {
@@ -75,6 +76,9 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
   const [shown, setShown] = useState<PackageView | null>(null);
   const [changed, setChanged] = useState<readonly Part[]>([]);
   const [unsure, setUnsure] = useState(false);
+  // What the partner just said yes to in the list above, until the package on screen has it (#567)
+  const [yes, setYes] = useState<ReadonlySet<string> | null>(null);
+  const [editing, setEditing] = useState(false);
   const approving = useDoing();
   const sending = useDoing();
   const top = useRef<HTMLDivElement>(null);
@@ -128,7 +132,12 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
     approving.clear();
     sending.clear();
     setUnsure(false);
+    setYes(null);
   };
+  // Their own yes is all that is new: it was read right here, so this is the package to approve, with no press in between. With
+  // anything else in it, it is announced like any other
+  if (yes && stale && changedBesides(shown.manifest, now.manifest, yes).length === 0) put(now);
+  const adding = yes !== null && !stale && !latest.error;
   const showNew = () => {
     if (!now) return;
     setChanged(changedParts(shown.manifest, now.manifest));
@@ -208,6 +217,7 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
       {/* Their own answer opens and marks nothing: it is right here, and the summary has it (#512) */}
       {/* First of all: it stops the package, and whoever starts to read should not find out at the end */}
       <SeenSecrets seen={seen} look={!approved && LOOK} onAnswered={(next) => { latest.put(next); put(next); read(); }} />
+      {!late && !approved && <UnseenList added={yes === null && !stale} onYes={setYes} onEditing={setEditing} />}
       {!approved && (
         <>
           <PackageSummary rows={shown.summary} />
@@ -218,11 +228,11 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
       {/* Sent already, and what was sent could not be read yet: all there is to do is to read it */}
       {late && <button type="button" className="fp-val-quiet fp-val-start" onClick={() => { latest.read(); read(); }}>Check again</button>}
       {!late && !stale && !approved && seen.length === 0 && <p className="fp-val-note">{LOOK}</p>}
-      {!late && !stale && !approved && <MissingProof manifest={shown.manifest} assumed={open} onShowMore={onShowMore} />}
+      {!late && !stale && !approved && <NoAnswer manifest={shown.manifest} assumed={open} onShowMore={onShowMore} />}
       {!late && !stale && !approved && (
         <div className="fp-val-row fp-val-actions" ref={end} role="group" aria-label="Approve" tabIndex={-1}>
-          <Go type="button" primary busy={approving.busy} busyLabel="Approving" disabled={!now?.can_send || stopped} onClick={approve}>Approve this package</Go>
-          <p className="fp-val-note">{stopped ? "First answer for each place that is named at the top." : `Approving does not send it. ${(view.cycle.repo ?? view.cycle.source_file_id) === null ? "That is the next step." : "Your code is not in it."}`}</p>
+          <Go type="button" primary busy={approving.busy || adding} busyLabel={adding ? "Adding your answers" : "Approving"} disabled={!now?.can_send || stopped} onClick={approve}>Approve this package</Go>
+          <p className="fp-val-note">{stopped ? "First answer for each place that is named at the top." : editing ? "Your changes in the list at the top are not saved yet." : `Approving does not send it. ${(view.cycle.repo ?? view.cycle.source_file_id) === null ? "That is the next step." : "Your code is not in it."}`}</p>
         </div>
       )}
       {!late && approved && stopped && <p className="fp-val-note">You approved this before the app found that. Answer for each place at the top, then approve it again.</p>}

@@ -32,6 +32,8 @@ export interface FakeValidation {
   points: StoredPoint[];
   files: ValidationFile[];
   evidence: Record<string, Evidence[]>;
+  /** What the partner took out of the list after the demo, with the demos that were there (#567). */
+  leftOut?: Record<string, string[]>;
   /** What spoke against an item and no longer counts. */
   earlier: NonNullable<Manifest["earlier_contradictions"]>;
   work: ValidationView["work"];
@@ -457,6 +459,30 @@ function itemView(v: FakeValidation, i: FakeItem): ChecklistItem {
   };
 }
 
+/** Some of `HEADINGS` in `unseen_words.py`, by how an id starts. */
+const HEADINGS: readonly [RegExp, string][] = [
+  [/^connected\.(oauth|uc\.least|genie_mcp\.per|guided|named|lakebase|jdbc)/, "How it signs in and connects"],
+  [/^connected\.telemetry/, "How Databricks knows your product"],
+  [/^connected\.(uc|ingest|iceberg)/, "What it does with data"],
+  [/^connected\.(genie|guardrail)/, "Genie, AI agents and guardrails"],
+  [/^connected\.(bi|transform|reverse_etl|orchestrate)/, "Reports, jobs and moving data"],
+  [/^connected\.(catalog|observability|security|privacy)/, "Governance and monitoring"],
+  [/./, "Recording, diagram and documents"],
+];
+const demosOf = (v: FakeValidation) => v.files.filter((f) => f.kind === "demo" && f.state === "checked").map((f) => f.file_id);
+
+/** `record.unseen`, with the titles as its words. */
+function unseenOf(v: FakeValidation, items: readonly ChecklistItem[], reading: boolean): NonNullable<ValidationView["unseen"]> {
+  const looked = Object.values(v.evidence).some((all) => all.some((e) => e.source === "demo" && demosOf(v).includes(e.file_id!)));
+  if (reading || v.sentAt || !looked || v.work.some((w) => w.file_id !== null && w.waiting_for !== null)) return [];
+  const list = items.filter((i) => ["open", "unclear", "shown", "partly"].includes(i.status) && i.applies_when.every((f) => f in v.facts) && !i.evidence.some((e) => e.source === "partner" && e.answer === "supports"));
+  const lines = list.map((i) => ({
+    item_id: i.item_id, words: i.title, group: list.length > 5 ? HEADINGS.find(([id]) => id.test(i.item_id))![1] : null,
+    left_out: i.item_id in (v.leftOut ?? {}) && demosOf(v).every((id) => v.leftOut![i.item_id].includes(id)),
+  }));
+  return [...new Set(lines.map((l) => l.group))].flatMap((group) => lines.filter((l) => l.group === group));
+}
+
 /** Not the steps about single items: the contract still names them, and no server has them (#567). */
 type Step = Exclude<NextStep["code"], "fix_item" | "prove_item" | "answer_question" | "answer_databricks" | "review_facts">;
 const TEXT: Record<Step, [NextStep["who"], string]> = {
@@ -536,7 +562,7 @@ export function validationView(v: FakeValidation): ValidationView {
     points: v.points.map(({ neverAnswered, ownLook, ...p }) => ({
       ...p, answered: p.state !== "proposed" && !neverAnswered, clip_withdrawn: isGone(v, p.file_id), own_look: p.state === "proposed" && ownLook === true,
     })),
-    items, facts, questions: v.questions, last_sent_check: v.lastSent, files: v.files.map((f) => ({ ...f, seen_secrets: seenIn(v).filter((s) => s.file_id === f.file_id) })), demo_limit_s: DEMO_LIMIT, demo_left_s: demoLeft(v), work: v.work, alerts: v.alerts, package_path: v.sent?.package_path ?? null, package_sha256: v.sent?.package_sha256 ?? null, told_databricks_at: v.toldAt, outbox_leftover: v.leftover,
+    items, unseen: unseenOf(v, items, stops.includes("still_checking")), facts, questions: v.questions, last_sent_check: v.lastSent, files: v.files.map((f) => ({ ...f, seen_secrets: seenIn(v).filter((s) => s.file_id === f.file_id) })), demo_limit_s: DEMO_LIMIT, demo_left_s: demoLeft(v), work: v.work, alerts: v.alerts, package_path: v.sent?.package_path ?? null, package_sha256: v.sent?.package_sha256 ?? null, told_databricks_at: v.toldAt, outbox_leftover: v.leftover,
   };
 }
 
@@ -664,6 +690,17 @@ export function validationRoutes(world: ValidationsWorld, changed: (id: string) 
     })],
     ["POST", on("/items/([^/]+)/claim"), write((v, m, body) => {
       v.evidence[m[2]] = [...(v.evidence[m[2]] ?? []).filter((e) => e.source !== "partner"), noEvidence({ source: "partner", words: String(body.words) })];
+    })],
+    ["POST", on("/claims"), write((v, _m, body) => {
+      const [listed, left] = [body.listed as string[], body.left_out as string[]];
+      const lines = validationView(v).unseen!;
+      const named = new Set([...listed, ...left]);
+      if (named.size !== listed.length + left.length || named.size !== lines.length || !lines.every((l) => named.has(l.item_id)))
+        return refuse(409, "draft_changed", "This list changed since you saw it, so nothing was saved. Look at the list again.");
+      for (const { item_id, words } of lines) {
+        if (listed.includes(item_id)) v.evidence[item_id] = [...(v.evidence[item_id] ?? []), noEvidence({ source: "partner", words: `Confirmed in the list after the demo, 2026-12-29: "${words}".` })];
+        else v.leftOut = { ...v.leftOut, [item_id]: demosOf(v) };
+      }
     })],
     ["POST", on("/alerts/(\\d+)/seen"), write((v, m) => void (v.alerts = v.alerts.filter((a) => a.alert_id !== Number(m[2]))))],
     ["POST", on("/check"), write((v) => (world.soon ? SOON : void v.work.push(work("match_evidence", "running", "demo1"))))],

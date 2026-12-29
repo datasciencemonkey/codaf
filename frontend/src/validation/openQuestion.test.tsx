@@ -147,12 +147,14 @@ it("forgets an unsaved choice of another visit", async () => {
   expect(answer().map((r) => r.checked)).toEqual([false, false]);
 });
 
-it("says before the approval which answers were only assumed", async () => {
+it("says before the approval which answers were only assumed, and leads to them", async () => {
   open((v) => {
     delete v.facts.uses_jdbc;
     v.evidence["connected.jdbc.driver"] = [];
   }, "review", "validations");
   await screen.findByRole("button", { name: "Approve this package" });
-  const box = await screen.findByRole("region", { name: "What would help most" });
-  expect(box.textContent).toMatch(/1 question has no answer and counts as a yes\. A no takes its items off your list\./);
+  const box = await screen.findByRole("region", { name: "Questions without an answer" });
+  expect(box.textContent).toMatch(/1 question has no answer and counts as a yes\.A no takes its items off your list\./);
+  fireEvent.click(within(box).getByRole("button", { name: "Answer it", hidden: true }));
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("region", { name: "Make your list shorter" })));
 });

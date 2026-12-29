@@ -28,6 +28,8 @@ export type Manifest = Schemas["PackageManifestView"];
 export type PackageView = Schemas["PackageView"];
 /** A place in a file that a reader wrote down and that reads like a password or a token (#510). */
 export type SeenSecret = Schemas["SeenSecretView"];
+/** One line of "We did not see these in your demo" (#567). */
+export type UnseenLine = NonNullable<ValidationView["unseen"]>[number];
 export type NotCompared = NonNullable<ValidationView["not_compared"]>[number];
 export type Work = ValidationView["work"][number];
 export type Stop = ValidationView["stops"][number];
@@ -59,6 +61,8 @@ export interface ValidationsApi {
   answerPoints(id: string, body: Schemas["PointAnswersBody"]): Promise<ValidationView>;
   setRepo(id: string, repo: string): Promise<ValidationView>;
   claim(id: string, itemId: string, words: string): Promise<ValidationView>;
+  /** One yes to the lines of `unseen`. Both together have to be the whole list, or nothing is saved (`draft_changed`). */
+  claimAll(id: string, body: Schemas["ClaimsBody"]): Promise<ValidationView>;
   check(id: string): Promise<ValidationView>;
   markAlertSeen(id: string, alertId: number): Promise<ValidationView>;
   /** A new round of checking: all stays, and only what changed is compared again, unless `everything` is. */
@@ -176,6 +180,7 @@ export function createValidationsApi(http: Http, session: SessionApi): Validatio
     answerPoints: (id, body) => write("PUT", at(id, "/points"), body),
     setRepo: (id, repo) => write("PUT", at(id, "/source"), { repo }),
     claim: (id, itemId, words) => write("POST", at(id, `/items/${enc(itemId)}/claim`), { words }),
+    claimAll: (id, body) => write("POST", at(id, "/claims"), body),
     check: (id) => write("POST", at(id, "/check")),
     markAlertSeen: (id, alertId) => write("POST", at(id, `/alerts/${alertId}/seen`)),
     startNewCheck: (id, everything = false) => write("POST", at(id, `/cycles${everything ? "?everything=true" : ""}`)),
