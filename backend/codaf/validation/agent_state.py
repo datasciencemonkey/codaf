@@ -332,7 +332,12 @@ def _in_full(
 
 def _package(now: Snapshot) -> str:
     if now.is_open:
-        return "Not sent yet."
+        before = now.cycle["last_sent"]
+        return "Not sent yet." if before is None else (
+            f"The package of this check is not sent yet. The one of check {before} went to the"
+            " owner's own outbox volume. The screen downloads only a package of the newest check,"
+            " so there is nothing to download until this one is sent."
+        )
     path = sent_path(now)
     told = now.cycle["told_at"]
     return (

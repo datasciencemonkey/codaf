@@ -103,8 +103,10 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
+import subprocess
 import threading
 import time
 import zipfile
@@ -1400,6 +1402,31 @@ def _ground(page: Any) -> tuple[int, ...]:
     return tuple(zlib.decompress(packed)[1:4])
 
 
+def _keeps_the_keyboard(page: Any, dialog: Any, opener: str) -> None:
+    """Tab goes round in an open dialog and the page behind it is inert. Escape gives the page and
+    the focus back at once, and the next press is the page's (#503)."""
+    inside = "() => document.activeElement.closest('[role=dialog]') !== null"
+    for key in ["Tab"] * 8 + ["Shift+Tab"] * 8:
+        page.keyboard.press(key)
+        page.wait_for_function(inside)  # nowhere for a moment, on its way through a frame
+        assert page.evaluate("document.getElementById('root').inert") is True
+    at = dialog.bounding_box()
+    # In the page of a sandboxed frame the app hears no key, so not from there
+    dialog.get_by_role("button", name=re.compile("^Close")).focus()
+    page.evaluate("""() => {
+      window.__reached = 0;
+      window.addEventListener('pointerdown', (e) => {
+        window.__reached += 1; e.stopPropagation();
+      }, { capture: true, once: true });
+    }""")
+    page.keyboard.press("Escape")
+    assert page.evaluate("document.activeElement.textContent") == opener
+    page.mouse.click(at["x"] + at["width"] / 2, at["y"] + at["height"] - 60)
+    assert page.evaluate("window.__reached") == 1
+    dialog.wait_for(state="detached")
+    assert page.evaluate("document.querySelectorAll('body > [inert]').length") == 0
+
+
 def _presses_reach_approve(ctx: Any, url: str) -> None:
     """Straight after the second page was opened and closed, at both sizes: Chrome keeps the frame
     of a closed fold where it was, and it caught every press on what is there now (#450). In a tab
@@ -1618,7 +1645,7 @@ def _check_notifications_260(browser: Any, origin: str, seen: _Seen, pg_dsn: str
 
     # Back in front: the next one shows on the Floor, not in the notification centre
     page.bring_to_front()
-    assert page.evaluate("document.hasFocus()") is True
+    _until(page, "() => document.hasFocus()")  # Chrome tells the page a moment later
     _ask_again(pg_dsn, "run-260-ask-2", 6)
     _until(page, "() => document.querySelectorAll('article.fp-card').length === 2")
     assert page.evaluate("window.__notes.length") == 1
@@ -2539,6 +2566,14 @@ def _check_validation_screens_379(
             )
             _shot("points")
             _one_clip_too_many(page, _shot)
+            # All at once and back, by keyboard: none of them is answered after that (#532)
+            page.get_by_role("button", name="Confirm the rest: 3 points").press("Enter")
+            _step("Confirm the partner type. It decides which checklist applies.")
+            page.get_by_text("You confirmed 3 points at once.").wait_for()
+            _shot("confirmed-at-once")
+            page.get_by_role("button", name="Take that back").press("Enter")
+            _step("Confirm what the demo shows, or correct it.")
+            page.get_by_text("1 of 3, at 0:06").wait_for()
             page.get_by_role("button", name="Yes, that is right").click()
             page.get_by_text("2 of 3, at 0:21").wait_for()
             page.get_by_role("button", name="Change the words").click()
@@ -2749,8 +2784,7 @@ def _check_validation_screens_379(
             end = whole.frame_locator("iframe").get_by_text("About this package")
             end.scroll_into_view_if_needed()
             _shot("whole-page")
-            whole.get_by_role("button", name=re.compile("^Close")).click()
-            whole.wait_for(state="detached")
+            _keeps_the_keyboard(page, whole, "Read the whole page")
             pages.get_by_text("the app's own results").click()
             read = pages.locator("iframe").evaluate_all("all => all.map(f => f.srcdoc)")
             pages.get_by_text("the app's own results").click()
@@ -2780,17 +2814,42 @@ def _check_validation_screens_379(
             _step(ready)
             page.mouse.up()
             _step(ready, other)  # the other tab hears of it
-            # Where it is and whom to tell (#438), and nothing that only a receipt could prove
-            ((outbox_path, _),) = files_api.within(
+            # The very file goes to the partner, who hands it over (#515), and nothing is said that
+            # only a receipt could prove
+            ((outbox_path, in_outbox),) = files_api.within(
                 "/Volumes/main/partyfact/partyfact_outbox"
             ).items()
+            fingerprint = hashlib.sha256(in_outbox).hexdigest()
             for tab in (page, other):
                 desk = tab.locator(".fp-val-desk")
-                desk.get_by_text(outbox_path, exact=True).wait_for()
-                desk.get_by_role("button", name="Copy the path").wait_for()
-                message = desk.get_by_role("group", name="A message to send").inner_text()
-                assert "Acme Sync" in message and outbox_path in message
+                with tab.expect_download() as got:
+                    desk.get_by_role("button", name="Download the package").click()
+                assert got.value.suggested_filename == "validation-package.zip"
+                saved = shots / "validation-package.zip"
+                got.value.save_as(saved)
+                assert saved.read_bytes() == in_outbox
+                message = desk.get_by_role("group", name="A message to send with it").inner_text()
+                assert "Acme Sync" in message and fingerprint in message
+                assert "/Volumes/" not in desk.inner_text()
+                # The engineer runs the line of the message, next to the file
+                (command,) = (x for x in message.splitlines() if x.startswith("shasum "))
+                said = subprocess.run(  # noqa: S603 - our own words
+                    shlex.split(command), cwd=shots, capture_output=True, text=True, check=True
+                ).stdout
+                assert said.split()[0] == fingerprint
+                tab.get_by_text(outbox_path, exact=True).wait_for()
                 assert "With Databricks now" not in tab.inner_text("body")
+            saved.unlink()
+            # Somebody changed the file in the outbox: nothing is saved, and the page says why
+            files_api.files[outbox_path] = in_outbox[:-1] + b"?"
+            page.get_by_role("button", name="Download the package").click()
+            page.get_by_text("is not the package you approved any more").wait_for()
+            _shot("sent-altered")
+            seen.console.remove(_REFUSED)  # Chrome logs a refusal; any other error still fails
+            files_api.files[outbox_path] = in_outbox
+            with page.expect_download():
+                page.get_by_role("button", name="Download the package").click()
+            page.get_by_text("is not the package you approved any more").wait_for(state="detached")
             _shot("sent")
             (sent,) = files_api.within("/Volumes/main/partyfact/partyfact_outbox").values()
             with zipfile.ZipFile(io.BytesIO(sent)) as package:
@@ -2821,8 +2880,10 @@ def _check_validation_screens_379(
             told_them = "You said that you told Databricks about your package."
             page.get_by_role("heading", name=re.compile(f"^{told_them}")).wait_for()
             other.get_by_role("heading", name=re.compile(f"^{told_them}")).wait_for()
-            assert outbox_path in page.locator(".fp-val-desk").inner_text()
+            page.get_by_role("button", name="Download the package").wait_for()
             assert page.locator(".fp-next-action").count() == 0
+            page.mouse.move(0, 0)
+            page.wait_for_timeout(1000)  # for the picture: the colours fade
             _shot("told")
             page.get_by_role("link", name="All validations").click()
             page.get_by_text("Nothing needs you now").wait_for()
