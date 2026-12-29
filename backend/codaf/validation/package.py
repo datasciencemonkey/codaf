@@ -59,7 +59,7 @@ from codaf.validation.file_checks import (
 )
 from codaf.validation.gateway import AuthExpired, GatewayError, PermanentFailure
 from codaf.validation.record import HeldForPackage, RecordError, Row, Snapshot, parse_volume
-from codaf.validation.status import FILE_SOURCES, Observation, _is_current
+from codaf.validation.status import FILE_SOURCES
 
 logger = logging.getLogger(__name__)
 
@@ -198,17 +198,12 @@ def _evidence(snapshot: Snapshot) -> tuple[dict[str, list[Row]], list[Row]]:
 
     Only answers that count toward the status are listed: the newest about each subject.
     """
-    newest: dict[tuple[str, str, str], Row] = {}
-    for row in snapshot.observations:
-        obs = Observation(
-            row["observation_id"], row["item_id"], row["source"], row["subject"],
-            row["observation"], row["evidence"],
-        )
-        if _is_current(obs, snapshot.basis):
-            newest[obs.item_id, obs.source, "" if obs.source == "log" else obs.subject] = row
     listed: dict[str, list[Row]] = {}
     claims: list[Row] = []
-    for (item_id, source, subject), row in sorted(newest.items(), key=lambda pair: pair[0]):
+    for row in sorted(
+        compared.counting(snapshot), key=lambda o: (o["item_id"], o["source"], o["subject"])
+    ):
+        item_id, source, subject = row["item_id"], row["source"], row["subject"]
         first = row["evidence"].get("from_check")
         if source == "partner":
             claims.append({"item_id": item_id, "words": row["evidence"]["words"],

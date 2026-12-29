@@ -30,6 +30,11 @@ class Observation:
     observation: str
     evidence: Mapping[str, Any]
 
+    @classmethod
+    def of(cls, row: Mapping[str, Any]) -> Observation:
+        """From a stored row."""
+        return cls(**{name: row[name] for name in cls.__slots__})
+
 
 @dataclass(frozen=True, slots=True)
 class Basis:
@@ -71,8 +76,9 @@ def _is_current(obs: Observation, basis: Basis) -> bool:
     return True
 
 
-def _answers(observations: Iterable[Observation], basis: Basis) -> dict[str, dict[str, set[str]]]:
-    """Per item, what each source says: the newest current answer about each subject.
+def counting(observations: Iterable[Observation], basis: Basis) -> list[Observation]:
+    """The answers that count: per item and source, the newest current one about each subject. The
+    one place that decides it, for the status, the page, the agent, the runner and the package.
 
     A log answer replaces the one before it whatever its window, so a later clean check clears an
     earlier failure. A file never replaces another file.
@@ -81,9 +87,14 @@ def _answers(observations: Iterable[Observation], basis: Basis) -> dict[str, dic
     for obs in sorted(observations, key=lambda o: o.observation_id):
         if _is_current(obs, basis):
             newest[obs.item_id, obs.source, "" if obs.source == "log" else obs.subject] = obs
+    return list(newest.values())
+
+
+def _answers(observations: Iterable[Observation], basis: Basis) -> dict[str, dict[str, set[str]]]:
+    """Per item, what each source says."""
     answers: dict[str, dict[str, set[str]]] = {}
-    for (item_id, source, _), obs in newest.items():
-        answers.setdefault(item_id, {}).setdefault(source, set()).add(obs.observation)
+    for obs in counting(observations, basis):
+        answers.setdefault(obs.item_id, {}).setdefault(obs.source, set()).add(obs.observation)
     return answers
 
 
