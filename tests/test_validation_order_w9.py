@@ -63,6 +63,7 @@ class World:
         self.names: dict[str, str] = {}  # path in the volume -> what is in it
         self.points = 1
         self.during: Callable[[str, str], Awaitable[None]] | None = None
+        self.no_head: str | None = None  # why the newest commit cannot be looked up
 
         async def answer(item: Any, read: str, words: str = "") -> tuple[str, dict[str, Any]]:
             self.calls += not read.startswith("log ")  # calls of a model
@@ -81,8 +82,10 @@ class World:
         async def track(*_: Any, **__: Any) -> Any:
             return "delta_sharing", "It shares"
 
-        async def head(source: str) -> str:
-            return _commit(source)
+        async def head(source: str | Path) -> str:
+            if self.no_head is not None:
+                raise repo_source.RepoSourceError(self.no_head)
+            return _commit(source if isinstance(source, str) else source.read_text())
 
         @contextlib.asynccontextmanager
         async def tree(source: str, commit: str) -> AsyncIterator[str]:
@@ -125,7 +128,7 @@ class World:
         self.names[path] = what
         await record.receive_file(
             self.case.db, self.case.vid, file_id=fid, kind="other" if kind == "clip" else kind,
-            name="a.mp4" if kind in CLIPS else "a.png", media_type=None, size_bytes=1,
+            name="a.mp4" if kind in CLIPS else "a.png", media_type=None, size_bytes=len(what),
             sha256=hashlib.sha256(what.encode()).hexdigest(), volume_path=path, owner=OWNER)
         return fid
 
