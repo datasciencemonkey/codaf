@@ -16,7 +16,9 @@ A small change of the description (``rewording.py``, #514) is as if the partner 
 what is settled. Each answer keeps the hash of the text it was given with (``said``), and the new
 text is judged against that one.
 
-If all three are the same, asking again would only cost a model call.
+If all three are the same, asking again would only cost a model call. That goes for the same bytes
+too, whatever they are called or uploaded as: an upload takes over what is known about its bytes
+(``from_same_bytes``, #533).
 
 Pure functions over a ``record.Snapshot``. The planner, the readers, the progress, the next step and
 the package all ask here, so they cannot disagree.
@@ -28,7 +30,7 @@ import hashlib
 import json
 import os
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Final
 
@@ -341,6 +343,96 @@ def answered(
         o["item_id"] for o in vain
         if times[o["item_id"]] >= MAX_UNUSABLE or work_id and o.get("work_id") == work_id
     }
+
+
+def _same_words(now: Snapshot, answer: Row) -> bool:
+    """Whether an answer was asked for with the description of now. Not known, so not said, of one
+    from before the app kept that (#514). The moments of a clip do not count: those of a new upload
+    are the reader's again, and would be a new try."""
+    said = answer["evidence"].get("said") or ""
+    return bool(said.partition(":")[0] == text_key(now.validation.get("expectations")))
+
+
+def from_same_bytes(
+    now: Snapshot, known: Iterable[Row], read_again: Collection[str]
+) -> list[tuple[Row, str, str, Row]]:
+    """What the checked files take over from earlier uploads of the same bytes (#533): the answer,
+    then the file, the source and the evidence it counts for from now on.
+
+    ``known``: the usable answers about files since the last yearly check, oldest first, each with
+    the file's ``sha256`` and ``file_kind`` and its ``check``. ``read_again``: the demos whose
+    moments a reader wrote down for this upload. A file with no answer about an item takes the
+    newest to the question of now, whatever it says. If there is none, it takes what was last found
+    against the item, which counts until it is asked again. Not what spoke for it: a yes to another
+    question proves nothing once a new look is due. After that the file is like any other.
+    """
+    found = []
+    by_item: dict[tuple[str, str], list[Row]] = {}
+    for o in known:
+        by_item.setdefault((o["sha256"], o["item_id"]), []).append(o)
+    for file in now.files:
+        source = source_of(file) if file["state"] == "checked" else None
+        if source is None:
+            continue
+        for r in now.results:
+            its = by_item.get((file["sha256"], r.item.id), [])
+            if not its or any(o["subject"] == file["file_id"] for o in its):
+                continue
+            reader = asked_with(now, source, file["file_id"]).rpartition(":")[2]
+            same = [o for o in its if _same_words(now, o)
+                    and (o["evidence"].get("asked_with") or "").rpartition(":")[2] == reader]
+            answer = (same or its)[-1]
+            if not same and answer["observation"] != "contradicts":
+                continue
+            # Of an item that this kind of file cannot prove, only what speaks against it
+            if answer["observation"] == "contradicts" or any(
+                source in group for group in r.item.proof
+            ):
+                found.append((answer, file["file_id"], source,
+                              _taken_over(now, source, file, answer, read_again)))
+    return found
+
+
+def _taken_over(
+    now: Snapshot, source: str, file: Row, answer: Row, read_again: Collection[str]
+) -> Row:
+    """The evidence of an answer about the same bytes, as if it had been given about ``file``.
+
+    If the moments it was given with came back too, it stays about those: another set of them is a
+    new question, as without the upload. If they are read again, or it was given with none because
+    the clip was no demo, the first ones that are confirmed are no new question."""
+    evidence = {**answer["evidence"], "from_file": answer["subject"]}
+    waited, given_with = evidence.pop("moments_to_come", None), evidence.pop("moments_of", None)
+    if answer["file_kind"] == "demo" and not waited:
+        given_with = (evidence.get("asked_with") or "").partition(":")[0]
+    came_back = file["kind"] == "demo" and given_with is not None and (
+        file["file_id"] not in read_again
+        and any(p["file_id"] == file["file_id"] and p["source"] == "demo" for p in now.points))
+    if answer["check"] != now.cycle["number"]:
+        evidence.setdefault("from_check", answer["check"])
+    if asked := evidence.get("asked_with"):
+        own, words, _ = asked_with(now, source, file["file_id"]).split(":")
+        _, had_words, reader = asked.split(":")
+        if came_back:
+            own = given_with
+        if not _same_words(now, answer):
+            words = had_words
+        evidence["asked_with"] = f"{own}:{words}:{reader}"
+    if said := evidence.get("said"):
+        by_hand = said_with(now, source, file["file_id"]).partition(":")[2]
+        evidence["said"] = f"{said.partition(':')[0]}:{by_hand}"
+    if file["kind"] != "demo":
+        if given_with:  # for when it is a demo again
+            evidence["moments_of"] = given_with
+    elif not came_back and not moments_settled(now, file["file_id"]):
+        evidence["moments_to_come"] = True
+    return evidence
+
+
+def moments_settled(now: Snapshot, file_id: str) -> bool:
+    """The reader's moments of a demo are there, and the partner answered them all."""
+    states = {p["state"] for p in now.points if p["file_id"] == file_id and p["source"] == "demo"}
+    return bool(states) and "proposed" not in states
 
 
 def goes_on(now: Snapshot, given: Mapping[str, Any]) -> bool:
