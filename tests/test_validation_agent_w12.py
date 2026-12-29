@@ -423,7 +423,7 @@ async def test_a_sent_package_is_in_the_outbox_and_not_with_databricks(
     # Once the owner said that they told Databricks, that is their word, and nothing to do (#511)
     await record.set_told(db_conn, vid, 1, True, owner=OWNER)
     told = await _state(db_conn)
-    assert told["next_step"]["who"] == "databricks"
+    assert told["next_step"]["who"] == "nobody"
     assert re.search(r"The owner said on [-0-9]{10} that they told", told["package"])
     assert "cannot see if Databricks has it" in told["package"]
 

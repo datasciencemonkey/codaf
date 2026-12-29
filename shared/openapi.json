@@ -10819,6 +10819,18 @@
               }
             ],
             "title": "Reject Code"
+          },
+          "demo_limit_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Demo Limit S",
+            "description": "As in ValidationView, for demos_too_long"
           }
         },
         "additionalProperties": false,
@@ -10826,7 +10838,8 @@
         "required": [
           "file_id",
           "name",
-          "reject_code"
+          "reject_code",
+          "demo_limit_s"
         ],
         "title": "RefusedFileView",
         "description": "The file that the partner sent for this step, and that could not be used."

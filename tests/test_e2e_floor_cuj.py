@@ -2549,8 +2549,8 @@ def _check_validation_screens_379(
             hold.hover()
             page.mouse.down()
             ready = (
-                "Your package is in your outbox. Tell your Databricks partner contact that it is"
-                " ready, if you have not yet."
+                "Your package was put in your outbox. Tell your Databricks partner contact that it"
+                " is ready, if you have not yet."
             )
             _step(ready)
             page.mouse.up()
