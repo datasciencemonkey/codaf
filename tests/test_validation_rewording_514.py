@@ -271,6 +271,33 @@ async def test_a_verdict_goes_on_into_the_next_check(edits: Edits) -> None:
     assert edits.asked[-1][0] == FIRST  # still the text that the answers were given with
 
 
+async def test_a_clip_that_is_gone_in_the_next_check_does_not_undo_a_verdict(edits: Edits) -> None:
+    """Its moments have no clip there, so the question reads otherwise although nobody asked it."""
+    await edits.start()
+    other = await edits.upload("demo", "other")
+    await edits.settle()
+    await edits.confirm_points()
+    await edits.settle()
+    await edits.reword("It shares the tables with OAuth")
+    await record.remove_file(edits.case.db, edits.case.vid, other, owner=OWNER)
+    assert _asked_otherwise(await edits.case.now()) is None
+    calls = edits.calls
+    await record.open_resubmit(edits.case.db, edits.case.vid, everything=False, owner=OWNER)
+    await edits.settle()
+    assert _asked_otherwise(await edits.case.now()) is None and edits.calls == calls
+
+
+async def test_the_first_verdict_on_two_texts_stays(edits: Edits) -> None:
+    """Two saves at once can ask twice. The second answer is no way around the first."""
+    edits.verdict = "significant"
+    await edits.start()
+    await edits.reword("It shares files with OAuth")
+    await record.keep_verdict(
+        edits.case.db, edits.case.vid, compared.text_key(FIRST),
+        compared.text_key("It shares files with OAuth"), "small", owner=OWNER)
+    assert _asked_otherwise(await edits.case.now()) is not None
+
+
 async def test_at_most_three_texts_are_judged_for_one_save(edits: Edits) -> None:
     edits.verdict = "significant"
     await edits.start()

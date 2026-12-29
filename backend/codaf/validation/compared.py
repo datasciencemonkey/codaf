@@ -214,7 +214,6 @@ def _text_of(now: Snapshot, source: str, subject: str | None, answer: Row) -> st
     result = next((r for r in now.results if r.item.id == answer["item_id"]), None)
     if (
         not text or by_hand != said_with(now, source, subject).partition(":")[2]
-        or answer["observation"] == "contradicts"
         or result is None or result.status in ("failed", "conflict")
         or any(source in group for group in result.unmet)
     ):
