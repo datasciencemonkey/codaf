@@ -1,6 +1,7 @@
-import type { ChecklistItem, CopiedQuestion, Evidence, Fact, FileKind, Manifest, NextStep, PackageView, Point, SeenSecret, ValidationFile, ValidationSettings, ValidationSummary, ValidationView } from "../validations";
+import type { ChecklistItem, CopiedQuestion, Evidence, FileKind, Manifest, NextStep, PackageView, Point, SeenSecret, ValidationFile, ValidationSettings, ValidationSummary, ValidationView } from "../validations";
 import { sha256Bytes } from "./sha256.fake";
 import { CONNECTED_FACTS, CONNECTED_ITEMS, type FakeItem } from "./checklist.fake";
+import { confirmCard, factViews, interviewView, saveCard, type FakeCard } from "./interview.fake";
 
 /**
  * The validation half of the fake backend (#379): what `api/validations.py`, `status.py` and the
@@ -64,6 +65,8 @@ export interface FakeValidation {
   leftover: string | null;
   /** What a reader wrote down that looks like a token, and what the partner said about it (#510). */
   seen?: SeenSecret[];
+  /** The card of the interview, once the partner saved it (#568). */
+  card?: FakeCard;
 }
 
 export interface ValidationsWorld {
@@ -404,7 +407,7 @@ function summaryOf(m: Manifest): PackageView["summary"] {
     ["Something speaks against:", ["failed", "conflict"]],
     ["There is only the partner's word for:", ["claimed"]],
     ["There is something, but not every kind of proof that is asked for:", ["partly", "shown"]],
-    ["The partner said nothing about these, and the app found nothing that shows them:", ["open", "unclear"]],
+    ["The partner has not said yes to these, and the app found nothing that shows them:", ["open", "unclear"]],
     ["The app cannot check these, only Databricks can:", ["databricks"]],
   ] as const).map(([text, statuses]) => line(text, must(...statuses))).filter((l) => l.under.length > 0);
   return [
@@ -554,10 +557,7 @@ export function validationView(v: FakeValidation): ValidationView {
   const refused = code === "upload_demo" || code === "upload_diagram" ? v.files.filter((f) => f.kind === code.slice(7) && f.state === "rejected").at(-1) : undefined;
   const look = code === "review_package" && seenIn(v).some((s) => !s.not_real);
   const [who, text] = v.says ?? (look ? LOOK_FIRST : refused ? ["you", REFUSED[code as keyof typeof REFUSED]] : code === "wait_for_databricks" && v.toldAt ? ["databricks", TOLD] : null) ?? [TEXT[code][0], TEXT[code][1] + done + asked];
-  const facts: Fact[] = (v.track === "connected_isv" ? CONNECTED_FACTS : []).map((f) => {
-    const said = v.facts[f.id];
-    return { fact_id: f.id, question: f.question, value: said?.value ?? null, reason: said?.reason ?? null, answered_at: said?.at ?? null };
-  });
+  const facts = factViews(v);
   return {
     validation_id: v.id, partner_name: v.partner, product_name: v.product, created_at: v.createdAt, track: v.track, stage,
     next_step: { code, who, text: (!look && !v.sentAt && seenIn(v).some((s) => !s.not_real) ? SEEN_EARLY : "") + text, item_id: null, fact_id: null, question_id: null,
@@ -645,6 +645,28 @@ export function validationRoutes(world: ValidationsWorld, changed: (id: string) 
     ["GET", on(""), (m) => {
       const v = world.list.find((x) => x.id === decodeURIComponent(m[1]));
       return v ? { status: 200, body: validationView(v) } : GONE;
+    }],
+    ["GET", on("/interview"), (m) => {
+      const v = world.list.find((x) => x.id === decodeURIComponent(m[1]));
+      return v ? { status: 200, body: interviewView(v, hex) } : GONE;
+    }],
+    // Also after a send: nothing counts before the press
+    ["PUT", on("/interview"), (m, body) => {
+      const v = world.list.find((x) => x.id === decodeURIComponent(m[1]));
+      const refused = v && saveCard(v, body, hex);
+      if (!v || refused) return refused ? refuse(...refused) : GONE;
+      changed(v.id);
+      return { status: 200, body: interviewView(v, hex) };
+    }],
+    ["POST", on("/interview/confirm"), (m, body) => {
+      const v = world.list.find((x) => x.id === decodeURIComponent(m[1]));
+      if (!v) return GONE;
+      if (v.sentAt && body.new_check !== true) return refuse(409, "no_open_cycle", "A package of this check is already in your outbox. Start a new check to change anything.");
+      const refused = confirmCard(v, body.digest, hex);
+      if (refused) return refuse(...refused);
+      if (v.sentAt) startAgain(v);
+      changed(v.id);
+      return { status: 200, body: validationView(v) };
     }],
     ["PUT", on("/expectations"), write((v, _m, body) => {
       if (!String(body.text ?? "").trim()) return refuse(422, "expectations_empty", "The description is empty. Fill it in and try again.");

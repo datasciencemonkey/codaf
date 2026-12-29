@@ -2563,65 +2563,177 @@ def _long_file_names_wrap(page: Any) -> None:
     page.evaluate(folds % "false")
 
 
-def _what_to_record_comes_first(page: Any, pg_dsn: str, shot: Callable[[str], None]) -> None:
-    """Before any upload (#449): what the review is based on, with its public page, and, for a
-    type that is chosen, a few questions and then what to record. Without a type, the way to one.
-    A second validation, gone again at the end."""
-    before = page.url
-    basis = page.locator(".fp-val-basis")
-    basis.get_by_text("Each partner type has a checklist here.").wait_for()
-    page.get_by_role("button", name="Choose your partner type").focus()
-    page.keyboard.press("Enter")
-    page.wait_for_function("() => document.activeElement.type === 'radio'")
-    page.get_by_role("button", name="Cancel").focus()
-    page.keyboard.press("Enter")
-    page.wait_for_function(
-        "() => document.activeElement.innerText === 'Choose your partner type'")
+def _send(page: Any, path: str, body: dict[str, Any]) -> None:
+    """One of the older routes, from the page itself: what the forms did that the card replaced."""
+    status = page.evaluate(
+        """async ([path, body]) => {
+            const me = await (await fetch('/api/me')).json();
+            const id = location.hash.split('/')[1].split('?')[0];
+            return (await fetch(`/api/validations/${id}${path}`, {
+                method: 'PUT', body: JSON.stringify(body),
+                headers: {'Content-Type': 'application/json', 'x-codaf-csrf': me.csrf_token},
+            })).status;
+        }""", [path, body])
+    assert status == 200, (path, status)
+
+
+def _start_one(page: Any, product: str) -> None:
     page.get_by_role("link", name="All validations").click()
     page.get_by_role("link", name="Start another").click()
     page.get_by_role("textbox", name="Your company").fill("Acme")
-    page.get_by_role("textbox", name="Your product").fill("Second")
-    page.get_by_role("radio", name=re.compile("^Connected product")).check()
+    page.get_by_role("textbox", name="Your product").fill(product)
+    assert page.get_by_role("radio").count() == 0  # the type is on the card
     page.get_by_role("button", name="Start the validation").click()
-    page.get_by_role("textbox", name="What it does with Databricks").fill("It works with rows.")
+
+
+_IN_OWN_WORDS = "What it does with Databricks, in your own words"
+_HAS_FOCUS = "t => document.activeElement?.textContent === t"
+
+
+def _facts(pg_dsn: str, product: str) -> dict[str, tuple[bool, str | None]]:
+    with psycopg.connect(pg_dsn) as db:
+        return {fact: (value, reason) for fact, value, reason in db.execute(
+            "SELECT fact_id, value, reason FROM codaf.validation_facts JOIN codaf.validation_cycles"
+            " USING (cycle_id) JOIN codaf.validations USING (validation_id)"
+            " WHERE product_name = %s", (product,))}
+
+
+def _the_card_comes_first(page: Any, pg_dsn: str, shot: Callable[[str], None]) -> None:
+    """What the product does, on one card (#568): for two types from nothing to the upload step, and
+    for one that was described before the card was there. Then what to record (#449). Three
+    validations beside the one of this journey, gone again at the end."""
+    before = page.url
+    desk = page.locator(".fp-val-desk")
+    basis = page.locator(".fp-val-basis")
+    show = desk.get_by_role("button", name="Show the summary")
+    no = desk.get_by_role("region", name="Just confirming: your app does not do these things")
+    upload = "Upload a recording that shows the product working with Databricks."
+    # The one of this journey has no type yet: the way to one is the card
+    basis.get_by_text("Each partner type has a checklist here.").wait_for()
+    desk.get_by_role("button", name="Choose your partner type").press("Enter")
+    page.get_by_role("region", name="What your product does").get_by_role(
+        "radio", name=re.compile("^Connected product")).wait_for()
+    page.wait_for_function(_HAS_FOCUS, arg="Acme Sync, by Acme")
+
+    _start_one(page, "Second")
+    words = desk.get_by_role("textbox", name=_IN_OWN_WORDS)
+    words.fill("It works with rows.")
+    shot("card-empty")
+    assert show.is_disabled()
+    desk.get_by_text("Choose how it works with Databricks first.").wait_for()
+    desk.get_by_role("radio", name=re.compile("^Connected product")).press("Space")
+    lines = desk.get_by_role("checkbox")
+    desk.get_by_role("checkbox", name="Use Lakebase").wait_for()
+    assert lines.count() == 25  # 26 questions: Genie and Genie One are one line
+    for what in ("Let people sign in to Databricks", "Read, write or manage data in Databricks"):
+        desk.get_by_role("checkbox", name=what).press("Space")
+    # A reload in the middle loses nothing
+    page.reload()
+    desk.get_by_role("checkbox", name="Let people sign in to Databricks", checked=True).wait_for()
+    assert words.input_value() == "It works with rows."
+    shot("card-filled")
+    show.press("Enter")
+    no.wait_for()
+    page.wait_for_function(_HAS_FOCUS, arg="Second, by Acme")
+    assert no.get_by_role("listitem").count() == 23  # every one is in sight
+    assert all(line.is_visible() for line in no.get_by_role("listitem").all())
+    ways = [b.inner_text() for b in desk.get_by_role("button").all()]
+    assert ways == ["Accept", "Change something"]
+    assert _facts(pg_dsn, "Second") == {}  # nothing counts yet
+    shot("card-summary")
+    desk.get_by_role("button", name="Change something").press("Enter")
+    desk.get_by_role("radiogroup", name="Use Lakebase").get_by_role(
+        "radio", name="Not sure").check()
+    desk.get_by_role("radiogroup", name="Load data into Databricks").get_by_role(
+        "radio", name="Does it").check()
+    shot("card-change")
+    show.press("Enter")
+    desk.get_by_role("region", name="Not clear yet").get_by_text("Use Lakebase").wait_for()
+    assert no.get_by_role("listitem").count() == 21
+    page.wait_for_timeout(500)  # a summary counts as read once it was in sight for a moment
+    desk.get_by_role("button", name="Accept").press("Enter")
+    page.wait_for_function(_HAS_FOCUS, arg=upload)
+    stored = _facts(pg_dsn, "Second")
+    assert len(stored) == 25 and "uses_lakebase" not in stored
+    assert {f for f, (value, _) in stored.items() if value} == {
+        "has_users", "touches_data", "writes_data"}
+    assert (stored["uses_genie_one"][1] or "").startswith("Confirmed in the list before the demo")
+
     link = basis.get_by_role("link", name=re.compile("^Partner Well Architected Framework"))
     assert link.get_attribute("href") == "https://isvpartners.databricks.com/docs/intro/intro"
     assert "so your product should follow it" in basis.inner_text()
     assert page.get_by_role("checkbox").count() == 0
-    page.get_by_role("button", name="Save the description").click()
-    desk = page.locator(".fp-val-desk")
-    desk.get_by_role("heading", name="What to record: 3 questions first").wait_for()
-    desk.get_by_role("button", name="Choose a recording").wait_for()  # nothing is in its way
-    shot("record-questions")
-    asked = desk.get_by_role("radiogroup")
-    asked.filter(has_text="write, stage or manage").get_by_role("radio", name="Yes").check()
-    asked.filter(has_text="Do people sign in").get_by_role("radio", name="Yes").check()
-    asked.filter(has_text="Genie").get_by_role("radio", name="No").check()
-    desk.get_by_role("button", name=re.compile("^Use ")).click()
-    desk.get_by_role("button", name="Save answers").click()
     desk.get_by_role("heading", name="What to record", exact=True).wait_for()
     parts = desk.locator(".fp-val-plan-parts h5").all_inner_texts()
     assert parts[:2] == ["Connect it to Databricks", "Use it on data"]
     desk.get_by_text("Show a person signing in to Databricks with OAuth").wait_for()
-    desk.get_by_text(re.compile("^Only if your product does this")).click()
-    desk.get_by_text("If it loads data into Databricks:").wait_for()
     # Whoever has a recording already sees where it goes without scrolling
     button = desk.get_by_role("button", name="Choose a recording").bounding_box()
     assert button["y"] + page.evaluate("scrollY") + button["height"] < page.viewport_size["height"]
     desk.get_by_text(re.compile(r"^\d+ things a video cannot show$")).wait_for()
     assert desk.get_by_text("Explore in Genie").count() == 0
+    # What stayed open is the one thing that the list still depends on
+    desk.get_by_text(re.compile("^Only if your product does this")).click()
+    desk.get_by_text("If it uses Lakebase:").wait_for()
+    assert desk.locator(".fp-val-plan-if").count() == 1
     shot("record")
+
+    _start_one(page, "Third")
+    words.fill("Our platform runs on Databricks.")
+    desk.get_by_role("radio", name=re.compile("^Built on Databricks")).check()
+    desk.get_by_role("checkbox", name="Act as an AI agent, or chat for its users").wait_for()
+    assert lines.count() == 2
+    show.click()
+    no.wait_for()
+    assert no.get_by_role("listitem").count() == 2
+    desk.get_by_role("button", name="Change something").click()
+    desk.get_by_role("radiogroup", name="Act as an AI agent, or chat for its users").get_by_role(
+        "radio", name="Does it").check()
+    show.click()
+    desk.get_by_role("region", name="What it does").get_by_text("Act as an AI agent").wait_for()
+    shot("card-built-on")
+    page.wait_for_timeout(500)  # a summary counts as read once it was in sight for a moment
+    desk.get_by_role("button", name="Accept").click()
+    page.get_by_role("heading", name=upload, level=3).wait_for()
+    assert {f: v for f, (v, _) in _facts(pg_dsn, "Third").items()} == {
+        "uses_genie": False, "is_agent": True}
+
+    # Described and partly answered before the card was there
+    _start_one(page, "Fourth")
+    words.wait_for()
+    _send(page, "/expectations", {"text": "A service loads rows."})
+    _send(page, "/track", {"track": "connected_isv"})
+    _send(page, "/facts/writes_data", {"value": True})
+    _send(page, "/facts/has_users", {"value": False, "reason": "Only a service signs in."})
+    page.reload()
+    desk.get_by_role("button", name="Say what it does").wait_for()
+    page.get_by_role("button", name=re.compile("^Describe")).click()
+    card = page.get_by_role("region", name="What your product does")
+    card.get_by_text("A service loads rows.").wait_for()
+    card.get_by_role("region", name="What it does").get_by_text("Load data into").wait_for()
+    signs_in = card.get_by_role("listitem").filter(has_text="Let people sign in to Databricks")
+    assert "You said: Only a service signs in." in signs_in.inner_text()
+    shot("card-old")
+    page.wait_for_timeout(500)  # a summary counts as read once it was in sight for a moment
+    card.get_by_role("button", name="Accept").click()
+    page.wait_for_function(_HAS_FOCUS, arg=upload)
+    stored = _facts(pg_dsn, "Fourth")
+    assert stored["has_users"] == (False, "Only a service signs in.")
+    assert stored["writes_data"] == (True, None)
+    assert stored["is_bi"][0] is False
+
+    names = (["Second", "Third", "Fourth"],)
     with psycopg.connect(pg_dsn, autocommit=True) as db:
         assert db.execute("SELECT count(*) FROM codaf.validation_files").fetchone() == (0,)
-        cycles = "SELECT cycle_id FROM codaf.validation_cycles JOIN codaf.validations"
-        cycles += " USING (validation_id) WHERE product_name = 'Second'"
-        gone = [row[0] for row in db.execute(cycles)]
+        gone = [row[0] for row in db.execute(
+            "SELECT cycle_id FROM codaf.validation_cycles JOIN codaf.validations"
+            " USING (validation_id) WHERE product_name = ANY(%s)", names)]
         db.execute("DELETE FROM codaf.validation_facts WHERE cycle_id = ANY(%s)", (gone,))
         db.execute("DELETE FROM codaf.validation_cycles WHERE cycle_id = ANY(%s)", (gone,))
         db.execute("DELETE FROM codaf.validation_interviews USING codaf.validations v"
                    " WHERE v.validation_id = validation_interviews.validation_id"
-                   " AND v.product_name = 'Second'")
-        db.execute("DELETE FROM codaf.validations WHERE product_name = 'Second'")
+                   " AND v.product_name = ANY(%s)", names)
+        db.execute("DELETE FROM codaf.validations WHERE product_name = ANY(%s)", names)
     page.goto(before)
 
 
@@ -2696,12 +2808,13 @@ def _check_validation_screens_379(
             page.get_by_role("textbox", name="Your product").fill("Acme Sync")
             page.get_by_role("button", name="Start the validation").click()
             _step("Say in your own words what the integration should do.")
-            page.get_by_role("textbox", name="What it does with Databricks").fill(
-                "A person signs in and our product cleans their tables."
-            )
-            page.get_by_role("textbox", name="The User-Agent").fill("Driver/3 (Acme_Sync/1.2)")
+            # This one was described before the card was there (#568), so its type is confirmed
+            # after the demo and its questions are open. The card has a journey of its own below
+            page.get_by_role("textbox", name=_IN_OWN_WORDS).wait_for()
             _shot("describe")
-            page.get_by_role("button", name="Save the description").click()
+            _send(page, "/user-agent", {"product": "Driver/3 (Acme_Sync/1.2)"})
+            _send(page, "/expectations", {
+                "text": "A person signs in and our product cleans their tables."})
             _step("Upload a recording that shows the product working with Databricks.")
             page.get_by_role("textbox", name="A catalog you can use").fill("main")
             page.get_by_role("textbox", name="A schema in it").fill("partyfact")
@@ -2711,7 +2824,7 @@ def _check_validation_screens_379(
             page.get_by_text("mp4, mov or webm, up to 24 MB each.").wait_for()
             page.get_by_text("All your clips together may be 15 minutes long.").wait_for()
             _shot("limits")
-            _what_to_record_comes_first(page, pg_dsn, _shot)
+            _the_card_comes_first(page, pg_dsn, _shot)
             # Saved: a reload comes back to the same step
             page.reload()
             page.get_by_role("button", name="Choose a recording").wait_for()
@@ -2756,8 +2869,9 @@ def _check_validation_screens_379(
             page.get_by_text("3 of 3, at 0:44").wait_for()
             page.get_by_role("button", name="No, leave it out").click()
             _step("Confirm the partner type. It decides which checklist applies.")
-            page.get_by_role("radio", name=re.compile("^Connected product")).check()
-            page.get_by_role("button", name="Confirm Connected product").click()
+            page.get_by_role("textbox", name=_IN_OWN_WORDS).wait_for()
+            _shot("card-type")
+            _send(page, "/track", {"track": "connected_isv"})
             _step("Your evidence is being compared with the checklist.")
             _shot("waiting")
             page.wait_for_function(_THE_BAR_AND_THE_HEADING_AGREE_JS)
@@ -2923,10 +3037,8 @@ def _check_validation_screens_379(
             # Another tab changes it: this one never swaps what is being read, or approves it unseen
             other = ctx.new_page()
             other.goto(page.url)
-            other.get_by_role("button", name=re.compile("^Describe")).click()
-            other.get_by_role("button", name="Change it").click()
-            other.get_by_role("textbox", name="What it does with Databricks").fill("Changed.")
-            other.get_by_role("button", name="Save the description").click()
+            other.get_by_role("button", name=re.compile("^Describe")).wait_for()
+            _send(other, "/expectations", {"text": "Changed."})
             page.get_by_role("button", name="Show what changed").click()
             # The very pages that Databricks gets are read before the approval (#450)
             pages = page.get_by_role("region", name="The pages Databricks reads")

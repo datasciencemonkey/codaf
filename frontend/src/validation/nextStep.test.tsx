@@ -8,6 +8,7 @@ import { ApiError } from "../api/views";
 import { FloorShell } from "../floor/FloorShell";
 import { choose, useChoices } from "./unsaved";
 import { SENT } from "./words";
+import { ON_ITS_WAY_MS } from "./UnseenList";
 
 // Where the next step let the partner down (#511): a refused first file, a send that nobody can take
 // off the list, and answers that went when the check moved on by itself.
@@ -219,18 +220,16 @@ describe("something that is not saved, when the check moves on by itself", () =>
     });
 
   it("holds the stage for a text from before a reload that nobody has touched since", async () => {
-    window.sessionStorage.setItem("pf-val-draft:type:expectations", "It writes tables too.");
-    const { v } = open("type", "validations");
+    window.sessionStorage.setItem("pf-val-draft:diagram:card", JSON.stringify({ description: "It writes tables too." }));
+    const { v } = open("diagram", "validations", (v) => (v.track = "connected_isv"));
     await screen.findByRole("region", { name: "Your demo" });
     await click(screen.getByRole("button", { name: /^Describe/ }));
-    const panel = () => within(screen.getByRole("region", { name: "Your description" }));
-    await click(panel().getByRole("button", { name: "Change it" }));
-    expect(screen.getByLabelText<HTMLTextAreaElement>("What it does with Databricks").value).toBe("It writes tables too.");
-    await movesOn(() => (v.track = "connected_isv"));
+    expect((await screen.findByLabelText<HTMLTextAreaElement>(/^What it does with Databricks/)).value).toBe("It writes tables too.");
+    await movesOn(() => v.files.push({ ...v.files[0], file_id: "plan", kind: "diagram", name: "plan.png" }));
     await waitFor(() => expect(document.querySelector(".fp-val-station-btn[aria-current=step]")!.textContent).toMatch(/^Review/));
     expect(stage()).toBe("Describe");
     await click(screen.getByRole("button", { name: /^Review/ }));
-    expect(line()!.textContent).toContain("You wrote something for your description");
+    expect(line()!.textContent).toContain("You changed what your product does and did not accept it yet.");
   });
 
   it("puts what is in a form on the list of the page that comes after a reload", async () => {
@@ -244,25 +243,30 @@ describe("something that is not saved, when the check moves on by itself", () =>
 
   it.each([
     ["the reply comes late", false],
-    ["it was refused after all", true],
+    ["it gets lost", true],
   ])("says nothing of what is being saved when the page moves on before the reply: %s", async (_how, refused) => {
     const { api } = open("describe", "validations");
     let answer = () => {};
-    const save = api.validations.setExpectations;
-    vi.spyOn(api.validations, "setExpectations").mockImplementationOnce(async (...a) => {
+    const save = api.validations.confirmInterview;
+    vi.spyOn(api.validations, "confirmInterview").mockImplementationOnce(async (...a) => {
       const saved = await save(...a);
       await new Promise<void>((done) => (answer = done));
       if (refused) throw new ApiError(504, "Gateway timeout");
       return saved;
     });
-    type(await screen.findByLabelText("What it does with Databricks"), "It reads tables.");
-    await press("Save the description");
+    type(await screen.findByLabelText(/^What it does with Databricks/), "It reads tables.");
+    await click(screen.getByRole("radio", { name: /^MCP server/ }));
+    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Show the summary" }).disabled).toBe(false));
+    await press("Show the summary");
+    await screen.findByRole("button", { name: "Accept" });
+    await act(async () => new Promise((done) => setTimeout(done, ON_ITS_WAY_MS + 50))); // in sight long enough to count as read
+    await press("Accept");
     await heading(/^Upload a recording/); // from the signal, not from the reply
     expect(line()).toBeNull();
     await act(async () => answer());
     await act(async () => new Promise((done) => setTimeout(done, 5)));
-    if (refused) expect(line()!.textContent).toContain("You wrote something for your description");
-    else expect([line(), Object.keys(window.sessionStorage)]).toEqual([null, []]);
+    // Also when only the reply was lost: the card reads that it is stored
+    await waitFor(() => expect([line(), Object.keys(window.sessionStorage)]).toEqual([null, []]));
   });
 
   it("never holds the page after a send, says that the text is not in the package, and is gone once it is given up", async () => {
@@ -310,15 +314,15 @@ describe("something that is not saved, when the check moves on by itself", () =>
 
   it.each([
     ["Show", "Your demo", "Add something we missed", "What your product does with Databricks"],
-    ["Describe", "Your description", "Change it", "What it does with Databricks"],
-    ["Describe", "Your description", "Change it", "The User-Agent your product sends (optional)"],
+    ["Describe", "What your product does", "Change something", "What it does with Databricks, in your own words"],
+    ["Describe", "What your product does", "Change something", "The User-Agent your product sends (optional)"],
   ])("stays in %s with an open form: %s, %s, %s", async (name, panel, button, label) => {
-    const { v } = open("type", "validations");
+    const { v } = open("diagram", "validations", (v) => (v.track = "connected_isv"));
     await screen.findByRole("region", { name: "Your demo" });
     await click(screen.getByRole("button", { name: new RegExp(`^${name}`) }));
-    await click(within(screen.getByRole("region", { name: panel })).getByRole("button", { name: button }));
+    await click(await within(screen.getByRole("region", { name: panel })).findByRole("button", { name: button }));
     type(screen.getByLabelText(label), "Acme_Other/2");
-    await movesOn(() => (v.track = "connected_isv"));
+    await movesOn(() => v.files.push({ ...v.files[0], file_id: "plan", kind: "diagram", name: "plan.png" }));
     await waitFor(() => expect(document.querySelector(".fp-val-station-btn[aria-current=step]")!.textContent).toMatch(/^Review/));
     expect(stage()).toBe(name);
     expect((screen.getByLabelText(label) as HTMLInputElement).value).toBe("Acme_Other/2");

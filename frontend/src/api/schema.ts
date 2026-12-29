@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:9af3e8f908d2a5d5168ff4fd750b03af2c78cc5c307fe39e1f54c3317697ac14
+// shared/openapi.json sha256:cc1f95d32518ca7ca66e9f02f8998ab1afe8fd5c2df5fc12036448b15bf6ff57
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -4050,6 +4050,310 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/validations/{validation_id}/interview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["InterviewView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["InterviewCardBody"];
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["InterviewView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["InterviewView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/validations/{validation_id}/interview/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["InterviewConfirmBody"];
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/validations/settings": {
         parameters: {
             query?: never;
@@ -7783,6 +8087,159 @@ export interface components {
             sandboxes: components["schemas"]["SandboxesReadout"] | null;
             /** @description null: no worker preparer in this build */
             injection_judge: components["schemas"]["InjectionJudgeReadout"] | null;
+        };
+        /**
+         * InterviewCardBody
+         * @description What the partner changed on the card. A field that is left out or null stays as it is.
+         */
+        InterviewCardBody: {
+            /**
+             * Digest
+             * @description Of the card that was on the screen
+             */
+            digest: string;
+            /**
+             * Partner Name
+             * @description At most 80 characters
+             */
+            partner_name?: string | null;
+            /**
+             * Product Name
+             * @description At most 120 characters
+             */
+            product_name?: string | null;
+            /**
+             * Description
+             * @description At most 8000 characters
+             */
+            description?: string | null;
+            /** Track */
+            track?: ("connected_isv" | "mcpm" | "built_on" | "delta_sharing") | null;
+            /**
+             * User Agent
+             * @description The User-Agent as it is sent, such as Acme_Sync/1.2. An empty one also stays as it is
+             */
+            user_agent?: string | null;
+            /**
+             * Choices
+             * @description By fact id. Without a talk send one for every line: what has none can stay open
+             */
+            choices?: {
+                [key: string]: "yes" | "no" | "unclear";
+            };
+        };
+        /** InterviewConfirmBody */
+        InterviewConfirmBody: {
+            /**
+             * Digest
+             * @description Of the card that was on the screen
+             */
+            digest: string;
+            /**
+             * New Check
+             * @description After a send: open a new check with this card. What was sent stays as it is
+             * @default false
+             */
+            new_check: boolean;
+        };
+        /**
+         * InterviewLineView
+         * @description One line of the card of the interview. The words are the app's own.
+         */
+        InterviewLineView: {
+            /**
+             * Fact Ids
+             * @description The questions that it answers. More than one: a no is a no to each, and a yes is one to the first only
+             */
+            fact_ids: string[];
+            /** Words */
+            words: string;
+            /**
+             * Group
+             * @description The heading for it in a long list. Those of one are together
+             */
+            group: string;
+            /**
+             * Source
+             * @description Where the answer is from. list: nobody mentioned it, so the partner confirms it here. stored: they confirmed it before. Null: it is open
+             */
+            source: ("said" | "description" | "demo" | "card" | "stored" | "list") | null;
+            /**
+             * Quote
+             * @description The partner's words, or the reason that is stored. With source demo: untrusted
+             */
+            quote: string | null;
+            /**
+             * File Id
+             * @description The clip that shows it
+             */
+            file_id: string | null;
+            /**
+             * At S
+             * @description The second in that clip. On a line of does_not: the demo seems to show it all the same, and the partner's answer stands
+             */
+            at_s: number | null;
+        };
+        /**
+         * InterviewView
+         * @description The card of the interview: what the partner accepts with one press (#568). Until then it
+         *     counts for nothing. It is worked out on each read, so it is there without a talk.
+         */
+        InterviewView: {
+            /**
+             * State
+             * @description none: there was no talk and no card yet. ready: the talk is over, or the partner saved the card
+             * @enum {string}
+             */
+            state: "none" | "talking" | "ready" | "confirmed";
+            /**
+             * Digest
+             * @description Of all that is on the card. A save and a press name it
+             */
+            digest: string;
+            /** Partner Name */
+            partner_name: string;
+            /** Product Name */
+            product_name: string;
+            /**
+             * Description
+             * @description The agent may have written it, until it is confirmed
+             */
+            description: string | null;
+            /** Track */
+            track: ("connected_isv" | "mcpm" | "built_on" | "delta_sharing") | null;
+            /**
+             * User Agent
+             * @description The product in it, such as Acme_Sync
+             */
+            user_agent: string | null;
+            /** Does */
+            does: components["schemas"]["InterviewLineView"][];
+            /**
+             * Does Not
+             * @description Every no that a press stores. Show all of them
+             */
+            does_not: components["schemas"]["InterviewLineView"][];
+            /**
+             * Not Clear
+             * @description They stay open. Must-haves first
+             */
+            not_clear: components["schemas"]["InterviewLineView"][];
+            /**
+             * Missing
+             * @description What the press still needs
+             */
+            missing: ("description" | "track")[];
+            /**
+             * Changes
+             * @description What a press would change: names of the fields here, and fact ids
+             */
+            changes: string[];
+            /**
+             * Confirmed At
+             * @description The last press. Null: there was none
+             */
+            confirmed_at: string | null;
         };
         /**
          * JudgeFlag

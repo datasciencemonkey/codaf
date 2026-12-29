@@ -1,5 +1,5 @@
-import type { ChecklistItem, Fact, ProofSource, ValidationView } from "../api/validations";
-import { GROUP, mention, namedIn } from "./questions";
+import type { ChecklistItem, ProofSource, ValidationView } from "../api/validations";
+import { mention } from "./questions";
 import { UPLOADS } from "./uploads";
 import { either, lengthInWords, megabytes, nameText, SOURCE } from "./words";
 
@@ -133,28 +133,12 @@ const WHEN: Readonly<Record<string, string>> = {
   embeds_sharing: "If sharing is built into your product",
 };
 
-/** What most products have to answer for, in the order to ask. The rest is asked in the full checklist. */
-const COMMON = ["has_users", "touches_data", "uses_genie", "runs_unattended", "writes_data", "is_agent", "embeds_sharing"];
-
 const settled = (i: ChecklistItem) => i.status === "verified" || i.status === "not_applicable" || i.status === "databricks";
 const demoShows = (i: ChecklistItem) => !settled(i) && i.unmet.some((group) => group.includes("demo"));
 /** Nothing else proves it: what is not recorded now needs a second recording. */
 export const onlyRecorded = (i: ChecklistItem) => i.unmet.some((group) => group.every((s) => s === "demo"));
 /** What applies, then must-haves, then what only a recording can show. */
 const rank = ({ item, when }: Shot) => (when ? 4 : 0) + (item.must_pass ? 0 : 2) + (onlyRecorded(item) ? 0 : 1);
-
-/**
- * At most three questions whose no makes the plan shorter: the ones for most products. A rare one
- * is asked only if the description names it without a clear yes. A clear yes is not asked at all.
- */
-export function recordingQuestions(view: ValidationView): Fact[] {
-  const place = (f: Fact) => (namedIn(f.fact_id, view) ? -1 : COMMON.indexOf(f.fact_id));
-  return view.facts
-    .filter((f) => f.value === null && mention(f.fact_id, view) === null && view.items.some((i) => demoShows(i) && i.applies_when.includes(f.fact_id)))
-    .filter((f) => namedIn(f.fact_id, view) || COMMON.includes(f.fact_id))
-    .sort((a, b) => place(a) - place(b))
-    .slice(0, GROUP);
-}
 
 export function recordingPlan(view: ValidationView): RecordingPlan {
   const said = new Map(view.facts.filter((f) => f.value === null).map((f) => [f.fact_id, mention(f.fact_id, view)]));
