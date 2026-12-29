@@ -239,17 +239,16 @@ async def test_the_yearly_check_keeps_what_last_years_code_said_against_an_item(
     partner: Partner,
 ) -> None:
     """Last year the partner sent with a no: the item did not apply. This year it does."""
-    case = partner.case
     await partner.code("acme/a")
     await partner.answer(False, "uses_jdbc")
-    assert _status(await case.now(), DRIVER) == "not_applicable"
+    assert _status(await partner.case.now(), DRIVER) == "not_applicable"
     await partner.send()
 
     partner.no_head, calls = "private_or_missing", partner.calls
-    await case.sql("UPDATE codaf.validations SET next_check_at = NOW()")
-    await record.open_renewal(case.db, case.vid)
+    await partner.case.sql("UPDATE codaf.validations SET next_check_at = NOW()")
+    await record.open_renewal(partner.case.db, partner.case.vid)
     await partner.settle()
-    now = await case.now()
+    now = await partner.case.now()
     # The date alone asks no model and reads no code (#531), and brings no yes from last year
     assert now.cycle["origin"] == "renewal" and partner.calls == calls
     assert not [w for w in now.work if w["kind"] == "repo_review"]
@@ -264,8 +263,48 @@ async def test_the_yearly_check_keeps_what_last_years_code_said_against_an_item(
     await partner.answer(True, "uses_jdbc")
     await partner.settle()
     await partner.again()
-    now = await case.now()
+    now = await partner.case.now()
     assert now.cycle["commit_sha"] is None and _status(now, DRIVER) == "conflict"
     await partner.offered()
     with pytest.raises(record.RecordError, match="cannot_send"):
         await partner.send()
+
+
+@pytest.mark.parametrize("removed", ["before a new check", "after a new check", "in one check"])
+async def test_a_bundle_whose_bytes_come_back_while_its_look_up_fails(
+    partner: Partner, removed: str
+) -> None:
+    """The same bytes hold the same commit, so an upload is no new try (#533), and the problem is
+    there before the look-up works. The reader is fickle: asked again, it would take it back."""
+    db, vid = partner.case.db, partner.case.vid
+    await partner.code("bundle a")
+    assert _status(await partner.case.now(), DRIVER) == "conflict"
+    if removed == "after a new check":
+        partner.no_head = "no_head"
+        await partner.between("a new check")
+    (bundle,) = [f for f in (await partner.case.now()).files if f["kind"] == "repo_bundle"]
+    await record.remove_file(db, vid, bundle["file_id"], owner=OWNER)
+    if removed == "before a new check":
+        await partner.between("a new check")
+    assert _status(await partner.case.now(), DRIVER) == "verified"
+
+    partner.no_head, partner.bad = "no_head", set()
+    back = await partner.upload("repo_bundle", "bundle a")
+    await record.set_source(db, vid, file_id=back, owner=OWNER)
+    await partner.settle()
+    await partner.again()
+    now = await partner.case.now()
+    assert now.cycle["commit_sha"] is None and _status(now, DRIVER) == "conflict"
+    # A yes counts only where the new check had brought it along before the file was removed
+    assert {o["observation"] for o in compared.counting(now) if o["source"] == "repo"} == {
+        "contradicts", *(["supports"] if removed == "after a new check" else [])}
+    await partner.offered()
+    with pytest.raises(record.RecordError, match="cannot_send"):
+        await partner.send()
+
+    partner.no_head = None
+    await partner.again()
+    now = await partner.case.now()
+    assert now.cycle["commit_sha"] == _commit("bundle a") and _status(now, DRIVER) == "conflict"
+    await record.remove_file(db, vid, back, owner=OWNER)
+    await partner.send()
