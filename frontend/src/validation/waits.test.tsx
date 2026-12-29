@@ -350,10 +350,11 @@ describe("evidence that was not compared", () => {
     expect(gapsOf({ ...v, not_compared: [{ source: "log", file_id: null, why: "Nothing was found in the logs so far.", item_ids: ids }] }).flatMap((g) => g.titles)).toEqual(v.items.filter((i) => ids.includes(i.item_id) && i.status === "verified").map((i) => i.title));
   });
 
-  it("is in the package before it is approved, open", async () => {
+  it("is named above the package before it is approved, with its items in the fold", async () => {
     await open("gapPackage");
     await screen.findByRole("button", { name: "Approve this package" });
-    expect(document.querySelector<HTMLDetailsElement>("[data-part=uncompared]")!.open).toBe(true);
+    const row = within(screen.getByRole("region", { name: "What Databricks reads first" })).getByText("Not compared by the app").closest("div")!;
+    expect(row.querySelector("dd > p:not([hidden])")!.textContent).toMatch(/^The check did not finish.*acme-sync-demo\.mp4, with/);
     expect(document.querySelector("[data-part=uncompared]")!.textContent).toContain("acme-sync-demo.mp4. The check did not finish");
   });
 });

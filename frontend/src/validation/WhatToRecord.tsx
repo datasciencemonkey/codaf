@@ -4,7 +4,7 @@ import { usePage } from "./page";
 import { Copy } from "./parts";
 import { PartnerTypeForm } from "./PartnerType";
 import { Group } from "./QuestionSet";
-import { byCondition, clipsInWords, EXPORT, HAS_IFS, onlyRecorded, planText, recordingPlan, recordingQuestions, type Shot } from "./recording";
+import { clipsInWords, EXPORT, maybe, ONLY_IF, onlyRecorded, planText, recordingPlan, recordingQuestions, surely, type Shot } from "./recording";
 import { useKept } from "./useValidation";
 
 /**
@@ -87,27 +87,21 @@ function ForType({ arrived }: { arrived: boolean }) {
 
 function Shots({ shots }: { shots: readonly Shot[] }) {
   return (
-    <div className="fp-val-plan-shots">
-      {byCondition(shots).map(({ when, shots }) => (
-        <Fragment key={when}>
-          {when && <p className="fp-val-plan-if">{when}:</p>}
-          <ul>
-            {shots.map(({ item, film }) => (
-              <li key={item.item_id}>
-                {film}
-                {(!item.must_pass || onlyRecorded(item)) && <span className="fp-val-note">{!item.must_pass && "Good to have. "}{onlyRecorded(item) && "Only a recording can show this."}</span>}
-              </li>
-            ))}
-          </ul>
-        </Fragment>
+    <ul>
+      {shots.map(({ item, film }) => (
+        <li key={item.item_id}>
+          {film}
+          {(!item.must_pass || onlyRecorded(item)) && <span className="fp-val-note">{!item.must_pass && "Good to have. "}{onlyRecorded(item) && "Only a recording can show this."}</span>}
+        </li>
       ))}
-    </div>
+    </ul>
   );
 }
 
 function Plan({ ref }: { ref?: Ref<HTMLHeadingElement> }) {
   const { view } = usePage();
   const plan = recordingPlan(view);
+  const [sure, ifs] = [surely(plan.parts), maybe(plan.parts)];
   const elsewhere = plan.elsewhere.reduce((n, e) => n + e.titles.length, 0);
   return (
     <div className="fp-val-plan">
@@ -119,15 +113,23 @@ function Plan({ ref }: { ref?: Ref<HTMLHeadingElement> }) {
       {plan.parts.length > 0 && (
         <>
           <p className="fp-val-note">{clipsInWords(plan.parts, view.demo_left_s)} {EXPORT}</p>
-          {plan.parts.some((p) => p.shots.some((s) => s.when)) && <p className="fp-val-note">{HAS_IFS} You can answer the questions under Prove.</p>}
           <ol className="fp-val-plan-parts">
-            {plan.parts.map((p) => (
+            {sure.map((p) => (
               <li key={p.title}>
                 <h5 className="fp-val-plan-part">{p.title}</h5>
-                <Shots shots={p.shots} />
+                <div className="fp-val-plan-shots"><Shots shots={p.shots} /></div>
               </li>
             ))}
           </ol>
+          {ifs.length > 0 && (
+            <details className="fp-val-fold" open={sure.length === 0 || undefined}>
+              <summary>{ONLY_IF} <span className="fp-count">{ifs.reduce((n, g) => n + g.shots.length, 0)}</span></summary>
+              <p className="fp-val-note">Each depends on a question without an answer. You can answer them under Prove.</p>
+              <div className="fp-val-plan-shots">
+                {ifs.map((g) => <Fragment key={g.when}><p className="fp-val-plan-if">{g.when}:</p><Shots shots={g.shots} /></Fragment>)}
+              </div>
+            </details>
+          )}
         </>
       )}
       {plan.words.length > 0 && (

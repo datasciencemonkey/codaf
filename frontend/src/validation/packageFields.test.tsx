@@ -127,7 +127,7 @@ describe("what the package shows", () => {
     expect(of(manifest.not_compared).indexOf("What was not compared")).toBeLessThan(of(manifest.not_compared).indexOf("What your demo shows"));
     const items = Array.from({ length: 40 }, (_, i) => ({ ...manifest.items[0], item_id: `i${i}`, title: `Item ${i}` }));
     const all = { source: "log" as const, file_id: null, why: "Why Z", item_ids: items.map((i) => i.item_id) };
-    expect(textOf({ ...manifest, items, not_compared: [all] })).toContain("and 35 more items");
+    expect(textOf({ ...manifest, items, not_compared: [all] })).toMatch(/Why Z40 itemsItem 0Item 1/);
     // A newer package that differs only in this says so
     expect(changedParts({ ...manifest, not_compared: [] } as Manifest, manifest as Manifest)).toEqual(["uncompared"]);
     // Older packages do not have it, and nothing is claimed for them

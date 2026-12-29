@@ -7,7 +7,7 @@ import sharing from "../../../backend/codaf/validation/checklists/delta_sharing.
 import mcp from "../../../backend/codaf/validation/checklists/mcpm.v2.json";
 import type { PartnerType, ValidationView } from "../api/validations";
 import { FRAMEWORK_PAGE, reviewedAgainst, REVIEWS_PAGE } from "./framework";
-import { clipsInWords, HAS_IFS, OTHER_PART, planText, recordingPlan, recordingQuestions } from "./recording";
+import { clipsInWords, ONLY_IF, OTHER_PART, planText, recordingPlan, recordingQuestions } from "./recording";
 
 // What to record, before the first upload (#449), from the checklists the server really has. In node,
 // because only there may a test read a file outside frontend/.
@@ -53,7 +53,7 @@ describe("the plan", () => {
     }
     const plan = recordingPlan(viewOf(track));
     expect(shotsOf(viewOf(track)).filter((s) => s.when).every((s) => /^If (?!yes to)/.test(s.when!))).toBe(true);
-    expect(planText(plan, viewOf(track)).includes(HAS_IFS)).toBe(LISTS[track].facts.length > 0);
+    expect(planText(plan, viewOf(track)).includes(ONLY_IF)).toBe(LISTS[track].facts.length > 0);
     // What no video shows is named with what proves it
     const others = LISTS[track].items.filter((i) => i.proof.length > 0 && !i.proof.some((g: string[]) => g.includes("demo"))).map((i) => i.title);
     expect(recordingPlan(viewOf(track, { answers: all(track) })).elsewhere.flatMap((e) => e.titles)).toEqual(expect.arrayContaining(others));

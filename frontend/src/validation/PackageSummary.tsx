@@ -1,3 +1,4 @@
+import { Fragment, useId, useState } from "react";
 import type { PackageView } from "../api/validations";
 
 type Rows = NonNullable<PackageView["summary"]>;
@@ -10,13 +11,36 @@ type Part = Rows[number]["lines"][number]["parts"][number];
 const Words = ({ parts }: { parts: readonly Part[] }) =>
   parts.map((p, i) => (p.kind === "said" ? <q key={i}><bdi>{p.text}</bdi></q> : p.kind === "name" ? <bdi key={i}>{p.text}</bdi> : p.kind === "strong" ? <strong key={i}>{p.text}</strong> : p.text));
 
-function Line({ line }: { line: Rows[number]["lines"][number] }) {
-  const list = line.under.length > 0 && <ul className="fp-val-titles">{line.under.map((parts, i) => <li key={i}><Words parts={parts} /></li>)}</ul>;
+/** The entries of a list: also those that the server put behind "and 2 more", in the line after it. */
+const listed = (lines: Rows[number]["lines"], i: number) => lines[i].under.length + (lines[i + 1]?.parts.length === 0 && lines[i + 1].fold ? lines[i + 1].under.length : 0);
+
+/**
+ * Closed, a row shows the sentence of each list with its number, or its first sentence, on one line each (#512). The words are
+ * the server's, all of them and in its order, also while they are folded.
+ */
+function Row({ row: { title, lines } }: { row: Rows[number] }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const heads = lines.map((l) => l.parts.length > 0 && l.under.length > 0 && !l.fold);
+  const shown = (i: number) => (heads.includes(true) ? heads[i] : i === 0);
+  const brief = lines.length === 1 && !heads[0] && lines[0].parts.reduce((sum, p) => sum + p.text.length, 0) < 20;
   return (
-    <>
-      {line.parts.length > 0 && <p><Words parts={line.parts} /></p>}
-      {line.fold ? <details className="fp-val-fold"><summary>{line.fold}</summary>{list}</details> : list}
-    </>
+    <div data-closed={(!open && !brief) || undefined} data-brief={brief || undefined}>
+      <dt>{brief ? title : <button type="button" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>{title}</button>}</dt>
+      <dd id={id}>
+        {lines.map((line, i) => {
+          const list = line.under.length > 0 && <ul className="fp-val-titles" hidden={!open && !line.fold}>{line.under.map((parts, n) => <li key={n}><Words parts={parts} /></li>)}</ul>;
+          return (
+            <Fragment key={i}>
+              {line.parts.length > 0 && (
+                <p hidden={!open && !shown(i)} data-count={!open && heads[i] ? listed(lines, i) : undefined}><span><Words parts={line.parts} /></span></p>
+              )}
+              {line.fold ? <details className="fp-val-fold" hidden={!open}><summary>{line.fold}</summary>{list}</details> : list}
+            </Fragment>
+          );
+        })}
+      </dd>
+    </div>
   );
 }
 
@@ -29,14 +53,9 @@ export function PackageSummary({ rows }: { rows: PackageView["summary"] }) {
   return (
     <section className="fp-val-first" aria-label="What Databricks reads first">
       <p className="fp-val-ask-title">What Databricks reads first</p>
-      <p className="fp-val-note">This is on top of the first page in your package, word for word. “The partner” is you. Text in a <q>box</q> is yours, also the names of files.</p>
+      <p className="fp-val-note">Word for word from your package. “The partner” is you. What is in a <q>box</q> is yours.</p>
       <dl>
-        {rows.map((row) => (
-          <div key={row.title}>
-            <dt>{row.title}</dt>
-            <dd>{row.lines.map((line, i) => <Line key={i} line={line} />)}</dd>
-          </div>
-        ))}
+        {rows.map((row) => <Row key={row.title} row={row} />)}
       </dl>
     </section>
   );

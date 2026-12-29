@@ -386,6 +386,7 @@ function summaryOf(m: Manifest): PackageView["summary"] {
   return [
     { title: "Open must-haves", lines: [open.length > 0 ? line("The app found nothing that shows:", open) : line("None.")] },
     { title: "Must-haves taken off by a No", lines: off.length > 0 ? [line(`${off.length}, with nothing about them in the evidence.`), line("", off, "Each No with its reason")] : [line("None.")] },
+    { title: "Not compared by the app", lines: [...(m.not_compared ?? []).map((n) => line(`${n.why} ${n.file_id ? m.files.find((f) => f.file_id === n.file_id)?.name : n.source}, with ${n.item_ids.length} items.`)), ...(m.not_compared?.length ? [] : [line("None.")])] },
     { title: "The checklist", lines: [line(`${m.checklist} is a draft. Its items can still change.`)] },
   ];
 }

@@ -1515,6 +1515,73 @@ span.fp-val-time {
 }
 
 .fp-val-first dt {
+  padding-left: 18px;
+  font-weight: 500;
+}
+
+.fp-val-first [hidden] {
+  display: none;
+}
+
+/* The row's own name opens it. While it is closed the whole row takes the press */
+.fp-val-first dt > button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.fp-val-first dt > button::before {
+  content: "";
+  position: absolute;
+  top: 14px;
+  left: 2px;
+  width: 6px;
+  height: 6px;
+  border-right: 1.25px solid var(--ink-muted);
+  border-bottom: 1.25px solid var(--ink-muted);
+  transform: rotate(-45deg);
+}
+
+.fp-val-first dt > button[aria-expanded="true"]::before {
+  transform: rotate(45deg);
+}
+
+.fp-val-first > dl > div {
+  position: relative;
+}
+
+.fp-val-first [data-closed] dt > button::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+/* One line each: the start of the words, and the number of what is listed under them */
+.fp-val-first [data-closed] dd > p {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.fp-val-first [data-closed] dd > p[hidden] {
+  display: none;
+}
+
+.fp-val-first [data-closed] dd > p > span {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
+}
+
+.fp-val-first dd > p[data-count]::after {
+  content: attr(data-count);
+  flex: none;
   font-weight: 500;
 }
 
@@ -1585,7 +1652,7 @@ span.fp-val-time {
   display: block;
   box-sizing: border-box;
   width: 100%;
-  height: min(60vh, 520px);
+  height: 320px;
   border: 1px solid var(--rule);
   background: #fff;
 }
@@ -1596,11 +1663,78 @@ span.fp-val-time {
   padding-bottom: var(--space-4);
 }
 
-/* On a phone a swipe over the frame would scroll the frame, not the page: here it is only a look */
+/* Only a look at its start: a swipe or a press over it is for the page around it. It is read in the sheet */
+.fp-val-sheet .fp-val-paper {
+  pointer-events: none;
+}
+
 @media (max-width: 640px), (pointer: coarse) {
   .fp-val-sheet .fp-val-paper {
-    height: 280px;
-    pointer-events: none;
+    height: 144px;
+  }
+}
+
+/* Approve has to be near on a phone: two lines are as high as a finger, and need no more room (#512) */
+@media (max-width: 640px) {
+  .fp-val-review {
+    gap: var(--space-2);
+  }
+
+  .fp-val-review > .fp-val-confirm {
+    padding: var(--space-3);
+    gap: var(--space-2);
+  }
+
+  .fp-val-review > .fp-val-confirm > .fp-val-fold > summary {
+    padding: 4px 0;
+  }
+}
+
+/* What such a box has to say is on the line of its fold */
+.fp-val-confirm > .fp-val-fold > summary {
+  color: var(--ink);
+}
+
+/* On a phone the summary above says what a look at the page's start would show */
+@media (max-width: 640px) {
+  .fp-val-first + .fp-val-package + section .fp-val-sheet[data-first] > .fp-val-paper,
+  .fp-val-first + .fp-val-package + section > .fp-val-part:has([data-first]) > summary,
+  .fp-val-first + .fp-val-package + section .fp-val-sheet[data-first] .fp-val-row > .fp-val-note {
+    display: none;
+  }
+
+  .fp-val-first > dl > div {
+    padding: 5px 0;
+  }
+
+  .fp-val-first > dl > div > dd {
+    padding-left: 18px;
+  }
+
+  .fp-val-first > dl > [data-closed] > dd {
+    font-size: 13px;
+    line-height: 18px;
+    color: var(--ink-secondary);
+  }
+
+  /* The frame stays inside its line, or the one on the next line shows below the words */
+  .fp-val-first > dl > [data-closed] q {
+    padding-block: 0;
+    border-block-width: 0;
+    box-shadow: inset 0 1px var(--ink-muted), inset 0 -1px var(--ink-muted);
+  }
+
+  /* A few words need no line of their own */
+  .fp-val-first > dl > [data-brief] {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-3);
+  }
+
+  .fp-val-first > dl > [data-brief] > dd {
+    flex: none;
+    padding-left: 0;
+    color: var(--ink-secondary);
   }
 }
 

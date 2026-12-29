@@ -36,6 +36,27 @@ it("shows the server's rows in its words, and somebody else's words only as text
   expect(two.textContent).toBe("Shows:Listed");
 });
 
+it("shows the sentence of each list with its number while a row is closed, and all of it once it is open (#512)", () => {
+  const text = (words: string) => [{ text: words, kind: "text" as const }];
+  render(
+    <PackageSummary rows={[
+      { title: "Open", lines: [
+        { parts: text("Nothing shows:"), under: [text("One"), text("Two"), text("Three")], fold: null },
+        { parts: [], under: [text("Four"), text("Five")], fold: "and 2 more" },
+        { parts: text("Speaks against:"), under: [text("Six")], fold: null },
+        { parts: text("Every other one has it."), under: [], fold: null },
+      ] },
+      { title: "Short", lines: [{ parts: text("None."), under: [], fold: null }] },
+    ]} />
+  );
+  const row = screen.getByText("Open").closest("dl > div")!;
+  const lines = () => [...row.querySelectorAll<HTMLElement>("dd > :not([hidden])")].map((e) => [e.textContent, e.dataset.count]);
+  expect(lines()).toEqual([["Nothing shows:", "5"], ["Speaks against:", "1"]]);
+  fireEvent.click(screen.getByRole("button", { name: "Open" }));
+  expect(lines().map(([words]) => words)).toEqual(["Nothing shows:", "OneTwoThree", "and 2 moreFourFive", "Speaks against:", "Six", "Every other one has it."]);
+  expect(screen.queryByRole("button", { name: "Short" })).toBeNull();
+});
+
 it("is on top of Review before the approval and after the send, and is not there for an older package", async () => {
   const api = createFakeApi("validations");
   const open = (id: string) => {
@@ -58,6 +79,8 @@ it("is on top of Review before the approval and after the send, and is not there
   vi.spyOn(api.validations, "getPackage").mockImplementation(async (id) => ({ ...(await get.call(api.validations, id)), summary: null }));
   open("review");
   await screen.findByRole("region", { name: "What is in your package" });
-  await screen.findByText("The pages Databricks reads");
+  const fold = await screen.findByText("Show it"); // not within act, where nothing new is drawn
+  await act(async () => fireEvent.click(fold));
+  await screen.findByText(/^The pages Databricks reads/);
   expect(screen.queryByRole("region", { name: NAME })).toBeNull();
 });

@@ -54,7 +54,7 @@ Code: `backend/codaf/validation/readable.py`, `build_manifest` in `package.py`. 
 - **Never keep such a frame in a closed `details`.** Chrome keeps a sandboxed frame there where it was, and it goes on
   catching presses on what moved into its place: Approve could not be pressed. So the frame is there only while the
   fold is open, and the fold's state is set with the press. A wait in the test hid this at first.
-- **On a phone the frame is only a look** (`pointer-events: none`), so that a swipe moves the page on to Approve. "Open the
+- **The frame is only a look, at every size (#512)** (`pointer-events: none`), so that a swipe moves the page on to Approve. "Read the
   whole page" is where it is read.
 - **A new class must not be one that exists.** The frame was called `fp-val-page`, as the whole page is: every screen
   got a white ground and the height of the frame. `styles.test.ts` now refuses a second rule for a class.

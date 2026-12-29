@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useApi } from "../api/context";
 import type { PackageView, SeenSecret } from "../api/validations";
 import { ConfirmButton } from "../floor/ConfirmButton";
@@ -17,10 +18,17 @@ const SHOWN = 3;
  * What the app read in a file and that looks like a password or a token (#510): the file and the
  * place, never the text. It stops the package. The way on is another file, or the partner's word for
  * this one place, which can be taken back. `onAnswered` gets the package as it is after that.
+ * `look`: what else to do before the approval. With all of it answered the places are folded when the page opens, and
+ * never while somebody answers here (#512).
  */
-export function SeenSecrets({ seen, onAnswered }: { seen: readonly SeenSecret[]; onAnswered(now: PackageView): void }) {
-  if (seen.length === 0) return null;
+export function SeenSecrets(props: { seen: readonly SeenSecret[]; look?: string | false; onAnswered(now: PackageView): void }) {
+  return props.seen.length === 0 ? null : <Box {...props} />;
+}
+
+function Box({ seen, look, onAnswered }: Parameters<typeof SeenSecrets>[0]) {
   const left = unanswered(seen).length;
+  const [open, setOpen] = useState(left > 0);
+  if (left > 0 && !open) setOpen(true);
   // Never in another order after an answer: a row would come under the pointer
   const rest = seen.slice(SHOWN);
   const list = (some: readonly SeenSecret[]) => (
@@ -30,15 +38,19 @@ export function SeenSecrets({ seen, onAnswered }: { seen: readonly SeenSecret[];
   );
   return (
     <section className="fp-val-confirm" aria-label="Passwords or tokens in your files">
-      <p>{left === 0 ? "You said that what the app found in your files is not a real password or token." : `${left === 1 ? "One place in your files looks" : `${left} places in your files look`} like a password or a token, so this package cannot be approved or sent.`}</p>
+      {left > 0 && <p>{`${left === 1 ? "One place in your files looks" : `${left} places in your files look`} like a password or a token, so this package cannot be approved or sent.`}</p>}
       {left > 0 && <p className="fp-val-note">{IF_REAL}</p>}
-      {list(seen.slice(0, SHOWN))}
-      {rest.length > 0 && (
-        <details className="fp-val-fold">
-          <summary>and {rest.length} more{unanswered(rest).length > 0 && `, ${unanswered(rest).length} without your answer`}</summary>
-          {list(rest)}
-        </details>
-      )}
+      <details className="fp-val-fold" open={open} onToggle={(e) => { if (e.target === e.currentTarget) setOpen(e.currentTarget.open); }}>
+        <summary hidden={left > 0}>You said that what the app found in your files is not a real password or token.</summary>
+        {list(seen.slice(0, SHOWN))}
+        {rest.length > 0 && (
+          <details className="fp-val-fold">
+            <summary>and {rest.length} more{unanswered(rest).length > 0 && `, ${unanswered(rest).length} without your answer`}</summary>
+            {list(rest)}
+          </details>
+        )}
+      </details>
+      {look && <p className="fp-val-note">{look}</p>}
     </section>
   );
 }

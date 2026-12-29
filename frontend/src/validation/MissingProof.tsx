@@ -1,5 +1,5 @@
 import type { Manifest } from "../api/validations";
-import { many, Titles } from "./PackageContents";
+import { many } from "./PackageContents";
 import { nameText } from "./words";
 
 /** The questions from Databricks in this package that have no answer in words (#451). */
@@ -22,25 +22,27 @@ export function MissingProof({ manifest, onShowMore }: { manifest: Manifest; onS
   return (
     <section className="fp-val-confirm" aria-label={none.length + claimed.length > 0 ? "Must-haves without evidence" : "Questions without an answer"}>
       {asked.length > 0 && (
-        <div>
-          <p>{many(asked.length, "question that you copied in has", "questions that you copied in have")} no answer yet. You can answer under Prove.</p>
-          <Titles titles={asked} />
-        </div>
+        <details className="fp-val-fold">
+          <summary>{many(asked.length, "question that you copied in has", "questions that you copied in have")} no answer yet. You can answer under Prove.</summary>
+          <ul className="fp-val-titles">{asked.map((t) => <li key={t}>{t}</li>)}</ul>
+        </details>
       )}
       {none.length > 0 && (
-        <div>
-          <p>{many(none.length, "must-have has", "must-haves have")} no evidence.</p>
-          <Titles titles={none} />
-        </div>
+        <details className="fp-val-fold">
+          <summary>{many(none.length, "must-have has", "must-haves have")} no evidence. Databricks sees this too.</summary>
+          <ul className="fp-val-titles">{none.map((t) => <li key={t}>{t}</li>)}</ul>
+        </details>
       )}
       {claimed.length > 0 && (
-        <div>
-          <p>{many(claimed.length, "must-have has", "must-haves have")} only your word. Databricks will check {claimed.length === 1 ? "it" : "them"}.</p>
-          <Titles titles={claimed} />
-        </div>
+        <details className="fp-val-fold">
+          <summary>{many(claimed.length, "must-have has", "must-haves have")} only your word. Databricks will check {claimed.length === 1 ? "it" : "them"}.</summary>
+          <ul className="fp-val-titles">{claimed.map((t) => <li key={t}>{t}</li>)}</ul>
+        </details>
       )}
-      <p className="fp-val-note">You can approve and send without more. Databricks will see this too.</p>
-      <button type="button" className="fp-val-quiet fp-val-start" onClick={onShowMore}>Show more first</button>
+      <div className="fp-val-row">
+        <button type="button" className="fp-val-quiet" onClick={onShowMore}>Show more first</button>
+        <p className="fp-val-note">This stops nothing.</p>
+      </div>
     </section>
   );
 }

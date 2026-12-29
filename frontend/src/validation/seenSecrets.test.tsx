@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi } from "../api/fake";
@@ -69,11 +69,27 @@ describe("a token in a file of the package", () => {
   it("is one line for each place, with the fourth and on folded, in the same order after an answer", async () => {
     open("review", ...[1, 2, 3, 4, 5].map((n) => place({ start_s: n })));
     const rows = async () => [...(await box()).querySelectorAll("li strong")].map((s) => s.parentElement!.textContent!.replace(/.* at (\S+) .*/, "$1"));
-    const fold = (await box()).querySelector("details")!;
+    const fold = (await box()).querySelector("details details")! as HTMLDetailsElement;
     expect([fold.open, fold.querySelectorAll("li").length, fold.querySelector("summary")!.textContent]).toEqual([false, 2, "and 2 more, 2 without your answer"]);
     await press(/^I looked, .* at 0:02$/);
     await screen.findByRole("button", { name: /^Take that back/ });
     expect(await rows()).toEqual(["0:01", "0:02", "0:03", "0:04", "0:05"]);
+  });
+
+  it("is folded for whoever comes to it answered, and stays open for whoever answers here", async () => {
+    open("review", place());
+    const places = async () => (await box()).querySelector<HTMLDetailsElement>("details")!;
+    expect((await box()).textContent).toContain("First look through your pictures");
+    await press(/^I looked/);
+    await screen.findByRole("button", { name: /^Take that back/ });
+    expect((await places()).open).toBe(true);
+    expect(document.querySelector(".fp-val-changed")).toBeNull(); // their own answer
+    await press(/^Describe/);
+    cleanup();
+    open("review", place({ not_real: true }));
+    expect((await places()).open).toBe(false);
+    expect((await places()).querySelector("summary")!.hidden).toBe(false);
+    expect(screen.getAllByText(/^First look through/)).toHaveLength(1);
   });
 
   it("goes with its file", async () => {
