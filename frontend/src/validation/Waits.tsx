@@ -3,7 +3,7 @@ import type { ValidationView } from "../api/validations";
 import { CheckAgain, waysFor } from "./Item";
 import { usePage } from "./page";
 import { Copy, Panel } from "./parts";
-import { asksToCheck, atAbout, comparisonPaused, gapsOf, waitsOf } from "./waits";
+import { asksToCheck, atAbout, comparisonPaused, gapsOf, logsHeldFor, namesCheck, waitsOf } from "./waits";
 
 /** How far the comparison is. The numbers are in the words beside it, so the bar has them only for assistive technology. */
 export function ComparisonBar({ comparison, paused }: { comparison: NonNullable<ValidationView["comparison"]>; paused: boolean }) {
@@ -50,11 +50,11 @@ export function ChecksPanel({ part }: { part: "show" | "prove" }) {
   const { view, editable } = usePage();
   if (!editable) return null;
   const { code } = view.next_step;
-  const { retries, logsAt, logsHeld, needs, unchecked } = waitsOf(view, part);
+  const { retries, logsAt, needs, unchecked } = waitsOf(view, part);
   const item = view.items.find((i) => i.item_id === view.next_step.item_id);
   // With the logs open in the step, that is where it says when they are searched again
   const logsInStep = item !== undefined && waysFor(view, item)[0] === "log";
-  const logsButton = logsInStep && view.user_agent_product !== null && !logsHeld;
+  const logsButton = logsInStep && view.user_agent_product !== null && !logsHeldFor(view, item);
   const quietUntil = logsInStep ? null : logsAt;
   const paused = comparisonPaused(view);
   const comparison = part === "prove" && code !== "wait_for_checks" ? view.comparison : null;
@@ -86,7 +86,7 @@ export function ChecksPanel({ part }: { part: "show" | "prove" }) {
         </div>
       )}
       {/* "Check again" in the step, or "Check my logs" there, starts the same check */}
-      {(asks.length > 0 || gaps.length > 0) && !inStep && !logsButton && <CheckAgain primary={false} />}
+      {(asks.length > 0 || gaps.length > 0 || namesCheck(view)) && !inStep && !logsButton && <CheckAgain primary={false} />}
       {count > 0 && (
         <div className="fp-val-plain">
           <p>{count === 1 ? "One item could not be checked in your logs:" : `${count} items could not be checked in your logs:`}</p>

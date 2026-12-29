@@ -57,7 +57,9 @@ class FilesApi(httpx.AsyncBaseTransport):
         """What is directly in ``path``, as the workspace lists it."""
         inside = {p[len(path) + 1:].partition("/")[::2] for p in self.within(path)}
         return httpx.Response(200, json={"contents": [
-            {"path": f"{path}/{name}", "name": name, "is_directory": bool(below)}
+            # The path of a folder ends with a slash, seen on a real workspace (#484)
+            {"path": f"{path}/{name}{'/' * bool(below)}", "name": name,
+             "is_directory": bool(below)}
             for name, below in sorted(inside)
         ]} if inside else {})
 
@@ -395,7 +397,7 @@ def _sent_from(shown: dict[str, Any]) -> dict[str, Any]:
         for e in item["evidence"]:
             absent = () if e["source"] == "demo" else ("moments",)
             absent += () if e["source"] in FILE_SOURCES else ("file_id",)
-            absent += ("from_check",) if e["from_check"] is None else ()
+            absent += tuple(k for k in ("from_check", "found_before_rewording") if e[k] is None)
             evidence.append(renamed(without(e, *absent), answer="observation"))
         if item["claim"] is not None:
             said = {"from_check": item["claim_from_check"]} if item["claim_from_check"] else {}
@@ -773,7 +775,7 @@ async def test_a_browser_that_leaves_mid_upload_leaves_no_object_and_no_row(owne
         "client": ("127.0.0.1", 44444), "server": ("localhost", 8000),
     }, lambda: _next(messages), _ignore)
     assert [method for method, _ in owner.files_api.calls] == [
-        "LIST", "PUT", "DELETE",  # the outbox was looked at when it was saved
+        "LIST", "LIST", "PUT", "DELETE",  # both volumes were looked at when they were saved
     ]
     assert (owner.files_api.files, await owner.rows()) == ({}, [])
 
@@ -1224,7 +1226,8 @@ async def test_an_outbox_that_cannot_be_looked_into_is_not_saved(
         (httpx.Response(503), (503, "storage_unavailable")),
         (httpx.Response(401), (409, "sign_in_expired")),
     ):
-        files_api.listing = lambda _path, reply=reply: reply  # type: ignore[misc]
+        files_api.listing = lambda path, reply=reply: (  # type: ignore[misc]
+            reply if path == OUTBOX else files_api.folder(path))
         assert await _settings(owner, PRIVATE, OUTBOX) == expected
         assert not (await owner.client.get(f"{ROOT}/settings")).json()["ready"]
     # What the record knows is refused first, without asking the workspace
@@ -1256,6 +1259,90 @@ async def test_the_outbox_is_looked_at_again_before_the_first_write(
     del files_api.files[other]
     await owner.ok("POST", "/package/send")
     assert len(files_api.within(OUTBOX)) == 1
+    await owner.client.aclose()
+
+
+# --- What is in a volume before it becomes the private one (#484) ------------------------------
+
+USED = (409, "private_not_empty")
+PACKAGE = f"{OUTBOX}/{'a' * 32}-{'b' * 32}.zip"
+
+
+async def test_after_a_reinstall_the_old_outbox_is_not_taken_for_uploads(owner: Owner) -> None:
+    """With the names the app really wrote, in both volumes."""
+    await owner.ready()
+    await _approved(owner)
+    await owner.ok("POST", "/package/send")
+    await _new_database(owner)
+    new = "/Volumes/main/pf/new"
+    assert await _settings(owner, OUTBOX, new) == USED
+    assert not (await owner.client.get(f"{ROOT}/settings")).json()["ready"]
+    assert await _settings(owner, PRIVATE, OUTBOX) == (200, None)
+    again = await _start(owner.app, owner.pool, owner.files_api)
+    assert (await again.upload("diagram", "a.png", png())).status_code == 201
+    await again.client.aclose()
+
+
+async def test_a_private_volume_that_was_chosen_before_is_not_looked_at_again(
+    pool: AsyncConnectionPool, files_api: FilesApi
+) -> None:
+    """Before its first upload and after it: another warehouse can still be saved."""
+    owner = await _start(_app(pool), pool, files_api)
+    await owner.pool_run("UPDATE codaf.validation_settings SET private_volume = %s,"
+                         " outbox_volume = %s", PRIVATE, OUTBOX)  # by an older version
+    files_api.files[f"{PRIVATE}/README.md"] = b"Put here by a colleague"
+    files_api.listing = lambda path: (
+        httpx.Response(403) if path == PRIVATE else files_api.folder(path))
+    assert await _settings(owner, PRIVATE, OUTBOX) == (200, None)
+    assert (await owner.upload("diagram", "a.png", png())).status_code == 201
+    # Another one is chosen and then the first again: it has uploads of this install
+    assert await _settings(owner, "/Volumes/main/pf/new", OUTBOX) == (200, None)
+    assert await _settings(owner, PRIVATE, OUTBOX) == (200, None)
+    assert ("LIST", PRIVATE) not in files_api.calls
+    await owner.client.aclose()
+
+
+async def test_a_private_volume_that_cannot_be_looked_into_is_refused_with_a_way_on(
+    pool: AsyncConnectionPool, files_api: FilesApi
+) -> None:
+    owner = await _start(_app(pool), pool, files_api)
+    endless = {"contents": [], "next_page_token": "again"}
+    for reply, expected in (
+        (httpx.Response(403), (409, "private_not_listed")),
+        (httpx.Response(404), (409, "private_not_found")),
+        (httpx.Response(200, json=endless), (409, "private_too_full")),
+        (httpx.Response(503), (503, "private_no_answer")),
+        (httpx.Response(401), (409, "sign_in_expired")),
+    ):
+        files_api.listing = lambda path, reply=reply: (  # type: ignore[misc]
+            reply if path == PRIVATE else files_api.folder(path))
+        assert await _settings(owner, PRIVATE, OUTBOX) == expected
+        if expected[1].startswith("private_"):
+            assert "another volume" in validations.ANSWERS[expected[1]][1]
+        # The way on
+        assert await _settings(owner, "/Volumes/main/pf/other", OUTBOX) == (200, None)
+        await _new_database(owner)
+    await owner.client.aclose()
+
+
+async def test_a_deploys_private_volume_is_looked_at_before_its_first_upload(
+    pool: AsyncConnectionPool, files_api: FilesApi
+) -> None:
+    files_api.files[PACKAGE] = b"a package of the install before"
+    app = _app(pool, CODAF_VALIDATION_PRIVATE_VOLUME=OUTBOX,
+               CODAF_VALIDATION_OUTBOX_VOLUME="/Volumes/main/pf/new")
+    owner = await _start(app, pool, files_api)
+    assert await _code(owner.upload("diagram", "a.png", png())) == USED
+    assert list(files_api.within(OUTBOX)) == [PACKAGE] and await owner.rows() == []
+    async with pool.connection() as conn:
+        cur = await conn.execute("SELECT volume FROM codaf.validation_volume_roles")
+        assert await cur.fetchall() == []  # so it is looked at next time too
+    del files_api.files[PACKAGE]
+    assert (await owner.upload("diagram", "a.png", png())).status_code == 201
+    # From now on it has its role, and is not looked at again
+    files_api.calls.clear()
+    assert (await owner.upload("other", "notes.md", b"# How it works")).status_code == 201
+    assert not any(method == "LIST" for method, _ in files_api.calls)
     await owner.client.aclose()
 
 

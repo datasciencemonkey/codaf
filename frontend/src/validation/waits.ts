@@ -97,6 +97,15 @@ export function whyUnchecked(view: ValidationView, item: ChecklistItem): string 
 export const asksToCheck = ({ next_step: { code, text } }: ValidationView) =>
   code === "check_again" || (code.startsWith("wait_for_") && /\bcheck again\.$/.test(text));
 
+/** The words of the step ask for "Check again", so the page has to have it (#531), here or under Prove. */
+export const namesCheck = ({ next_step: { text } }: ValidationView) => /\bcheck again\b/i.test(text);
+
+/** The logs speak against this item. Another search is what clears it, and Check starts one also while the logs wait for other items. */
+export const logsAgainst = (item: ChecklistItem) => item.evidence.some((e) => e.source === "log" && e.answer === "contradicts");
+
+/** A press on "Check my logs" would search nothing for this item before the time the server has set. */
+export const logsHeldFor = (view: ValidationView, item: ChecklistItem) => waitsOf(view, "prove").logsHeld && !logsAgainst(item);
+
 export function waitsOf(view: ValidationView, part: "show" | "prove"): Waits {
   const { item_id: asked } = view.next_step;
   const rows = current(view).filter((w) => PART[w.kind] === part);

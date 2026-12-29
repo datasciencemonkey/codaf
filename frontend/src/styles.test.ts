@@ -35,6 +35,23 @@ function selectors(): string[] {
   return [...css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{/g)].map((m) => m[1].trim());
 }
 
+/** The classes with more than one rule: at the top, or within one media query. Also those that share a rule. */
+function repeated(sheet: string): { count: number; twice: string[] } {
+  const seen = new Map<string, number>();
+  const open: string[] = [];
+  for (const [, words, mark] of sheet.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{};]*)([{};])/g)) {
+    if (mark === "}") open.pop();
+    if (mark !== "{") continue;
+    for (const one of words.split(",").map((w) => w.trim())) {
+      if (!/^\.fp-[a-z0-9-]+$/.test(one)) continue;
+      const name = [...open, one].join(" ");
+      seen.set(name, (seen.get(name) ?? 0) + 1);
+    }
+    open.push(words.trim().replace(/\s+/g, " "));
+  }
+  return { count: seen.size, twice: [...seen].filter(([, n]) => n > 1).map(([name]) => name) };
+}
+
 describe("styles.css", () => {
   it("styles every codaf-* class the components render", () => {
     // localStorage keys share the prefix but are not class names
@@ -268,11 +285,19 @@ describe("the palette (#161)", () => {
   it("gives each class of the validation screens one rule, so that a new thing cannot take the class of an old one", () => {
     // A frame got the class of the whole page: the page was white in the dark theme and as high as the frame (#450)
     const sheets = Object.entries(componentCss).filter(([f]) => f.startsWith("./validation/")).map(([, sheet]) => sheet);
-    const rules = [...sheets.join("\n").replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/(?<!,\n)^\.(fp-[a-z0-9-]+) \{/gm)].map((m) => m[1]);
-    expect(rules.length).toBeGreaterThan(50);
-    // In two rules since before this test, for the same thing. The list only shrinks
-    const before = ["fp-val-check-body", "fp-val-field", "fp-val-soon", "fp-val-tasks"];
-    expect(rules.filter((c, n) => rules.indexOf(c) !== n && !before.includes(c))).toEqual([]);
+    expect(repeated(sheets.join("\n")).count).toBeGreaterThan(150);
+    // One rule of its own and one that it shares, since before this test, for the same thing. The list only shrinks
+    const before = ["checks", "check-body", "error", "evidence", "evidence-list", "field", "form", "soon", "stale", "tasks"];
+    expect(repeated(sheets.join("\n")).twice.sort()).toEqual(before.map((c) => `.fp-val-${c}`).sort());
+  });
+
+  it("sees a repeated class in a group, wherever it stands, and in one media query", () => {
+    const twice = (sheet: string) => repeated(sheet).twice;
+    expect(twice(".fp-a {}\n.fp-b,\n.fp-a {}")).toEqual([".fp-a"]);
+    expect(twice(".fp-a,\n.fp-b {}\n.fp-a {}")).toEqual([".fp-a"]);
+    expect(twice("@media (width < 9px) {\n  .fp-a {}\n  .fp-b, .fp-a {}\n}")).toEqual(["@media (width < 9px) .fp-a"]);
+    // The same thing at another size, or in another place, is no second rule
+    expect(twice(".fp-a { color: red; }\n@media (width < 9px) { .fp-a {} }\n.fp-b .fp-a {}\n.fp-a:hover {}\n/* .fp-a {} */")).toEqual([]);
   });
 
   it("puts no relative selector inside :is(), :where() or :not(), where the browser drops it unseen", () => {
