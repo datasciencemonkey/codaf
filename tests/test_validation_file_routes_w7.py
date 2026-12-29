@@ -368,10 +368,12 @@ def _sent_from(shown: dict[str, Any]) -> dict[str, Any]:
                 if k not in ("claim", "claim_from_check")}, "evidence": evidence}, item_id="id"
         ))
     plain = {k: v for k, v in shown.items()
-             if k not in ("checklist_sha256", "removed_files", "questions")}
+             if k not in ("checklist_sha256", "removed_files", "questions", "not_real")}
     # Only a package that answers some has them (test_validation_questions_w13.py)
     asked = {} if shown["questions"] is None else {
         "questions_copied_by_partner": shown["questions"]}
+    if shown["not_real"] is not None:
+        asked["partner_says_not_real"] = shown["not_real"]
     earlier = [{**renamed(e, check_number="check"),
                 "items": [renamed(i, item_id="id") for i in e["items"]]}
                for e in shown["earlier_contradictions"]]

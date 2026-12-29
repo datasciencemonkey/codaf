@@ -44,6 +44,7 @@ EXPECTED_TABLES: frozenset[str] = frozenset(
         "validation_leader",
         "validation_volume_roles",
         "validation_questions",
+        "validation_not_real",
     }
 )
 
@@ -1332,6 +1333,24 @@ MIGRATION_V214_SQL: tuple[str, ...] = (
     """,
 )
 
+MIGRATION_V215_SQL: tuple[str, ...] = (
+    # #510: where the partner looked at what reads like a password or a token in a file, and said it
+    # is not a real one. By the file's contents, so it goes with the file into the next check. At a
+    # second of a clip or on a page. Neither: the reader gave no place. `kinds`: what it looks like.
+    f"""
+    CREATE TABLE IF NOT EXISTS codaf.validation_not_real (
+        validation_id TEXT NOT NULL REFERENCES codaf.validations (validation_id),
+        {_OWNED},
+        sha256 TEXT NOT NULL CHECK (sha256 ~ '^[0-9a-f]{{64}}$'),
+        start_s INT CHECK (start_s >= 0),
+        page INT CHECK (page >= 1),
+        kinds TEXT[] NOT NULL CHECK (cardinality(kinds) >= 1),
+        said_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE NULLS NOT DISTINCT (validation_id, sha256, start_s, page)
+    )
+    """,
+)
+
 # --- Migration numbering (PartyFact spec §18, #137) -------------------------------------------
 # Versions 1..LEGACY_MAX_VERSION predate PartyFact and are frozen: never add another one there.
 # PartyFact build-plan issue N (the §18 build-plan number, NOT the GitHub issue number) appends
@@ -1420,6 +1439,7 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     (212, "validation_volume_roles", MIGRATION_V212_SQL),
     (213, "validation_point_reader_text", MIGRATION_V213_SQL),
     (214, "validation_questions", MIGRATION_V214_SQL),
+    (215, "validation_not_real", MIGRATION_V215_SQL),
 )
 
 

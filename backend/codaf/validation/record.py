@@ -92,6 +92,8 @@ class Snapshot:
     earlier: Sequence[Row] = ()
     # What the partner copied in from Databricks for this check to answer, oldest first (#451)
     questions: Sequence[Row] = ()
+    # Where the partner says that what looks like a token in a file is not a real one (#510)
+    not_real: Sequence[Row] = ()
 
     @property
     def is_open(self) -> bool:
@@ -1362,6 +1364,12 @@ async def _snapshots(
         cycle_ids,
     )
     earlier = await by("validation_id", _EARLIER, ids, cycle_ids) if evidence else {}
+    not_real = await by(
+        "validation_id",
+        "SELECT * FROM codaf.validation_not_real WHERE validation_id = ANY(%s)"
+        " ORDER BY sha256, start_s NULLS FIRST, page NULLS FIRST",
+        ids,
+    ) if evidence else {}
     return [
         _snapshot(
             v, c, facts.get(c["cycle_id"], []), files.get(c["cycle_id"], []),
@@ -1369,6 +1377,7 @@ async def _snapshots(
             work.get(c["cycle_id"], []), alerts.get(v["validation_id"], []),
             next(iter(packages.get(c["cycle_id"], [])), None),
             earlier.get(v["validation_id"], []), questions.get(c["cycle_id"], []),
+            not_real.get(v["validation_id"], []),
         )
         for v in validations
         if (c := cycles.get(v["validation_id"])) is not None
@@ -1387,6 +1396,7 @@ def _snapshot(
     package: Row | None = None,
     earlier: Sequence[Row] = (),
     questions: Sequence[Row] = (),
+    not_real: Sequence[Row] = (),
 ) -> Snapshot:
     checklist, sha256 = load_ref(cycle["checklist"]) if cycle["checklist"] else (None, None)
     checked = [f for f in files if f["state"] == "checked"]
@@ -1420,7 +1430,7 @@ def _snapshot(
         facts={f["fact_id"]: f for f in facts}, files=files, points=points,
         observations=observations, work=work, alerts=alerts, package=package,
         basis=basis, results=results, score=score(results), can_send=sendable, stops=stops,
-        earlier=earlier, questions=questions,
+        earlier=earlier, questions=questions, not_real=not_real,
     )
     if compared.unfinished(now):
         now = replace(now, can_send=False, stops=[*stops, "still_checking"])
@@ -1526,6 +1536,66 @@ async def get_manifest(db: DbTarget, package_id: str, *, owner: str) -> dict[str
     if row is None:
         raise RecordError("not_found")
     return dict(row["manifest"])
+
+
+async def texts_read(db: DbTarget, validation_id: str, *, owner: str) -> list[Row]:
+    """All that readers ever wrote about a file of this validation, in any check, by the file's
+    contents: a new check copies a clip and not every answer about it, and a clip can be uploaded
+    twice. A row has the point, or the evidence of an answer. Not the words of the partner."""
+    async with _tx(db) as conn:
+        if await _one(
+            conn, "SELECT 1 AS yes FROM codaf.validations"
+            " WHERE validation_id = %s AND launched_by = %s", validation_id, owner,
+        ) is None:
+            raise RecordError("not_found")
+        points = await _all(
+            conn,
+            "SELECT f.sha256, p.* FROM codaf.validation_points p JOIN codaf.validation_files f"
+            " ON f.file_id = COALESCE(p.file_id, p.withdrawn_file_id)"
+            " JOIN codaf.validation_cycles c ON c.cycle_id = f.cycle_id"
+            " WHERE c.validation_id = %s AND p.source = 'demo'",
+            validation_id,
+        )
+        answers = await _all(
+            conn,
+            "SELECT DISTINCT f.sha256, o.evidence FROM codaf.validation_observations o"
+            " JOIN codaf.validation_files f ON f.file_id = o.subject"
+            " JOIN codaf.validation_cycles c ON c.cycle_id = f.cycle_id"
+            " WHERE c.validation_id = %s AND o.source = ANY(%s)",
+            validation_id, list(FILE_SOURCE.values()),
+        )
+    return [
+        {"sha256": p["sha256"], "evidence": None, "start_s": p["start_s"], "texts": [
+            p["evidence_text"], p["reader_title"], p["reader_detail"],
+            *((p["title"], p["detail"]) if not was_edited(p) else ()),
+        ]} for p in points
+    ] + [{**a, "start_s": None, "texts": []} for a in answers]
+
+
+async def keep_not_real(
+    held: HeldForPackage, sha256: str, start_s: int | None, page: int | None,
+    kinds: Sequence[str], *, not_real: bool,
+) -> None:
+    """The partner looked at this place of a file and says that it holds no real token, or takes
+    that back. Together with what they said about it before."""
+    if not held.now.is_open:
+        raise RecordError("no_open_cycle")
+    place = held.now.validation["validation_id"], sha256, start_s, page
+    if not not_real:
+        await held.conn.execute(
+            "DELETE FROM codaf.validation_not_real WHERE validation_id = %s AND sha256 = %s"
+            " AND start_s IS NOT DISTINCT FROM %s AND page IS NOT DISTINCT FROM %s", place)
+        return
+    said = {k for row in held.now.not_real
+            if (row["sha256"], row["start_s"], row["page"]) == place[1:] for k in row["kinds"]}
+    await held.conn.execute(
+        "INSERT INTO codaf.validation_not_real (validation_id, sha256, start_s, page, kinds,"
+        " team_id, launched_by, factory_id) SELECT %s, %s, %s, %s, %s, team_id, launched_by,"
+        " factory_id FROM codaf.validations WHERE validation_id = %s"
+        " ON CONFLICT (validation_id, sha256, start_s, page)"
+        " DO UPDATE SET kinds = EXCLUDED.kinds, said_at = NOW()",
+        (*place, sorted({*kinds, *said}), place[0]),
+    )
 
 
 async def approve_package(

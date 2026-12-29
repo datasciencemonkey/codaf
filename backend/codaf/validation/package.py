@@ -54,6 +54,7 @@ from codaf.validation.file_checks import (
     SECRET_WORDS,
     _is_placeholder,
     is_text,
+    kinds_in,
     secret_in,
 )
 from codaf.validation.gateway import AuthExpired, GatewayError, PermanentFailure
@@ -112,6 +113,22 @@ class SecretFound(RecordError):
             f"{where} has what looks like {SECRET_WORDS[kind]}, so this cannot be sent. {fix}"
             " If it is not a real one, write it another way, such as <your-token>."
         )
+
+
+class SecretSeen(SecretFound):
+    """A reader saw one in a file that would be sent (#510). Other words do not take it out of the
+    file, so the way on is another file, or the partner's word that it is not a real one."""
+
+    def __init__(self, place: str, looks_like: str, more: int) -> None:
+        RecordError.__init__(self, "secret_found")
+        self.words = (
+            f"{place} shows what looks like {looks_like}, so this package cannot be approved or"
+            " sent. Changing your words does not take it out of the file. Hide it, upload the file"
+            " again and remove this one. Make that token or password invalid too: others may"
+            " have seen it. If you looked and it is not a real one, say so in the list on this"
+            " page."
+        ) + (f" {more} more {'place is' if more == 1 else 'places are'} in the list."
+             if more else "")
 
 
 # --- The manifest -----------------------------------------------------------------------------
@@ -259,6 +276,103 @@ def _earlier_contradictions(snapshot: Snapshot) -> list[Row]:
     return [grouped[key] for key in sorted(grouped)]
 
 
+# --- What the readers saw in the files (#510) ----------------------------------------------------
+
+
+def _second(start_s: float | None) -> int | None:
+    """A place in a clip is a whole second, as the page writes it."""
+    return None if start_s is None else min(max(int(start_s), 0), 2**31 - 1)
+
+
+def _seen_texts(row: Row) -> Iterator[tuple[int | None, int | None, str]]:
+    """Every text of a row of ``record.texts_read``, with its second or its page."""
+    for text in row["texts"]:
+        if text:
+            yield _second(row["start_s"]), None, text
+    evidence = dict(row["evidence"] or {})
+    moments = evidence.pop("moments", None)
+    for moment in moments if isinstance(moments, list) else ():
+        times = moment_times(moment)
+        for _, text in _texts(moment):
+            yield _second(times["start_s"] if times else None), None, text
+    page = evidence.get("page")
+    page = page if type(page) is int and 1 <= page < 2**31 else None
+    for _, text in _texts(evidence):
+        yield None, page, text
+
+
+def seen_secrets(now: Snapshot, texts: list[Row]) -> list[Row]:
+    """Each place in a file of this package where a reader wrote down what looks like a password or
+    a token: the file, the second or the page, the kinds, and whether the partner said that it is
+    not a real one. Never the text. ``texts``: ``record.texts_read``."""
+    seen: dict[tuple[str, int | None, int | None], dict[str, None]] = {}
+    for row in texts:
+        for second, page, text in _seen_texts(row):
+            for kind in kinds_in(text):
+                seen.setdefault((row["sha256"], second, page), {})[kind] = None
+    said = {(r["sha256"], r["start_s"], r["page"]): set(r["kinds"]) for r in now.not_real}
+    for place, kinds in said.items():  # so that it can be taken back
+        seen.setdefault(place, dict.fromkeys(sorted(kinds)))
+    return [
+        {"file_id": f["file_id"], "name": without_secrets(_last_part(f["name"])),
+         "start_s": second, "page": page, "kinds": sorted(kinds),
+         "looks_like": " and ".join(dict.fromkeys(SECRET_WORDS[k] for k in sorted(kinds))),
+         "not_real": kinds.keys() <= said.get((sha256, second, page), set())}
+        for f in shareable_files(now)
+        for (sha256, second, page), kinds in sorted(
+            seen.items(), key=lambda p: (p[0][0], p[0][1] or 0, p[0][2] or 0))
+        if sha256 == f["sha256"]
+    ]
+
+
+async def look_in_files(db: record.DbTarget, now: Snapshot) -> list[Row]:
+    return seen_secrets(now, await record.texts_read(
+        db, now.validation["validation_id"], owner=now.validation["launched_by"]))
+
+
+def refuse_seen(seen: list[Row]) -> None:
+    left = [s for s in seen if not s["not_real"]]
+    if not left:
+        return
+    first = left[0]
+    at = (
+        f" at {first['start_s'] // 60}:{first['start_s'] % 60:02}" if first["start_s"] is not None
+        else f" on or near page {first['page']}" if first["page"] is not None else ""
+    )
+    raise SecretSeen(
+        f"Your file \u201c{first['name']}\u201d{at}", first["looks_like"], len(left) - 1)
+
+
+async def answer_seen(
+    db: record.DbTarget,
+    validation_id: str,
+    *,
+    file_id: str,
+    start_s: int | None,
+    page: int | None,
+    kinds: list[str],
+    not_real: bool,
+    owner: str,
+    private_override: str | None = None,
+    outbox_override: str | None = None,
+) -> None:
+    """The partner looked at one place and says that it is not a real one, or takes that back. It
+    counts for this file, this place and the kinds they were shown, and for nothing else."""
+    async with record.hold_for_package(
+        db, validation_id, owner=owner, private_override=private_override,
+        outbox_override=outbox_override,
+    ) as held:
+        here = [
+            s for s in await look_in_files(held.conn, held.now)
+            if (s["file_id"], s["start_s"], s["page"]) == (file_id, start_s, page)
+        ]
+        shown = [k for s in here for k in s["kinds"] if k in kinds]
+        if not shown:
+            raise RecordError("not_found")
+        sha256 = next(f["sha256"] for f in held.now.files if f["file_id"] == file_id)
+        await record.keep_not_real(held, sha256, start_s, page, shown, not_real=not_real)
+
+
 TAKEN_OUT = "[a password or token was removed]"
 _REST_OF_TOKEN = re.compile(r"[A-Za-z0-9_+/=-]*")
 _REST_OF_PASSWORD = re.compile(r"[^\s\"'`,;@]*")
@@ -269,9 +383,9 @@ _END_OF_KEY = re.compile(r"-----END [A-Z0-9 ]{0,40}-----")
 def without_secrets(text: str | None) -> str | None:
     """``text`` with fixed words for all that ``refuse_secrets`` would find in it.
 
-    For text that the partner can neither edit nor take back: the reader's words for a point that
-    was reworded or left out. The reader may have copied a token from the screen, and refusing it
-    there would leave no way out. A point that stands is refused, like all that was typed.
+    For the reader's words, which the partner cannot edit. The reader may have copied a token from
+    the screen: then the file is refused, not the words (``refuse_seen``), and the words are sent
+    like this if the partner says that it is not a real one. What was typed is refused as it is.
     """
     if text is None:
         return None
@@ -353,7 +467,9 @@ def build_manifest(
         "commit_sha": snapshot.basis.commit_sha,
         "expectations": validation["expectations"],
         "points": [
-            {"title": p["title"], "detail": p["detail"], "source": p["source"],
+            {**({"title": p["title"], "detail": p["detail"]} if _is_typed(p) else {
+                "title": without_secrets(p["title"]), "detail": without_secrets(p["detail"])}),
+             "source": p["source"],
              # By the partner; null: answered before the app kept the reader's text (#442)
              "edited": record.was_edited(p),
              "read_as": without_secrets(record.read_as(p)) if record.was_edited(p) else None,
@@ -396,6 +512,13 @@ def build_manifest(
              "words": q["words"], "answer": q["answer"]}
             for q in snapshot.questions
         ]} if snapshot.questions else {}),
+        # Where a reader saw what looks like a token, and the partner says it is not one (#510).
+        # Never what it was. Left out when there is none, as above
+        **({"partner_says_not_real": said} if (said := [
+            {"file_id": f["file_id"], "start_s": r["start_s"], "page": r["page"],
+             "kinds": r["kinds"]}
+            for f in files for r in snapshot.not_real if r["sha256"] == f["sha256"]
+        ]) else {}),
         "files": [
             {"file_id": f["file_id"], "name": _last_part(f["name"]), "kind": f["kind"],
              "size_bytes": f["size_bytes"], "sha256": f["sha256"],
@@ -412,6 +535,11 @@ def build_manifest(
     # Made from the rest of it. With their hashes in here, the approval is of the pages too (#450)
     manifest["pages"] = readable.listed(manifest, _asked_in(manifest), layout)
     return manifest, hashlib.sha256(canonical_json(manifest)).hexdigest()
+
+
+def _is_typed(point: Row) -> bool:
+    """The partner typed these words, or changed them. False also if nobody can tell."""
+    return point["source"] == "partner" or record.was_edited(point) is True
 
 
 def _asked_in(manifest: dict[str, Any]) -> dict[str, str]:
@@ -449,7 +577,7 @@ def as_approved(now: Snapshot, approved: dict[str, Any]) -> tuple[dict[str, Any]
 
 
 # Fields that are only there when they say something. One that comes or goes is another value
-_SOMETIMES: Final = {"questions_copied_by_partner", "from_check"}
+_SOMETIMES: Final = {"questions_copied_by_partner", "from_check", "partner_says_not_real"}
 
 
 def _in_both(value: Any, other: Any) -> Any:
@@ -511,10 +639,13 @@ def _where(path: tuple[Any, ...], manifest: dict[str, Any], now: Snapshot) -> tu
         return "Your description", "Take it out of the text, then approve again."
     if part == "points":
         at = manifest["points"][path[1]]["start_s"]
+        if at is None:
+            return ("A point that is not in a demo",
+                    "Leave that point out, and add it again without it.")
         return (
-            "A point that is not in a demo" if at is None
-            else f"The point at {int(at) // 60}:{int(at) % 60:02} in your demo",
-            "Leave that point out, and add it again without it.",
+            f"What you wrote for the point at {int(at) // 60}:{int(at) % 60:02} in your demo",
+            "Change your words. If the demo itself shows it, that does not take it out: hide it,"
+            " upload the demo again, remove this one and make it invalid.",
         )
     if part == "facts":
         asked = {f.id: f.question for f in (now.checklist.facts if now.checklist else ())}
@@ -548,9 +679,10 @@ def _where(path: tuple[Any, ...], manifest: dict[str, Any], now: Snapshot) -> tu
 
 
 def _check(
-    now: Snapshot, approved_sha256: str, approved: dict[str, Any] | None
+    now: Snapshot, approved_sha256: str, approved: dict[str, Any] | None, seen: list[Row]
 ) -> dict[str, Any]:
     """The manifest, if it is the approved one and may leave. ``approve`` and ``send`` both ask.
+    ``seen``: from ``look_in_files``.
     ``approved``: the one from before, which counts if it is the one that was named."""
     if not now.is_open:
         raise RecordError("no_open_cycle")
@@ -570,6 +702,7 @@ def _check(
     )
     if sha256 != approved_sha256:
         raise RecordError("package_changed")
+    refuse_seen(seen)
     refuse_secrets(manifest, now)
     return manifest
 
@@ -611,7 +744,8 @@ async def approve(
         outbox_override=outbox_override,
     ) as held:
         manifest = _check(
-            held.now, manifest_sha256, await approved_manifest(held.conn, held.now)
+            held.now, manifest_sha256, await approved_manifest(held.conn, held.now),
+            await look_in_files(held.conn, held.now),
         )
         last = held.now.package
         if (
@@ -737,7 +871,8 @@ async def _ready_to_send(
     ):
         raise RecordError("package_changed")
     manifest = _check(
-        held.now, package["manifest_sha256"], await approved_manifest(held.conn, held.now)
+        held.now, package["manifest_sha256"], await approved_manifest(held.conn, held.now),
+        await look_in_files(held.conn, held.now),
     )
     if package["outbox_path"] not in (None, _outbox_path(held)):
         # An earlier try may have left a zip in the other outbox, and this row remembers it

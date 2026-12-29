@@ -262,6 +262,7 @@ SECRETS = {
     "signed_token": ".".join(("ey" + "JhbGciOiJSUzI1NiJ9", "ey" + "JzdWIiOiJhY21lIn0", "c2ln" * 9)),
     "url_password": "postgresql://sync:" + "Tr0ub4dor" + "@db.example.com/main",
     "labelled_password": "password = " + "'Tr0ub4dor&3'",
+    "labelled_token": "access_" + "token = " + "Zq8fK2mPw9XcV7bN4tR1",
 }
 
 
@@ -284,9 +285,30 @@ def test_a_text_file_with_a_secret_is_refused_by_its_kind(name: str, ending: str
     '"password": "Tr0ub4dor&3"', "**Password:** Tr0ub4dor", "DB_PASSWORD=Tr0ub4dor",
     "client_secret: Tr0ub4dor", "Client secret = Tr0ub4dor", "api-key: Tr0ub4dor",
     "aws_secret_access_key = wJa1rXUt/nFEMI+K7", "passphrase:Tr0ub4dor",
+    "jdbc:databricks://h:443;AuthMech=3;UID=u;PWD=Tr0ub4dor",
 ], ids=lambda text: re.split("[:=]", text)[0])
 def test_a_password_is_known_by_its_label(text: str) -> None:
     assert file_checks.secret_in(f"Use {text} here") == "labelled_password"
+
+
+OPAQUE = "Zq8fK2mPw9XcV7bN4tR1"
+
+
+@pytest.mark.parametrize("text", [
+    f"Authorization: Bearer {OPAQUE}", f"token: {OPAQUE}", f"API_TOKEN={OPAQUE}",
+    f'"access_token": "{OPAQUE}"', f"**Secret:** {OPAQUE}", f"?token={OPAQUE}&page=1",
+    f"DefaultEndpointsProtocol=https;AccountKey={OPAQUE}/{OPAQUE}==;EndpointSuffix=x",
+    f"SharedAccessKeyName=Root;SharedAccessKey={OPAQUE}=", "secret: 550e8400-e29b-41d4-a716-446655",
+])
+def test_a_token_of_any_service_is_known_by_its_label(text: str) -> None:
+    """#510: these labels are also ordinary words, so what follows may not look like words."""
+    assert file_checks.secret_in(f"Use {text} here") == "labelled_token"
+
+
+def test_each_secret_in_a_text_is_one_kind() -> None:
+    both = f"password: {SECRETS['databricks_pat']} and token: {OPAQUE}"
+    assert file_checks.kinds_in(both) == ["databricks_pat", "labelled_token"]
+    assert file_checks.kinds_in("token: refreshed hourly") == []
 
 
 @pytest.mark.parametrize("ending", ["\\n\"\n+ \"MIIEow", "\r\nProc-Type: 4,ENCRYPTED", ""])
@@ -317,6 +339,11 @@ ORDINARY = [
     "warehouse 1a2b3c4d5e6f7a8b", "id 5f0c6d1e-8a43-4f1b-9c55-0d2f7f9a1b3c",
     "User-Agent: PyDatabricksSqlConnector/3.1.0 (Acme_Sync/1.2)", "Acme_Sync/1.2",
     "https://docs.databricks.com/aws/en/dev-tools/auth/oauth-m2m#step-1",
+    "token: refreshed hourly", "token: refreshed2hourly", "secret scopes are used",
+    "secret: kv-prod-db2/key1", "secret=scope1.key2", "token: base64url-encoded",
+    "access token: M2M/OAuth2.0", "Bearer authentication/2.0 is used",
+    "token = x7b2k9z4(user1)", "max_tokens: 4096", "AccountKey: rotated-every-90days",
+    "PWD=/home/user1", "TOKEN=API_TOKEN_1",
 ]
 
 
@@ -343,7 +370,7 @@ def test_a_secret_is_found_wherever_it_is_in_a_long_text() -> None:
 @pytest.mark.parametrize("piece", [
     "a", "eyJ", "-eyJ", ".eyJaaaaaaaaaa", "sk-", "dapi", "0", "a://", "a://b:", "password",
     "password=", "-----BEGIN ", "-----BEGIN " + "PRIVATE KEY-----.", "ghp_a", " ",
-    "password: xx1xxxxx ", "dapi" + "0" * 24 + " ",
+    "password: xx1xxxxx ", "dapi" + "0" * 24 + " ", "token=", "bearer ", "token: a1a1-", "secret",
 ], ids=lambda piece: piece[:16].strip() or "space")
 def test_looking_for_secrets_takes_time_in_step_with_the_size(piece: str) -> None:
     """Hostile text cannot make it slow: ten times the text, never a hundred times the time."""

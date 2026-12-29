@@ -20,7 +20,7 @@ VALIDATION_TABLES = {
     "validations", "validation_cycles", "validation_files", "validation_points",
     "validation_work", "validation_observations", "validation_packages", "validation_alerts",
     "validation_facts", "validation_settings", "validation_leader", "validation_volume_roles",
-    "validation_questions",
+    "validation_questions", "validation_not_real",
 }
 INSTALL_LEVEL = {"validation_settings", "validation_leader", "validation_volume_roles"}
 SHA = "a" * 64
@@ -71,6 +71,7 @@ GOOD: dict[str, dict[str, Any]] = {
         "question_id": "q9", "cycle_id": "c1", "checklist": "mcpm@2", "words": "How?",
         "after_check": 1,
     },
+    "validation_not_real": {"validation_id": "v1", "sha256": SHA, "kinds": ["databricks_pat"]},
 }
 
 CHECK, UNIQUE, FOREIGN = (
@@ -98,6 +99,9 @@ BAD: list[tuple[str, dict[str, Any], type[Exception]]] = [
     ("validation_questions", {"words": "x" * 4001}, CHECK),
     ("validation_questions", {"answer": "x" * 4001}, CHECK),
     ("validation_questions", {"cycle_id": "c0"}, FOREIGN),
+    ("validation_not_real", {"kinds": []}, CHECK),
+    ("validation_not_real", {"start_s": -1}, CHECK),
+    ("validation_not_real", {"validation_id": "v0"}, FOREIGN),
     ("validation_cycles", {"number": 0}, CHECK),
     ("validation_cycles", {"number": 1}, UNIQUE),
     ("validation_cycles", {"closed_at": None}, UNIQUE),  # c1 is still open
@@ -897,7 +901,7 @@ async def test_every_request_is_scoped_to_its_owner(db_conn: psycopg.AsyncConnec
         # A caller that lost its owner is refused too, never let through unscoped
         for stranger in ("other@example.com", None):
             await _refused("not_found", function(db_conn, **given, owner=stranger))
-    assert len(scoped) == 23
+    assert len(scoped) == 24
     assert await record.get_manifest(db_conn, "p1", owner=OWNER) == {"score": 60}
     assert len(await record.request_check(db_conn, vid, owner=OWNER)) == 1
     assert set(await _live(db_conn, vid)) == {("read_demo", "demo1"), ("match_evidence", "demo1")}
