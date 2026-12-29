@@ -2287,6 +2287,7 @@ def _the_yearly_check_says_what_it_is(
     alert.get_by_text(re.compile(said)).wait_for()
     assert alert.count() == 1 and "renew" not in page.inner_text("body").lower()
     page.get_by_role("button", name="Choose a recording").wait_for()
+    assert not page.get_by_role("button", name="Download the package").count()  # nor told of (#515)
     shot("yearly")
     alert.get_by_role("button", name="Got it").click()
     alert.wait_for(state="detached")

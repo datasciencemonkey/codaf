@@ -34,6 +34,10 @@ function offered() {
     expect(pressable("Check my logs"), text).toBe(true);
   }
   if (/check your latest code/i.test(text)) expect(pressable(/^(Check my latest code|Start a new check)$/), text).toBe(true);
+  // Only the package of the newest check can be downloaded (#515)
+  expect(pressable("Download the package"), text).toBe(/^(Your package was put in your outbox|You said that you told Databricks)/.test(text));
+  if (/^Your package was put in your outbox/.test(text)) expect(pressable("I told them"), text).toBe(true);
+  if (/^Confirm what the demo shows/.test(text)) expect(pressable("Yes, that is right"), text).toBe(true);
   if (/Reload the page/.test(text)) expect(pressable("Reload the page"), text).toBe(true);
 }
 
@@ -57,6 +61,15 @@ it("has the press for every step there is", async () => {
 }, 30_000);
 
 const LOGS = { work_id: "w1", kind: "log_check" as const, file_id: null, updated_at: "2026-12-29T10:00:00Z", needs: null };
+
+it("offers no download in the next check, before it has a package of its own", async () => {
+  await open("validations", "sent");
+  offered();
+  fireEvent.click(screen.getByRole("button", { name: "Check my latest code" }));
+  fireEvent.click(screen.getByRole("button", { name: "Start a new check" }));
+  await waitFor(() => expect(words()).not.toMatch(/outbox/));
+  offered();
+});
 
 it("lets the logs be searched again when they speak against an item, also while they wait for others", async () => {
   await open("validationWaits", "fixLogs", (v) => {
