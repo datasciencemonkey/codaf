@@ -31,8 +31,8 @@ reviewer's talks are by somebody who had not read the rules, and nothing was cha
 
 | Talks | Wrong noes on the list before | after |
 |---|---|---|
-| **40 unseen corrections in a later message** | 37 | **0** in each of 5 runs |
-| **60 corrections by the reviewer**, three types | 18 | **0**, 0 |
+| **40 unseen corrections in a later message** | 37 | **0** in each of 4 runs |
+| **60 corrections by the reviewer**, three types | 18 | **0** |
 | 20 corrections used to write the rules | 20 | 0, 0 |
 | 30 corrections with a word such as "sorry" | 0 | no call needed |
 | 154 and 127 messages with an exception in them | 1 and 14 | 0 and 1, twice |
@@ -45,7 +45,7 @@ reviewer's talks are by somebody who had not read the rules, and nothing was cha
 | 16 used to write the rules | 16 | 1, 1 |
 | 65 and 65 plain noes, half of them in descriptions | 59 and 61 | 3, 3 and 1, 2 |
 
-- One call for each talk. Median 2.3 to 3.0 seconds, 95 of 100 under 8. One of about 1,370 calls had no answer after 20 seconds.
+- One call for each talk. Median 2.3 to 3.3 seconds, 95 of 100 under 8. One of about 1,370 calls had no answer after 20 seconds.
 - **0 of 40 is not never.** With 40 talks and no miss, up to about 7 in 100 could still be missed. The reviewer also gave
   all 60 of theirs to the reader alone, without the fixed code: none stood.
 - **What is still missed says "it" or describes the thing without a name:** "It checks invoices in plain German", "The app
