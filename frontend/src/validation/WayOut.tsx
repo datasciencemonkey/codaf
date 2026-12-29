@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { ChecklistItem, ValidationFile, ValidationView } from "../api/validations";
 import { ConfirmButton } from "../floor/ConfirmButton";
+import { CheckAgain } from "./Item";
 import { NewCheck } from "./NewCheck";
 import { usePage } from "./page";
 import { Outcome } from "./parts";
@@ -63,17 +64,27 @@ function FileOut({ file }: { file: ValidationFile }) {
   );
 }
 
-function CodeOut({ commit, older }: { commit: string; older: boolean }) {
+/** Why the look-up of the named code failed, where its name or its access can be the reason (`repo_source.PROBLEMS`). */
+const WRONG_NAME: readonly (string | null)[] = ["private_or_missing", "commit_not_found", "no_head", "bad_commit", "not_public_github"];
+
+/** What an item needs whose finding is about other code than the one named now. The view does not say which code that was, only its
+ * commit, so nothing here says that a bundle can be removed for it. */
+function OlderCode({ commit }: { commit: string }) {
   const { view } = usePage();
-  const at = <>commit <span className="fp-val-mono">{commit.slice(0, 12)}</span></>;
-  if (!older) return <p className="fp-val-note">Your code was read at {at}. Push your fix first. Then the newest commit is read in a new check.</p>;
-  const bundle = view.files.some((f) => f.kind === "repo_bundle" && (f.state === "received" || f.state === "checked"));
+  const { repo, source_file_id: bundle } = view.cycle;
+  const named = repo !== null || bundle !== null;
+  const review = view.work.filter((w) => w.kind === "repo_review" && w.file_id === bundle).at(-1);
+  const comes = named && review !== undefined && ["ready", "running", "waiting"].includes(review.state);
   return (
-    <p className="fp-val-note">
-      This is about the last code that was read, {at}. It counts until the code that you point to now was read for this item.
-      {view.cycle.repo !== null ? " Make sure that the repository is public and its name is right." : " Point to the public repository that your code is in."}
-      {bundle && " If it came from a bundle under Your files, removing the bundle takes it away too."}
-    </p>
+    <>
+      <p className="fp-val-note">
+        This is about the last code that was read, commit <span className="fp-val-mono">{commit.slice(0, 12)}</span>.
+        {!named && " Point to the public repository that your code is in now."}
+        {comes && " The code you point to now is not read yet. If it is fixed there, this clears by itself."}
+        {named && !comes && ` The code you point to now was not compared with this item. ${repo !== null && WRONG_NAME.includes(review?.error_code ?? null) ? "Make sure that the repository is public and its name is right, then check it again." : "Check it again."}`}
+      </p>
+      {named && !comes && <CheckAgain primary={false} label="Check my code again" />}
+    </>
   );
 }
 
@@ -95,10 +106,11 @@ export function WayOut({ item }: { item: ChecklistItem }) {
           {files.map((f) => <FileOut key={f.file_id} file={f} />)}
         </ul>
       )}
-      {code && (
+      {code?.older && <OlderCode commit={code.commit} />}
+      {code && !code.older && (
         <>
-          <CodeOut commit={code.commit} older={code.older} />
-          {(view.cycle.repo !== null || view.cycle.source_file_id !== null) && <NewCheck />}
+          <p className="fp-val-note">Your code was read at commit <span className="fp-val-mono">{code.commit.slice(0, 12)}</span>. Push your fix first. Then the newest commit is read in a new check.</p>
+          <NewCheck />
         </>
       )}
       <p className="fp-val-note">Your package will still say what spoke against this item, and why it no longer counts.</p>

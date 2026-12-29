@@ -105,32 +105,45 @@ it("clears a contradicting commit with Check my latest code, and keeps the row o
   expect(await contradictions(api, "fixCode")).toMatchObject([{ check_number: 1, source: "repo", commit_sha: "4f1c2a90b7de3318c05a6f2e9d714b8860aa3c55", why: "That code is no longer the code under review." }]);
 });
 
+const POINT = "Point to the public repository that your code is in now.";
+const COMES = "The code you point to now is not read yet. If it is fixed there, this clears by itself.";
+const FAILED = "The code you point to now was not compared with this item.";
+const REPO = { repo: "acme/other", source_file_id: null };
+const BUNDLE = { repo: null, source_file_id: "good" };
 it.each([
-  ["another repository", { repo: "acme/other", commit: "b".repeat(40) }, "Check my latest code"],
-  ["a repository that nobody can read", { repo: "acme/typo", commit: null }, "Check my latest code"],
-  ["a bundle", { repo: null, commit: "b".repeat(40), bundle: "good" }, "Start a new check"],
-  ["no code", { repo: null, commit: null }, null],
-] as const)("speaks of the code that a finding came from, with %s named now", async (_, now, check) => {
+  ["a repository that is still to be read", { ...REPO, commit_sha: null }, { state: "ready" }, COMES],
+  ["a repository whose look-up is tried again", { ...REPO, commit_sha: null }, { state: "waiting", waiting_for: "time", error_code: "timed_out" }, COMES],
+  ["a repository that nobody can read", { ...REPO, commit_sha: null }, { state: "failed", error_code: "private_or_missing" }, `${FAILED} Make sure that the repository is public and its name is right, then check it again.`],
+  ["a repository whose review failed", { ...REPO, commit_sha: "b".repeat(40) }, { state: "failed", error_code: "http_400" }, `${FAILED} Check it again.`],
+  ["a bundle whose review failed", { ...BUNDLE, commit_sha: "b".repeat(40) }, { state: "failed", error_code: "http_400", file_id: "good" }, `${FAILED} Check it again.`],
+  ["a bundle that could not be looked up", { ...BUNDLE, commit_sha: null }, { state: "failed", error_code: "no_head", file_id: "good" }, `${FAILED} Check it again.`],
+  ["a bundle that is being read", { ...BUNDLE, commit_sha: null }, { state: "running", file_id: "good" }, COMES],
+  ["a repository that no review was made for yet", { ...REPO, commit_sha: null }, null, `${FAILED} Check it again.`],
+  ["no code", { repo: null, source_file_id: null, commit_sha: null }, { state: "failed", error_code: "private_or_missing" }, POINT],
+] as const)("speaks of the code that a finding came from, and says what helps, with %s named now", async (_, cycle, review, advice) => {
+  const old = { work_id: "r0", kind: "repo_review", file_id: null, updated_at: "2026-12-29T10:00:00Z", needs: null, state: "done", waiting_for: null, error_code: null, failed_items: null, tries_again_at: null } as const;
   const { api } = open("fixCode", (v) => {
-    v.files = [...v.files, { ...v.files[0], file_id: "good", kind: "repo_bundle", name: "good.bundle", state: "bundle" in now ? "checked" : "removed" }];
+    v.files = [...v.files, { ...v.files[0], file_id: "good", kind: "repo_bundle", name: "good.bundle" }];
+    v.work = [old, ...(review ? [{ ...old, work_id: "r1", ...review }] : [])];
   });
   const get = api.validations.get;
   api.validations.get = async (id) => {
     const view = await get(id);
-    return { ...view, cycle: { ...view.cycle, repo: now.repo, commit_sha: now.commit, source_file_id: "bundle" in now ? now.bundle : null } };
+    return { ...view, cycle: { ...view.cycle, ...cycle } };
   };
   cleanup();
   render(<ApiProvider api={api}><FloorShell /></ApiProvider>);
   const row = await openRow();
-  const said = row().getByText(/^This is about the last code that was read/).textContent!;
-  expect(said).toContain("commit 4f1c2a90b7de. It counts until the code that you point to now was read for this item.");
-  // The file that is here now did not say it
+  expect(row().getByText(/^This is about the last code that was read/).textContent).toBe(`This is about the last code that was read, commit 4f1c2a90b7de. ${advice}`);
+  // The bundle that is here did not say it, or nobody can tell
   expect(row().queryByRole("list", { name: "Files that speak against it" })).toBeNull();
-  expect(row().queryByText(/Your code was read at commit/)).toBeNull();
-  // It may be from a bundle that is still here, and then removing that one clears it too
-  expect(row().queryByText(/removing the bundle/) !== null).toBe("bundle" in now);
-  expect(row().getByRole("button", { name: "Point to your code" })).toBeTruthy();
-  expect(row().queryByRole("button", { name: /^(Check my latest code|Start a new check)$/ })?.textContent ?? null).toBe(check);
+  expect(row().queryByText(/remov/i)).toBeNull();
+  expect(row().queryByRole("button", { name: "Check my latest code" })).toBeNull();
+  const again = row().queryByRole("button", { name: "Check my code again" });
+  expect(again !== null).toBe(advice.startsWith(FAILED));
+  if (!again) return;
+  await act(async () => fireEvent.click(again));
+  expect(api.fake.requests).toContain("POST /api/validations/fixCode/check");
 });
 
 it("says that the same repository is saved already, and offers the new check there", async () => {
