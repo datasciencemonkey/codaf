@@ -1,13 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import type { NextStep, PackageView } from "../api/validations";
 import type { ApiError } from "../api/views";
-import { DescribeForm } from "./Describe";
 import { HandOver } from "./HandOver";
+import { InterviewCard } from "./InterviewCard";
 import { CheckAgain } from "./Item";
 import { usePage } from "./page";
 import { Go, Mark, Outcome } from "./parts";
 import { PackageDesk } from "./PackageDesk";
-import { PartnerTypeForm } from "./PartnerType";
 import { PointReview } from "./Points";
 import { UploadBox } from "./UploadBox";
 import { WhatToRecord } from "./WhatToRecord";
@@ -27,7 +26,7 @@ const PACKAGE: readonly NextStep["code"][] = ["review_package", "send_package"];
  * The one thing to do now, done right here (#379). The server says what it is, in its own words;
  * this gives it the one action. It is the page's only box and holds its only Lava fill.
  */
-export function NextStepDesk({ onShowMore }: { onShowMore(at: ListPart): void }) {
+export function NextStepDesk({ onShowMore, onCard }: { onShowMore(at: ListPart): void; onCard(): void }) {
   const { view } = usePage();
   const step = view.next_step;
   const desk = useRef<HTMLElement>(null);
@@ -51,9 +50,11 @@ export function NextStepDesk({ onShowMore }: { onShowMore(at: ListPart): void })
   const [out, setOut] = useState<PackageView | null>(null);
   // Another package of this check went out first: said here, because the desk below is gone by then
   const [late, setLate] = useState<{ check: number; error: ApiError } | null>(null);
+  // The card is filled in, and there to be read
+  const [filled, setFilled] = useState(false);
   const packing = PACKAGE.includes(step.code);
   const sent = packing && out?.manifest.cycle_number === view.cycle_number ? out : null;
-  const [who, text] = sent ? (["you", SENT] as const) : [step.who, step.text];
+  const [who, text] = sent ? (["you", SENT] as const) : [step.who, filled ? "Read this once, then accept it." : step.text];
   const mine = who === "you";
   // What could still be done before the review is smaller: Approve has to stay near on a phone (#512)
   const [, first, more] = (step.code === "review_package" && /^(.*?then approve [^.]*\.) (.+)$/.exec(text)) || [null, text, null];
@@ -73,7 +74,7 @@ export function NextStepDesk({ onShowMore }: { onShowMore(at: ListPart): void })
       <p className="fp-visually-hidden" role="status">{said}</p>
       {refused && <p className="fp-val-error">{refused}</p>}
       {/* Approving and sending are about one package: what was on screen stays there between them */}
-      <Task key={packing ? `package:${view.cycle_number}` : key} step={step} onShowMore={onShowMore} sent={sent} onSent={setOut} onLate={(error) => setLate({ check: view.cycle_number, error })} />
+      <Task key={packing ? `package:${view.cycle_number}` : key} step={step} onShowMore={onShowMore} onCard={onCard} onSummary={setFilled} sent={sent} onSent={setOut} onLate={(error) => setLate({ check: view.cycle_number, error })} />
       {late?.check === view.cycle_number && <Outcome error={late.error} />}
     </section>
   );
@@ -107,23 +108,27 @@ function Waiting() {
 interface TaskProps {
   step: NextStep;
   onShowMore(at: ListPart): void;
+  /** To the card, with its fields open. */
+  onCard(): void;
+  onSummary(on: boolean): void;
   sent: PackageView | null;
   onSent(sent: PackageView): void;
   onLate(error: ApiError): void;
 }
 
-function Task({ step, onShowMore, sent, onSent, onLate }: TaskProps) {
+function Task({ step, onShowMore, onCard, onSummary, sent, onSent, onLate }: TaskProps) {
   const { view, settings } = usePage();
   switch (step.code) {
     case "describe_expectations":
-      return <DescribeForm primary />;
+    case "confirm_track":
+      return <InterviewCard primary onSummary={onSummary} />;
     case "upload_demo":
       return (
         <>
           {/* First, for whoever has a recording already. What to record is right below it */}
           <UploadBox kind="demo" primary />
           {/* One thing at a time: before the first upload ever, its two volumes come first */}
-          {settings?.ready !== false && <WhatToRecord />}
+          {settings?.ready !== false && <WhatToRecord onCard={onCard} />}
         </>
       );
     case "upload_diagram":
@@ -147,8 +152,6 @@ function Task({ step, onShowMore, sent, onSent, onLate }: TaskProps) {
       return <Waiting />;
     case "confirm_points":
       return <PointReview />;
-    case "confirm_track":
-      return <PartnerTypeForm primary />;
     case "check_again":
       return (
         <AskAndCheck />
