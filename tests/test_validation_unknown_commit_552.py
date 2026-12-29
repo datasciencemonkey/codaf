@@ -202,3 +202,33 @@ async def test_a_bundle_is_a_file_to_remove(partner: Partner) -> None:
     await record.remove_file(
         partner.case.db, partner.case.vid, partner.files["bundle a"], owner=OWNER)
     await partner.send()
+
+
+async def test_code_named_while_the_partner_type_was_another_one(partner: Partner) -> None:
+    """The items of the other type are not those that the problem is about."""
+    await partner.code("acme/a")
+    await partner.code("acme/b")
+    partner.no_head = "private_or_missing"
+    await record.confirm_track(partner.case.db, partner.case.vid, "built_on", owner=OWNER)
+    await partner.code("acme/a")
+    await record.confirm_track(partner.case.db, partner.case.vid, "connected_isv", owner=OWNER)
+    await partner.settle()
+    assert _status(await partner.case.now(), DRIVER) == "conflict"
+
+
+@pytest.mark.parametrize("between", ["nothing", "a new check"])
+@pytest.mark.parametrize(("order", "status"), [("bad, good", "verified"), ("good, bad", "conflict")])
+async def test_the_last_commit_that_was_read_is_the_one_that_stands(
+    partner: Partner, order: str, status: str, between: str
+) -> None:
+    commits = {"bad": _commit("acme/a"), "good": "c" * 40}
+    for which in order.split(", "):
+        await record.set_source(partner.case.db, partner.case.vid, repo="acme/a",
+                                commit_sha=commits[which], owner=OWNER)
+        await partner.settle()
+    await partner.code("acme/b")
+    await partner.between(between)
+    partner.no_head = "private_or_missing"
+    await partner.code("acme/a")
+    await partner.again()
+    assert _status(await partner.case.now(), DRIVER) == status
