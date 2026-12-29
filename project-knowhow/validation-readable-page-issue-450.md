@@ -18,6 +18,24 @@ Code: `backend/codaf/validation/readable.py`, `build_manifest` in `package.py`. 
   Storing the approved pages would remove this rule, but needs a new column.
 - **A new field in the manifest is not on a page until you name it there**, and the test that every value is on a page
   only knows the fields in its own `MANIFEST`. Add the field to that too.
+- **The summary comes first (#508).** `summary` in `readable.py` makes its rows from the manifest and the
+  checklist (`Terms`). The page and the approval screen (`PackageView.summary`) both show those rows word for word, so
+  change words only there, and as a new layout. It is not in the manifest, so it changed no approved package.
+  - Nothing in it is a score, a status word or a conclusion. A No is only marked when an answer supports or
+    contradicts the item, now or in a file that was removed. "Not found" is no mark, and neither is a No given before
+    any file was compared: then nothing is known, and the row "Not compared by the app" says why.
+  - A diagram counts as a document in "Only a document or a diagram", and an item that asks for nothing else is not there.
+  - The list of the other Nos is the longest row, so it is last. Keep all the others within 768 pixels.
+  - **What the partner wrote or named is in a box, everywhere** (`_marked`, kind "said"), because a reason or a file name
+    can have quotation marks and whole sentences in the app's voice. A new inline place needs it too: the test with
+    `APPS_VOICE` fails if such text is outside a `<q>` or a quotation.
+  - Characters that hide are shown as codes by the server, so the screen shows the rows as they are.
+  - **"Is a draft" comes from the checklist's file.** To approve a checklist, add its next version with the status
+    `approved` and leave the old file as it is. A test pins each file. A change in place would end the approvals of
+    packages made with it.
+  - Below the summary nothing is said again. A part that is empty is one word in the line "There are none of these".
+- **`<details>` needs no script and works in the sandboxed frame.** For paper, `details::details-content` opens it (Chrome
+  131, Safari 18.4, Firefox 143). An older browser prints the fold's title only.
 - **Only `_text` puts a value on a page.** The test puts the same hostile text in every field and compares the tags with
   those for plain words. There are no links, not even to the files in the zip: in the app they would lead nowhere.
 - **In the app the page is untrusted.** Show `pages[].html` only in a frame with an empty `sandbox`.

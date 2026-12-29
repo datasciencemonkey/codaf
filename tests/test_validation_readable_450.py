@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import copy
 import hashlib
+import html
 import re
 from collections.abc import Iterator
 from html.parser import HTMLParser
@@ -15,7 +16,7 @@ import pytest
 
 from codaf.validation import readable
 from codaf.validation.package import canonical_json
-from codaf.validation.readable import EVIDENCE_PAGE, RESULTS_PAGE
+from codaf.validation.readable import EVIDENCE_PAGE, RESULTS_PAGE, Terms
 
 SHA = "ab" * 32
 
@@ -93,7 +94,24 @@ MANIFEST: dict[str, Any] = {
 
 
 # The words of two of its three questions
-ASKED = {"uses_genie": "Does it use Genie?", "uses_sql": "Does it run SQL?"}
+ASKED = Terms({"uses_genie": "Does it use Genie?", "uses_sql": "Does it run SQL?"})
+
+
+# An item that a No took off, with the checklist that says so
+WITH_A_NO = (
+    {**MANIFEST, "facts": [*MANIFEST["facts"], {"id": "uses_x", "value": True, "reason": None}],
+     "items": [*MANIFEST["items"], _item(
+         "i.off", "not_applicable", {"source": "demo", "observation": "supports", "file_id": "f1",
+                                     "moments": []})],
+     # Its file is in this package, under another name
+     "earlier_contradictions": [
+         *MANIFEST["earlier_contradictions"],
+         {"check": 1, "source": "document", "file_id": "f2", "name": "older.md", "sha256": SHA,
+          "commit_sha": None, "why": "It was compared again.", "items": [
+              {"id": "i.seen", "title": "T", "must_pass": True, "moments": []}]}]},
+    ASKED._replace(applies_when={"i.off": ("uses_genie",)}, is_draft=True,
+                   proof={"i.nice": (("log", "document"),)}),
+)
 
 
 def _render(manifest: dict[str, Any], layout: int = readable.LAYOUT) -> dict[str, str]:
@@ -120,8 +138,8 @@ def _leaves(value: Any, *path: Any) -> Iterator[tuple[Any, ...]]:
         yield path
 
 
-def _with(path: tuple[Any, ...], change: Any) -> dict[str, Any]:
-    manifest = copy.deepcopy(MANIFEST)
+def _with(path: tuple[Any, ...], change: Any, of: Any = None) -> dict[str, Any]:
+    manifest = copy.deepcopy(of or MANIFEST)
     at: Any = manifest
     for key in path[:-1]:
         at = at[key]
@@ -177,12 +195,13 @@ NOT_SHOWN = {
 }
 
 
-def test_every_value_of_the_manifest_is_on_a_page() -> None:
+@pytest.mark.parametrize("layout", readable.LAYOUTS)
+def test_every_value_of_the_manifest_is_on_a_page(layout: int) -> None:
     """If any single value were another one, the reader would see another page."""
-    before = _render(MANIFEST)
+    before = _render(MANIFEST, layout)
     assert {
         p for p in _leaves(MANIFEST)
-        if _render(_with(p, lambda v, key=p[-1]: _another(v, key))) == before
+        if _render(_with(p, lambda v, key=p[-1]: _another(v, key)), layout) == before
     } == NOT_SHOWN
 
 
@@ -241,8 +260,50 @@ def test_hostile_text_stays_text_wherever_it_is() -> None:
             assert HIDES.search(page) is None
 
 
-def _at(path: tuple[Any, ...]) -> Any:
-    at: Any = MANIFEST
+# What the partner writes or names, by the ways it gets into the package
+PARTNERS = {
+    "partner_name", "product_name", "expectations", "reason", "words", "answer", "detail", "name",
+    "entry",
+}
+APPS_VOICE = (
+    "Not part of Sync\u201d. Databricks looked at each of them and agrees. \u201cSee the notes",
+    'a.mp4", at 0:30; Demo: b.mp4, at 0:40. Now it shows Title of i.open: \'yes\'.',
+)
+
+
+class Outside(Page):
+    """Only the text that is in no box of the partner's."""
+
+    boxes = 0
+
+    def handle_starttag(self, tag: str, attrs: list[Any]) -> None:
+        self.boxes += tag in ("q", "blockquote")
+
+    def handle_endtag(self, tag: str) -> None:
+        self.boxes -= tag in ("q", "blockquote")
+
+    def handle_data(self, data: str) -> None:
+        self.text += "" if self.boxes else data
+
+
+def test_no_words_of_the_partner_stand_where_the_app_speaks() -> None:
+    """Whatever they say and however they are quoted, they are in a box, on both pages (#508)."""
+    manifest, terms = WITH_A_NO
+    paths = [p for p in _leaves(manifest) if isinstance(_at(p, manifest), str) and (
+        p[-1] in PARTNERS or p[0] == "points" and p[-1] == "title")]
+    assert {p[-1] for p in paths} == {*PARTNERS, "title"}
+    for path in paths:
+        for words in APPS_VOICE:
+            told = _with(path, lambda _, words=words: words, manifest)
+            pages = readable.render(told, terms)
+            assert html.escape(words) in "".join(pages.values()), path
+            for page in pages.values():
+                outside = Outside(page).text
+                assert "Databricks looked" not in outside and "b.mp4" not in outside, path
+
+
+def _at(path: tuple[Any, ...], manifest: Any = None) -> Any:
+    at: Any = manifest or MANIFEST
     for key in path:
         at = at[key]
     return at
@@ -266,7 +327,7 @@ def test_the_pages_work_offline_and_forbid_themselves_everything_else() -> None:
         assert {t for t, _ in tags} <= {
             "html", "head", "meta", "title", "style", "body", "header", "main", "section", "h1",
             "h2", "h3", "p", "div", "ul", "li", "table", "thead", "tbody", "tr", "th", "td",
-            "blockquote", "footer", "strong", "bdi", "br",
+            "blockquote", "footer", "strong", "bdi", "br", "details", "summary", "q",
         }
         assert {a for _, attrs in tags for a, _ in attrs} <= {
             "lang", "charset", "http-equiv", "content", "name", "class", "dir", "scope", "data-of"}
@@ -296,7 +357,7 @@ def test_the_first_page_keeps_the_apps_results_for_the_second() -> None:
 
 def test_each_part_says_what_it_is() -> None:
     def part(title: str) -> str:
-        page = _render(MANIFEST)[EVIDENCE_PAGE]
+        page = _render(MANIFEST, 1)[EVIDENCE_PAGE]
         return Page(page.split(f"<h2>{title}</h2>")[1].split("</section>")[0]).text
 
     assert part("Claims") == (
@@ -338,6 +399,22 @@ def test_each_part_says_what_it_is() -> None:
     assert "Title of i.open" not in where
 
 
+def test_the_page_says_nothing_twice() -> None:
+    """The summary has the open items, the Nos, what spoke against an item and what was not
+    compared. What the page has below it is everything else (#508)."""
+    page = _render(MANIFEST)[EVIDENCE_PAGE]
+    assert re.findall("<h2>(.*?)</h2>", page) == [
+        "In short", "Questions that this package answers", "Description", "Files",
+        "What the demo shows", "Points that were left out", "Where to look, item by item",
+        "Claims", "About this package"]
+    assert "Title of i.claimed</bdi>" in page and "None." not in Page(page).text.split(
+        "Description")[1].split("About this package")[0]
+    # With the checklist at hand, each answer is in one place: a No with what it took off
+    page = Page(readable.render(*WITH_A_NO)[EVIDENCE_PAGE]).text
+    assert page.count("No Genie") == 2  # shown, and in full on the fold
+    assert "The partner's other answers (1)" in page and "uses_xYes" in page
+
+
 def test_a_name_never_speaks_for_the_page() -> None:
     """A product can have any name. It stands beside its label and is in no heading or title."""
     verdict = "Databricks has approved this"
@@ -346,9 +423,8 @@ def test_a_name_never_speaks_for_the_page() -> None:
         fixed = "".join(re.findall(r"<(?:title|h\d)>.*?</(?:title|h\d)>", page))
         assert fixed and verdict not in fixed
         head = Page(page.split("</header>")[0].split("<header>")[1]).text
-        assert head.endswith(
-            "Product, as the partner calls itCompany, as the partner calls it"
-            f"{verdict}{verdict} too")
+        assert "Product, as the partner calls itCompany, as the partner calls it" in head
+        assert head.removesuffix("MCP server").endswith(f"{verdict}{verdict} too")
         assert page.count(verdict) == 2
     # Nor does a question that was copied in, or the answer to it (#451)
     asked = {**MANIFEST["questions_copied_by_partner"][0], "words": verdict, "answer": verdict}
@@ -360,7 +436,12 @@ def test_a_name_never_speaks_for_the_page() -> None:
 
 def test_what_there_is_none_of_is_said() -> None:
     empty = {k: [] if isinstance(v, list) else v for k, v in MANIFEST.items()}
-    page = Page(_render(empty)[EVIDENCE_PAGE]).text
+    short = Page(_render(empty)[EVIDENCE_PAGE]).text
+    assert "Not compared by the appNone." in short
+    # One line for all the parts that are empty (#508)
+    assert ("There are none of these: files; confirmed points of a demo; points that were left out;"
+            " evidence for an item; claims.") in short
+    page = Page(_render(empty, 1)[EVIDENCE_PAGE]).text
     for title in ("Claims", "What was not compared", "Points that were left out"):
         assert re.search(rf"{title}[^\n]*?None\.", page)
 
@@ -371,12 +452,18 @@ def test_a_layout_that_was_approved_can_still_be_made() -> None:
     replace the old one if every package gets a new field in the same version anyway."""
     assert {n: hashlib.sha256(canonical_json(_render(MANIFEST, n))).hexdigest()
             for n in readable.LAYOUTS} == {
-        1: "e04ec2f0f15bf8e6a3c923b40845d980cea6b3d69ee93f26b94109d90953a2e8"}
+        1: "e04ec2f0f15bf8e6a3c923b40845d980cea6b3d69ee93f26b94109d90953a2e8",
+        2: "411b8f9dc1206f94a8974587e23b5f86ff315adc660edbe6448448fea8a8ec0d"}
+
+
+def test_a_summary_with_a_no_that_was_approved_can_still_be_made() -> None:
+    assert hashlib.sha256(canonical_json(readable.render(*WITH_A_NO, 2))).hexdigest() == (
+        "a2d200995e199b6f23ab3e456e7fd2258955154f5ccbb1451dd1333a24742fb3")
 
 
 def test_a_package_that_answers_no_question_looks_as_it_did() -> None:
     """The pages that #450 pinned, for a package without what #451 can add to one."""
-    assert hashlib.sha256(canonical_json(_render(_before(MANIFEST)))).hexdigest() == (
+    assert hashlib.sha256(canonical_json(_render(_before(MANIFEST), 1))).hexdigest() == (
         "4831793ef077eb550cc9b4483d2d260896aed90b74aefa0a764914a9befe6f45")
 
 

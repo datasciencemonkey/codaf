@@ -410,21 +410,32 @@ def build_manifest(
         ]),
     }
     # Made from the rest of it. With their hashes in here, the approval is of the pages too (#450)
-    manifest["pages"] = readable.listed(manifest, _asked_in(manifest), layout)
+    manifest["pages"] = readable.listed(manifest, _terms(manifest), layout)
     return manifest, hashlib.sha256(canonical_json(manifest)).hexdigest()
 
 
-def _asked_in(manifest: dict[str, Any]) -> dict[str, str]:
-    """The words of the questions, by their ids, from the manifest's own checklist. That version is
-    never edited, so an update does not change the pages of an approved package."""
+def _terms(manifest: dict[str, Any]) -> readable.Terms:
+    """What the manifest's own checklist says about its questions and items. That version is never
+    edited, so an update does not change the pages of an approved package."""
     with contextlib.suppress(LookupError, TypeError):
-        return {f.id: f.question for f in load_ref(manifest["checklist"]["id"])[0].facts}
-    return {}
+        checklist = load_ref(manifest["checklist"]["id"])[0]
+        return readable.Terms(
+            questions={f.id: f.question for f in checklist.facts},
+            applies_when={i.id: i.applies_when for i in checklist.items},
+            proof={i.id: i.proof for i in checklist.items},
+            is_draft=checklist.status == "draft",
+        )
+    return readable.Terms()
 
 
 def pages_of(manifest: dict[str, Any]) -> dict[str, str] | None:
     """The very pages that a manifest names, see ``readable.of``."""
-    return readable.of(manifest, _asked_in(manifest))
+    return readable.of(manifest, _terms(manifest))
+
+
+def summary_of(manifest: dict[str, Any]) -> list[Row] | None:
+    """The summary on the first of those pages, or None if it has none (#508)."""
+    return readable.summary_of(manifest, _terms(manifest))
 
 
 # --- What an approval still covers (#485) --------------------------------------------------------
