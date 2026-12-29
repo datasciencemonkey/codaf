@@ -13,6 +13,9 @@ Code: `read_again` and `with_second_look` in `backend/codaf/validation/interview
 - **A doubt counts only with words that are in a message or in the partner's own description.** The words and the line are
   checked by code. Whether the words really speak against the line is the model's judgement.
 - An error, 20 seconds without an answer, or an answer of another shape is `None`, asked once and not again. The summary comes all the same.
+- A reply with more than 50 doubts, or with more than 1000 characters in one, is `None` too: its words are looked for in the
+  whole talk, and nothing else runs meanwhile. On a talk of 280 KB that took 0.7 seconds, and 25 on a hostile one
+  ("a a a" and quotes that almost match). A cap on each message, which the caller sets, shortens both.
 
 ## What the caller must do
 - **Ask about what `with_second_look` returns, and note it as `Asked`.** `next_question` does not give this question: it never
@@ -23,11 +26,13 @@ Code: `read_again` and `with_second_look` in `backend/codaf/validation/interview
 
 ## What was measured (2026-12-29, `system.ai.gemini-4-argon`)
 All talks are made up. **The agent notes the no and nothing after it**, which is the hard case. "Before" is the fixed code alone, "after" is with
-the second reader. The unseen talks were written before the first run and used only after the last change of the rules, three times.
+the second reader. The unseen talks were written before the first run and used only after the last change of the rules. The
+reviewer's talks are by somebody who had not read the rules, and nothing was changed after them.
 
 | Talks | Wrong noes on the list before | after |
 |---|---|---|
-| **40 unseen corrections in a later message** | 37 | **0, 0, 0** |
+| **40 unseen corrections in a later message** | 37 | **0** in each of 5 runs |
+| **60 corrections by the reviewer**, three types | 18 | **0**, 0 |
 | 20 corrections used to write the rules | 20 | 0, 0 |
 | 30 corrections with a word such as "sorry" | 0 | no call needed |
 | 154 and 127 messages with an exception in them | 1 and 14 | 0 and 1, twice |
@@ -35,13 +40,14 @@ the second reader. The unseen talks were written before the first run and used o
 
 | Talks | Plain noes on the list before | taken off without need |
 |---|---|---|
-| **40 unseen plain noes, then ordinary answers** | 38 | **0, 0, 0** |
+| **40 unseen plain noes, then ordinary answers** | 38 | **0** in each of 4 runs |
+| **60 plain noes by the reviewer**, three types | 49 | **2** |
 | 16 used to write the rules | 16 | 1, 1 |
 | 65 and 65 plain noes, half of them in descriptions | 59 and 61 | 3, 3 and 1, 2 |
 
-- One call for each talk. Median 2.3 to 3.0 seconds, 95 of 100 under 8. One of about 1,080 calls had no answer after 20 seconds.
-- **0 of 40 is not never.** With 40 talks and no miss, up to about 7 in 100 could still be missed. One person wrote the rules and the
-  unseen talks, so a set by somebody else can come out worse.
+- One call for each talk. Median 2.3 to 3.0 seconds, 95 of 100 under 8. One of about 1,370 calls had no answer after 20 seconds.
+- **0 of 40 is not never.** With 40 talks and no miss, up to about 7 in 100 could still be missed. The reviewer also gave
+  all 60 of theirs to the reader alone, without the fixed code: none stood.
 - **What is still missed says "it" or describes the thing without a name:** "It checks invoices in plain German", "The app
   calls the model behind the reports". A person could not be sure there either.
 - It was tried on 12 more talks with a yes that is taken back, or with a tip that the talk speaks against: all right, twice. That is too few for a rate.
@@ -52,5 +58,6 @@ the second reader. The unseen talks were written before the first run and used o
 - **The second reader needs the questions, not only the messages.** "No." means nothing without the question before, so `Asked` must be noted in each turn.
 - It also doubts a line that nobody mentioned, when the partner's words describe it. In these talks that is mostly the next
   question, because the silent agent did not note its answer.
-- To change the rules, write new talks first, run them only after your last change, and raise `UNSEEN` in the live test. A set
-  that you have looked at is no longer unseen.
+- To change the rules, write new talks first, run them only after your last change, and name them in `UNSEEN` in the live test.
+  A set that you have looked at is no longer unseen. Give it a `least` in the fixture: how many noes must be on the list before
+  the reader. Without it an empty set, or a list that lists nothing, passes.
