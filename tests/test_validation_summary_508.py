@@ -272,6 +272,16 @@ def test_a_long_list_is_folded_after_the_first_ones() -> None:
     assert "more" not in _with(items=[_item(f"i{n}", "open") for n in range(5)], claims=[])[OPEN]
 
 
+def test_what_a_no_took_off_is_not_also_named_for_having_only_a_document() -> None:
+    from test_validation_readable_450 import MANIFEST, _item
+    terms = readable.Terms(proof={"i": (("demo", "document"),)})
+    for status, rows in (("verified", 1), ("not_applicable", 0)):
+        item = _item("i", status, {"source": "document", "observation": "supports",
+                                   "file_id": "f2"})
+        said = str(readable._Digest({**MANIFEST, "items": [item]}, terms).on_paper())
+        assert said.count("Title of i") == rows
+
+
 def test_a_withdrawn_file_is_told_of_once() -> None:
     from test_validation_readable_450 import MANIFEST
     (gone,) = MANIFEST["withdrawn_files"]
