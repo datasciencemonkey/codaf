@@ -154,6 +154,21 @@ async def test_code_that_the_partner_went_back_to_but_could_not_be_read_in_this_
     await _still_known(partner)
 
 
+@pytest.mark.parametrize("between", ["nothing", "a new check"])
+async def test_a_new_check_changes_nothing_about_which_code_was_the_last(
+    partner: Partner, between: str  # noqa: F811
+) -> None:
+    """The good code was read last: the look-up of the bad one, named after it, did not work."""
+    for code in ("acme/a", "acme/b"):
+        await partner.code(code)
+    partner.no_head = "private_or_missing"
+    await partner.code("acme/a")
+    assert _status(await partner.case.now(), DRIVER) == "conflict"
+    await partner.between(between)
+    await _name(partner, repo=TYPO)
+    assert _status(await partner.case.now(), DRIVER) == "verified"
+
+
 async def test_code_that_was_read_for_some_items_only(
     partner: Partner, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
