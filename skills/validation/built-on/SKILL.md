@@ -22,7 +22,7 @@ Each line has the checklist item and its page. Use only the lines that fit this 
 
 **Behind it, in Databricks**
 
-- `built_on.core_platform` [page](https://isvpartners.databricks.com/docs/built-on/getting-started#technical-requirements): what runs on Databricks, such as pipelines, warehouses, models and apps. Calls to Foundation Model APIs alone are not this.
+- `built_on.core_platform` [page](https://isvpartners.databricks.com/docs/built-on/getting-started#technical-requirements): which parts of the product run on Databricks. Calls to Foundation Model APIs alone are not this.
 - `built_on.tenant_isolation` [page](https://isvpartners.databricks.com/docs/built-on/tenant-isolation): how customers are kept apart, and one customer who cannot see another's data. The patterns: shared tables, or a schema, catalog, workspace or account for each customer. A mix is normal.
 - `built_on.unity_catalog` [page](https://isvpartners.databricks.com/docs/built-on/getting-started#technical-requirements): production data as managed tables in Unity Catalog, with its access rules.
 - `built_on.cost_tags` [page](https://isvpartners.databricks.com/docs/built-on/getting-started#technical-requirements): tags on the Databricks resources, or a cost report split by customer.
@@ -63,7 +63,7 @@ Each line has the checklist item and its page. Use only the lines that fit this 
 
 - "Take one customer from sign-up to their first result. What happens, and where does it run?" This gives the sign-in, the isolation and the data flow.
 - "Who hosts it, and who pays the Databricks bill?" This gives the deployment, the cost split and the separate accounts.
-- "How does your backend connect, and where is that secret kept?"
+- "How does your backend sign in to Databricks?"
 
 **A good order for the video:** the product as a customer sees it first, then the same data in Databricks. Two test customers side by side show the isolation in a minute. Stay under 15 minutes.
 

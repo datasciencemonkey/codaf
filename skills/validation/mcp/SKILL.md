@@ -7,7 +7,7 @@ description: What to listen for and what to have shown when a partner offers an 
 
 The partner has [an MCP server that customers add from the Databricks Marketplace](https://isvpartners.databricks.com/docs/data-collaboration/mcp-marketplace-validation), so that AI in Databricks can call its tools. An [agent that uses Databricks for its users](https://isvpartners.databricks.com/docs/isv-partners/integration-requirements#mcp-integration) is a Connected product, not this.
 
-Each line has the checklist item and its page. Do not read them out.
+Each line has the checklist item and its page. Do not read them out. The app asks every partner type for a video and a diagram; this type's page does not list them.
 
 ## In the video
 
@@ -44,13 +44,13 @@ Each line has the checklist item and its page. Do not read them out.
 
 There are no yes/no questions for this type. Two or three questions are enough for the whole talk.
 
-**Words partners use:** "MCP server", "tools", "function calling", "remote server", "streamable HTTP", "Claude", "Cursor", "Marketplace listing". "stdio" or "it runs on the developer's laptop" is worth a question: ask how it is reached over HTTP.
+**Words partners use:** "MCP server", "tools", "function calling", "remote server", "streamable HTTP", "Claude", "Cursor", "Marketplace listing". "stdio" or "it runs on the developer's laptop" is worth a question: "How is it reached?"
 
 **Questions that settle several:**
 
 - "What can somebody in Databricks do with your server that they could not do before? Give me one real example." This gives the short description, the use case and the flow worth showing.
-- "Which tools does it have, and what is planned?"
-- "How does somebody connect to it: who signs in, and where?" If they mention an API key, ask whether OAuth works too.
+- "Which tools does it have today, and what comes next?"
+- "How does sign-in work?" If they mention an API key: "What other ways are there to sign in?"
 
 **A good video** is short, about five minutes:
 
@@ -58,7 +58,7 @@ There are no yes/no questions for this type. Two or three questions are enough f
 2. Call each tool once in AI Playground.
 3. Ask one real question from a customer's day, without naming the tool, and let the model find it.
 
-**Easy to forget:** a tool that is on the list but never called in the video, the name of the model on screen, client secrets that should stay hidden, and the sentence that says no more tools are planned.
+**Easy to forget:** a tool that is on the list but never called in the video, the name of the model on screen, hiding client secrets, and the sentence that says no more tools are planned.
 
 **The written part:** one short document can hold all of it. Offer to draft it from what the partner said.
 

@@ -7,7 +7,7 @@ description: What to listen for and what to have shown when a partner's product 
 
 The product runs on its own and [integrates with a customer's Databricks](https://isvpartners.databricks.com/docs/intro/partner-well-architected-reviews). If Databricks is what it runs on, it is Built on Databricks.
 
-Each line has the checklist item and its page. Use only the lines that fit this product, and never read them out.
+Each line has the checklist item and its page. Use only the lines that fit this product, and never read them out. The app asks every partner type for a video and a diagram; this type's page does not list them.
 
 ## In the video: connect it
 
@@ -36,7 +36,7 @@ Each line has the checklist item and its page. Use only the lines that fit this 
 - `connected.genie.links` [page](https://isvpartners.databricks.com/docs/isv-partners/integration-requirements#genie-attribution): a link inside an answer, opened.
 - `connected.genie.branding` [page](https://isvpartners.databricks.com/docs/isv-partners/integration-requirements#genie-attribution): the name "Databricks Genie" with its logo.
 - `connected.genie_mcp` [page](https://isvpartners.databricks.com/docs/isv-partners/integration-requirements#mcp-integration): the agent answers through the Genie MCP.
-- `connected.genie_mcp.per_user` [page](https://isvpartners.databricks.com/docs/isv-partners/integration-requirements#mcp-integration): two people with different access get different answers.
+- `connected.genie_mcp.per_user` [page](https://isvpartners.databricks.com/docs/isv-partners/integration-requirements#mcp-integration): with Genie One: two people with different access get different answers.
 - `connected.bi.warehouse` [page](https://isvpartners.databricks.com/docs/isv-partners/product-categories/bi#requirements-sql): a query on a SQL warehouse, and waiting while one starts.
 - `connected.bi.metric_views` [page](https://isvpartners.databricks.com/docs/isv-partners/product-categories/bi#requirements-semantics): a metric view with its measures.
 - `connected.transform.in_place` [page](https://isvpartners.databricks.com/docs/isv-partners/product-categories/data-engineering#requirements-transform): a transformation running inside Databricks.
@@ -103,8 +103,8 @@ Each line has the checklist item and its page. Use only the lines that fit this 
 **Questions that settle several:**
 
 - "What happens from the moment a customer connects?"
-- "When it runs on a schedule, who does it connect as?"
-- "Where does the data go, and what do you create there?"
+- "Who does it connect as, and when?"
+- "Where does the data go, and what happens to it there?"
 
 **Order:** connect, use on data, main purpose; under 15 minutes. **Easy to forget:** the non-admin user, disconnecting.
 **Building it:** load `telemetry-attribution`, `u2m` or `adding-databricks-connector`.

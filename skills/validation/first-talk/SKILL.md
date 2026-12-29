@@ -35,9 +35,9 @@ Databricks has [one review for each type](https://isvpartners.databricks.com/doc
 **Good questions**, only when the first answer leaves it open:
 
 - "Tell me about it. What is the core idea, and how does it work with Databricks?"
-- "Whose Databricks is it: yours, or your customer's?"
+- "Whose Databricks does it use?"
 - "What would your product still do without Databricks?" If it still does its main work, it is probably Connected. If nothing is left, Built on.
-- "What does a customer get from you: a product they log in to, data, or tools for their own AI?" If it is a product and data, ask which of the two this validation is for.
+- "What does a customer get from you?" Listen for a product they log in to, data, or tools for their own AI. If it is a product and data, ask which of the two this validation is for.
 
 **While you talk**
 

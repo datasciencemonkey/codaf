@@ -33,7 +33,7 @@ LINK = re.compile(r"\]\(([^)\s]+)\)")
 VERDICTS = re.compile(
     r"\b(?:must\w*|requir\w*|mandatory|compulsory|obligatory|optional\w*|scor\w+|points?|"
     r"pass(?:es|ed)?|fail(?:s|ed|ure)?|eligible|certif\w+|verified|approved|needs? to|ha(?:s|ve) to"
-    r"|half|full marks)\b", re.I,
+    r"|should|needed|necessary|expect\w*|counts|(?:not|n't) count|half|full marks)\b", re.I,
 )
 
 every_type = pytest.mark.parametrize("track", TRACKS)

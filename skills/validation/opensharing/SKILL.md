@@ -7,7 +7,7 @@ description: What to listen for and what to have shown when a partner shares dat
 
 The partner [shares data through OpenSharing](https://isvpartners.databricks.com/docs/data-collaboration/delta-sharing-validation), and Databricks tests one small share before the partner can list data in the Marketplace.
 
-Each line has the checklist item and its page. Do not read them out.
+Each line has the checklist item and its page. Do not read them out. The app asks every partner type for a video and a diagram; this type's page does not list them.
 
 ## In the video: the test share
 
@@ -50,8 +50,8 @@ Only when sharing is built into the partner's product.
 **Questions that settle several.** Two or three are enough for the whole talk.
 
 - "What data do you share, and who gets it?"
-- "Do you set up each share yourself, or do your customers do it in your product?" This settles whether sharing is built in.
-- If it is built in: "Are the receivers on Databricks, somewhere else, or both?" This gives the pattern and the sign-in.
+- "Who sets up each share, and where?" This settles whether sharing is built in.
+- If it is built in: "Where do the receivers work with the data, and how do they get access?" This gives the pattern and the sign-in.
 
 **A good video** of the test share takes about three minutes: run the statements from the page one after the other, then open the share in Catalog Explorer and show its table and its recipient. If sharing is built in, add one clip of the product's own screens, from the first click to the data at the receiver.
 
