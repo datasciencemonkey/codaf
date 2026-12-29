@@ -157,8 +157,9 @@ async def looks_better(db: Any) -> str:
     return vid
 
 
-async def answers(db: Any) -> str:
-    vid = await strong(db)
+async def answers(db: Any, vid: str | None = None) -> str:
+    """The strong one was sent, and Databricks asked something."""
+    vid = vid or await strong(db)
     await _approve(db, vid)
     await Volumes().send(db, vid)
     await record.add_questions(db, vid, [
@@ -297,3 +298,42 @@ async def test_a_package_approved_before_the_summary_keeps_its_approval_and_page
         assert "In short" not in sent.read("read-first.html").decode()
     # Its first page has no summary, so the approval page does not say that it has
     assert package.summary_of(approved) is None and package.pages_of(approved) is not None
+
+
+@pytest.mark.chrome
+async def test_the_first_screen_of_a_laptop_has_what_matters_in_real_chrome(
+    pool: AsyncConnectionPool,  # noqa: F811
+) -> None:
+    """The reader's own flow: a file from the zip, with no app and no script. Only the names of the
+    Nos that nothing is known about may go on below the first screen."""
+    from playwright.async_api import async_playwright
+
+    vids = [await strong(pool), await weak(pool), await looks_better(pool)]
+    samples = [(await _manifest(pool, vid))[0] for vid in vids]
+    samples.append((await _manifest(pool, await answers(pool, vids[0])))[0])
+    tops = set()
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(
+            executable_path="/usr/bin/google-chrome", args=["--no-sandbox"])
+        try:
+            page = await browser.new_page(
+                viewport={"width": 1366, "height": 768}, java_script_enabled=False)
+            for manifest in samples:
+                pages = package.pages_of(manifest)
+                assert pages is not None
+                await page.set_content(pages["read-first.html"])
+                rows = await page.locator(".row").all()
+                last = await rows[-1].bounding_box()
+                assert last is not None and last["y"] + 40 < 768, manifest["product_name"]
+                tops.add("".join([await row.inner_text() for row in rows[:-1]]))
+                # A fold works without a script, and is open on paper
+                inside = page.locator(".row details li").first
+                assert not await inside.is_visible()
+                await page.emulate_media(media="print")
+                assert await inside.is_visible()
+                await page.emulate_media(media="screen")
+                await page.locator(".row summary").first.click()
+                assert await inside.is_visible()
+        finally:
+            await browser.close()
+    assert len(tops) == 4  # each can be told from the others

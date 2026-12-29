@@ -735,11 +735,13 @@ class _Digest:
         found = []
         if rest:
             why = [
-                _t(" Reason for each: " if len(reasons) == 1 else " Reasons: "),
+                _t(" Reasons: " if len(reasons) > 1 else " Reason: " if len(rest) == 1
+                   else " Reason for each: "),
                 *_joined(_said(reason) for reason in reasons), _t("."),
             ] if len(reasons) <= 3 else [_t(f" There are {len(reasons)} different reasons.")]
             found = [
-                _line([_t(f"{len(rest)}, with nothing about them in the evidence."),
+                _line([_t(f"{len(rest)}, with nothing about {'it' if len(rest) == 1 else 'them'}"
+                          " in the evidence."),
                        *(why if reasons else [])]),
                 _line([*_joined(self.title(i, must=False) for i in rest), _t(".")]),
             ]

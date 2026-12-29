@@ -96,6 +96,15 @@ MANIFEST: dict[str, Any] = {
 ASKED = Terms({"uses_genie": "Does it use Genie?", "uses_sql": "Does it run SQL?"})
 
 
+# An item that a No took off, with the checklist that says so
+WITH_A_NO = (
+    {**MANIFEST, "facts": [*MANIFEST["facts"], {"id": "uses_x", "value": True, "reason": None}],
+     "items": [*MANIFEST["items"], _item("i.off", "not_applicable")]},
+    ASKED._replace(applies_when={"i.off": ("uses_genie",)}, is_draft=True,
+                   proof={"i.nice": (("log", "document"),)}),
+)
+
+
 def _render(manifest: dict[str, Any], layout: int = readable.LAYOUT) -> dict[str, str]:
     return readable.render(manifest, ASKED, layout)
 
@@ -350,11 +359,7 @@ def test_the_page_says_nothing_twice() -> None:
     assert "Title of i.claimed</bdi>" in page and "None." not in Page(page).text.split(
         "Description")[1].split("About this package")[0]
     # With the checklist at hand, each answer is in one place: a No with what it took off
-    off = {**MANIFEST, "facts": [*MANIFEST["facts"], {"id": "uses_x", "value": True,
-                                                      "reason": None}],
-           "items": [*MANIFEST["items"], _item("i.off", "not_applicable")]}
-    terms = ASKED._replace(applies_when={"i.off": ("uses_genie",)})
-    page = Page(readable.render(off, terms)[EVIDENCE_PAGE]).text
+    page = Page(readable.render(*WITH_A_NO)[EVIDENCE_PAGE]).text
     assert page.count("No Genie") == 2  # shown, and in full on the fold
     assert "The partner's other answers (1)" in page and "uses_xYes" in page
 
@@ -398,6 +403,11 @@ def test_a_layout_that_was_approved_can_still_be_made() -> None:
             for n in readable.LAYOUTS} == {
         1: "e04ec2f0f15bf8e6a3c923b40845d980cea6b3d69ee93f26b94109d90953a2e8",
         2: "3a9f40ec05fda4f0307d07bf895aca706e46d545ccb2c3e2221c8321bb6eaf6a"}
+
+
+def test_a_summary_with_a_no_that_was_approved_can_still_be_made() -> None:
+    assert hashlib.sha256(canonical_json(readable.render(*WITH_A_NO, 2))).hexdigest() == (
+        "7fc4c02dc9ec0b01e729c0ba006541ffbac231f4e87e37db938dbe11deaf0ec7")
 
 
 def test_a_package_that_answers_no_question_looks_as_it_did() -> None:
