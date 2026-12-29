@@ -111,6 +111,20 @@ class World:
                 found[item["id"]] = said, {"user_agent": agent, "read": f"log {agent}"}
             return found
 
+        set_source = record.set_source
+        # Each time that code was named by its commit: validation, commit, check, when
+        self.named: list[tuple[str, str, int, Any]] = []
+
+        async def named(db: Any, vid: str, *, commit_sha: str | None = None, **what: Any) -> bool:
+            changed = await set_source(db, vid, commit_sha=commit_sha, **what)
+            if changed and commit_sha is not None:
+                self.named += await case.sql(
+                    "SELECT validation_id, commit_sha, number, clock_timestamp() FROM"
+                    " codaf.validation_cycles WHERE validation_id = %s ORDER BY number DESC"
+                    " LIMIT 1", vid)
+            return changed
+
+        monkeypatch.setattr(record, "set_source", named)
         moments = compared.confirmed_moments
 
         def of_the_clip(now: record.Snapshot, file_id: str | None = None) -> Any:
@@ -396,12 +410,16 @@ class World:
             " FROM codaf.validation_observations o JOIN codaf.validation_work w USING (work_id)"
             " JOIN codaf.validation_cycles c ON c.cycle_id = o.cycle_id"
             " WHERE c.validation_id = %s AND o.source = 'repo' AND o.observation <> 'unusable'"
-            " ORDER BY (SELECT max(r.created_at)"
+            " ORDER BY GREATEST((SELECT max(r.created_at)"
             " FROM codaf.validation_work r JOIN codaf.validation_cycles rc USING (cycle_id)"
             " WHERE rc.validation_id = c.validation_id AND r.kind = 'repo_review'"
             " AND r.input ->> 'commit_sha' = o.subject"
-            " AND (o.observation = 'contradicts' OR rc.cycle_id = o.cycle_id)) NULLS FIRST,"
-            " o.observed_at, o.observation_id", self.case.vid):
+            " AND (o.observation = 'contradicts' OR rc.cycle_id = o.cycle_id)),"
+            " (SELECT max(n.at) FROM unnest(%s::text[], %s::int[], %s::timestamptz[])"
+            " AS n (sha, number, at) WHERE n.sha = o.subject"
+            " AND (o.observation = 'contradicts' OR n.number = c.number))) NULLS FIRST,"
+            " o.observed_at, o.observation_id", self.case.vid, *([
+                n[i] for n in self.named if n[0] == self.case.vid] for i in (1, 2, 3))):
             read.setdefault(item, []).append((repo, said))
         against = set()
         for item, answers in read.items():
@@ -1132,7 +1150,8 @@ async def test_any_order_ends_like_comparing_everything_at_once(
                     repo, nobody = roll.choice(("acme/a", "acme/b")), gone.random()
                     await record.set_source(
                         case.db, case.vid, repo=TYPO if nobody < 0.2 else repo,
-                        commit_sha=NO_COMMIT if nobody > 0.8 else None, owner=OWNER)
+                        commit_sha=NO_COMMIT if nobody > 0.8 else
+                        _commit(repo) if 0.2 < nobody < 0.4 else None, owner=OWNER)
                 elif what == "logs":
                     await record.set_user_agent(
                         case.db, case.vid, roll.choice(("Acme", "Acme2")), owner=OWNER)
@@ -1201,7 +1220,8 @@ async def test_any_order_ends_like_comparing_everything_at_once(
                 (first, None, "private_or_missing"), (TYPO, None, None), (second, NO_COMMIT, None)))
             back = [(first, None, None), (second, None, None), last]
             if gone.random() < 0.5:
-                back.insert(2, back[0])  # its answers are there already
+                # Its answers are there already, so naming its commit asks for no look
+                back.insert(2, (first, gone.choice((None, _commit(first))), None))
             for repo, commit, world.no_head in back if gone.random() < 0.4 else ():
                 did.append(f"{repo} {commit}" if commit else repo)
                 await record.set_source(

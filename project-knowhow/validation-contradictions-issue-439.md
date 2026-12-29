@@ -46,7 +46,8 @@ Code: `no_longer_counts` in `backend/codaf/validation/compared.py`, `_earlier_co
   - **An item, not a check, is read.** A review that stopped half way counts for the items that it answered. An answer that
     cannot be used is no reading.
   - **"The last code" is the one that was named last, not the one with the newest answer** (`_NAMED_AT`). Going back to code
-    may ask no model again. A yes is only about the check that has it.
+    may ask no model again. The look-up row says when. Where naming code leaves nothing to look at, `_note_named` keeps a
+    cancelled row for it. A yes is only about the check that has it.
   - **Which code** is the repository in small letters, or the bytes of a bundle. A removed bundle says nothing any more, so
     what a repository said before it counts again.
   - **A yes proves nothing about code that was not read.** One exception: this check brought it along for the same code, and

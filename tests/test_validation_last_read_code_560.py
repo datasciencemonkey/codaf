@@ -169,6 +169,59 @@ async def test_a_new_check_changes_nothing_about_which_code_was_the_last(
     assert _status(await partner.case.now(), DRIVER) == "verified"
 
 
+@pytest.mark.parametrize("then", ["nothing", "a new check"])
+@pytest.mark.parametrize("before", ["nothing", "a new check"])
+async def test_code_that_is_named_again_by_its_commit_is_the_last_one(
+    partner: Partner, before: str, then: str  # noqa: F811
+) -> None:
+    """Every item has its answer about that commit, so nothing is left to look at."""
+    for code in ("acme/b", "acme/a"):
+        await partner.code(code)
+    await partner.between(before)
+    if before == "a new check":
+        await partner.code("acme/a")
+    await partner.code("acme/b")
+    calls = partner.calls
+    await _name(partner, repo="acme/a", commit_sha=_commit("acme/a"))
+    assert _status(await partner.case.now(), DRIVER) == "conflict"
+    assert before == "a new check" or partner.calls == calls
+    await partner.between(then)
+    await _name(partner, repo=TYPO)
+    await _still_known(partner)
+    await partner.send(problem=True)
+
+
+async def test_code_that_is_named_again_while_its_old_review_still_runs(
+    partner: Partner,  # noqa: F811
+) -> None:
+    """The new row has nothing to do then, but the code was named again."""
+    db, vid = partner.case.db, partner.case.vid
+    await partner.code("acme/a")
+    await partner.code("acme/b")
+    # As the old review leaves it that was running when the other code was named
+    await partner.case.sql("UPDATE codaf.validation_work SET state = 'waiting', waiting_for ="
+                           " 'time', due_at = NOW() + INTERVAL '1 hour' WHERE kind = 'repo_review'"
+                           " AND input ->> 'repo' = 'acme/a'")
+    await record.set_source(db, vid, repo="acme/a", owner=OWNER)
+    await partner.case.sql("UPDATE codaf.validation_work SET state = 'waiting', waiting_for ="
+                           " 'time', due_at = NOW() + INTERVAL '1 hour' WHERE kind = 'repo_review'"
+                           " AND input ->> 'commit_sha' = %s", _commit("acme/a"))
+    await partner.settle()
+    assert _status(await partner.case.now(), DRIVER) == "conflict"
+    await _name(partner, repo=TYPO)
+    await _still_known(partner)
+
+
+async def test_a_finding_about_an_item_of_another_type_is_not_in_this_check(
+    partner: Partner,  # noqa: F811
+) -> None:
+    await partner.code("acme/a")
+    await record.confirm_track(partner.case.db, partner.case.vid, "built_on", owner=OWNER)
+    await _name(partner, repo=TYPO)
+    now = await partner.case.now()
+    assert {o["item_id"] for o in now.observations} <= {r.item.id for r in now.results}
+
+
 async def test_code_that_was_read_for_some_items_only(
     partner: Partner, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:

@@ -1172,7 +1172,9 @@ async def set_source(
         )
         await _cancel(conn, cycle_id, kinds=("repo_review",))
         await _forget_wordings(conn, validation_id)
-        await create_work_for(conn, "source_set", cycle_id=cycle_id)
+        if not await create_work_for(conn, "source_set", cycle_id=cycle_id) and commit_sha:
+            await _note_named(conn, validation, {
+                **cycle, "repo": repo, "source_file_id": None, "commit_sha": commit_sha})
         return True
 
 
@@ -2152,6 +2154,16 @@ _TAKES_ON = """w.input || jsonb_build_object('item_ids', (
   || CASE WHEN w.state = 'running' THEN '{{"again": true}}'::jsonb ELSE '{{}}'::jsonb END"""
 
 
+async def _note_named(conn: psycopg.AsyncConnection, validation: Row, cycle: Row) -> None:
+    """Keep that this commit is named now, where no new row looks at it: every item has its answer,
+    or a row from before still reads it. It is the last code from now on (``_NAMED_AT``). Nothing
+    else goes by a row that was cancelled."""
+    await _insert(
+        conn, "validation_work", validation, work_id=_new_id(), cycle_id=cycle["cycle_id"],
+        kind="repo_review", state="cancelled",
+        input=Jsonb({**_source_input(cycle), "item_ids": []}))
+
+
 def _source_input(cycle: Row) -> dict[str, Any]:
     """What a ``repo_review`` row reads. ``target`` is what makes two live rows the same work."""
     where = cycle["repo"] or cycle["source_file_id"]
@@ -2586,6 +2598,7 @@ async def resolve_commit(db: DbTarget, work_id: str, commit_sha: str) -> str | N
                     (Jsonb(source), work_id),
                 )
         except psycopg.errors.UniqueViolation:
+            await _note_named(conn, validation, {**cycle, "commit_sha": commit_sha})
             # The other row may have been made when fewer items counted
             await conn.execute(
                 "UPDATE codaf.validation_work w SET input = "  # noqa: S608 - a constant
