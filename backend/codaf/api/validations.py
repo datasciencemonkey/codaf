@@ -13,6 +13,7 @@
   ``validation/package.py``, the one door to the outbox; only this module may import it.
 * ``GET .../package/content`` is the package that was sent, for the partner to hand over (#515).
 * ``POST .../claims`` is one yes to all that the app did not see (``unseen``, #567).
+* The interview has its own module, ``api/validation_interview.py`` (#568).
 * ``POST .../questions`` takes what the partner copied in from Databricks after a send. It opens
   the next check, or adds to the open one. The app itself has no link to Databricks.
 * ``POST .../check`` creates work for everything that is not settled. A change that creates work,
@@ -1050,6 +1051,22 @@ async def _write(
         return await _view(conn, validation_id, request)
 
 
+async def _after_the_description(request: Request, validation_id: str) -> ValidationView:
+    """After a commit that may have changed the description: wake the runner once, tell the pages,
+    and let the judge say if the change is a small one (#514). It can take some seconds, so what
+    was saved is told before that, and told again if there is a verdict."""
+    _wake_runner(request, "the owner changed something")
+    await _changed(request, validation_id)
+    if await rewording.judge_saved(
+        partial(request_db_connection, request), validation_id, owner=_owner(request),
+        ask=partial(rewording.judge, **_access(request)),
+    ):
+        await _changed(request, validation_id)
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        return await _view(conn, validation_id, request)
+
+
 @router.get("/settings", response_model=ValidationSettingsView)
 async def get_settings(request: Request) -> ValidationSettingsView:
     async with request_db_connection(request) as conn:
@@ -1195,21 +1212,11 @@ async def mark_alert_seen(
 async def confirm_expectations(
     validation_id: Id, body: ExpectationsBody, request: Request
 ) -> ValidationView:
-    """A small change keeps the answers that are settled (#514). The judge can take some seconds, so
-    the text is saved and told before that, and told again if there is a verdict."""
+    """A small change keeps the answers that are settled (#514)."""
     async with request_db_connection(request) as conn:
         assert conn is not None
         await record.confirm_expectations(conn, validation_id, body.text, owner=_owner(request))
-    _wake_runner(request, "the owner changed something")
-    await _changed(request, validation_id)
-    if await rewording.judge_saved(
-        partial(request_db_connection, request), validation_id, owner=_owner(request),
-        ask=partial(rewording.judge, **_access(request)),
-    ):
-        await _changed(request, validation_id)
-    async with request_db_connection(request) as conn:
-        assert conn is not None
-        return await _view(conn, validation_id, request)
+    return await _after_the_description(request, validation_id)
 
 
 @router.put("/{validation_id}/track", response_model=ValidationView)

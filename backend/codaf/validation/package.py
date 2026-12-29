@@ -667,7 +667,7 @@ def _where(path: tuple[Any, ...], manifest: dict[str, Any], now: Snapshot) -> tu
     part = path[0]
     if part in ("partner_name", "product_name"):
         what = "partner" if part == "partner_name" else "product"
-        return f"The {what} name", "It cannot be changed, so start a new validation without it."
+        return f"The {what} name", "Take it out of the name, then approve again."
     if part == "expectations":
         return "Your description", "Take it out of the text, then approve again."
     if part == "points":
