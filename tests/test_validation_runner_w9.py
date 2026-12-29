@@ -1543,6 +1543,26 @@ async def test_no_answer_or_an_unusable_one_asks_for_nothing(
     assert (await renewal.rig.row("w1"))["state"] == "done" and await renewal.alerts() == []
 
 
+async def test_nothing_needs_new_evidence_before_the_demo_was_shown(renewal: Renewal) -> None:
+    """The logs and the code are looked at as soon as the date comes (#531). What they do not show,
+    the demo may, once it is here and its points are answered."""
+    await renewal.open(**VERIFIED)
+    files = "UPDATE codaf.validation_files SET state = %s"
+    await renewal.rig.conn.execute(files, ("received",))
+    await renewal.answer("w1", (ITEM, "not_found"))
+    assert not await runner._alert_on_changes(renewal.rig.conn, renewal.vid, OWNER)
+    await renewal.rig.conn.execute(files, ("checked",))
+    await renewal.rig.insert(
+        "validation_points", point_id="p1", cycle_id=renewal.cycle, title="It syncs",
+        source="demo", file_id="f1", start_s=1, state="proposed", team_id="default",
+        launched_by=OWNER)
+    assert not await runner._alert_on_changes(renewal.rig.conn, renewal.vid, OWNER)
+    await record.update_point(
+        renewal.rig.pool, renewal.vid, "p1", state="dismissed", owner=OWNER)
+    await renewal.rig.conn.execute("DELETE FROM codaf.validation_work WHERE state = 'ready'")
+    assert await runner._alert_on_changes(renewal.rig.conn, renewal.vid, OWNER)
+
+
 async def test_an_item_that_was_not_verified_before_asks_for_nothing(renewal: Renewal) -> None:
     await renewal.open(connected__uc__namespace="partly")
     await renewal.answer("w1", (ITEM, "not_found"))

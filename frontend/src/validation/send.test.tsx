@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi, type FakeApi } from "../api/fake";
+import { ZIP } from "../api/fake/validations.fake";
 import { ApiError } from "../api/views";
 import { FloorShell } from "../floor/FloorShell";
 import { splitSupplier, withSupplier } from "./colleague";
@@ -452,36 +453,126 @@ describe("reading and sending the package", () => {
 });
 
 describe("after a send", () => {
-  const PATH = "/Volumes/main/partyfact/outbox/";
   const main = () => screen.getByRole("main");
   const desk = () => document.querySelector<HTMLElement>(".fp-val-desk")!;
   /** Where it is and whom to tell, and nothing that only a receipt could prove (#381). */
   const told = async () => {
     await sent();
     expect(desk().querySelector(".fp-val-desk-who")!.textContent).toBe("Your next step");
-    expect(desk().textContent).toContain(PATH);
-    expect(within(desk()).getByRole("button", { name: "Copy the path" })).toBeTruthy();
+    expect(within(desk()).getByRole("button", { name: "Download the package" }).className).toContain("fp-next-action");
+    expect(desk().textContent).not.toContain("/Volumes/"); // Databricks cannot open it (#515)
     expect(document.querySelectorAll(".fp-next-action, .fp-val-lava").length).toBe(1);
     expect(document.body.textContent).not.toMatch(/With Databricks now|Ready for Databricks|Waiting for Databricks/);
   };
 
-  it("shows the path and one step to take, and copies both", async () => {
+  /** What the browser was given to save, and under which name. */
+  const downloads = () => {
+    const files: { name: string; file: Blob }[] = [];
+    let last: Blob;
+    vi.stubGlobal("URL", Object.assign(Object.create(URL), { createObjectURL: (b: Blob) => ((last = b), "blob:x"), revokeObjectURL: () => {} }));
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      if (this.href === "blob:x") files.push({ name: this.download, file: last });
+    });
+    return files;
+  };
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+  const MESSAGE = { name: "A message to send with it" };
+
+  it("downloads the file that was sent, and has its fingerprint in the message", async () => {
     const copied: string[] = [];
     vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { writeText: async (t: string) => void copied.push(t) } }));
+    const files = downloads();
     const api = createFakeApi("validations");
-    const { package_path } = await api.validations.get("sent");
+    const { package_path, package_sha256 } = await api.validations.get("sent");
     open(api, "sent");
     await told();
-    await press("Copy the path");
+    await press("Download the package");
+    await waitFor(() => expect(files).toHaveLength(1));
+    // A Blob of Node's fetch has text() and is not one for jsdom's FileReader; jsdom's own is the other way round
+    const file = files[0].file;
+    const text = "text" in file ? await file.text() : await new Promise((done) => {
+      const reader = new FileReader();
+      reader.onload = () => done(reader.result);
+      reader.readAsText(file);
+    });
+    expect([files[0].name, text]).toEqual(["validation-package.zip", ZIP]);
+    // The one Lava goes on to the message
+    await waitFor(() => expect([...document.querySelectorAll(".fp-next-action")].map((b) => b.textContent)).toEqual(["Copy the message"]));
     await press("Copy the message");
-    vi.unstubAllGlobals();
-    expect(copied[0]).toBe(package_path);
-    expect(copied[1]).toContain("Acme Classic");
-    expect(copied[1]).toContain(package_path!);
+    for (const part of ["Acme Classic", package_sha256!, "validation-package.zip", "shasum -a 256 validation-package.zip", "Get-FileHash validation-package.zip"]) expect(copied[0]).toContain(part);
+    expect(copied[0]).not.toMatch(/\/Volumes|How would you like/);
     // What is copied is what was read
-    expect(within(desk()).getByRole("group", { name: "A message to send" }).textContent).toBe(copied[1]);
+    expect(within(desk()).getByRole("group", MESSAGE).textContent).toBe(copied[0]);
     expect(await screen.findByText(/^Written to your outbox December 20, 2026/)).toBeTruthy();
+    expect(within(main()).getAllByText(package_path!)).toHaveLength(1);
     expect(main().textContent).not.toMatch(/It was sent|What was sent/);
+  });
+
+  it.each([
+    ["the server's words", { status: 409, body: { detail: { code: "package_altered", message: "Do not hand it over." } } }, "Do not hand it over."],
+    ["a page that is no package", { status: 200, body: "Sign in" }, /reach PartyFact/],
+  ])("saves nothing that is not the package: %s", async (_what, answer, words) => {
+    const files = downloads();
+    const api = createFakeApi("validations");
+    open(api, "sent");
+    await sent();
+    api.fake.world.failures["GET /api/validations/sent/package/content"] = answer;
+    await press("Download the package");
+    expect((await within(desk()).findByRole("alert")).textContent).toMatch(words);
+    expect(files).toEqual([]);
+    expect(document.querySelector(".fp-next-action")!.textContent).toBe("Download the package"); // not on to the message
+    delete api.fake.world.failures["GET /api/validations/sent/package/content"];
+    await press("Download the package");
+    await waitFor(() => expect(files).toHaveLength(1));
+    expect(within(desk()).queryByRole("alert")).toBeNull();
+  });
+
+  const WAY_ON = /^You can also take it from your outbox yourself/;
+  it.each<[string, unknown, RegExp, boolean]>([
+    ["the proxy gave up", { status: 504, body: "Gateway Timeout" }, /did not get through.*try again in a few minutes/, true],
+    ["the server's own reason", { status: 503, body: { detail: { code: "copy_not_stored", message: "Its disk may be full." } } }, /^Its disk may be full\.$/, true],
+    ["too many at once", { status: 409, body: { detail: { code: "download_busy", message: "2 downloads are still running." } } }, /^2 downloads/, false],
+    ["a changed file", { status: 409, body: { detail: { code: "package_altered", message: "Do not hand it over." } } }, /^Do not/, false],
+  ])("names another way to the file only when the file is not at fault: %s", async (_what, answer, words, wayOn) => {
+    const api = createFakeApi("validations");
+    open(api, "sent");
+    await sent();
+    api.fake.world.failures["GET /api/validations/sent/package/content"] = answer as { status: number; body: unknown };
+    await press("Download the package");
+    expect((await within(desk()).findByRole("alert")).textContent).toMatch(words);
+    expect(within(desk()).queryAllByText(WAY_ON)).toHaveLength(wayOn ? 1 : 0);
+    // Where it sends the partner is on the page, with the path
+    expect(within(screen.getByRole("region", { name: "What is in your package" })).getByText(/^\/Volumes\//)).toBeTruthy();
+  });
+
+  it("says that the line broke, and not that the page is out of reach", async () => {
+    const api = createFakeApi("validations");
+    const { fetch } = api.fake.transport;
+    api.fake.transport.fetch = async (input, init) => {
+      if (input.includes("/package/content")) throw new DOMException("too long", "TimeoutError");
+      return fetch(input, init);
+    };
+    open(api, "sent");
+    await sent();
+    await press("Download the package");
+    expect((await within(desk()).findByRole("alert")).textContent).toMatch(/did not get through/);
+    expect(within(desk()).getByText(WAY_ON)).toBeTruthy();
+  });
+
+  it("says that half a file is not the package", async () => {
+    const files = downloads();
+    const api = createFakeApi("validations");
+    const { fetch } = api.fake.transport;
+    api.fake.transport.fetch = async (input, init) =>
+      input.includes("/package/content") ? new Response("half", { headers: { "Content-Type": "application/zip", "Content-Length": "8" } }) : fetch(input, init);
+    open(api, "sent");
+    await sent();
+    await press("Download the package");
+    expect((await within(desk()).findByRole("alert")).textContent).toMatch(/stopped before its end/);
+    expect(files).toEqual([]);
   });
 
   it("says the same right after the send, while the page cannot be read again", async () => {
@@ -493,13 +584,13 @@ describe("after a send", () => {
     await told();
   });
 
-  it("keeps the step without a path that it does not have", async () => {
+  it("offers no download without a fingerprint", async () => {
     const api = createFakeApi("validations");
-    world(api, "sent").sent!.package_path = null;
+    world(api, "sent").sent!.package_sha256 = null;
     open(api, "sent");
     await sent();
-    expect(screen.queryByRole("button", { name: "Copy the path" })).toBeNull();
-    expect(within(desk()).getByRole("group", { name: "A message to send" }).textContent).not.toMatch(/null|undefined/);
+    expect(within(desk()).queryByRole("button", { name: "Download the package" })).toBeNull();
+    expect(within(desk()).getByRole("group", MESSAGE).textContent).not.toMatch(/null|undefined|fingerprint/);
   });
 
   it("is one state on the list too, after what is still open", async () => {

@@ -5166,6 +5166,95 @@
             "description": "Service Unavailable"
           }
         }
+      },
+      "put": {
+        "tags": [
+          "validations"
+        ],
+        "parameters": [
+          {
+            "name": "validation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,128}$",
+              "title": "Validation Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PointAnswersBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationView"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
       }
     },
     "/api/validations/{validation_id}/points/{point_id}": {
@@ -5566,6 +5655,100 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PackageView"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/validations/{validation_id}/package/content": {
+      "get": {
+        "tags": [
+          "validations"
+        ],
+        "parameters": [
+          {
+            "name": "validation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,128}$",
+              "title": "Validation Id"
+            }
+          },
+          {
+            "name": "sha256",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "description": "package_sha256 of the page. It only refuses: what is read is the package of this validation's newest check",
+              "title": "Sha256"
+            },
+            "description": "package_sha256 of the page. It only refuses: what is read is the package of this validation's newest check"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
                 }
               }
             }
@@ -10463,6 +10646,18 @@
             ],
             "title": "Package Path",
             "description": "As in ValidationView; null unless written"
+          },
+          "package_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Package Sha256",
+            "description": "As in ValidationView; null unless written"
           }
         },
         "additionalProperties": false,
@@ -10479,7 +10674,8 @@
           "summary",
           "approved_at",
           "written_at",
-          "package_path"
+          "package_path",
+          "package_sha256"
         ],
         "title": "PackageView",
         "description": "The package as it would be sent now."
@@ -10525,6 +10721,37 @@
           "state"
         ],
         "title": "PointAnswerBody"
+      },
+      "PointAnswersBody": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "confirmed",
+              "proposed"
+            ],
+            "title": "State",
+            "description": "proposed: take it back, for those not answered otherwise since"
+          },
+          "point_ids": {
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,128}$"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Point Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "state",
+          "point_ids"
+        ],
+        "title": "PointAnswersBody",
+        "description": "The points that were on the screen and had no answer. All of them are saved, or none."
       },
       "PointBody": {
         "properties": {
@@ -10675,6 +10902,42 @@
             ],
             "title": "Read As",
             "description": "Untrusted: all that the demo's reader wrote, once the point is answered. Null: there is none, or it was not kept"
+          },
+          "answered": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answered",
+            "description": "False while it is proposed, and for one whose clip was removed first. Null: it is not known which of the two"
+          },
+          "clip_withdrawn": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clip Withdrawn",
+            "description": "Its clip was removed, in this check or an earlier one. Null: not known"
+          },
+          "own_look": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Own Look",
+            "description": "Still to be answered, and what looks like a password or a token was seen there, so it is not confirmed together with others"
           }
         },
         "additionalProperties": false,
@@ -10689,7 +10952,10 @@
           "start_s",
           "evidence_text",
           "edited",
-          "read_as"
+          "read_as",
+          "answered",
+          "clip_withdrawn",
+          "own_look"
         ],
         "title": "PointView",
         "description": "An integration point: something the product does with Databricks."
@@ -14118,6 +14384,18 @@
             "title": "Package Path",
             "description": "The full path of the package that was sent, in the partner's own outbox. Databricks is not told of it. Null: not sent"
           },
+          "package_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Package Sha256",
+            "description": "The fingerprint (SHA-256) of the file at package_path, as it was written. The download of it is refused unless the file still has it. Null: not sent"
+          },
           "told_databricks_at": {
             "anyOf": [
               {
@@ -14194,6 +14472,7 @@
           "demo_limit_s",
           "demo_left_s",
           "package_path",
+          "package_sha256",
           "told_databricks_at",
           "outbox_leftover",
           "work",

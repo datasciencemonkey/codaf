@@ -10,6 +10,9 @@ export interface Page {
   write: Write;
   /** Reads the validation again: a package write answers with the package, not with this. */
   read(): void;
+  /** The points of the last "Confirm the rest" (#532). They go with the page. */
+  atOnce: readonly string[];
+  setAtOnce(ids: readonly string[]): void;
   /** False once it was sent: everything is there to read, nothing to change. */
   editable: boolean;
   /** Null until read; `settingsError` says why it is still null, and `readSettings` tries again. */
