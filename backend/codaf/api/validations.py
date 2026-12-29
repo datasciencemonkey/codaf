@@ -342,6 +342,7 @@ def validation_view(
                 left_out=i.id in left_out,
             ) for i in unseen
         ],
+        unseen_digest=record.digest_of(unseen),
         facts=[
             FactView(
                 fact_id=f.id, question=f.question, value=answer["value"], reason=answer["reason"],
@@ -887,6 +888,8 @@ class ClaimsBody(_Body):
         max_length=1000, description="item_id of each line that the partner says yes to")
     left_out: list[Annotated[str, Field(pattern=_ID)]] = Field(
         max_length=1000, description="item_id of each line that they took out. It stays open")
+    digest: str = Field(
+        max_length=64, description="unseen_digest of the view that the list was drawn from")
 
 
 class CopiedQuestionBody(_Body):

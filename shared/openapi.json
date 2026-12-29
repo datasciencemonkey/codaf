@@ -7514,13 +7514,20 @@
             "maxItems": 1000,
             "title": "Left Out",
             "description": "item_id of each line that they took out. It stays open"
+          },
+          "digest": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Digest",
+            "description": "unseen_digest of the view that the list was drawn from"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "listed",
-          "left_out"
+          "left_out",
+          "digest"
         ],
         "title": "ClaimsBody",
         "description": "The list ``unseen`` as it was on the screen: each of its lines is in one of the two."
@@ -14571,6 +14578,18 @@
             "title": "Unseen",
             "description": "What the app did not see and the partner did not say yes to, in the order to show it, for one yes to all. POST .../claims takes every line, left_out or not. Nothing waits for it. Empty while a file is read and before a demo was compared. Never null"
           },
+          "unseen_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unseen Digest",
+            "description": "What the lines of unseen say. POST .../claims sends it back, and is refused if a line or its words are others by then. Never null"
+          },
           "facts": {
             "items": {
               "$ref": "#/components/schemas/FactView"
@@ -14738,6 +14757,7 @@
           "cycle",
           "items",
           "unseen",
+          "unseen_digest",
           "facts",
           "points",
           "questions",

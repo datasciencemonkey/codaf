@@ -1499,6 +1499,10 @@ class ValidationView(ValidationProgress):
         " show it, for one yes to all. POST .../claims takes every line, left_out or not. Nothing"
         " waits for it. Empty while a file is read and before a demo was compared. Never null"
     )
+    unseen_digest: str | None = Field(
+        description="What the lines of unseen say. POST .../claims sends it back, and is refused if"
+        " a line or its words are others by then. Never null"
+    )
     facts: list[FactView]
     points: list[PointView]
     questions: list[CopiedQuestionView] | None = Field(

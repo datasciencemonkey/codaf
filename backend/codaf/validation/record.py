@@ -14,7 +14,9 @@ the end of the file, check no owner: never call one with an id that came from a 
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import inspect
+import json
 import math
 import re
 import uuid
@@ -1266,6 +1268,13 @@ def plain_words(item: Item) -> str:
     return PLAIN_WORDS.get(item.title, item.title)
 
 
+def digest_of(items: Sequence[Item]) -> str:
+    """The list as it is read: each line's item and words, in order. A press names it, because an
+    update of the app can change a sentence while the page is open."""
+    lines = [[item.id, plain_words(item)] for item in items]
+    return hashlib.sha256(json.dumps(lines).encode()).hexdigest()[:16]
+
+
 def headings(items: Sequence[Item]) -> dict[str, str]:
     """Per item what it stands under. A list of five lines or fewer has no headings."""
     return {i.id: HEADINGS[i.id] for i in items if i.id in HEADINGS} if len(items) > 5 else {}
@@ -1292,11 +1301,11 @@ def _demos(now: Snapshot) -> set[str]:
 def left_out(now: Snapshot) -> set[str]:
     """The items that the partner saw in the list and took out, so that nobody asks them again. A
     demo that was not there then makes each one a question again, if it does not show it either."""
-    newest = {o["item_id"]: o for o in now.observations  # oldest first
-              if o["source"] == "partner" and o["observation"] == "unusable"}
+    # Oldest first. The last thing they said about an item has to be this one
+    newest = {o["item_id"]: o for o in now.observations if o["source"] == "partner"}
     demos = _demos(now)
     return {item_id for item_id, o in newest.items()
-            if demos <= set(o["evidence"].get("demos") or ())}
+            if o["observation"] == "unusable" and demos <= set(o["evidence"].get("demos") or ())}
 
 
 def unseen(now: Snapshot) -> list[Item]:
@@ -1326,12 +1335,13 @@ def unseen(now: Snapshot) -> list[Item]:
 
 
 async def claim_all(
-    db: DbTarget, validation_id: str, listed: Collection[str], left_out: Collection[str], *,
-    owner: str,
+    db: DbTarget, validation_id: str, listed: Collection[str], left_out: Collection[str],
+    digest: str, *, owner: str,
 ) -> None:
     """The partner's yes to the lines of ``unseen``, in one press. ``listed`` and ``left_out``
-    together are the list as it was on the screen. If it is another one now, nothing is stored, so
-    that nobody says yes to a line they did not see.
+    together are the list as it was on the screen, and ``digest`` is of its words (``digest_of``).
+    If either is another one now, nothing is stored, so that nobody says yes to a line, or to
+    words, that they did not see.
 
     What was left out stays open. It is stored as an answer that says nothing (``unusable``), so it
     counts for no status, score or package, and only keeps the page from asking again."""
@@ -1339,7 +1349,7 @@ async def claim_all(
         validation, cycle = await _lock_open(conn, validation_id, owner)
         now = (await _snapshots(conn, [validation], evidence=False))[0]
         items, yes, no = unseen(now), set(listed), set(left_out)
-        if yes & no or yes | no != {item.id for item in items}:
+        if digest != digest_of(items) or yes & no or yes | no != {item.id for item in items}:
             raise RecordError("draft_changed")
         day, demos = f"{datetime.now(UTC):%Y-%m-%d}", sorted(_demos(now))
         for item in items:
