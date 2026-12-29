@@ -8,7 +8,9 @@ Code: `score` and `can_send` in `backend/codaf/validation/status.py`, `being_rea
 
 - **A send needs what the partner says, a demo and a diagram, and waits for checks that run.** Nothing else stops it. Until
   this, the score of 60 also kept a package from going out before anybody had looked at the files. `being_read` does that
-  now, so a new kind of background row that reads a file belongs in it. A row that failed or waits for a time holds nothing.
+  now, so a new kind of background row that reads a file belongs in it. A row that failed holds nothing, nor does
+  one of a file that is paused. In a check after the first, a paused log search or code review does hold it, until it was
+  made once (`unfinished`; about 21 minutes at most for the logs).
 - **An item has the larger of two credits:** what is shown, or half for the partner's word, also when something speaks against
   it. The total is rounded once and the word has the rest, so the two parts always add up. An item that only the partner
   confirms, or only Databricks checks, is in neither.

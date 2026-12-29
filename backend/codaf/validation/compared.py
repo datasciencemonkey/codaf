@@ -601,8 +601,9 @@ def being_read(now: Snapshot) -> list[Row]:
     that waits for a sign-in; a review of the code that runs; and ``unfinished`` and ``searching``.
     No score holds a package any more, so without this one could go before anybody looked (#567).
 
-    A row that failed, or that waits for a time, holds nothing: the package says what was not
-    compared."""
+    A row that failed holds nothing, nor does one of a file that waits for a time: the package says
+    what was not compared. In a check after the first, a paused search of the logs or review of the
+    code does hold it, until each was made once (``unfinished``)."""
     if not now.is_open:
         return []
     return [*unfinished(now), *searching(now), *(
