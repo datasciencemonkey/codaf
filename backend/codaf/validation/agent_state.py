@@ -20,7 +20,12 @@ from urllib.parse import quote, urlencode
 
 import psycopg
 
-from codaf.api.validations import _package_approved, sent_path, stage_and_next_step
+from codaf.api.validations import (
+    _package_approved,
+    has_open_place,
+    sent_path,
+    stage_and_next_step,
+)
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.security.untrusted_text import clip
 from codaf.validation import compared, record
@@ -302,7 +307,7 @@ def _in_full(
         ],
         "questions_copied_from_databricks": list(_questions(now)),
         "questions_open": sum(q["answer"] is None for q in now.questions),
-        "may_be_sent": now.can_send and now.is_open,
+        "may_be_sent": now.can_send and now.is_open and not has_open_place(now),
         "package": _package(now),
     }
     if said["proposed_track"] and not said["track"]:

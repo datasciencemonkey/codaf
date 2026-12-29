@@ -698,13 +698,13 @@ async def test_the_page_says_why_an_approval_ended_when_a_question_was_added(
         await client.post(f"{ROOT}/{vid}/questions", json={"questions": [{"words": "And how?"}]})
         ended = (await shown())["approval_ended"]
         assert (ended["outbox_changed"], ended["changes"]) == (
-            False, [{"field": FIELD, "by_update": False}])
+            False, [{"field": FIELD, "by_update": False, "hides_secret": False}])
         # Both reasons at once: a send had failed, and then another outbox was chosen
         await db_conn.execute("UPDATE codaf.validation_packages SET outbox_path ="
                               " '/Volumes/main/pf/older/x.zip' WHERE state = 'approved'")
         ended = (await shown())["approval_ended"]
         assert (ended["outbox_changed"], ended["changes"]) == (
-            True, [{"field": FIELD, "by_update": False}])
+            True, [{"field": FIELD, "by_update": False, "hides_secret": False}])
 
 
 async def test_going_back_to_a_type_with_a_newer_checklist_asks_all_of_it_again(

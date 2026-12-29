@@ -19,6 +19,8 @@ Code: `backend/codaf/validation/compared.py` and `status.py`. Tests: `tests/test
   changed back goes on for the new one. If the guard also asked for the commit, that review would be thrown away and paid twice.
 - **A row without a User-Agent counts whatever the name is; one without a commit does not once the check has one.** The
   first reads what exists in the workspace. The second is for "the newest commit", which may be another one.
+- **The search for tokens (`record._texts_read`, #510) reads every stored answer**, also one that no longer counts.
+  It asks what can be seen in a file, and an older answer about the same bytes still tells that.
 - **A newest commit that could not be looked up is still a look** for `unfinished`. Otherwise the next try, which finds
   the commit, would hold the owner a second time.
 
