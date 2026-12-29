@@ -271,11 +271,16 @@ def _text_of(now: Snapshot, source: str, subject: str | None, answer: Row) -> st
 def asked_otherwise(now: Snapshot, source: str, subject: str | None) -> set[str]:
     """Items with an answer that counts, but was asked for with other words of the partner, so that
     it could be another one now. Not a settled one after a small change (#514)."""
+    return set(_other_words(now, source, subject)) - set(_after_small(now, source, subject))
+
+
+def _after_small(now: Snapshot, source: str, subject: str | None) -> dict[str, Row]:
+    """Per item the settled answer that stays, because the description changed only a little."""
     key = verdict_key(now.validation.get("expectations"))
     same = {w["sha256"] for w in now.wordings if w["verdicts"].get(key) == "small"}
     return {
-        item_id for item_id, answer in _other_words(now, source, subject).items()
-        if _text_of(now, source, subject, answer) not in same
+        item_id: answer for item_id, answer in _other_words(now, source, subject).items()
+        if _text_of(now, source, subject, answer) in same
     }
 
 
@@ -324,6 +329,11 @@ def answered(
         item_id for item_id, o in _newest(answers).items()
         if o["evidence"].get("asked_with") == asked
     }
+    # Also where all is asked, such as when points are confirmed again (#532): a small change of the
+    # description is none. Not for another reader, as without the change
+    reader = asked.rpartition(":")[2]
+    done |= {item_id for item_id, o in _after_small(now, source, subject).items()
+             if o["evidence"]["asked_with"].rpartition(":")[2] == reader}
     vain = [o for o in answers
             if o["observation"] == "unusable" and o["evidence"].get("asked_with") == asked]
     times = Counter(o["item_id"] for o in vain)

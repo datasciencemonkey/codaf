@@ -1363,7 +1363,8 @@ MIGRATION_V216_SQL: tuple[str, ...] = (
 
 MIGRATION_V217_SQL: tuple[str, ...] = (
     # #514: descriptions that were replaced, because an answer keeps only the hash of the one it was
-    # given with (`compared.text_key`). Only as long as an answer that counts was given with it.
+    # given with (`compared.text_key`). Only as long as an answer that counts was given with it:
+    # after that `words` is empty, and a row without verdicts is gone.
     # `verdicts`: by a later text and the judge (`compared.verdict_key`), what that one said of the
     # change from this text to that one, so that nobody asks twice.
     f"""

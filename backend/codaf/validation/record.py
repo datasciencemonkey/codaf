@@ -898,7 +898,8 @@ async def confirm_expectations(
                 "INSERT INTO codaf.validation_wordings (validation_id, team_id, launched_by,"
                 " factory_id, sha256, words) SELECT validation_id, team_id, launched_by,"
                 " factory_id, %s, expectations FROM codaf.validations WHERE validation_id = %s"
-                " ON CONFLICT DO NOTHING", (compared.text_key(before), validation_id),
+                " ON CONFLICT (validation_id, sha256) DO UPDATE SET words = EXCLUDED.words",
+                (compared.text_key(before), validation_id),
             )
         await conn.execute(
             "UPDATE codaf.validations SET expectations = %s, expectations_confirmed_at = NOW()"
@@ -917,7 +918,7 @@ async def replaced_descriptions(
         await _lock(conn, validation_id, owner)
         found = await _all(
             conn, "SELECT sha256, words FROM codaf.validation_wordings WHERE validation_id = %s"
-            " AND sha256 = ANY(%s)", validation_id, list(keys))
+            " AND sha256 = ANY(%s) AND words <> ''", validation_id, list(keys))
     return {w["sha256"]: w["words"] for w in found}
 
 
@@ -943,20 +944,25 @@ async def keep_verdict(
 
 async def _forget_wordings(conn: psycopg.AsyncConnection, validation_id: str) -> None:
     """Delete the earlier descriptions that no answer that counts was given with. The partner may
-    have had a reason to take one out. Call it last wherever an answer can stop counting; if such
-    an answer counts again one day, it is compared again."""
+    have had a reason to take one out. The verdicts on it stay, with hashes only, or the same text
+    would get new tries. Call it last wherever an answer can stop counting; if such an answer
+    counts again one day and has no verdict, it is compared again."""
     if await _one(
-        conn, "SELECT 1 FROM codaf.validation_wordings WHERE validation_id = %s LIMIT 1",
-        validation_id,
+        conn, "SELECT 1 FROM codaf.validation_wordings WHERE validation_id = %s AND words <> ''"
+        " LIMIT 1", validation_id,
     ) is None:
         return
     validation = await _one(
         conn, "SELECT * FROM codaf.validations WHERE validation_id = %s", validation_id)
     assert validation is not None
     now = (await _snapshots(conn, [validation], evidence=False))[0]
+    unused = (validation_id, sorted(compared.texts_in_use(now)))
     await conn.execute(
         "DELETE FROM codaf.validation_wordings WHERE validation_id = %s"
-        " AND NOT sha256 = ANY(%s)", (validation_id, sorted(compared.texts_in_use(now))))
+        " AND NOT sha256 = ANY(%s) AND verdicts = '{}'", unused)
+    await conn.execute(
+        "UPDATE codaf.validation_wordings SET words = '' WHERE validation_id = %s"
+        " AND NOT sha256 = ANY(%s)", unused)
 
 
 async def set_user_agent(db: DbTarget, validation_id: str, product: str, *, owner: str) -> None:

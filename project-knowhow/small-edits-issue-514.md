@@ -11,6 +11,11 @@ Code: `backend/codaf/validation/rewording.py` (the judge), `asked_otherwise`, `t
   never against the last one. So many small changes cannot add up to a big one unseen.
 - **Only a clear "small" keeps an answer, and only a settled one:** nothing speaks against the item, and it does not wait
   for this kind of evidence. The rest is asked again as before.
+- **A kept answer is as good as one to the same question** (`_after_small`, in `asked_otherwise` and in `answered`). Some steps
+  ask for everything that is not answered: confirming points again after taking them back (#532), or a repository again.
+  Without the second place, those compared all of it again after a small edit. An answer of another reader is not kept there.
+- **The date of a yearly check asks no judge** (#531): only saving the description does, and only for answers that count in this
+  check. An edit before the first upload has none, and does not start the review of the code either.
 - **Other spaces and line breaks are the same text:** nothing is asked again and no judge is called, also not for what is open
   or speaks against an item. `asked_with` hashes the text without them (`_plain`). An answer from before has the hash with
   them: `with_known_words` reads it as the new one as long as the text is the same. The approval still ends, because the
@@ -22,7 +27,8 @@ Code: `backend/codaf/validation/rewording.py` (the judge), `asked_otherwise`, `t
 - **A verdict counts for the model and the version of the rules that gave it.** Raise `JUDGE_VERSION` when you change a
   word of the rules; a test asks for it. Every answer kept by an old verdict is then asked about again once.
 - **An earlier text is deleted when no answer that counts was given with it** (`_forget_wordings`), in the same transaction. A new
-  place where answers stop counting has to call it. If such an answer counts again later, it is compared again. A partner
+  place where answers stop counting has to call it. The verdicts on it stay, with hashes only, so that taking a clip out and in
+  again gives no new tries, and an answer that counts again later keeps its verdict. Without one it is compared again. A partner
   who takes something out of the text and does not compare again keeps the earlier text here until then.
 - **A changed moment of no clip is not covered.** Then everything it was asked with is compared again.
 - **The verdict is not in the package.** The answer's `found_before_rewording` is, also after a big change that nobody

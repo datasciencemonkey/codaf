@@ -1042,7 +1042,8 @@ async def test_any_order_ends_like_comparing_everything_at_once(
                     await world.offered()
             # Seldom one after the other above, and each order can leave a point without a state
             await world.settle()
-            for what in roll.sample(("points at once", "remove", "taken back"), 3):
+            steps = ("points at once", "remove", "taken back", *(("words",) if small else ()))
+            for what in roll.sample(steps, len(steps)):
                 await change(what=what)
                 world.four_states(await case.now())
                 await world.offered()
