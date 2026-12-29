@@ -274,6 +274,11 @@ class World:
         under the item, or among the earlier ones, and never in both."""
         manifest, _ = build_manifest(now)
         shas = {f["file_id"]: f["sha256"] for f in manifest["files"]}
+        # A file that is here is never said to be gone, whatever it was called before (#509)
+        assert not {f["sha256"] for f in manifest["withdrawn_files"]} & set(shas.values())
+        for e in manifest["earlier_contradictions"]:
+            assert e["sha256"] is None or (e["sha256"] in shas.values()) == (e["file_id"] in shas)
+            assert e["why"] != "The file was removed." or e["sha256"] not in shas.values()
         still = {
             (i["id"], e["source"], manifest["commit_sha"] if e["source"] == "repo"
              else shas.get(e.get("file_id"), ""))
