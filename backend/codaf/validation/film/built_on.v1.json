@@ -1,0 +1,55 @@
+{
+  "parts": [
+    "Let a customer in",
+    "Show it running on Databricks",
+    "Genie and agents"
+  ],
+  "whole": {
+    "built_on.demo": "Show a walkthrough of the platform: its architecture, and what a customer sees."
+  },
+  "when": {
+    "uses_genie": "If it shows answers from Genie",
+    "is_agent": "If it is an AI agent, or a chat that acts for its users"
+  },
+  "film": {
+    "built_on.deployment.app_login": {
+      "part": "Let a customer in",
+      "film": "Show how a customer gets into the product.",
+      "rest": "The reason, if customers use Databricks directly"
+    },
+    "built_on.auth.users": {
+      "part": "Let a customer in",
+      "film": "Show a person signing in, and arriving at their own company's data.",
+      "rest": "How a person is matched to a customer"
+    },
+    "built_on.tenant_isolation": {
+      "part": "Let a customer in",
+      "film": "Show one customer trying to see another customer's data, and failing.",
+      "rest": "How customers are kept apart"
+    },
+    "built_on.core_platform": {
+      "part": "Show it running on Databricks",
+      "film": "Show the parts of the product that run on Databricks, beyond model calls."
+    },
+    "built_on.unity_catalog": {
+      "part": "Show it running on Databricks",
+      "film": "Show the product's production data in Unity Catalog as managed tables, with its access rules."
+    },
+    "built_on.cost_tags": {
+      "part": "Show it running on Databricks",
+      "film": "Show the tags on your Databricks resources, or a cost report split by customer."
+    },
+    "built_on.genie.attribution": {
+      "part": "Genie and agents",
+      "film": "Show a Genie answer in your product with its Explore in Genie link, or with “Powered by Genie” and a link to the source."
+    },
+    "built_on.genie.branding": {
+      "part": "Genie and agents",
+      "film": "Show the name “Databricks Genie” and its logo wherever the product mentions it."
+    },
+    "built_on.genie_mcp": {
+      "part": "Genie and agents",
+      "film": "Show the agent answering a question through the Genie MCP."
+    }
+  }
+}
