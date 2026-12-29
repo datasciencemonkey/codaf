@@ -181,9 +181,10 @@ _LOOK_FIRST: Final = (
 
 
 def _not_compared(now: Snapshot) -> str:
-    """What could still be compared, in one sentence at the review. It holds nothing: the package
-    says it too. Not logs that have no rows yet or no warehouse to run on: nobody is asked for
-    those. What failed twice is not named again, because the check may never work."""
+    """What could still be compared, in one sentence at the review. It holds nothing, and the
+    package says it too. Short: Approve has to stay near on a phone (#512). Nobody is asked for logs
+    that have no rows yet, or no warehouse to run on. What failed twice is not named again, because
+    the check may never work."""
     missing = [
         m for m in compared.not_compared(now) if not m["row"] or not (
             m["row"]["error_code"] in compared.NO_WAREHOUSE
@@ -193,15 +194,13 @@ def _not_compared(now: Snapshot) -> str:
     # Nothing is compared with a demo before it was read
     paused += [w for w in _readers(now, "waiting") if w["kind"] == "read_demo"]
     if any(w.get("waiting_for") == "owner" for w in paused):
-        what = "waits for a new sign-in. Reload the page to go on with it"
-    elif paused:
-        what = ("could not be compared yet, because of a temporary problem. The app tries again by"
-                f" itself within {_soon(paused)}. You can wait")
-    elif any(m["tries"] < 2 for m in missing):
-        what = "was not compared with the checklist. You can check again"
-    else:
-        return ""
-    return f" Some of your evidence {what}, or go on: the package says what was not compared."
+        return " Some of your evidence waits for a new sign-in. Reload the page, or go on."
+    if paused:
+        return (" Some of your evidence is not compared yet. The app tries again by itself within"
+                f" {_soon(paused)}. You can wait, or go on.")
+    if any(m["tries"] < 2 for m in missing):
+        return " Some of your evidence was not compared. You can check again, or go on."
+    return ""
 
 
 def _asked_otherwise(now: Snapshot) -> str:
@@ -211,10 +210,7 @@ def _asked_otherwise(now: Snapshot) -> str:
         w["state"] in ("ready", "running") or w["state"] == "waiting" and w["error_code"]
     ) for w in compared.live_rows(now)) or not compared.could_differ(now):
         return ""
-    return (
-        " Your description or a moment you added changed after your evidence was compared. You can"
-        " check again, or go on."
-    )
+    return " Your words changed after the comparison. You can check again, or go on."
 
 
 def _review(now: Snapshot) -> NextStepView:
@@ -222,9 +218,7 @@ def _review(now: Snapshot) -> NextStepView:
     step = _step("review_package")
     step.text += _not_compared(now) or _asked_otherwise(now)
     if any(q["answer"] is None for q in now.questions):
-        step.text += (
-            " A question you copied in from Databricks has no answer yet. You can answer it first."
-        )
+        step.text += " A question you copied in from Databricks has no answer yet."
     return step
 
 

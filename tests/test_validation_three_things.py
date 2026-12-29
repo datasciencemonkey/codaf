@@ -426,7 +426,7 @@ async def test_the_review_says_what_could_still_be_done_and_needs_none_of_it(
     await row("match_evidence", "waiting", "http_503")
     assert "within 5 minutes" in await review()
     await row("read_demo", "waiting", "http_503")
-    assert "temporary problem" in await review()
+    assert "tries again by itself" in await review()
     await db_conn.execute("DELETE FROM codaf.validation_work")
     await db_conn.execute("UPDATE codaf.validation_cycles SET number = 2")
     now = await _snap(db_conn, vid)
