@@ -5,6 +5,7 @@ The judge is a model on the gateway. Whatever it does not clearly call small is 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 from collections.abc import Awaitable, Callable
@@ -60,7 +61,7 @@ async def judged(answer: Any, sent: list[Any] | None = None, after: str = AFTER)
 async def test_only_a_clear_small_is_small_and_it_is_asked_once(reply: str, verdict: str) -> None:
     sent: list[Any] = []
     assert await judged(reply, sent) == verdict
-    assert [s["model"] for s in sent] == [rewording.JUDGE_MODEL]
+    assert [s["model"] for s in sent] == [compared.JUDGE_MODEL]
 
 
 @pytest.mark.parametrize("failure", [401, 403, 404, 429, 500, httpx.ReadTimeout("x")])
@@ -94,9 +95,11 @@ class Edits(World):
 
     verdict: Any = "small"
 
-    async def start(self, *clips: str, words: str = FIRST) -> record.Snapshot:
+    async def start(
+        self, *clips: str, words: str = FIRST, track: str = "delta_sharing"
+    ) -> record.Snapshot:
         self.asked: list[tuple[str, str]] = []
-        await self.case.open("delta_sharing")
+        await self.case.open(track)
         await record.confirm_expectations(self.case.db, self.case.vid, words, owner=OWNER)
         for clip in clips or ("good",):
             await self.upload("clip", clip)
@@ -185,6 +188,29 @@ async def test_spaces_and_line_breaks_need_no_model(edits: Edits) -> None:
     assert await edits.press_check() == 0
 
 
+async def test_the_update_asks_nobody_again_about_a_text_with_line_breaks(
+    case: Case, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """An answer from before kept the hash of the text with its line breaks, and no ``said``."""
+    text = "It shares\n\ntables  with OAuth"
+    edits = Edits(case, monkeypatch, lambda item, _: (
+        "contradicts" if item == PATTERNS else "supports"))
+    with monkeypatch.context() as before:
+        before.setattr(compared, "_plain", lambda text: text)
+        await edits.start(words=text)
+        await record.add_point(case.db, case.vid, title="By hand", owner=OWNER)
+        await edits.press_check()
+        hashed = package.build_manifest(await case.now())[1]
+    await case.sql("UPDATE codaf.validation_observations SET evidence = evidence - 'said'")
+    now = await case.now()
+    assert _asked_otherwise(now) is None and not record.check_would(now)
+    assert await edits.press_check() == 0
+    assert package.build_manifest(await case.now())[1] == hashed
+    await record.open_resubmit(case.db, case.vid, everything=False, owner=OWNER)
+    await edits.settle()
+    assert _asked_otherwise(await case.now()) is None
+
+
 async def test_many_small_changes_do_not_add_up_to_a_big_one(edits: Edits) -> None:
     """Each text is one word away from the last. The judge sees the text of the answers."""
     def far(before: str, after: str) -> str:
@@ -218,18 +244,20 @@ async def test_what_speaks_against_an_item_and_what_is_open_is_always_asked_agai
     open_items = {r.item.id for r in before.results
                   if r.status == "failed" or any("demo" in group for group in r.unmet)}
     assert {PATTERNS, SETUP} <= open_items
-    # The second is only a space, which takes no judge: the rule is the same
-    for text in ("It shares the tables with OAuth", "It shares the  tables with OAuth"):
-        asked: list[str] = []
+    asked: list[str] = []
 
-        async def note(item: str, _what: str, asked: list[str] = asked) -> None:
-            asked.append(item)
+    async def note(item: str, _what: str) -> None:
+        asked.append(item)
 
-        edits.during = note
-        now = await edits.reword(text)
-        assert compared.could_differ(now) == {PATTERNS, SETUP}
-        await edits.press_check()
-        assert {PATTERNS, SETUP} == set(asked)
+    edits.during = note
+    # Only a space: the same text, so nobody and nothing is asked
+    now = await edits.reword("It shares\n tables  with OAuth")
+    assert compared.could_differ(now) == set() and _asked_otherwise(now) is None
+    assert await edits.press_check() == 0 and edits.asked == []
+    now = await edits.reword("It shares the tables with OAuth")
+    assert compared.could_differ(now) == {PATTERNS, SETUP}
+    await edits.press_check()
+    assert {PATTERNS, SETUP} == set(asked)
     assert len(edits.asked) == 1
     assert _status_of(now, PATTERNS) == "failed"  # it stands until a new answer
 
@@ -294,8 +322,104 @@ async def test_the_first_verdict_on_two_texts_stays(edits: Edits) -> None:
     await edits.reword("It shares files with OAuth")
     await record.keep_verdict(
         edits.case.db, edits.case.vid, compared.text_key(FIRST),
-        compared.text_key("It shares files with OAuth"), "small", owner=OWNER)
+        "It shares files with OAuth", "small", owner=OWNER)
     assert _asked_otherwise(await edits.case.now()) is not None
+
+
+async def test_after_five_verdicts_on_one_text_the_judge_is_not_asked_again(edits: Edits) -> None:
+    """Or a partner could change a word until one try comes out as small."""
+    edits.verdict = "significant"
+    await edits.start()
+    for n in range(5):
+        await edits.reword(f"It shares files, try {n}")
+    assert len(edits.asked) == 5
+    edits.verdict = "small"
+    assert _asked_otherwise(await edits.reword("It shares files, try 6")) is not None
+    assert len(edits.asked) == 5
+    # Not by two saves at once either
+    await record.keep_verdict(
+        edits.case.db, edits.case.vid, compared.text_key(FIRST),
+        "It shares files, try 6", "small", owner=OWNER)
+    assert _asked_otherwise(await edits.case.now()) is not None
+
+
+async def test_a_verdict_holds_for_the_model_and_the_rules_that_gave_it(
+    edits: Edits, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await edits.start()
+    now = await edits.reword("It shares the tables with OAuth")
+    assert _asked_otherwise(now) is None
+    for name, value in (("JUDGE_VERSION", 99), ("JUDGE_MODEL", "another")):
+        with monkeypatch.context() as patch:
+            patch.setattr(compared, name, value)
+            assert _asked_otherwise(await edits.case.now()) is not None
+    monkeypatch.setattr(compared, "JUDGE_VERSION", 99)
+    await edits.reword("It shares the tables with OAuth")
+    assert len(edits.asked) == 2  # the new one is asked about the same texts
+
+
+async def test_the_rules_have_a_new_version_when_they_change() -> None:
+    """Raise ``compared.JUDGE_VERSION`` with the digest, or old verdicts count for new rules."""
+    sent: list[Any] = []
+    await judged('{"verdict": "small"}', sent)
+    rules = {**sent[0], "messages": sent[0]["messages"][:1], "labels": re.findall(
+        r"text \w+(?=>>>)", sent[0]["messages"][1]["content"][0]["text"])}
+    digest = hashlib.sha256(json.dumps(rules, sort_keys=True).encode()).hexdigest()[:16]
+    assert (compared.JUDGE_VERSION, digest) == (1, "4eff343b65a0b524")
+
+
+async def _kept(edits: Edits) -> set[str]:
+    return {w for w, in await edits.case.sql("SELECT words FROM codaf.validation_wordings")}
+
+
+@pytest.mark.parametrize("end", ["compared again", "removed", "another type", "yearly"])
+async def test_a_text_that_no_answer_refers_to_any_more_is_deleted(
+    edits: Edits, end: str
+) -> None:
+    db, vid = edits.case.db, edits.case.vid
+    edits.verdict = "significant"
+    await edits.start()
+    vid = edits.case.vid
+    await edits.reword("It shares files")
+    await edits.reword("It shares models")  # nothing was compared with the second text
+    assert await _kept(edits) == {FIRST}
+    if end == "compared again":
+        await edits.press_check()
+    elif end == "removed":
+        (file,) = (await edits.case.now()).files
+        await record.remove_file(db, vid, file["file_id"], owner=OWNER)
+    elif end == "another type":
+        await record.confirm_track(db, vid, "built_on", owner=OWNER)
+    else:
+        await edits.case.sql("UPDATE codaf.validation_cycles SET closed_at = NOW()")
+        await edits.case.sql("UPDATE codaf.validations SET next_check_at = NOW()")
+        assert await record.open_renewal(db, vid)
+    assert await _kept(edits) == set()
+
+
+@pytest.mark.parametrize("end", ["another source", "another commit", "a newer commit"])
+async def test_a_text_that_only_the_code_was_compared_with_goes_with_the_code(
+    edits: Edits, end: str
+) -> None:
+    await edits.start(track="connected_isv")
+    (file,) = (await edits.case.now()).files
+    db, vid = edits.case.db, edits.case.vid
+    await record.set_source(db, vid, repo="acme/a", owner=OWNER)
+    await edits.settle()
+    await record.remove_file(db, vid, file["file_id"], owner=OWNER)
+    await edits.reword("It shares files")
+    assert await _kept(edits) == {FIRST}
+    if end == "a newer commit":
+        await record.open_resubmit(db, vid, everything=False, owner=OWNER)
+        assert await _kept(edits) == {FIRST}  # its answers came along
+        (row,) = [w for w in (await edits.case.now()).work if w["kind"] == "repo_review"]
+        assert await record.resolve_commit(db, row["work_id"], "b" * 40)
+        assert await _kept(edits) == set()
+        return
+    commit = "b" * 40 if end == "another commit" else None
+    await record.set_source(
+        db, vid, repo="acme/a" if commit else "acme/b", commit_sha=commit, owner=OWNER)
+    assert await _kept(edits) == set()
 
 
 async def test_at_most_three_texts_are_judged_for_one_save(edits: Edits) -> None:
@@ -386,6 +510,8 @@ async def test_saving_the_description_asks_the_judge_as_the_owner_and_never_fail
             raise gateway.TemporaryFailure("timeout")
         return "small"
 
+    told: list[int] = []  # how often the judge had been asked when the pages were told
+    monkeypatch.setattr(validations.signals, "changed", lambda _: told.append(len(asked)))
     monkeypatch.setattr(validations.rewording, "judge", judge)
     monkeypatch.setenv("DATABRICKS_HOST", "workspace.example.com")
     async with _client(_app(db_conn)) as client:
@@ -395,7 +521,9 @@ async def test_saving_the_description_asks_the_judge_as_the_owner_and_never_fail
         now = await record.get_validation(db_conn, vid, owner=SIGNED_IN)
         assert compared.could_differ(now) == set()
         assert asked == [("It copies tables.", "It copies the tables.", HOST, "owner-token")]
+        assert told == [0, 1]  # of the text at once, and of the verdict
         view = await _ok(client, "PUT", f"/{vid}/expectations", {"text": "It fails."})
+        assert told == [0, 1, 1]
         assert view["expectations"] == "It fails."  # saved all the same
         now = await record.get_validation(db_conn, vid, owner=SIGNED_IN)
         assert compared.could_differ(now)

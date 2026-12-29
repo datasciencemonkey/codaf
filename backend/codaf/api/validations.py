@@ -1684,17 +1684,17 @@ async def mark_alert_seen(
 async def confirm_expectations(
     validation_id: Id, body: ExpectationsBody, request: Request
 ) -> ValidationView:
-    """A small change keeps the answers that are settled (#514). The judge can take some seconds:
-    the text is saved before that, and other pages hear of it afterwards."""
+    """A small change keeps the answers that are settled (#514). The judge can take some seconds, so
+    the text is saved and told before that, and told again if there is a verdict."""
     async with request_db_connection(request) as conn:
         assert conn is not None
         await record.confirm_expectations(conn, validation_id, body.text, owner=_owner(request))
     _wake_runner(request, "the owner changed something")
-    try:
-        await rewording.judge_saved(
-            partial(request_db_connection, request), validation_id, owner=_owner(request),
-            ask=partial(rewording.judge, **_access(request)))
-    finally:
+    await _changed(request, validation_id)
+    if await rewording.judge_saved(
+        partial(request_db_connection, request), validation_id, owner=_owner(request),
+        ask=partial(rewording.judge, **_access(request)),
+    ):
         await _changed(request, validation_id)
     async with request_db_connection(request) as conn:
         assert conn is not None

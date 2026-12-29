@@ -29,6 +29,7 @@ import json
 import os
 from collections import Counter
 from collections.abc import Iterable, Mapping
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Final
 
 from codaf.interfaces.main_agent import DEFAULT_MAIN_AGENT_MODEL
@@ -45,6 +46,12 @@ Row = dict[str, Any]
 # Raise it when what a reader sends to its model changes, so that "Check again" asks again. A test
 # fails until it is raised.
 READER_VERSION: Final = 2
+# Who judges a changed description (``rewording.py``). Raise the version when its rules change: a
+# verdict counts only for the model and the version that gave it. A test fails until it is raised
+JUDGE_MODEL: Final = "system.ai.claude-haiku-5-5"
+JUDGE_VERSION: Final = 1
+# How many verdicts one earlier text gets, so that nobody changes a word until one is "small"
+MAX_VERDICTS: Final = 5
 # How often one question may end in an answer that cannot be used before it is not asked again
 MAX_UNUSABLE: Final = 3
 # The proof source each kind of file is evidence for (a repo bundle is read as `repo`)
@@ -110,9 +117,27 @@ def review_model() -> str:
     return os.environ.get("CODAF_ORCHESTRATOR_MODEL") or DEFAULT_MAIN_AGENT_MODEL
 
 
+def _plain(text: str | None) -> str | None:
+    """A description with other spaces and line breaks is the same text (#514)."""
+    return None if text is None else " ".join(text.split())
+
+
 def text_key(text: str | None) -> str:
-    """A description by its words. Other spaces and line breaks are the same text (#514)."""
-    return hashlib.sha256(" ".join((text or "").split()).encode()).hexdigest()
+    return hashlib.sha256((_plain(text) or "").encode()).hexdigest()
+
+
+def verdict_key(text: str | None) -> str:
+    """Where the verdict on the change to ``text`` is kept: also by who gives it."""
+    return f"{text_key(text)}:{_judge()}"
+
+
+def _judge() -> str:
+    return f"{JUDGE_MODEL}@{JUDGE_VERSION}"
+
+
+def verdicts_given(verdicts: Mapping[str, str]) -> int:
+    """Of the judge of now."""
+    return sum(key.partition(":")[2] == _judge() for key in verdicts)
 
 
 def _moments(now: Snapshot, source: str, subject: str | None) -> tuple[list[Any], list[Any]]:
@@ -136,10 +161,32 @@ def said_with(now: Snapshot, source: str, subject: str | None) -> str:
 def asked_with(now: Snapshot, source: str, subject: str | None) -> str:
     """What a model would be asked with now about ``subject``: ``<evidence>:<words>:<reader>``."""
     own, by_hand = _moments(now, source, subject)
-    words = [now.validation.get("expectations"), by_hand]
+    words = [_plain(now.validation.get("expectations")), by_hand]
     model = review_model() if source == "repo" else EVIDENCE_MODEL
     reader = [READER_VERSION, model, now.checklist_sha256]
     return ":".join(_sha(part) for part in (own, words, reader))
+
+
+def with_known_words(now: Snapshot) -> Snapshot:
+    """``now`` with ``asked_with`` as it is written today. Before #514 it had the hash of the text
+    with its line breaks, and the update is no reason to ask anybody again."""
+    text = now.validation.get("expectations")
+    if text == _plain(text):
+        return now
+    by_hand = _moments(now, "demo", None)[1]
+    today = {_sha([text, hand]): _sha([_plain(text), hand]) for hand in ([], by_hand)}
+
+    def known(rows: list[Row], field: str) -> list[Row]:
+        found = []
+        for row in rows:
+            own, _, rest = (row[field].get("asked_with") or "").partition(":")
+            words, _, reader = rest.partition(":")
+            found.append(row if words not in today else {
+                **row, field: {**row[field], "asked_with": f"{own}:{today[words]}:{reader}"}})
+        return found
+
+    return replace(
+        now, observations=known(now.observations, "evidence"), work=known(now.work, "input"))
 
 
 def asked_the_same(asked: str, before: str, after: str) -> str:
@@ -224,8 +271,8 @@ def _text_of(now: Snapshot, source: str, subject: str | None, answer: Row) -> st
 def asked_otherwise(now: Snapshot, source: str, subject: str | None) -> set[str]:
     """Items with an answer that counts, but was asked for with other words of the partner, so that
     it could be another one now. Not a settled one after a small change (#514)."""
-    current = text_key(now.validation.get("expectations"))
-    same = {current, *(w["sha256"] for w in now.wordings if w["verdict"] == "small")}
+    key = verdict_key(now.validation.get("expectations"))
+    same = {w["sha256"] for w in now.wordings if w["verdicts"].get(key) == "small"}
     return {
         item_id for item_id, answer in _other_words(now, source, subject).items()
         if _text_of(now, source, subject, answer) not in same
@@ -234,9 +281,10 @@ def asked_otherwise(now: Snapshot, source: str, subject: str | None) -> set[str]
 
 def to_judge(now: Snapshot) -> list[str]:
     """The keys of the texts that settled answers were given with and that nobody compared with the
-    description of now, the newest answer's first."""
-    known = {text_key(now.validation.get("expectations")), *(
-        w["sha256"] for w in now.wordings if w["verdict"] is not None)}
+    description of now, the newest answer's first. Not one that had all its verdicts."""
+    key = verdict_key(now.validation.get("expectations"))
+    known = {w["sha256"] for w in now.wordings
+             if key in w["verdicts"] or verdicts_given(w["verdicts"]) >= MAX_VERDICTS}
     found: dict[str, int] = {}
     for source, subject, _ in _subjects(now):
         for answer in _other_words(now, source, subject).values():
@@ -244,6 +292,12 @@ def to_judge(now: Snapshot) -> list[str]:
             if text is not None and text not in known:
                 found[text] = max(found.get(text, 0), answer["observation_id"])
     return sorted(found, key=lambda text: -found[text])
+
+
+def texts_in_use(now: Snapshot) -> set[str]:
+    """The keys of the texts that the answers that count were given with."""
+    return {o["evidence"]["said"].partition(":")[0]
+            for o in counting(now) if o["evidence"].get("said")}
 
 
 def found_before_rewording(now: Snapshot, answer: Row) -> bool:

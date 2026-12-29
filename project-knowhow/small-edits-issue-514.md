@@ -10,16 +10,28 @@ Code: `backend/codaf/validation/rewording.py` (the judge), `asked_otherwise`, `t
 - **Each answer keeps the key of the description it was given with** (`said`), and a new text is judged against that one,
   never against the last one. So many small changes cannot add up to a big one unseen.
 - **Only a clear "small" keeps an answer, and only a settled one:** nothing speaks against the item, and it does not wait
-  for this kind of evidence. The rest is asked again as before. Other spaces and line breaks count as small without a model.
+  for this kind of evidence. The rest is asked again as before.
+- **Other spaces and line breaks are the same text:** nothing is asked again and no judge is called, also not for what is open
+  or speaks against an item. `asked_with` hashes the text without them (`_plain`). An answer from before has the hash with
+  them: `with_known_words` reads it as the new one as long as the text is the same. The approval still ends, because the
+  package has the exact text.
 - **Unsure, an error, 10 seconds without an answer, no access to the model, an unknown text: compared again.** Nothing
   waits or tries again for a verdict. The text is saved before the judge is asked.
 - **A verdict is kept for its two texts, and the first one stays**, so saving again is no way to another answer. A text
-  that differs by one more word is a new pair, and is asked about.
+  that differs by one more word is a new pair, and is asked about, up to 5 times for one earlier text (`MAX_VERDICTS`).
+- **A verdict counts for the model and the version of the rules that gave it.** Raise `JUDGE_VERSION` when you change a
+  word of the rules; a test asks for it. Every answer kept by an old verdict is then asked about again once.
+- **An earlier text is deleted when no answer that counts was given with it** (`_forget_wordings`), in the same transaction. A new
+  place where answers stop counting has to call it. If such an answer counts again later, it is compared again. A partner
+  who takes something out of the text and does not compare again keeps the earlier text here until then.
 - **A changed moment of no clip is not covered.** Then everything it was asked with is compared again.
 - **The verdict is not in the package.** The answer's `found_before_rewording` is, also after a big change that nobody
   compared again. It comes from the two texts alone, so a wrong verdict cannot hide it. It is left out when it is not so:
   a package approved before this keeps its hash. An approval ends with every change of the description, small or not.
-- Answers from before migration 217 have no `said`: they are compared again once.
+- Answers from before migration 217 have no `said`. After the next change of the words they are compared again once, and
+  carry no mark until then: the old hash also has the moments in it, so it cannot tell which of the two changed. For the
+  same reason a text with line breaks that is changed only in its spaces is compared again once for such answers.
+- **The pages in the package show the mark from layout 3 on.** Until then it is in `manifest.json` and on the screen.
 
 ## Which model (tried 2026-12-29 on 101 made-up pairs, 3 times each)
 68 of the pairs change a fact (one word, a unit, a direction, something left out of 7000 characters, text that tells the
