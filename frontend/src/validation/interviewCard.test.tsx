@@ -68,6 +68,7 @@ async function filledIn(id = "describe") {
 describe("a new validation", () => {
   it("has all 26 lines of its type on screen, shows back each one that was not ticked, and stores all with one press", async () => {
     const { api, v } = open("describe");
+    const confirm = vi.spyOn(api.validations, "confirmInterview");
     await describeIt("It cleans rows.");
     expect(button("Show the summary").disabled).toBe(true);
     expect(screen.getByText("Choose how it works with Databricks first.")).toBeTruthy();
@@ -100,6 +101,8 @@ describe("a new validation", () => {
     expect(api.fake.requests.filter((r) => /^(PUT|POST)/.test(r))).toEqual([
       "PUT /api/validations/describe/interview", "PUT /api/validations/describe/interview", "POST /api/validations/describe/interview/confirm",
     ]);
+    // Never a new check without saying so: a send in another tab at that moment has to refuse this press
+    expect(confirm.mock.calls.map(([, body]) => body.new_check)).toEqual([false]);
     expect(Object.keys(window.sessionStorage)).toEqual([]);
   });
 
