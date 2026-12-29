@@ -4,6 +4,8 @@ Postgres, with the made-up readers of ``World``."""
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections.abc import AsyncIterator, Collection
 from datetime import UTC, datetime
@@ -150,7 +152,7 @@ async def test_reaches_60_through_the_real_routes(
     for a product with the answers in ``DOES``; the more must-haves apply, the more it has to show:
 
     * Connected: the product at work with Databricks from start to finish, a person who signs in
-      with OAuth, and the guided setup. That is 3 must-haves; with yes to all 26 questions it is 8.
+      with OAuth, and the guided setup. That is 3 must-haves; with yes to more questions it is more.
     * Built On: the product at work from start to finish, that Databricks is its core, and an end
       user who signs in. That is 3 must-haves.
     * OpenSharing: the product at work with Databricks from start to finish.
@@ -374,6 +376,13 @@ async def test_it_is_empty_until_the_demo_was_compared(partner: Partner) -> None
     async def empty() -> None:
         assert (await partner.view())["unseen"] == []
 
+    async def said() -> str:
+        """Why the list is empty, though nothing is read: the step and ``not_compared`` say it."""
+        view = await partner.view()
+        assert any(n["file_id"] for n in view["not_compared"]) and view["can_send"]
+        text: str = view["next_step"]["text"]
+        return text
+
     await empty()
     await browser.ok("PUT", "/expectations", {"text": "It shares"})
     await browser.ok("PUT", "/track", {"track": "delta_sharing"})
@@ -405,6 +414,12 @@ async def test_it_is_empty_until_the_demo_was_compared(partner: Partner) -> None
     await world.case.sql("DELETE FROM codaf.validation_observations WHERE source = 'demo'"
                          " AND item_id = %s", GRANT)
     await empty()
+    assert "not compared yet. The app tries again by itself" in await said()
+    # The same if that look was never made: then the partner can ask for it
+    await world.case.sql("UPDATE codaf.validation_work SET state = 'cancelled', waiting_for = NULL,"
+                         " due_at = NULL WHERE kind = 'match_evidence'")
+    await empty()
+    assert "was not compared. You can check again, or go on" in await said()
     # Another file
     await world.case.sql("UPDATE codaf.validation_work SET state = 'failed', waiting_for = NULL,"
                          " due_at = NULL WHERE kind = 'match_evidence'")
@@ -424,6 +439,7 @@ async def test_no_list_when_nobody_looked_or_the_package_went_out(
     partner.world.says = fails
     view = await partner.three_things("delta_sharing")
     assert (view["unseen"], view["can_send"]) == ([], True)
+    assert any(n["file_id"] for n in view["not_compared"])  # what the page says in its place
     partner.world.says = partner.says
     await partner.browser.ok("POST", "/check")
     await partner.world.settle()
@@ -439,13 +455,24 @@ async def test_no_list_when_nobody_looked_or_the_package_went_out(
 def test_every_line_has_words_a_yes_fits_and_a_heading() -> None:
     items = [i for t in TRACKS for i in load_checklist(t, current_version(t))[0].items
              if i.who != "databricks"]
-    assert set(PLAIN_WORDS) <= {i.title for i in items}, "a title changed: look at its words"
+    by_id = {"built_on.genie.branding"}
+    assert set(PLAIN_WORDS) == {i.title for i in items} | by_id, "a title changed: see its words"
     assert set(HEADINGS) == {i.id for i in items}
     for item in items:
         words = record.plain_words(item)
-        quoted = f'Confirmed in the list after the demo, 2026-12-29: "{words}".'
-        assert len(quoted) <= 160, item.id  # what the page for Databricks shows of an answer
+        assert len(words) <= 225, item.id  # about four lines on a phone
         assert not re.search(r"  |[-(] |\.$", words), item.id
+    # A line names each part of its question. If one changed, look at its words, then at this
+    asked = json.dumps(sorted((i.id, i.question) for i in items))
+    assert hashlib.sha256(asked.encode()).hexdigest()[:16] == "5d8d1f3e91701ff0"
+
+
+def test_one_title_can_stand_for_two_questions() -> None:
+    connected, built_on = (
+        record.plain_words(next(i for i in load_checklist(t, current_version(t))[0].items
+                                if i.id.endswith(".genie.branding")))
+        for t in ("connected_isv", "built_on"))
+    assert "Powered by Genie" in connected and "Powered by Genie" not in built_on
 
 
 def test_the_order_is_by_heading_and_must_haves_first() -> None:
