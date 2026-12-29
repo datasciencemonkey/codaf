@@ -40,7 +40,8 @@ Code: `backend/codaf/validation/readable.py`, `build_manifest` in `package.py`. 
   those for plain words. There are no links, not even to the files in the zip: in the app they would lead nowhere.
 - **In the app the page is untrusted.** Show `pages[].html` only in a frame with an empty `sandbox`.
 - **The words of the yes or no questions are from the checklist version that the manifest names** (`_asked_in`), when the page
-  is made. That file is never edited, so an update changes no approved page. The id stands beside them.
+  is made. That file is never edited, so an update changes no approved page. The id stands beside them. A checklist that this version of the app does not
+  have, or a name without a version number, gives a page with ids only (#503).
 - **What the partner typed is never a heading.** A product can be called "Databricks has approved this", so names
   stand under a label that says whose words they are. A new field with a name needs the same.
 - **Each must-have is accounted for on the evidence page:** listed by what is missing or speaks against it, or covered by the
