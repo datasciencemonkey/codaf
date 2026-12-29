@@ -10020,10 +10020,11 @@
             "enum": [
               "text",
               "name",
+              "said",
               "strong"
             ],
             "title": "Kind",
-            "description": "name: untrusted, a name or somebody's words within the sentence"
+            "description": "said: untrusted, the partner's words or the name of a file. Show it so that it cannot read as the app's words. name: from the checklist or the record"
           }
         },
         "additionalProperties": false,

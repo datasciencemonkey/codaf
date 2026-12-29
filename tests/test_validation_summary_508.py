@@ -16,6 +16,7 @@ from psycopg_pool import AsyncConnectionPool
 
 import test_validation_package_w7 as w7
 from codaf.validation import package, readable, record
+from codaf.validation.checklist import CHECKLIST_DIR, load_ref
 from test_validation_package_w7 import (
     COMMIT,
     OWNER,
@@ -43,7 +44,9 @@ Sample = Callable[[Any], Any]
 def _said(manifest: dict[str, Any]) -> dict[str, str]:
     """Each row of the summary by its title, as somebody reads it. A fold is in brackets."""
     def text(parts: list[dict[str, str]]) -> str:
-        return "".join(part["text"] for part in parts)
+        # The box that the page puts around the partner's words
+        return "".join(
+            f"<{part['text']}>" if part["kind"] == "said" else part["text"] for part in parts)
 
     rows = package.summary_of(manifest)
     assert rows is not None
@@ -180,10 +183,11 @@ async def test_an_honest_strong_package_has_a_short_calm_summary(pool: Any) -> N
     assert said[PAPER] == "None."  # its setup documents are the proof that is asked for
     assert said["The checklist"] == "connected_isv@1 is a draft. Its items can still change."
     assert said[OFF].startswith(
-        "25, with nothing about them in the evidence. Reason for each: “Not part of Sync”.\n"
+        "25, with nothing about them in the evidence. The partner's reason for each:"
+        " <Not part of Sync>.\n"
         "Lakebase connections carry your name; ")
-    assert ("Does the product connect with JDBC? (uses_jdbc) No, because “Not part of Sync”. It"
-            " took off: The current Databricks JDBC driver") in said[OFF]
+    assert ("Does the product connect with JDBC? (uses_jdbc) No. The partner's reason: <Not"
+            " part of Sync>. It took off: The current Databricks JDBC driver") in said[OFF]
 
 
 async def test_a_weak_honest_package_names_what_is_open(pool: Any) -> None:  # noqa: F811
@@ -192,7 +196,7 @@ async def test_a_weak_honest_package_names_what_is_open(pool: Any) -> None:  # n
         "The app found nothing that shows: Unattended work signs in with OAuth / A guided setup",
         "There is only the partner's word for: Works without admin rights"]
     assert said[AGAINST] == (
-        "Before, and it no longer counts: Document: old-guide.pdf (not in this package) spoke"
+        "Before, and it no longer counts: Document: <old-guide.pdf> (not in this package) spoke"
         " against People sign in with OAuth Must have, in check 1. The file was removed.")
     assert OTHERS not in said and "nothing about them in the evidence" in said[OFF]
 
@@ -202,11 +206,14 @@ async def test_a_no_that_the_evidence_is_about_is_marked(pool: Any) -> None:  # 
     assert (await _snap(pool, vid)).score == 100
     said = _said((await _manifest(pool, vid))[0])
     assert said[OFF] == (
-        "There is evidence about: Writes to managed tables by default. No to “Does the product"
-        " load data into Databricks?”, because “Not in scope”. Evidence: Demo: demo.mp4, at 0:30"
-        " to 0:41 / Named Databricks Genie, with the logo. No to “Does the product show answers"
-        " from Genie?”, because “Not in scope”. Evidence: Demo: demo.mp4, at 1:10 to 1:15, which"
-        " speaks against it")
+        "There is evidence about: Writes to managed tables by default. No to: Does the product load"
+        " data into Databricks? The partner's reason: <Not in scope>. Evidence: Demo: <demo.mp4>,"
+        " at 0:30 to 0:41 / Named Databricks Genie, with the logo. No to: Does the product show"
+        " answers from Genie? The partner's reason: <Not in scope>. Evidence: Demo: <demo.mp4>, at"
+        " 1:10 to 1:15, which speaks against it")
+    assert said["Other demo points"] == (
+        "1 that the app's reader saw and the partner did not confirm, at 0:09 in <demo.mp4>."
+        " Listed below.")
     # Only looked for and not found is no evidence about it
     others = _unfolded(said[OTHERS])
     assert "Genie answers show where they came from" in others
@@ -215,7 +222,7 @@ async def test_a_no_that_the_evidence_is_about_is_marked(pool: Any) -> None:  # 
     assert "After a No, the app compares nothing with the items that it takes off." in said[
         NOT_COMPARED]
     assert said[PAPER].startswith("Nothing seen in a demo, in the logs or in the code shows these:"
-                                  " People sign in with OAuth Must have: Document: security-white")
+                                  " People sign in with OAuth Must have: Document: <security-white")
     assert "Written setup documents" not in said[PAPER]  # it asks for nothing but a document
 
 
@@ -253,16 +260,16 @@ async def test_what_was_removed_before_a_no_is_evidence_about_it_too(
     await record.set_fact(db_conn, vid, "uses_genie", False, "x" * 400, owner=OWNER)
     rows = _said((await _manifest(db_conn, vid))[0])
     said = rows[OFF]
-    assert ("Links in Genie answers still work. No to “Does the product show answers from Genie?”,"
-            f" because “{'x' * 160}…”. Evidence: ") in said
-    assert "Demo: genie.mp4 (not in this package), which spoke against it in check 1" in said
+    assert ("Links in Genie answers still work. No to: Does the product show answers from Genie?"
+            f" The partner's reason: <{'x' * 160}…>. Evidence: ") in said
+    assert "Demo: <genie.mp4> (not in this package), which spoke against it in check 1" in said
     assert "x" * 400 in rows[OTHERS]  # the whole reason is on the fold
 
 
 def _with(**given: Any) -> dict[str, str]:
     from test_validation_readable_450 import MANIFEST
-    manifest = {**MANIFEST, "pages": {"layout": readable.LAYOUT}, **given}
-    return _said(manifest)
+    manifest = {**MANIFEST, **given}
+    return _said({**manifest, "pages": readable.listed(manifest, package._terms(manifest))})
 
 
 def test_a_long_list_is_folded_after_the_first_ones() -> None:
@@ -285,7 +292,8 @@ def test_what_a_no_took_off_is_not_also_named_for_having_only_a_document() -> No
 def test_a_withdrawn_file_is_told_of_once() -> None:
     from test_validation_readable_450 import MANIFEST
     (gone,) = MANIFEST["withdrawn_files"]
-    assert "old.png, which the partner withdrew, spoke against Title of i.seen" in _with()[AGAINST]
+    assert "<old.png>, which the partner withdrew, spoke against Title of i.seen" in _with()[
+        AGAINST]
     earlier = {**MANIFEST["earlier_contradictions"][0], "name": "old.png", "sha256": gone["sha256"],
                "items": [{"id": "i.seen", "title": "T", "must_pass": True, "moments": []}]}
     said = _with(earlier_contradictions=[earlier])[AGAINST]
@@ -306,6 +314,10 @@ async def test_a_package_approved_before_the_summary_keeps_its_approval_and_page
     with zipfile.ZipFile(io.BytesIO(volumes.writes[0][1])) as sent:
         assert json.loads(sent.read("manifest.json")) == approved
         assert "In short" not in sent.read("read-first.html").decode()
+    # Nor does it say what is on a page that this version cannot make again
+    now = (await _manifest(pool, vid))[0]
+    assert package.summary_of(now) is not None
+    assert package.summary_of({**now, "score": 1}) is None
     # Its first page has no summary, so the approval page does not say that it has
     assert package.summary_of(approved) is None and package.pages_of(approved) is not None
 
@@ -334,6 +346,8 @@ async def test_the_first_screen_of_a_laptop_has_what_matters_in_real_chrome(
                 await page.set_content(pages["read-first.html"])
                 rows = await page.locator(".row").all()
                 last = await rows[-1].bounding_box()
+                assert await page.get_by_text("nothing was compared again").count() == (
+                    manifest["cycle_number"] - 1)
                 assert last is not None and last["y"] + 40 < 768, manifest["product_name"]
                 tops.add("".join([await row.inner_text() for row in rows[:-1]]))
                 # A fold works without a script, and is open on paper
@@ -347,3 +361,26 @@ async def test_the_first_screen_of_a_laptop_has_what_matters_in_real_chrome(
         finally:
             await browser.close()
     assert len(tops) == 4  # each can be told from the others
+
+
+def test_a_must_have_that_only_databricks_checks_is_not_called_proven() -> None:
+    """No checklist has one yet. The sentence about all the others would not be true for it."""
+    from test_validation_readable_450 import _item
+    said = _with(items=[_item("i.db", "databricks"), _item("i.ok", "verified")], claims=[])[OPEN]
+    assert said.startswith("The app cannot check these, only Databricks can: Title of i.db\nEvery"
+                           " other must-have has each")
+
+
+def test_a_checklist_is_changed_only_under_a_new_version() -> None:
+    """The page says that a checklist is a draft, and that comes from its file. To approve one, or
+    to change anything else in it, add the next version and pin it here. In place, it would end the
+    approvals of packages made with it."""
+    pinned = {
+        "built_on@1": ("draft", "0588c932515296e7"),
+        "connected_isv@1": ("draft", "6aae7feb0346101b"),
+        "delta_sharing@1": ("draft", "9b50e467e224847c"), "mcpm@1": ("draft", "0b6768892ff962c7"),
+        "mcpm@2": ("draft", "9967f7ce974778c3"),
+    }
+    refs = {p.stem.replace(".v", "@") for p in CHECKLIST_DIR.glob("*.json")}
+    found = {ref: load_ref(ref) for ref in refs}
+    assert {ref: (one.status, sha256[:16]) for ref, (one, sha256) in found.items()} == pinned
