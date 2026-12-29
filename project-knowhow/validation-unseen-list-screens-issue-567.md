@@ -11,10 +11,13 @@ Tests: `unseenList.test.tsx` and the validation journey. The server's half: `uns
   anything else is different, the page says "Something changed" as for any other change. Until the new package is read,
   Approve says "Adding your answers".
 - **The page notes what is said yes to before it saves,** because the stream can bring the new package before the answer does.
-- **A press sends the list that the partner began to read,** its lines and its digest (`begun`), and not the one on screen. The
-  lines follow the page, so one can come in the moment before the press. The server then refuses it, the page shows the new
-  list with "New" at the new lines, and the next press counts. Only after 0.4 s (`ON_ITS_WAY_MS`), so that a
-  press on its way when the refusal brings the new list is refused too.
+- **A press sends the list that the partner read,** its lines and its digest (`begun`), and not the one on screen. The lines
+  follow the page, so one can come in the moment before the press: the server then refuses it. A new list counts as read once
+  it was in sight for 0.4 s (`ON_ITS_WAY_MS`) with a note and "New" at its new lines, so that nobody has to press twice. The
+  time runs only while the page is visible and starts again with each change. The same holds for a list in the reply to a yes.
+- **The digest does not say who took a line out,** so the lines that are asked are compared too (another tab can change that).
+- **A button that is off while busy loses the focus,** in Chrome to the page itself. After a refusal it gets it back, and a key
+  that is held down presses nothing.
 - **A list in a newly drawn step is read anew.** When files are compared again the page leaves the review step and comes back.
 - **A lost reply is not a "no".** With no answer (status 0 or 5xx) and the lines gone, the page says that it may have been saved.
 - **`changedBesides` knows what a yes does to a status:** open and unclear become claimed, and nothing else moves (`status.py`).
