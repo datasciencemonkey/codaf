@@ -21,12 +21,16 @@ export interface Choice {
   by: string;
   inStep: boolean;
   reason?: string;
+  /** As in `Kept`. */
+  saving?: boolean;
 }
 export type Choices = Readonly<Record<string, Choice>>;
 
 interface Kept {
   name: string;
   place: Place;
+  /** Its form went while something was being saved, so this may be saved already: the page can hear of a save before its reply. */
+  saving?: boolean;
 }
 
 /** The next step: its forms go when the server moves on, not when the partner does. */
@@ -37,6 +41,8 @@ const choices = new Map<string, Choices>();
 const forms = new Map<string, Map<object, { inStep: boolean }>>();
 /** The kept texts with no form on screen. Remembered like the texts themselves: a reload loses neither. */
 const texts = new Map<string, readonly Kept[]>();
+/** Saves without an answer yet. */
+const writes = new Map<string, number>();
 const NONE: Choices = {};
 let version = 0;
 const listeners = new Set<() => void>();
@@ -50,6 +56,22 @@ const tell = () => {
   listeners.forEach((heard) => heard());
 };
 const useAll = () => useSyncExternalStore(listen, () => version);
+
+const isSaving = (id: string) => (writes.get(id) ?? 0) > 0;
+
+/** Around every write: until it is answered nobody can say that what went with its form is not saved. */
+export async function whileSaving<T>(id: string, work: Promise<T>): Promise<T> {
+  writes.set(id, (writes.get(id) ?? 0) + 1);
+  try {
+    return await work;
+  } finally {
+    // The form that saved takes its text off the list first
+    window.setTimeout(() => {
+      writes.set(id, writes.get(id)! - 1);
+      tell();
+    }, 0);
+  }
+}
 
 const draftKey = (name: string) => `pf-val-draft:${name}`;
 const listKey = (id: string) => `pf-val-left:${id}`;
@@ -94,9 +116,10 @@ function put(id: string, next: Choices) {
 
 export const choose = (id: string, factId: string, value: boolean, by: string, inStep: boolean) => put(id, { ...choicesOf(id), [factId]: { value, by, inStep } });
 
-/** Takes away the choice for a question, if it is still the one made in this form. */
+/** Takes away the choice for a question, if it is still the one made in this form, or in none since. */
 export function drop(id: string, factId: string, by: string) {
-  if (choicesOf(id)[factId]?.by !== by) return;
+  const choice = choicesOf(id)[factId];
+  if (!choice || ![by, ""].includes(choice.by)) return;
   const { [factId]: _, ...rest } = choicesOf(id);
   put(id, rest);
 }
@@ -104,11 +127,11 @@ export function drop(id: string, factId: string, by: string) {
 /** The form with this choice is gone, and nobody saved it or gave it up. */
 export function leave(id: string, factId: string, by: string, reason: string) {
   const choice = choicesOf(id)[factId];
-  if (choice?.by === by) put(id, { ...choicesOf(id), [factId]: { value: choice.value, by: "", inStep: false, reason } });
+  if (choice?.by === by) put(id, { ...choicesOf(id), [factId]: { value: choice.value, by: "", inStep: false, reason, saving: isSaving(id) } });
 }
 
 export function takeOver(id: string, factIds: readonly string[], by: string, inStep: boolean) {
-  put(id, Object.fromEntries(Object.entries(choicesOf(id)).map(([f, c]) => [f, factIds.includes(f) ? { ...c, by, inStep } : c])));
+  put(id, Object.fromEntries(Object.entries(choicesOf(id)).map(([f, c]) => [f, factIds.includes(f) ? { ...c, by, inStep, saving: false } : c])));
 }
 
 export function useChoices(id: string): Choices {
@@ -146,7 +169,8 @@ const placeKey = (p: Place) => [p.kind, "item" in p ? p.item : "", "way" in p ? 
 export function useLeft(id: string, view: ValidationView): Left[] {
   useAll();
   const kept = new Map<string, Left>();
-  for (const { place } of textsOf(id)) {
+  for (const { place, saving } of textsOf(id)) {
+    if (saving && isSaving(id)) continue;
     const key = placeKey(place);
     kept.set(key, {
       key, place,
@@ -159,7 +183,7 @@ export function useLeft(id: string, view: ValidationView): Left[] {
   }
   const chosen = view.facts.flatMap((f): Left[] => {
     const choice = choicesOf(id)[f.fact_id];
-    return choice?.by === "" && f.value === null
+    return choice?.by === "" && f.value === null && !(choice.saving && isSaving(id))
       ? [{ key: f.fact_id, place: null, chose: { question: f.question, value: choice.value }, forget: () => drop(id, f.fact_id, "") }]
       : [];
   });
@@ -187,7 +211,7 @@ export function useUnsaved(name = "", place: Place | null = null, filled = true)
     return () => {
       if (!mine().delete(me)) return;
       const { place, filled } = now.current;
-      if (name && place && filled) putTexts(id, [...textsOf(id).filter((t) => t.name !== name), { name, place }]);
+      if (name && place && filled) putTexts(id, [...textsOf(id).filter((t) => t.name !== name), { name, place, saving: isSaving(id) }]);
       else tell();
     };
   }, [id, inStep, name]);
@@ -199,9 +223,11 @@ export function useUnsaved(name = "", place: Place | null = null, filled = true)
     },
     clear() {
       forms.get(id)?.delete(form.current);
+      // The page can move on before the reply to the save: then the form is gone, and its text on the list
+      if (name && textsOf(id).some((t) => t.name === name)) putTexts(id, textsOf(id).filter((t) => t.name !== name));
       tell();
     },
-  }), [id, inStep]);
+  }), [id, inStep, name]);
 }
 
 /** A press on the line: the form that has the text next opens itself, and calls `done`. */

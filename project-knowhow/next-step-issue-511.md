@@ -16,3 +16,5 @@ description: The next step (#511) - where a refused first file is said, how the 
 - **A yes or no goes on in the next form with its question**, with its reason, when its form goes without a save. "Skip these" gives it up. It lasts
   as long as the page; a text lasts as long as the tab.
 - **After a send nothing can be written**, so the line has no way back then, and says that it is not in the package.
+- **The page can hear of a save before the reply to it**, from the signal, and the step then goes while its form still waits. Such a text is on the
+  list, but not named, until every write is answered (`whileSaving`); `clear` takes it off. The journey failed one time in six on this.

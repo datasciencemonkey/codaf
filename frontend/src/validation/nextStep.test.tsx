@@ -1,8 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi } from "../api/fake";
 import { noEvidence, type FakeValidation } from "../api/fake/validations.fake";
+import { ApiError } from "../api/views";
 import { FloorShell } from "../floor/FloorShell";
 import { SENT } from "./words";
 
@@ -170,6 +171,29 @@ describe("something that is not saved, when the check moves on by itself", () =>
     await press("Save what you said");
     await waitFor(() => expect(screen.queryByLabelText("In your own words")).toBeNull());
     expect([line(), stage()]).toEqual([null, "Prove"]); // where they went themselves
+  });
+
+  it.each([
+    ["the reply comes late", false],
+    ["it was refused after all", true],
+  ])("says nothing of what is being saved when the page moves on before the reply: %s", async (_how, refused) => {
+    const { api } = open("describe", "validations");
+    let answer = () => {};
+    const save = api.validations.setExpectations;
+    vi.spyOn(api.validations, "setExpectations").mockImplementationOnce(async (...a) => {
+      const saved = await save(...a);
+      await new Promise<void>((done) => (answer = done));
+      if (refused) throw new ApiError(504, "Gateway timeout");
+      return saved;
+    });
+    type(await screen.findByLabelText("What it does with Databricks"), "It reads tables.");
+    await press("Save the description");
+    await heading(/^Upload a recording/); // from the signal, not from the reply
+    expect(line()).toBeNull();
+    await act(async () => answer());
+    await act(async () => new Promise((done) => setTimeout(done, 5)));
+    if (refused) expect(line()!.textContent).toContain("You wrote something for your description");
+    else expect([line(), Object.keys(window.sessionStorage)]).toEqual([null, []]);
   });
 
   it("never holds the page after a send, says that the text is not in the package, and is gone once it is given up", async () => {
