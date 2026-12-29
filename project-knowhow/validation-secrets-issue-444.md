@@ -24,7 +24,7 @@ Code: `secret_in` and `SECRET_SHAPES` in `backend/codaf/validation/file_checks.p
   `PWD=`. After `token`, `secret`, `Bearer`, `AccountKey` and `SharedAccessKey` too (#510), but these are
   ordinary words, so a value made of words and a few digits passes there (`token: refreshed2hourly`). The
   price, measured on random tokens: 3% of those with 20 letters and digits pass, 0.06% with 43. Most of
-  them have no digit. Paging and form tokens (`next_page_token`, `csrf_token`) are left alone on purpose. A plain password such as `Summer2024` after `secret:` passes too.
+  them have no digit. Paging and form tokens (`next_page_token`, `cursorToken`, `csrf_token`) are left alone on purpose, but only as one name: `Settings page token: ...` is found. A plain password such as `Summer2024` after `secret:` passes too.
 - **It does not know:** a password without a label or without both a letter and a digit, one under 8
   characters (6 in a URL), tokens of other services without a label, and anything split, encoded or hidden.
   Pdfs, pictures and videos are only looked at through what a reader wrote down; the partner is asked to look.
