@@ -201,21 +201,65 @@ def answered(
     }
 
 
+def goes_on(now: Snapshot, given: Mapping[str, Any]) -> bool:
+    """The part of ``still_counts`` that the runner also asks the database, before a row starts and
+    at each of its writes (``runner._LIVE``; a test holds the two together). A row of another
+    checklist or of a file that is gone ends there. One that reads an older name or source may
+    end: what it finds is stored, and counts again if the partner goes back."""
+    gone = {f["file_id"] for f in now.files if f["state"] in ("removed", "rejected")}
+    return given.get("checklist") in (None, now.cycle["checklist"]) and (
+        given.get("file_id") not in gone)
+
+
+def same_code(cycle: Mapping[str, Any], given: Mapping[str, Any]) -> bool:
+    """Whether a review reads the code of this check. One without a commit is for the newest, so
+    it is another one as soon as the check has a commit."""
+    return (given.get("repo"), given.get("file_id"), given.get("commit_sha")) == (
+        cycle["repo"], cycle["source_file_id"], cycle["commit_sha"])
+
+
+def still_counts(now: Snapshot, kind: str, given: Mapping[str, Any]) -> bool:
+    """Whether a background row (its kind and ``input``) is about what is there now: the
+    checklist, the file, the repository, the commit and the User-Agent. The one place that decides
+    it, for the step, the agent, the runner and the package. A row that failed, waits or runs for
+    anything else owes nothing, and nobody is told about it.
+
+    What a row does not name says nothing against it: a search for no User-Agent reads what exists
+    in the workspace, whatever the name is. Only the commit is another matter (``same_code``).
+    """
+    if not goes_on(now, given):
+        return False
+    if kind == "repo_review":
+        return same_code(now.cycle, given)
+    if kind == "log_check":
+        return given.get("user_agent") in (None, now.basis.user_agent_product)
+    if kind == "propose_track":
+        return now.cycle["checklist"] is None  # nobody needs a suggestion once the type is there
+    return kind == "check_file" or given.get("file_id") in (None, *now.basis.checked_files)
+
+
+def newest_rows(now: Snapshot) -> list[Row]:
+    """Of the rows that still count, the newest for each piece of work. It took over from the ones
+    before it, whatever became of them."""
+    newest = {
+        (w["kind"], w["input"].get("file_id")): w for w in now.work  # oldest first
+        if w["state"] != "cancelled" and still_counts(now, w["kind"], w["input"])
+    }
+    return list(newest.values())
+
+
 def _reads(now: Snapshot, kind: str, given: Mapping[str, Any]) -> tuple[str, str | None] | None:
     """The source and subject of a row, or None if what it reads no longer counts."""
-    if given.get("checklist") not in (None, now.cycle["checklist"]):
+    if kind == "log_check":  # one for an older name may end, as ``goes_on`` says
+        return ("log", None) if goes_on(now, given) else None
+    if not still_counts(now, kind, given):
         return None
-    if kind == "log_check":
-        return "log", None
     if kind == "repo_review":
-        code = (given.get("repo"), given.get("file_id"))
-        if code != (now.cycle["repo"], now.cycle["source_file_id"]):
-            return None
         return "repo", now.cycle["commit_sha"]
     if kind not in ("match_evidence", "read_diagram"):
         return None
     for file in now.files:
-        if file["file_id"] == given.get("file_id") and file["state"] == "checked":
+        if file["file_id"] == given.get("file_id"):
             source = source_of(file)
             return (source, file["file_id"]) if source else None
     return None
@@ -253,13 +297,11 @@ def unfinished(now: Snapshot) -> list[Row]:
         return []
     rows: dict[str, list[Row]] = {}
     for w in now.work:  # oldest first
-        given = w["input"]
-        if (
-            w["kind"] in ("log_check", "repo_review") and w["state"] != "cancelled"
-            and _reads(now, w["kind"], given) is not None
-            and given.get("user_agent") in (None, now.validation["user_agent_product"])
-            and given.get("commit_sha") in (None, now.cycle["commit_sha"])
-        ):
+        if w["kind"] not in ("log_check", "repo_review") or w["state"] == "cancelled":
+            continue
+        # A newest commit that could not be looked up was a look too, also once another row did
+        commit = w["input"].get("commit_sha") or now.cycle["commit_sha"]
+        if still_counts(now, w["kind"], {**w["input"], "commit_sha": commit}):
             rows.setdefault(w["kind"], []).append(w)
     owed = []
     for its in rows.values():
@@ -327,9 +369,8 @@ def not_compared(now: Snapshot) -> list[Row]:
         rows = [
             w for w in now.work
             if w["state"] != "cancelled"
+            and still_counts(now, w["kind"], w["input"])
             and _reads(now, w["kind"], w["input"]) == (source, subject)
-            # A search of the logs for an older name says nothing about this one
-            and w["input"].get("user_agent") in (None, now.validation["user_agent_product"])
         ]
         for r in now.results:
             item_id = r.item.id

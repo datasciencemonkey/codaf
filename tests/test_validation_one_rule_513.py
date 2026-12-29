@@ -78,8 +78,6 @@ DISAGREES = {
     *(("agent", change, row) for change, (_, over) in CHANGES.items() for row in over),
     # Its items are of another checklist, but it still says that they are owed
     *(("runner", "checklist", row) for row in WITH_ITEMS),
-    # An older commit's failure stands for the new one
-    *(("package", "commit", row) for row in ("code", "newest code", "bundle")),
     # A search without a name does not depend on the name
     *(("step", change, "logs without a name") for change in CHANGES if change != "checklist"),
     # A refused bundle that is still named as the source
@@ -230,3 +228,102 @@ def test_the_page_and_the_search_know_the_same_two_codes() -> None:
     source = inspect.getsource(log_checks)
     assert set(re.findall(r'TemporaryFailure\("(\w*warehouse\w*)"', source)) == set(CODES)
     assert set(compared.NO_WAREHOUSE) == set(CODES)
+
+
+# --- What each place got wrong ----------------------------------------------------------------
+
+
+async def _row(conn: Any, vid: str, name: str, kind: str, state: str, **given: Any) -> None:
+    now = await record.get_validation(conn, vid, owner=OWNER)
+    await conn.execute(
+        "INSERT INTO codaf.validation_work (work_id, cycle_id, team_id, launched_by, kind, state,"
+        " error_code, input, leader_epoch) VALUES (%s, %s, 'default', %s, %s, %s, %s, %s, %s)",
+        (name, now.cycle["cycle_id"], OWNER, kind, state,
+         "http_400" if state == "failed" else None, json.dumps({"target": name, **given}),
+         1 if state == "running" else None))
+
+
+async def test_failures_of_an_older_commit_are_no_tries_of_the_new_one(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """Two of them let the package go out before anybody was asked to try the new commit."""
+    vid = await _ready(db_conn)
+    await record.set_source(db_conn, vid, repo="acme/sync", commit_sha=OLD, owner=OWNER)
+    await db_conn.execute("DELETE FROM codaf.validation_work")
+    old = {**CODE, "item_ids": [SET_BY]}
+    await _row(db_conn, vid, "w1", "repo_review", "failed", **old)
+    await _row(db_conn, vid, "w2", "repo_review", "failed", **old)
+
+    async def tries() -> int:
+        now = await record.get_validation(db_conn, vid, owner=OWNER)
+        return next(m["tries"] for m in compared.not_compared(now)
+                    if (m["item_id"], m["source"]) == (SET_BY, "repo"))
+
+    assert await tries() == 2
+    await db_conn.execute(_CYCLE + "commit_sha = %s", (NEW,))
+    assert await tries() == 0
+    await _row(db_conn, vid, "w3", "repo_review", "failed", **{**old, "commit_sha": NEW})
+    assert await tries() == 1
+
+
+async def test_a_failed_review_of_an_older_commit_does_not_settle_changed_words(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    vid = await _ready(db_conn)
+    await record.set_source(db_conn, vid, repo="acme/sync", commit_sha=NEW, owner=OWNER)
+    await db_conn.execute("DELETE FROM codaf.validation_work")
+    now = await record.get_validation(db_conn, vid, owner=OWNER)
+    await _observe(db_conn, vid, SET_BY, "repo", NEW, "supports",
+                   asked_with=compared.asked_with(now, "repo", NEW))
+    await record.confirm_expectations(db_conn, vid, "Other words", owner=OWNER)
+    now = await record.get_validation(db_conn, vid, owner=OWNER)
+    assert compared.could_differ(now) == {SET_BY}
+    asked = {"item_ids": [SET_BY], "asked_with": compared.asked_with(now, "repo", NEW)}
+    await _row(db_conn, vid, "w1", "repo_review", "failed", **CODE, **asked)
+    now = await record.get_validation(db_conn, vid, owner=OWNER)
+    assert compared.could_differ(now) == {SET_BY}  # it was the older commit
+    await _row(db_conn, vid, "w2", "repo_review", "failed", **{**CODE, "commit_sha": NEW}, **asked)
+    now = await record.get_validation(db_conn, vid, owner=OWNER)
+    assert compared.could_differ(now) == set()
+
+
+async def test_the_progress_leaves_out_what_no_longer_counts(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    vid = await _ready(db_conn)
+    await db_conn.execute("DELETE FROM codaf.validation_work")
+    await record.set_source(db_conn, vid, repo="acme/sync", commit_sha=NEW, owner=OWNER)
+    await db_conn.execute("DELETE FROM codaf.validation_work")
+    await _row(db_conn, vid, "w1", "repo_review", "running", **{**CODE, "item_ids": [SET_BY]})
+    await _row(db_conn, vid, "w2", "log_check", "ready", user_agent="Older", item_ids=[FORMAT])
+
+    async def progress() -> tuple[int, int] | None:
+        return (await record.get_validation(db_conn, vid, owner=OWNER)).comparison
+
+    assert await progress() is None
+    await _row(db_conn, vid, "w3", "log_check", "ready", user_agent=AGENT, item_ids=[FORMAT])
+    assert await progress() == (0, 1)
+
+
+@pytest.mark.parametrize("looked_up", [False, True])
+async def test_a_commit_that_could_not_be_looked_up_was_a_look(
+    db_conn: psycopg.AsyncConnection, looked_up: bool
+) -> None:
+    """In a later check: the next try, which finds the commit, must not hold the owner again."""
+    vid = await _ready(db_conn)
+    await db_conn.execute(_CYCLE + "number = 2, repo = 'acme/sync', commit_sha = %s",
+                          (NEW if looked_up else None,))
+    await db_conn.execute("DELETE FROM codaf.validation_work")
+    running = {**CODE, "commit_sha": NEW if looked_up else None, "item_ids": [SET_BY]}
+    await _row(db_conn, vid, "w2", "repo_review", "running", **running)
+    now = await record.get_validation(db_conn, vid, owner=OWNER)
+    assert [w["work_id"] for w in compared.unfinished(now)] == ["w2"]
+    # A look at another commit, or for another name, is none
+    await _row(db_conn, vid, "w0", "repo_review", "failed", **CODE)
+    await _row(db_conn, vid, "w3", "log_check", "ready", user_agent=AGENT)
+    await _row(db_conn, vid, "w4", "log_check", "failed", user_agent="Older")
+    now = await record.get_validation(db_conn, vid, owner=OWNER)
+    assert {w["work_id"] for w in compared.unfinished(now)} == {"w2", "w3"}
+    await _row(db_conn, vid, "w1", "repo_review", "failed", **{**CODE, "commit_sha": None})
+    now = await record.get_validation(db_conn, vid, owner=OWNER)
+    assert [w["work_id"] for w in compared.unfinished(now)] == ["w3"]
