@@ -28,8 +28,9 @@ Code: `secret_in` and `SECRET_SHAPES` in `backend/codaf/validation/file_checks.p
 - **A token with something glued to it (#564):** `KEY_<token>`, `Acme_<token>/1.0`, `token<token>`, `<token>_old`. The
   patterns had `\b`, which "_", letters, digits and also Japanese text do not end. `sk-`, `ghs_` and `github_pat_` are in
   ordinary names too (`task-<uuid>`, `highs_<hash>`, `my_github_pat_rotation_2026`), so there more of the token must look
-  random. Not found: a glued `sk-` key of only small letters and digits (`disk-<hash>` looks the same) or with fewer than
-  40 characters before a "-", and 4% of AWS keys right after a capital (those without a digit).
+  random. Not found right after a letter or digit: an `sk-` key of only small letters and digits (`disk-<hash>` looks the
+  same) or a plain one with fewer than 40 characters before a "-". Not found: an AWS key without a digit (4%) with a capital
+  or digit right before or after it, and any AWS key after 20 or more capitals and digits in a row (base32, a protein).
 - **It does not know:** a password without a label or without both a letter and a digit, one under 8
   characters (6 in a URL), tokens of other services without a label, and anything split, encoded or hidden.
   Pdfs, pictures and videos are only looked at through what a reader wrote down; the partner is asked to look.
@@ -39,10 +40,13 @@ Code: `secret_in` and `SECRET_SHAPES` in `backend/codaf/validation/file_checks.p
   other people's packages.
 
 ## Traps
-- **One list:** `security/secret_patterns.py`. The publisher, the code findings and the Marketplace audit read it too, and
+- **Shared list:** `security/secret_patterns.py`. Its docstring names the lists that are not in it. The publisher, the code findings and the Marketplace audit read it too, and
   they have no search for placeholders after it: what is ordinary must fail in the pattern itself.
 - **A pattern that starts in more places can swallow the token after it.** `my_sk-with-your-name-sk-ant-...` was one match
   and passed as a placeholder. So a key ends where `-sk-` starts the next.
+- **Mask on the text as it came, all shapes at once.** `without_secrets` replaced one shape after the other, and the first
+  took the start of the next with it: of `<token>_<JWT>` the payload and the signature stayed. Now all places are
+  found first, joined where they touch, and replaced once. Compare a change with the old code on random joined secrets.
 - **The error carries the kind and the place, never the text.** Do not add the match to it "for debugging".
 - **A pattern must not be slow on hostile text.** A run that can start anywhere and reads to its end is
   quadratic: `-eyJ-eyJ-eyJ...` was one until it could only start where the run does. A test feeds each

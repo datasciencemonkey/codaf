@@ -14,6 +14,7 @@ it in a thread (``asyncio.to_thread``).
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import io
 import math
@@ -24,7 +25,7 @@ import subprocess
 import tempfile
 import zipfile
 import zlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -292,23 +293,40 @@ def secret_in(text: str) -> str | None:
     return None
 
 
+def _merged(spans: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
+    """In order, and one for all that overlap or touch."""
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = merged[-1][0], max(end, merged[-1][1])
+        else:
+            merged.append((start, end))
+    return merged
+
+
 def kinds_in(text: str) -> list[str]:
-    """Every kind of secret in a short ``text``, such as a reader's. One secret is one kind: the
-    first of ``SECRET_SHAPES`` that it fits."""
-    spans: list[tuple[int, int]] = []
+    """Every kind of secret in ``text``, such as a reader's. One secret is one kind: the first of
+    ``SECRET_SHAPES`` that it fits."""
+    taken: list[tuple[int, int]] = []
     kinds: list[str] = []
     for name, pattern in SECRET_SHAPES:
+        new, at = [], 0
         for match in pattern.finditer(text):
             start, end = match.span()
-            if _is_placeholder(name, match) or any(start < e and s < end for s, e in spans):
+            while at < len(taken) and taken[at][1] <= start:
+                at += 1
+            if _is_placeholder(name, match) or (at < len(taken) and taken[at][0] < end):
                 continue
-            spans.append((start, end))
+            new.append((start, end))
+        if new:
+            taken = _merged([*taken, *new])
             kinds.append(name)
-    return list(dict.fromkeys(kinds))
+    return kinds
 
 
 TAKEN_OUT = "[a password or token was removed]"
-_REST_OF_TOKEN = re.compile(r"[A-Za-z0-9_+/=-]*")
+# With "." too: the parts of a signed token that follows
+_REST_OF_TOKEN = re.compile(r"[A-Za-z0-9_+/=-]*(?:\.[A-Za-z0-9_+/=-]+)*")
 _REST_OF_PASSWORD = re.compile(r"[^\s\"'`,;@]*")
 _TO_THE_QUOTE = {q: re.compile(rf"(?:\\.|[^{q}\\])*", re.DOTALL) for q in "\"'`"}
 _END_OF_KEY = re.compile(r"-----END [A-Z0-9 ]{0,40}-----")
@@ -325,27 +343,49 @@ def without_secrets(text: str | None) -> str | None:
     """
     if text is None:
         return None
+    # All are looked for in the text as it came: one that is replaced first can hide the start of
+    # the next, whose rest then stays
+    found: list[tuple[int, int]] = []
     for name, pattern in SECRET_SHAPES:
-        kept, at = [], 0
-        for match in pattern.finditer(text):
-            if match.start() < at or _is_placeholder(name, match):
+        found = _merged([*found, *_spans(text, name, pattern, found)])
+    kept, at = [], 0
+    for start, end in found:
+        kept += text[at:start], TAKEN_OUT
+        at = end
+    left = "".join(kept) + text[at:]
+    return TAKEN_OUT if secret_in(left) else left
+
+
+def _spans(
+    text: str, name: str, pattern: re.Pattern[str], found: list[tuple[int, int]]
+) -> Iterator[tuple[int, int]]:
+    """Where each secret of one shape starts, and where all that belongs to it ends. A value with
+    a secret in it that was ``found`` already is no placeholder, whatever else it looks like."""
+    labelled = "value" in pattern.groupindex
+    look_from = done = 0
+    while match := pattern.search(text, look_from):
+        start, end = match.span("value" if labelled else 0)
+        # A value can hold the label of the next one: "password: password: ..."
+        look_from = start if labelled else end
+        if _is_placeholder(name, match):
+            last = bisect.bisect_left(found, (end, 0)) - 1  # the last that starts before its end
+            if not labelled or last < 0 or found[last][1] <= start:
                 continue
-            labelled = "value" in pattern.groupindex
-            start, end = match.span("value" if labelled else 0)
-            if name == "signed_token":  # the pattern takes in what is glued before it
-                start = text.index("eyJ", start)
-            if name == "private_key_pem":  # the pattern is only its first line
-                last = _END_OF_KEY.search(text, end)
-                end = last.end() if last else len(text)
-            else:  # a pattern can stop before the token does
-                rest = _REST_OF_PASSWORD if labelled else _REST_OF_TOKEN
-                if labelled and text[start - 1] in _TO_THE_QUOTE:  # it can have spaces
-                    rest, end = _TO_THE_QUOTE[text[start - 1]], start
-                end = max(end, found.end()) if (found := rest.match(text, end)) else end
-            kept += text[at:start], TAKEN_OUT
-            at = end
-        text = "".join(kept) + text[at:]
-    return TAKEN_OUT if secret_in(text) else text
+        if name == "signed_token":  # the pattern takes in what is glued before it
+            start = text.index("eyJ", start)
+        if start < done:  # in the one before, which was followed to its end
+            end = max(end, done)
+        elif name == "private_key_pem":  # the pattern is only its first line
+            foot = _END_OF_KEY.search(text, end)
+            end = foot.end() if foot else len(text)
+        elif labelled and text[start - 1] in _TO_THE_QUOTE:  # it can have spaces
+            rest = _TO_THE_QUOTE[text[start - 1]].match(text, start)
+            end = max(end, rest.end()) if rest else end
+        else:  # a pattern can stop before the token does
+            rest = (_REST_OF_PASSWORD if labelled else _REST_OF_TOKEN).match(text, end)
+            end = rest.end() if rest else end
+        done = end
+        yield start, end
 
 
 def is_text(name: str) -> bool:
@@ -362,6 +402,9 @@ def _is_placeholder(name: str, match: re.Match[str]) -> bool:
         return True
     if name == "signed_token":  # so long that any four letters turn up in a real one
         return False
+    has_digit = any(c.isdigit() for c in found)
+    if value is not None and not has_digit:  # first, as it is quick
+        return True
     if _PLACEHOLDER.search(found):
         return True
     if name == "labelled_token" and (
@@ -369,12 +412,10 @@ def _is_placeholder(name: str, match: re.Match[str]) -> bool:
         or all(_WORDISH.fullmatch(part) for part in re.split(r"[-_./+=~]", found))
     ):
         return True
-    has_digit = any(c.isdigit() for c in found)
     if value is None:  # an AWS key can be all letters; the others are too long to have no digit
         return not has_digit and name != "aws_access_key"
     return (
-        not has_digit
-        or not any(c.isalpha() for c in value)
+        not any(c.isalpha() for c in value)
         or "(" in value
         or "://" in value
         or _NOT_A_VALUE.match(value) is not None

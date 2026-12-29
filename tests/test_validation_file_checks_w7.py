@@ -358,6 +358,8 @@ ORDINARY = [
     "MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQAPILSRVGDG" + "AK" + "IA" + "LPDAQFEVVHSLAKWKR",
     "task-CustomerOnboardingWithSharedTables2026FinalVersion.pdf",
     "task-proj-Q3-2026-Report-Final-v21",
+    "task-proj-2026-12-29T10-15-00Z-export", "disk-admin-2026-12-29T10-15-00Z-export",
+    "risk-or-v1-2026-review-of-all-shared-tables",
     "disk-Q3b2X1-2026-Review-Of-All-Tables", "MKT" + "AK" + "IA" + "LPDAQFEVVHSLAKWKR",
     "MFRGGZDFMZTWQ2LKNNWG23TPOB" + "AK" + "IA" + "OJ2XG5DVOZ3XQ6LZ" + "MFRGG",  # base32
     "overdose_" + "0123456789abcdef" * 2, "task-" + "-" * 60 + "1",
@@ -397,6 +399,61 @@ def test_a_token_is_found_when_something_is_glued_to_it(name: str) -> None:
         left = file_checks.without_secrets(text)
         assert left is not None and left.startswith(f"Use {before}{file_checks.TAKEN_OUT}")
         assert left.endswith(" here") and secret[-6:] not in left
+
+
+# What may not be left of each: of a labelled one, only the value
+VALUES = {**SECRETS, "private_key_pem": "MIIEowIBAAKCAQEA7x", "url_password": "Tr0ub4dor",
+          "labelled_password": "Tr0ub4dor&3", "labelled_token": OPAQUE}
+
+
+@pytest.mark.parametrize("first", SECRETS)
+def test_two_secrets_in_a_row_are_both_removed_to_their_ends(first: str) -> None:
+    for second in SECRETS:
+        for between in ("", "_", "-", "/", "=", "+", "!"):
+            left = file_checks.without_secrets(
+                f"Use KEY_{SECRETS[first]}{between}{SECRETS[second]} here")
+            assert left is not None and left.startswith("Use ")
+            for value in (VALUES[first], VALUES[second]):
+                parts = {value[i:i + 5] for i in range(len(value) - 4)}
+                assert not [p for p in parts if p in left], (second, between)
+
+
+def test_a_secret_inside_another_one_is_removed_with_all_of_it() -> None:
+    pat, aws, signed = (
+        SECRETS[k] for k in ("databricks_pat", "aws_access_key", "signed_token"))
+    gone = file_checks.TAKEN_OUT
+    for text, left in {
+        f"KEY_{pat}_{signed}, then": f"KEY_{gone}, then",
+        f"Authorization: Bearer {aws}_{signed} is": f"Authorization: Bearer {gone} is",
+        f"https://user:Acme_{pat}!s3cr3tTail9x@host/x": f"https://user:{gone}@host/x",
+        f"password: '{pat} and more', then": f"password: '{gone}', then",
+        f"Acme_{pat}/1.0. Then": f"Acme_{gone}. Then",
+        f"{pat}!{aws}": f"{gone}!{gone}",
+        f"access_token = {OPAQUE}.{pat} is": f"access_token = {gone} is",
+        "password: password: password = 'Tr0ub4dor'": f"password: password: password = '{gone}'",
+        f"Bearer access_token = {OPAQUE}/{pat}": f"Bearer access_token = {gone}",
+    }.items():
+        assert file_checks.without_secrets(text) == left
+
+
+@pytest.mark.parametrize("look", [file_checks.kinds_in, file_checks.without_secrets])
+def test_many_secrets_take_time_in_step_with_the_size(look: Callable[[str], object]) -> None:
+    def seconds(text: str) -> float:
+        began = time.process_time()
+        look(text)
+        return time.process_time() - began
+
+    for piece in (
+        "eyJaaaaaaaaab.", SECRETS["databricks_pat"] + "! ", "token=a1B2c3D4e5", 'token="a1B2c3D4',
+    ):
+        times = [seconds(piece * (size // len(piece))) for size in (100_000, 1_000_000)]
+        assert times[1] < 30 * max(times[0], 0.005), piece[:8]
+
+
+@pytest.mark.parametrize("start", ["svcacct-", "admin-", "None-", "or-v1-"])
+def test_other_kinds_of_keys_are_found_after_a_letter(start: str) -> None:
+    key = "sk-" + start + ("0123456789abcdef" * 4 if start == "or-v1-" else "a1B2" * 12)
+    assert file_checks.secret_in(f"token{key}") == "openai_or_anthropic_key"
 
 
 def test_a_token_that_stands_alone_needs_no_capital() -> None:

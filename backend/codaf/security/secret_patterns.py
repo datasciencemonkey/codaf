@@ -1,5 +1,7 @@
-"""What a secret looks like in text. This is the one list: the publisher scans every commit with it,
-the validation app every text and file, and the Marketplace audit the repository.
+"""What a secret looks like in text. The publisher scans every commit with this list, the validation
+app every text and file, and the Marketplace audit the repository. Not from here: the shapes with a
+label, which only ``validation/file_checks.py`` looks for, and two short lists of the developer app,
+for a Sandbox's log (``execution/sandbox.py``) and in the vendored ``evidence/pwaf/validator.py``.
 
 A token counts also with a letter, a digit or "_" right before or after it, as in "KEY_<token>"
 (#564), so no pattern may ask for a word boundary. Where ordinary names hold how a token starts
@@ -32,8 +34,9 @@ SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         # After a letter or digit (task-<id>, disk-<hash>): capitals, small letters, and digits in
         # two places, as only random text has. In a plain key also 40 of them without a "-"
         r"sk-(?:(?<![A-Za-z0-9]sk-)"
-        r"|(?:ant|proj)-(?=[a-z0-9_-]{0,40}[A-Z])(?=[A-Z0-9_-]{0,40}[a-z])"
-        r"(?=[A-Za-z0-9_-]{0,80}?[0-9][A-Za-z]{1,16}[0-9])"
+        r"|or-v1-(?=[0-9a-f]{40})"
+        r"|(?:ant|proj|svcacct|admin|None)-(?=[a-z0-9_-]{0,40}[A-Z])(?=[A-Z0-9_-]{0,40}[a-z])"
+        r"(?=[A-Za-z0-9_-]{0,80}?[0-9](?!T[0-9])[A-Za-z]{1,16}[0-9])"  # not a time, 29T10
         r"|(?=[a-z0-9]{0,39}[A-Z])(?=[A-Z0-9]{0,39}[a-z])(?=[A-Za-z]{0,39}[0-9]+[A-Za-z]+[0-9])"
         rf"(?=[A-Za-z0-9]{{40}})){_REST_OF_KEY}"
     )),
