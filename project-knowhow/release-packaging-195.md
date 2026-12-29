@@ -62,7 +62,7 @@ variable, no `sync.exclude`, no required resource. Code: `backend/codaf/auth/cre
 | runtime | everything not below: root `app.yaml`, `databricks.yml`, `pyproject.toml`, `uv.lock`, `shared/`, `frontend/` incl. `src/` and the committed `dist/`, `.github/` | every `FORBIDDEN_CORE_PATTERNS` ban, internal proxy/FEVM hosts, `.md` included; lockfile host; the `databricks.yml`/`app.yaml` config rules |
 | skills | `skills/**` (vendored but loaded at runtime) | hosts; Night Owl in non-`.md` files; `all-apis`/`databricks-cli` allowed (they document the public CLI client) |
 | data | `docs/`, `tests/`, `project-knowhow/`, `scripts/`, root `*.md` and `LICENSE`, `frontend/src/*.test.*` and `*.fake.*` | credential scan only |
-- Every zone gets the credential scan (BundleChecker's patterns plus `dose…` OAuth secrets and
+- Every zone gets the credential scan (BundleChecker's patterns, read from `security/secret_patterns.py`, plus `dose…` OAuth secrets and
   JWTs); errors name the label and path, never the match.
 - Tree-wide rejects: symlinks (`120000`), submodules (`160000`), LFS pointers (the audit cannot
   see what they ship) and a root `app.yml` (Databricks Apps reads it too; also refused in the
