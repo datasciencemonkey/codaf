@@ -1,5 +1,5 @@
 ---
-description: What a volume holds before it becomes the outbox (#445) - when the app lists it, which names it accepts, what a reinstall can and cannot tell, and which limits hold
+description: What a volume holds before it becomes the outbox (#445) or the volume for uploads (#484) - when the app lists it, which names it accepts, what a reinstall can and cannot tell, and which limits hold
 ---
 # Looking into a volume before it becomes the outbox (#445)
 
@@ -21,6 +21,19 @@ and send routes in `backend/codaf/api/validations.py`.
 - **`httpx` logs the URL of a listing too,** so the filter in `volumes.py` covers both APIs.
 - **`record.put_settings` alone asks no workspace.** Only the route may call it for a person.
 
-Not covered: the old **outbox** can still be chosen as the private volume after a reinstall. And the listing
-was only run against a fake Files API. The form of a real listing was compared since: it fits, and an empty
-volume answers with an empty object (#484). Not seen yet: the check with the app's own sign-in.
+## The volume for uploads (#484)
+`check_private` in `volumes.py`, `is_private` in `record.py`. After a reinstall the old outbox looks unused too, and once
+it is shared an unchecked upload in it could be read.
+- **Accepted:** nothing at all, or only the folder `validations`. What is in that folder is not looked at.
+- **When:** as the settings are saved. A volume that the deployment set is looked at before its first upload, because
+  nobody saves it. That is before `before_upload`, which gives the volume its role for good.
+- **Not once the settings name it, or it has its role.** So an install that works goes on working, whatever else is in the
+  volume, and another warehouse can be saved. What stays open: an install that saved an old outbox for its uploads before this
+  check existed, and has uploaded nothing yet, is not told.
+- **No answer in time is `private_no_answer`**, not the general "try again": the owner can choose another volume.
+- **A real workspace ends the path of a folder with a slash** (seen 2026-12-29), and gives `is_directory: true`. The fake
+  in the tests had no slash, so a check on the last part of the path would have passed there and refused every
+  reinstall for real. Compare a fake with one real answer before you match text in it.
+
+The form of a real listing was compared by hand: both checks fit it, and an empty volume answers with an empty object.
+Not seen yet: either check with the app's own sign-in.

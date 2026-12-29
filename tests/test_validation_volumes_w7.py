@@ -431,3 +431,78 @@ async def test_looking_at_a_volume_logs_no_path(caplog: pytest.LogCaptureFixture
     with caplog.at_level(logging.DEBUG):
         assert await looked(json={}) == "accepted"
     assert "Volumes" not in caplog.text
+
+
+# --- what a volume holds before it becomes the private one (#484) ------------------------------
+
+
+def upload_entry(name: str, is_directory: bool | None = True) -> dict[str, Any]:
+    """As a workspace lists it: the path of a folder ends with a slash (seen 2026-12-29)."""
+    kind = {} if is_directory is None else {"is_directory": is_directory}
+    return {"path": f"{PRIVATE}/{name}" + "/" * bool(is_directory), "name": name, **kind}
+
+
+OURS = upload_entry("validations")
+
+
+async def private_looked(reply: Callable[[httpx.Request], httpx.Response]) -> str:
+    fake = FakeVolume(reply)
+    try:
+        await volumes.check_private(PRIVATE, **fake.access)
+    except (RecordError, GatewayError) as error:
+        assert "Volumes" not in repr(error) and TOKEN not in repr(error)
+        return error.code
+    return "accepted"
+
+
+async def test_only_an_empty_volume_or_one_with_the_apps_folder_can_be_private() -> None:
+    for page in ({}, {"contents": []}, {"contents": [OURS]},
+                 {"contents": [{**OURS, "path": OURS["path"].rstrip("/")}]}):
+        assert await private_looked(lambda _, page=page: httpx.Response(200, json=page)) == (
+            "accepted")
+
+
+@pytest.mark.parametrize("other", [
+    entry(f"{A}-{B}.zip"), entry(f"{A}.zip"), upload_entry("report.pdf", False),
+    upload_entry("validations", False), upload_entry("validations", None),
+    upload_entry("Validations"), upload_entry("validations2"), upload_entry("other"),
+    {"is_directory": True}, {"path": "/", "is_directory": True}, None,
+], ids=str)
+async def test_anything_beside_the_apps_folder_refuses_a_private_volume(other: Any) -> None:
+    pages = {"": ([OURS], "p2"), "p2": ([other], "p3")}  # there is no p3 to ask for
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        entries, more = pages[request.url.params.get("page_token", "")]
+        return httpx.Response(200, json={"contents": entries, "next_page_token": more})
+
+    assert await private_looked(reply) == "private_not_empty"
+
+
+@pytest.mark.parametrize(("status", "reply", "code"), [
+    (403, {}, "private_not_listed"), (404, {}, "private_not_found"), (401, {}, "http_401"),
+    (503, {}, "private_no_answer"), (429, {}, "private_no_answer"),
+    (200, {"content": b"<html>"}, "private_not_listed"),
+    # Pages that never end, with nothing in them that is wrong
+    (200, {"json": {"next_page_token": "again"}}, "private_too_full"),
+])
+async def test_a_private_volume_that_cannot_be_listed_is_refused(
+    status: int, reply: dict[str, Any], code: str
+) -> None:
+    assert await private_looked(lambda _: httpx.Response(status, **reply)) == code
+
+
+async def test_a_private_volume_that_is_slow_or_gone_has_its_own_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Slow(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            await asyncio.sleep(5)
+            return httpx.Response(200, json={})
+
+    def gone(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no route", request=request)
+
+    assert await private_looked(gone) == "private_no_answer"
+    monkeypatch.setattr(volumes, "LIST_SECONDS", 0.05)
+    with pytest.raises(RecordError, match="private_no_answer"):
+        await volumes.check_private(PRIVATE, host=HOST, token=TOKEN, transport=Slow())

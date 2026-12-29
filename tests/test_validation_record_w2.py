@@ -696,9 +696,9 @@ async def test_sending_sets_the_dates_and_a_renewal_opens_once(
     assert await record.open_renewal(db_conn, vid) is not None
     assert await record.open_renewal(db_conn, vid) is None
     snap = await record.get_validation(db_conn, vid, owner=OWNER)
-    assert (snap.cycle["origin"], snap.cycle["repo"], snap.files, snap.work) == (
-        "renewal", "acme/sync", [], [],
-    )
+    assert (snap.cycle["origin"], snap.cycle["repo"], snap.files) == ("renewal", "acme/sync", [])
+    # The date starts no review of the code (#531), and without a User-Agent there is no search
+    assert snap.work == []
     assert set(snap.facts) == {"uses_genie"}
     # With a cycle open, only the date goes
     await db_conn.execute(due)
@@ -876,6 +876,7 @@ async def test_every_request_is_scoped_to_its_owner(db_conn: psycopg.AsyncConnec
     alert = (await record.get_validation(db_conn, vid, owner=OWNER)).alerts[0]["alert_id"]
     arguments: dict[str, Any] = {
         "validation_id": vid, "cycle_id": cycle_id, "file_id": "demo1", "point_id": pid,
+        "point_ids": [pid],
         "alert_id": alert, "track": "mcpm", "text": "t", "product": "p", "fact_id": "uses_sql",
         "value": True, "item_id": "connected.docs", "words": "w", "title": "t", "kind": "demo",
         "name": "n", "media_type": None, "size_bytes": 1, "sha256": SHA, "state": "confirmed",
@@ -906,7 +907,7 @@ async def test_every_request_is_scoped_to_its_owner(db_conn: psycopg.AsyncConnec
         # A caller that lost its owner is refused too, never let through unscoped
         for stranger in ("other@example.com", None):
             await _refused("not_found", function(db_conn, **given, owner=stranger))
-    assert len(scoped) == 26
+    assert len(scoped) == 27
     assert await record.get_manifest(db_conn, "p1", owner=OWNER) == {"score": 60}
     assert len(await record.request_check(db_conn, vid, owner=OWNER)) == 1
     assert set(await _live(db_conn, vid)) == {("read_demo", "demo1"), ("match_evidence", "demo1")}

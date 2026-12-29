@@ -11,6 +11,7 @@
   ``GET .../files/{file_id}/content`` plays a checked file back.
 * ``GET .../package`` is exactly what would be sent. ``approve`` and ``send`` go through
   ``validation/package.py``, the one door to the outbox; only this module may import it.
+* ``GET .../package/content`` is the package that was sent, for the partner to hand over (#515).
 * ``POST .../questions`` takes what the partner copied in from Databricks after a send. It opens
   the next check, or adds to the open one. The app itself has no link to Databricks.
 * ``POST .../check`` creates work for everything that is not settled. A change that creates work,
@@ -37,7 +38,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from datetime import datetime
 from functools import partial
-from typing import Annotated, Any, Final, Literal, TypeVar
+from typing import Annotated, Any, BinaryIO, Final, Literal, TypeVar
 from urllib.parse import quote
 
 import psycopg
@@ -49,6 +50,7 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.requests import ClientDisconnect
 from starlette.responses import StreamingResponse
+from starlette.types import Receive, Scope, Send
 
 from codaf.api import _validation_signals as signals
 from codaf.api.views import (
@@ -98,6 +100,7 @@ from codaf.api.views import (
 )
 from codaf.db.pool import DbTarget, request_db_connection
 from codaf.observability import emit_security_audit
+from codaf.tasks import stop_tasks
 from codaf.validation import compared, log_checks, package, record, rewording, volumes
 from codaf.validation.file_checks import MAX_BYTES, MAX_DEMO_SECONDS, secret_in
 from codaf.validation.gateway import AuthExpired, GatewayError, TemporaryFailure
@@ -514,6 +517,12 @@ def _check_note(now: Snapshot) -> str | None:
     ) + " Upload another file, correct a moment or change an answer first."
 
 
+def asks_for_check(step: NextStepView) -> bool:
+    """Whether the step's own words ask for "Check again". Then the page has to offer it, whatever
+    step it is (#531): a note in its place would leave the partner with nothing to press."""
+    return re.search(r"\bcheck again\b", step.text, re.IGNORECASE) is not None
+
+
 _KIND_WORDS = {
     "demo": "a recording", "diagram": "a diagram", "document": "a file", "repo": "your code",
     "log": "your logs",
@@ -549,9 +558,10 @@ def _never_compared(now: Snapshot) -> NextStepView | None:
         return _check_again(failed, _SENDS_WITHOUT)
     what = [words for source, words in _KIND_WORDS.items()
             if any(m["source"] == source for m in again)]
+    one = len(what) == 1 and what != [_KIND_WORDS["log"]]
     items = len({m["item_id"] for m in again})
     return _step("check_again", words=("you", (
-        f"{' and '.join(what).capitalize()} {'was' if len(what) == 1 else 'were'} not compared"
+        f"{' and '.join(what).capitalize()} {'was' if one else 'were'} not compared"
         f" with {items} checklist item{'s' if items != 1 else ''}. Check again. If that does not"
         " help, you can still send, and the package says what was not compared."
     )))
@@ -757,9 +767,16 @@ def sent_path(now: Snapshot) -> str | None:
     return row["outbox_path"] if row is not None and row["state"] == "written" else None
 
 
+def sent_sha256(now: Snapshot) -> str | None:
+    """The fingerprint of the file at ``sent_path``, from when it was written."""
+    row = now.package
+    return row["zip_sha256"] if row is not None and row["state"] == "written" else None
+
+
 # --- Views ------------------------------------------------------------------------------------
 
 _V = TypeVar("_V", bound=View)
+_T = TypeVar("_T")
 
 
 def _at(value: datetime | None) -> str | None:
@@ -861,12 +878,13 @@ def _stops(now: Snapshot) -> list[Any]:
     return [*now.stops, *([] if now.is_open else ["already_sent"])]
 
 
-# The record's words that would tell the partner of our dates, as the API says them
+# The record's own words for the yearly check, as the API says them. The page calls it that (#531),
+# and never a renewal
 _ALERT_KINDS = {"renewal_started": "new_check_started", "lapsed": "time_to_check_again"}
 
 
 def _origin(origin: str) -> Literal["first", "repeated"]:
-    """The partner never learns what started a repeated check, so not that we renew on a date."""
+    """What started a repeated check is no part of it: the alert says that it is the yearly one."""
     return "first" if origin == "first" else "repeated"
 
 
@@ -876,8 +894,10 @@ def validation_view(
     said, cycle, checklist = now.validation, now.cycle, now.checklist
     evidence = _evidence(now)
     unanswered: Row = {"value": None, "reason": None, "answered_at": None}
+    progress = _progress(now, package_approved=package_approved)
+    own_look = record.need_own_look(now.points)
     return ValidationView(
-        **_progress(now, package_approved=package_approved),
+        **progress,
         track_confirmed_at=_at(said["track_confirmed_at"]),
         proposed_track=said["proposed_track"],
         proposed_track_reason=said["proposed_track_reason"],
@@ -891,10 +911,11 @@ def validation_view(
         not_compared=[
             NotComparedView(**n) for n in compared.by_evidence(compared.not_compared(now))
         ],
-        check_note=_check_note(now),
+        check_note=None if asks_for_check(progress["next_step"]) else _check_note(now),
         demo_limit_s=MAX_DEMO_SECONDS,
         demo_left_s=now.demo_seconds_left,
         package_path=sent_path(now),
+        package_sha256=sent_sha256(now),
         told_databricks_at=_at(cycle["told_at"]),
         outbox_leftover=leftover,
         cycle=ValidationCycleView(
@@ -932,6 +953,9 @@ def validation_view(
             PointView(**{
                 **{k: p.get(k) for k in PointView.model_fields},
                 "edited": record.was_edited(p), "read_as": record.read_as(p),
+                "answered": record.was_answered(p),
+                "clip_withdrawn": record.clip_withdrawn(p, now.files),
+                "own_look": p["point_id"] in own_look,
             })
             for p in now.points
         ],
@@ -1083,6 +1107,8 @@ _TOO_LARGE = {
     "other": "Split it, or export it with smaller pictures.",
     "repo_bundle": "Give the public repository instead.",
 }
+# Each keeps a copy of the package on the app's disk (``package.MAX_ZIP_BYTES``) until it ends
+MAX_DOWNLOADS = 2
 # Each code's HTTP status, and what to do about it. The record's codes, then this module's own.
 ANSWERS: Final[dict[str, tuple[int, str]]] = {
     **{f"{k}_empty": (422, f"{v} is empty. Fill it in and try again.") for k, v in _TEXTS.items()},
@@ -1117,6 +1143,30 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
     ),
     "not_the_last_sent": (
         409, "This page is not about the last package that was put in your outbox. Reload it."
+    ),
+    "nothing_to_download": (
+        409, "No package of this check is in your outbox, so there is nothing to download. Reload"
+        " the page."
+    ),
+    "package_altered": (
+        409, "The file in your outbox is not the package you approved any more, so it was not"
+        " downloaded. Do not hand it over. Start a new check to make a new package."
+    ),
+    "package_gone": (
+        409, "The package is no longer in your outbox, so it cannot be downloaded. Put it back, or"
+        " start a new check to make a new one."
+    ),
+    "download_busy": (
+        409, f"{MAX_DOWNLOADS} downloads are still running. One that broke off can count for up to"
+        f" {package.READ_SECONDS / 60:.0f} minutes. Try again after that."
+    ),
+    "copy_not_stored": (
+        503, "The app could not store the copy that it checks first, so nothing was downloaded."
+        " Its disk may be full. Try again later."
+    ),
+    "not_a_package": (
+        409, "The app has no valid place for this package in its records, so nothing was"
+        " downloaded. Start a new check to make a new package."
     ),
     "too_many_questions": (
         409, f"One check can answer {record.MAX_QUESTIONS} questions. Put some of them together,"
@@ -1153,6 +1203,28 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
         409, "The volume for approved packages is not there, or you cannot see it. Create it"
         " first, or choose another volume."
     ),
+    "private_not_empty": (
+        409, "The volume for your uploads has something else in it, maybe approved packages, so it"
+        " is not used. Choose a new or empty volume, or the one your uploads were in before. If"
+        " the deployment set it, ask whoever deployed this app."
+    ),
+    "private_too_full": (
+        409, "The app could not look through all of the volume for your uploads, so it is not used."
+        " Choose another volume that is new or empty. If the deployment set it, ask whoever"
+        " deployed this app."
+    ),
+    "private_not_listed": (
+        409, "The app could not look inside the volume for your uploads, so it is not used. Ask"
+        " its owner for READ VOLUME and WRITE VOLUME, or choose another volume."
+    ),
+    "private_not_found": (
+        409, "The volume for your uploads is not there, or you cannot see it. Create it first, or"
+        " choose another volume."
+    ),
+    "private_no_answer": (
+        503, "The volume for your uploads did not answer in time, so it is not used yet. Try again"
+        " in a minute, or choose another volume."
+    ),
     "same_volume": (422, "The private volume and the outbox must be two different volumes."),
     "bad_volume_path": (422, "Write the volume as /Volumes/<catalog>/<schema>/<volume>."),
     "unknown_track": (422, "Choose one of the partner types on the screen."),
@@ -1168,6 +1240,14 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
     ),
     "bad_commit": (422, "Give the full 40-character commit id."),
     "bad_file_kind": (422, "Choose what the file is: a demo, a diagram, a git bundle or other."),
+    "points_changed": (
+        409, "Some of these moments changed or were answered since you saw them, so nothing was"
+        " saved. Look at the list again."
+    ),
+    "point_needs_look": (
+        409, "One of these moments shows what looks like a password or a token, so nothing was"
+        " saved. Answer that one by itself."
+    ),
     "bad_start": (422, "Give the start time in seconds, zero or more."),
     "cannot_send": (409, "This is not ready to send. Finish what the checklist still needs."),
     # ``package.SecretFound`` has better words: which kind, and where
@@ -1378,6 +1458,15 @@ class PointAnswerBody(_Body):
     )
 
 
+class PointAnswersBody(_Body):
+    """The points that were on the screen and had no answer. All of them are saved, or none."""
+
+    state: Literal["confirmed", "proposed"] = Field(
+        description="proposed: take it back, for those not answered otherwise since"
+    )
+    point_ids: list[Annotated[str, Field(pattern=_ID)]] = Field(min_length=1, max_length=1000)
+
+
 class SourceBody(_Body):
     """A public GitHub repo, or an uploaded git bundle. One of the two."""
 
@@ -1561,7 +1650,10 @@ async def put_settings(body: ValidationSettingsBody, request: Request) -> Valida
     async with request_db_connection(request) as conn:
         assert conn is not None
         await record.check_volume_roles(conn, body.private_volume, body.outbox_volume)
+        in_use = await record.is_private(conn, body.private_volume)
         known = await record.is_outbox(conn, body.outbox_volume)
+    if not in_use:
+        await volumes.check_private(body.private_volume, **_access(request))
     if not known:
         await volumes.check_outbox(body.outbox_volume, **_access(request))
     async with request_db_connection(request) as conn:
@@ -1754,6 +1846,10 @@ async def upload_file(
             found, "The file's name", "Rename the file and upload it again."
         )
     volumes.check_access(**access)
+    # The settings route looked at a saved volume. This is the only look at a deployment's own
+    fixed = deploy["private_override"]
+    if fixed and not await record.is_private(request.app.state.db_pool, fixed):
+        await volumes.check_private(fixed, **access)
     async with request_db_connection(request) as conn:
         assert conn is not None
         # The last refusal that leaves both volumes free to change roles
@@ -1883,6 +1979,14 @@ async def add_point(validation_id: Id, body: PointBody, request: Request) -> Val
     return await _write(request, record.add_point, validation_id, **body.model_dump())
 
 
+@router.put("/{validation_id}/points", response_model=ValidationView)
+async def answer_points(
+    validation_id: Id, body: PointAnswersBody, request: Request
+) -> ValidationView:
+    """Confirm several points at once, or take that back. ``points_changed``: nothing was saved."""
+    return await _write(request, record.answer_points, validation_id, **body.model_dump())
+
+
 @router.put("/{validation_id}/points/{point_id}", response_model=ValidationView)
 async def answer_point(
     validation_id: Id, point_id: Id, body: PointAnswerBody, request: Request
@@ -1966,6 +2070,7 @@ async def _package_view(db: DbTarget, validation_id: str, request: Request) -> P
         # On an approved row it is when a write began that did not end well
         written_at=_at(settled.get("written_at")) if state == "written" else None,
         package_path=sent_path(now),
+        package_sha256=sent_sha256(now),
     )
 
 
@@ -1985,6 +2090,103 @@ async def get_package(validation_id: Id, request: Request) -> PackageView:
     async with request_db_connection(request) as conn:
         assert conn is not None
         return await _package_view(conn, validation_id, request)
+
+
+DOWNLOAD_SECONDS = 1800.0  # for the way to the browser: the largest needs about 1.4 Mbit/s
+DOWNLOAD_NAME = "validation-package.zip"  # the screen's message names it (``HandOver.tsx``)
+_downloads = 0
+
+
+class _Download(StreamingResponse):
+    """A checked copy, on its way to the browser. However that ends, the copy goes, and the place
+    is free again."""
+
+    def __init__(self, copy: BinaryIO) -> None:
+        async def pieces() -> AsyncIterator[bytes]:
+            while piece := await package._in_thread(copy.read, package.WRITE_CHUNK_BYTES):
+                yield piece
+
+        self._copy = copy
+        size = os.fstat(copy.fileno()).st_size
+        super().__init__(pieces(), media_type="application/zip", headers={
+            "Cache-Control": "private, no-store",
+            "Content-Disposition": f'attachment; filename="{DOWNLOAD_NAME}"',
+            "Content-Length": str(size),
+            "X-Content-Type-Options": "nosniff",
+        })
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        global _downloads
+        try:
+            async with asyncio.timeout(DOWNLOAD_SECONDS):
+                await super().__call__(scope, receive, send)
+        except TimeoutError:
+            # The server closes the connection, so the browser knows that it is not all of it
+            logger.warning("A download took too long and was stopped")
+        finally:
+            _downloads -= 1
+            self._copy.close()
+
+
+async def _while_there(request: Request, work: Coroutine[Any, Any, _T]) -> _T | None:
+    """What ``work`` gives, or None if the browser, or the proxy for it, went away first. Then
+    ``work`` is stopped, so that a new try does not wait for it."""
+
+    async def gone() -> None:
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    working, leaving = asyncio.create_task(work), asyncio.create_task(gone())
+    try:
+        await asyncio.wait({working, leaving}, return_when=asyncio.FIRST_COMPLETED)
+        return working.result() if working.done() else None
+    finally:
+        await stop_tasks((working, leaving))
+
+
+@router.get(
+    "/{validation_id}/package/content", response_class=Response,
+    responses={200: {"content": {"application/zip": _BINARY}}},
+)
+async def download_package(
+    validation_id: Id,
+    request: Request,
+    sha256: Annotated[
+        str, Query(pattern=r"^[0-9a-f]{64}$", description="package_sha256 of the page. It only"
+                   " refuses: what is read is the package of this validation's newest check")
+    ],
+) -> Response:
+    """The package that was sent, for the partner to hand over. It is read as the owner, and all
+    of it is compared with what was approved before the browser gets any of it."""
+    global _downloads
+    owner = _owner(request)
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        now = await record.get_validation(conn, validation_id, owner=owner)
+    path, sent = sent_path(now), sent_sha256(now)
+    if path is None or sent is None or now.package is None:
+        raise RecordError("nothing_to_download")
+    if sha256 != sent:
+        raise RecordError("not_the_last_sent")
+    if _downloads >= MAX_DOWNLOADS:
+        raise RecordError("download_busy")
+    _downloads += 1
+    details = {"validation_id": validation_id, "package_id": now.package["package_id"]}
+    try:
+        copy = await _while_there(request, package.read_sent(path, sent, **_access(request)))
+        if copy is None:
+            _downloads -= 1
+            return Response(status_code=503)  # nobody is left to read this
+    except BaseException as exc:
+        _downloads -= 1
+        if isinstance(exc, RecordError):
+            emit_security_audit(
+                "validation_package_download_refused", actor=owner,
+                details={**details, "reason": exc.code},
+            )
+        raise
+    emit_security_audit("validation_package_download", actor=owner, details=details)
+    return _Download(copy)
 
 
 @router.put(
