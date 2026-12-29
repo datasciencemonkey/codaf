@@ -292,6 +292,20 @@ def counting(now: Snapshot) -> list[Row]:
             for o in status.counting(map(Observation.of, now.observations), now.basis)]
 
 
+def answered_against(now: Snapshot) -> list[Row]:
+    """The searches that found something against an item and now wait for the rows of others. One
+    row answers an item once, so for that item it is over: Check starts another in its place, or
+    the owner could not clear it for a day (#531)."""
+    against = {(o["work_id"], o["item_id"]) for o in counting(now)
+               if o["source"] == "log" and o["observation"] == "contradicts"}
+    return [
+        w for w in live_rows(now)
+        if w["kind"] == "log_check" and w["state"] == "waiting" and not w["error_code"]
+        and w.get("waiting_for") == "time"
+        and any((w.get("work_id"), i) in against for i in w["input"].get("item_ids") or ())
+    ]
+
+
 def unfinished(now: Snapshot) -> list[Row]:
     """The search of the logs and the review of the code that a check after the first still owes.
     Until each was made once, what is known about them is from an earlier check, so nothing may be

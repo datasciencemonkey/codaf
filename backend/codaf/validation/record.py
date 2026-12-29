@@ -797,6 +797,12 @@ async def mark_sent(db: DbTarget, cycle_id: str, *, owner: str) -> bool:
             " WHERE validation_id = %s",
             (*[looked_at or sent["sent_at"]] * 2, validation["validation_id"]),
         )
+        # What the date asked for is done. If it is still out of date, the runner says so again
+        await conn.execute(
+            "UPDATE codaf.validation_alerts SET seen_at = NOW()"
+            " WHERE validation_id = %s AND kind = ANY(%s) AND seen_at IS NULL",
+            (validation["validation_id"], list(_DATES)),
+        )
         await create_work_for(conn, "cycle_ended", cycle_id=cycle_id)
         return True
 
@@ -1581,7 +1587,13 @@ def _snapshot(
 async def request_check(db: DbTarget, validation_id: str, *, owner: str) -> list[str]:
     """The owner pressed Check: create work for everything that is not settled yet."""
     async with _tx(db) as conn:
-        _, cycle = await _lock_open(conn, validation_id, owner)
+        validation, cycle = await _lock_open(conn, validation_id, owner)
+        now = (await _snapshots(conn, [validation], evidence=False))[0]
+        await conn.execute(
+            "UPDATE codaf.validation_work SET state = 'cancelled', waiting_for = NULL,"
+            " due_at = NULL, updated_at = NOW() WHERE work_id = ANY(%s)",
+            ([w["work_id"] for w in compared.answered_against(now)],),
+        )
         # Do not leave the owner waiting out a pause after an error, of the row or of one item in
         # it. Logs that only have no rows yet keep their hour. A look more by the owner takes
         # none of the row's own (``polls``), or pressing Check often would end its day early.
@@ -1604,8 +1616,9 @@ def check_would(now: Snapshot) -> set[str] | None:
     ):
         return None
     # Logs that only have no rows yet keep their hour
+    over = {w["work_id"] for w in compared.answered_against(now)}
     asleep = {(w["kind"], w["input"].get("target")) for w in waiting
-              if not w["input"].get("failed_items")}
+              if not w["input"].get("failed_items") and w.get("work_id") not in over}
     return {
         kind for kind, given in _plan("check", now, None, None)
         if (kind, given["target"]) not in asleep
@@ -1935,6 +1948,19 @@ def _plan(
                  "asked_with": compared.asked_with(now, "repo", cycle["commit_sha"])}
         return [("repo_review", given)] if items else []
 
+    def first_review() -> list[tuple[str, dict[str, Any]]]:
+        """With the partner's first file in a yearly check. The date alone starts no review: it
+        costs a model call for most items, and the partner may never come back (#531). What a
+        press on Check had looked at before is not looked at again."""
+        if cycle["origin"] != "renewal":
+            return []
+        had = {i for w in now.work if w["kind"] == "repo_review"
+               for i in w["input"].get("item_ids") or ()}
+        return [
+            (kind, {**given, "item_ids": items}) for kind, given in review(False)
+            if (items := [i for i in given["item_ids"] if i not in had])
+        ]
+
     def search_logs(everything: bool) -> list[tuple[str, dict[str, Any]]]:
         product = now.validation["user_agent_product"]
         # Only what a query can decide; without a User-Agent, only what is not found by it
@@ -1956,7 +1982,7 @@ def _plan(
         return [("propose_track", {"target": ""})] if ref is None and said and settled else []
 
     if event == "file_received" and file_id is not None:
-        return [one_file("check_file", file_id)]
+        return [one_file("check_file", file_id), *(first_review() if len(now.files) == 1 else [])]
     if event == "file_checked" and file_id in checked:
         kind = checked[file_id]["kind"]
         if kind == "demo":
@@ -1982,7 +2008,10 @@ def _plan(
     waiting = {p["file_id"] for p in now.points if p["state"] == "proposed"} \
         if event == "cycle_copied" else set()
     plan = [row for fid in checked if fid not in waiting for row in read_file(fid, False)]
-    plan += review(False) + search_logs(False)
+    # Before the first file of a yearly check, only a press on Check starts it (``first_review``)
+    if event == "check" or cycle["origin"] != "renewal" or now.files:
+        plan += review(False)
+    plan += search_logs(False)
     if event == "check":
         plan += [one_file("check_file", f["file_id"])
                  for f in now.files if f["state"] == "received"]
@@ -2005,7 +2034,9 @@ async def open_renewal(db: DbTarget, validation_id: str) -> str | None:
 
     With a cycle already open, that one becomes the fresh check, and the date is cleared. What it
     brought along from an earlier one is asked again; its files and questions stay. A new cycle
-    gets no work: it waits for the partner's new demo.
+    waits for the partner's new demo, but the logs are searched by themselves, as in every check:
+    nothing else would ever start that, because the partner type and the User-Agent are there
+    already (#531). The newest commit is reviewed with the partner's first upload, or Check.
     """
     async with _tx(db) as conn:
         validation = await _lock(conn, validation_id, _RUNNER)
@@ -2032,6 +2063,7 @@ async def open_renewal(db: DbTarget, validation_id: str) -> str | None:
             checklist_sha256=sha256,
         )
         await raise_alert(conn, cycle_id, "renewal_started")
+        await create_work_for(conn, "cycle_copied", cycle_id=cycle_id)
         return cycle_id
 
 
@@ -2254,17 +2286,35 @@ async def resolve_commit(db: DbTarget, work_id: str, commit_sha: str) -> str | N
         return commit_sha
 
 
+_DATES: Final = ("renewal_started", "lapsed")
+
+
 async def raise_alert(
     db: DbTarget, cycle_id: str, kind: AlertKind, item_id: str | None = None
 ) -> bool:
-    """Raise an alert once per cycle and item. False when it was raised before."""
+    """Raise an alert once per cycle and item. False when it was raised before.
+
+    The two about a date say the same to the partner, so they are told once for each package that
+    was sent (#531): a second one is stored as seen. ``mark_sent`` closes what is still open.
+    """
     async with _tx(db) as conn:
+        told = kind in _DATES and await _one(
+            conn,
+            "SELECT 1 FROM codaf.validation_alerts a JOIN codaf.validation_cycles c"
+            " USING (cycle_id) WHERE a.kind = ANY(%s) AND c.validation_id ="
+            " (SELECT validation_id FROM codaf.validation_cycles WHERE cycle_id = %s)"
+            " AND c.number > (SELECT COALESCE(MAX(s.number), 0)"
+            " FROM codaf.validation_cycles s WHERE s.validation_id = c.validation_id"
+            " AND s.sent_at IS NOT NULL) LIMIT 1",
+            list(_DATES), cycle_id,
+        ) is not None
         done = await conn.execute(
             "INSERT INTO codaf.validation_alerts (alert_key, validation_id, cycle_id, team_id,"
-            " launched_by, factory_id, kind, item_id)"
-            " SELECT %s, validation_id, cycle_id, team_id, launched_by, factory_id, %s, %s"
+            " launched_by, factory_id, kind, item_id, seen_at)"
+            " SELECT %s, validation_id, cycle_id, team_id, launched_by, factory_id, %s, %s,"
+            " CASE WHEN %s THEN NOW() END"
             " FROM codaf.validation_cycles WHERE cycle_id = %s ON CONFLICT (alert_key) DO NOTHING",
-            (f"{cycle_id}:{kind}:{item_id or ''}", kind, item_id, cycle_id),
+            (f"{cycle_id}:{kind}:{item_id or ''}", kind, item_id, told, cycle_id),
         )
         return done.rowcount == 1
 
