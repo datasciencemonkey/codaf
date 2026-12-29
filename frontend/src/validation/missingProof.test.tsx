@@ -7,12 +7,12 @@ import { noEvidence } from "../api/fake/validations.fake";
 import { FloorShell } from "../floor/FloorShell";
 import { missingProof } from "./MissingProof";
 
-// Must-haves that nothing shows, named right above Approve (#443).
+// What would help most, said right above Approve and holding nothing (#443, #567).
 
 beforeEach(() => window.localStorage.setItem("pf-view", "validation"));
 afterEach(() => window.history.replaceState(null, "", window.location.pathname));
 
-const NAME = "Must-haves without evidence";
+const NAME = "What would help most";
 const notice = () => screen.getByRole("region", { name: NAME });
 
 /** The package page, with these must-haves shown by nothing and those only claimed. */
@@ -28,27 +28,29 @@ async function review(open: number, claimed = 0) {
   return { approve, titles: must.map((i) => i.title) };
 }
 
-it("names two unproven must-haves right above Approve, which stays available, and opens the checklist", async () => {
+it("says once what would help most, folded, right above Approve, which stays available, and opens the checklist", async () => {
   const { approve, titles } = await review(2);
-  expect(notice().textContent).toContain("2 must-haves have no evidence.");
+  const fold = notice().querySelector("details")!;
+  expect(fold.open).toBe(false);
+  expect(fold.querySelector("summary")!.textContent).toBe("Showing 2 more must-haves would help most. This stops nothing.");
   expect([...notice().querySelectorAll("li")].map((li) => li.textContent)).toEqual(titles);
-  expect(notice().textContent).not.toContain("only your word");
+  expect(notice().textContent).not.toContain("your word");
   expect(notice().nextElementSibling!.contains(approve)).toBe(true);
   expect(approve.disabled).toBe(false);
-  fireEvent.click(within(notice()).getByRole("button", { name: "Show more first" }));
+  expect(screen.queryByRole("region", { name: "Your checklist" })).toBeNull();
+  fireEvent.click(within(notice()).getByRole("button", { name: "Show more first", hidden: true }));
   const checklist = await screen.findByRole("region", { name: "Your checklist" });
   expect(document.activeElement).toBe(checklist);
-  expect(screen.getByRole("button", { name: /^Prove/ }).getAttribute("aria-pressed")).toBe("true");
   await act(async () => fireEvent.click(approve));
   await screen.findByRole("button", { name: "Hold to send" });
   expect(screen.queryByRole("region", { name: NAME })).toBeNull();
 });
 
-it("counts the only claimed ones apart", async () => {
+it("counts the only claimed ones with them, and names them apart", async () => {
   const { titles } = await review(1, 1);
-  const [none, claimed] = [...notice().querySelectorAll("ul")].map((ul) => ul.parentElement!.textContent);
-  expect(none).toBe(`1 must-have has no evidence. Databricks sees this too.${titles[0]}`);
-  expect(claimed).toBe(`1 must-have has only your word. Databricks will check it.${titles[1]}`);
+  expect(notice().querySelector("summary")!.textContent).toBe("Showing 2 more must-haves would help most. This stops nothing.");
+  expect([...notice().querySelectorAll("ul")].map((ul) => ul.textContent)).toEqual(titles);
+  expect(notice().querySelectorAll("ul")[1].previousElementSibling!.textContent).toBe("Only your word so far:");
 });
 
 it("shows nothing when none is missing", async () => {
@@ -69,8 +71,8 @@ it("names the copied questions that have no answer yet, also when nothing else i
   });
   window.history.replaceState(null, "", "#validations/review");
   render(<ApiProvider api={api}><FloorShell /></ApiProvider>);
-  const box = await screen.findByRole("region", { name: "Questions without an answer" });
-  expect(box.textContent).toMatch(/^1 question that you copied in has no answer yet\. You can answer under Prove\.Not about one item: WhichU\+202E regions\?/);
+  const box = await screen.findByRole("region", { name: NAME });
+  expect(box.textContent).toMatch(/^1 copied question has no answer yet\.Not about one item: WhichU\+202E regions\?Answer it$/);
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Approve this package" }).disabled).toBe(false);
 });
 

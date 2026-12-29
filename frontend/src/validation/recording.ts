@@ -135,7 +135,7 @@ const WHEN: Readonly<Record<string, string>> = {
   embeds_sharing: "If sharing is built into your product",
 };
 
-/** What most products have to answer for, in the order to ask. The rest is asked under Prove. */
+/** What most products have to answer for, in the order to ask. The rest is asked in the full checklist. */
 const COMMON = ["has_users", "touches_data", "uses_genie", "runs_unattended", "writes_data", "is_agent", "embeds_sharing"];
 
 const settled = (i: ChecklistItem) => i.status === "verified" || i.status === "not_applicable" || i.status === "databricks";

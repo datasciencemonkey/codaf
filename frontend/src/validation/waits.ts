@@ -29,7 +29,6 @@ const WHAT: Readonly<Record<Work["kind"], string>> = {
 /** How the server's words for a pause begin (`_trying_again`); a test holds this to them. */
 export const SUBJECT: Readonly<Partial<Record<Work["kind"], string>>> = {
   check_file: "Checking your file",
-  read_demo: "Reading your demo",
   match_evidence: "Comparing your evidence",
   read_diagram: "Comparing your evidence",
   repo_review: "Comparing your evidence",
@@ -93,12 +92,14 @@ export function whyUnchecked(view: ValidationView, item: ChecklistItem): string 
   return code === undefined ? null : whyNot(code);
 }
 
-/** The step asks for "Check again" itself, or the server added that to a wait for something else. */
-export const asksToCheck = ({ next_step: { code, text } }: ValidationView) =>
-  code === "check_again" || (code.startsWith("wait_for_") && /\bcheck again\.$/.test(text));
+/** The step asks for "Check again", and has the button. */
+export const asksToCheck = ({ next_step: { code } }: ValidationView) => code === "check_again";
 
-/** The words of the step ask for "Check again", so the page has to have it (#531), here or under Prove. */
+/** The words of the step ask for "Check again", so the page has to have it (#531), on this page. */
 export const namesCheck = ({ next_step: { text } }: ValidationView) => /\bcheck again\b/i.test(text);
+
+/** The step says that something waits for a new sign-in, which a reload brings (#531). */
+export const namesReload = ({ next_step: { text } }: ValidationView) => /\breload the page\b/i.test(text);
 
 /** The logs speak against this item. Another search is what clears it, and Check starts one also while the logs wait for other items. */
 export const logsAgainst = (item: ChecklistItem) => item.evidence.some((e) => e.source === "log" && e.answer === "contradicts");
@@ -107,7 +108,6 @@ export const logsAgainst = (item: ChecklistItem) => item.evidence.some((e) => e.
 export const logsHeldFor = (view: ValidationView, item: ChecklistItem) => waitsOf(view, "prove").logsHeld && !logsAgainst(item);
 
 export function waitsOf(view: ValidationView, part: "show" | "prove"): Waits {
-  const { item_id: asked } = view.next_step;
   const rows = current(view).filter((w) => PART[w.kind] === part);
   // Said by the step already, or the step asks for it to be started again now
   const said = asksToCheck(view) ? rows : told(view);
@@ -123,7 +123,7 @@ export function waitsOf(view: ValidationView, part: "show" | "prove"): Waits {
   const stopped = rows.filter((w) => w.state === "failed" || (w.state === "waiting" && w.error_code));
   const unchecked = new Map<string, string[]>();
   for (const item of part === "prove" ? view.items : []) {
-    const why = item.item_id === asked ? null : whyUnchecked(view, item);
+    const why = whyUnchecked(view, item);
     if (why) unchecked.set(why, [...(unchecked.get(why) ?? []), item.title]);
   }
   return {

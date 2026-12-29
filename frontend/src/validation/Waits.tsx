@@ -1,9 +1,9 @@
 import { useId, useState } from "react";
 import type { ValidationView } from "../api/validations";
-import { CheckAgain, waysFor } from "./Item";
+import { CheckAgain } from "./Item";
 import { usePage } from "./page";
 import { Copy, Panel } from "./parts";
-import { asksToCheck, atAbout, comparisonPaused, gapsOf, logsHeldFor, namesCheck, waitsOf } from "./waits";
+import { asksToCheck, atAbout, comparisonPaused, gapsOf, namesCheck, namesReload, waitsOf } from "./waits";
 
 /** How far the comparison is. The numbers are in the words beside it, so the bar has them only for assistive technology. */
 export function ComparisonBar({ comparison, paused }: { comparison: NonNullable<ValidationView["comparison"]>; paused: boolean }) {
@@ -51,17 +51,14 @@ export function ChecksPanel({ part }: { part: "show" | "prove" }) {
   if (!editable) return null;
   const { code } = view.next_step;
   const { retries, logsAt, needs, unchecked } = waitsOf(view, part);
-  const item = view.items.find((i) => i.item_id === view.next_step.item_id);
-  // With the logs open in the step, that is where it says when they are searched again
-  const logsInStep = item !== undefined && waysFor(view, item)[0] === "log";
-  const logsButton = logsInStep && view.user_agent_product !== null && !logsHeldFor(view, item);
-  const quietUntil = logsInStep ? null : logsAt;
   const paused = comparisonPaused(view);
   const comparison = part === "prove" && code !== "wait_for_checks" ? view.comparison : null;
   const inStep = asksToCheck(view);
   const asks = inStep ? [] : needs;
+  const check = part === "prove" && !inStep && namesCheck(view);
+  const reload = part === "prove" && code === "review_package" && namesReload(view);
   const gaps = part === "prove" ? gapsOf(view) : [];
-  if (!comparison && gaps.length === 0 && retries.length === 0 && !quietUntil && asks.length === 0 && unchecked.length === 0) return null;
+  if (!comparison && gaps.length === 0 && retries.length === 0 && !logsAt && asks.length === 0 && unchecked.length === 0 && !check && !reload) return null;
   const count = unchecked.reduce((sum, u) => sum + u.titles.length, 0);
   return (
     <Panel title="Your checks">
@@ -72,7 +69,7 @@ export function ChecksPanel({ part }: { part: "show" | "prove" }) {
         </>
       )}
       {retries.map(({ what, at }) => <p className="fp-val-note" key={what}>{what} The app tries again by itself {atAbout(at)}.</p>)}
-      {quietUntil && <p className="fp-val-note">There is nothing from your product in the logs yet. The app looks again {atAbout(quietUntil)}.</p>}
+      {logsAt && <p className="fp-val-note">There is nothing from your product in the logs yet. The app looks again {atAbout(logsAt)}.</p>}
       {asks.length > 0 && (
         <>
           <p>A check needs access that you do not have. Ask an admin for it, then check again.</p>
@@ -85,8 +82,9 @@ export function ChecksPanel({ part }: { part: "show" | "prove" }) {
           <ul className="fp-val-plain">{gaps.map(({ key, ...gap }) => <Unchecked key={key} {...gap} />)}</ul>
         </div>
       )}
-      {/* "Check again" in the step, or "Check my logs" there, starts the same check */}
-      {(asks.length > 0 || gaps.length > 0 || namesCheck(view)) && !inStep && !logsButton && <CheckAgain primary={false} />}
+      {reload && <button type="button" className="fp-val-quiet fp-val-start" onClick={() => window.location.reload()}>Reload the page</button>}
+      {/* "Check again" in the step starts the same check */}
+      {(asks.length > 0 || gaps.length > 0 || check) && !inStep && <CheckAgain primary={false} />}
       {count > 0 && (
         <div className="fp-val-plain">
           <p>{count === 1 ? "One item could not be checked in your logs:" : `${count} items could not be checked in your logs:`}</p>

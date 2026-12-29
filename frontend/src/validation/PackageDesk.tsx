@@ -4,6 +4,7 @@ import { ApiError } from "../api/views";
 import { ALREADY_SENT, NOT_READY, type Fact, type PackageView } from "../api/validations";
 import { HoldButton } from "../components/HoldButton";
 import { ApprovalEnded, partsSince } from "./ApprovalEnded";
+import type { ListPart } from "./FullChecklist";
 import { MissingProof } from "./MissingProof";
 import { NewCheck } from "./NewCheck";
 import { changedParts, PackageContents, Stops, type Part } from "./PackageContents";
@@ -64,10 +65,10 @@ function usePackage() {
  * both name the hash of what is on screen, so nobody can send something they were not shown: another
  * tab may have changed and approved the package since, and this tab may not have heard of it.
  * `sent` is the package of this check once it went out: that stays true, whatever is read later.
- * `onShowMore` opens the stage where more can be shown.
+ * `onShowMore` opens the full checklist, where more can be shown.
  * `onLate` hears that another one went out before this one: then there is nothing left to send here.
  */
-export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: PackageView | null; onShowMore(): void; onSent(sent: PackageView): void; onLate(error: ApiError): void }) {
+export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: PackageView | null; onShowMore(at: ListPart): void; onSent(sent: PackageView): void; onLate(error: ApiError): void }) {
   const { id, view, read } = usePage();
   const { validations } = useApi();
   const latest = usePackage();
@@ -191,7 +192,6 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
 
   return (
     <div className="fp-val-review" ref={top} tabIndex={-1}>
-      {!approved && <p className="fp-val-lede">Your code is not in it.</p>}
       {stale && (
         <div className="fp-val-stale" role="alert">
           <p>Something changed since you opened this. What is below is no longer what would be sent.</p>
@@ -200,7 +200,7 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
       )}
       {changed.length > 0 && !stale && (
         <div className="fp-val-row">
-          <p className="fp-val-took" role="status">This is the new version. The parts that changed are open and marked.</p>
+          <p className="fp-val-took" role="status">This is the new version. What changed is marked.</p>
           {!late && !approved && <button type="button" className="fp-val-quiet" onClick={goToApprove}>Go to Approve</button>}
         </div>
       )}
@@ -217,17 +217,12 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
       )}
       {/* Sent already, and what was sent could not be read yet: all there is to do is to read it */}
       {late && <button type="button" className="fp-val-quiet fp-val-start" onClick={() => { latest.read(); read(); }}>Check again</button>}
-      {!late && !stale && !approved && open > 0 && (
-        <p className="fp-val-note">
-          {open === 1 ? "One question has no answer and counts as a yes. Answer no under Prove to take its items off." : `${open} questions have no answer and count as a yes. Answer no under Prove to take their items off.`}
-        </p>
-      )}
       {!late && !stale && !approved && seen.length === 0 && <p className="fp-val-note">{LOOK}</p>}
-      {!late && !stale && !approved && <MissingProof manifest={shown.manifest} onShowMore={onShowMore} />}
+      {!late && !stale && !approved && <MissingProof manifest={shown.manifest} assumed={open} onShowMore={onShowMore} />}
       {!late && !stale && !approved && (
         <div className="fp-val-row fp-val-actions" ref={end} role="group" aria-label="Approve" tabIndex={-1}>
           <Go type="button" primary busy={approving.busy} busyLabel="Approving" disabled={!now?.can_send || stopped} onClick={approve}>Approve this package</Go>
-          <p className="fp-val-note">{stopped ? "First answer for each place that is named at the top." : "Approving does not send it. That is the next step."}</p>
+          <p className="fp-val-note">{stopped ? "First answer for each place that is named at the top." : `Approving does not send it. ${(view.cycle.repo ?? view.cycle.source_file_id) === null ? "That is the next step." : "Your code is not in it."}`}</p>
         </div>
       )}
       {!late && approved && stopped && <p className="fp-val-note">You approved this before the app found that. Answer for each place at the top, then approve it again.</p>}

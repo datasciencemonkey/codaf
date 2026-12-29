@@ -124,7 +124,7 @@ function Plan({ ref }: { ref?: Ref<HTMLHeadingElement> }) {
           {ifs.length > 0 && (
             <details className="fp-val-fold" open={sure.length === 0 || undefined}>
               <summary>{ONLY_IF} <span className="fp-count">{ifs.reduce((n, g) => n + g.shots.length, 0)}</span></summary>
-              <p className="fp-val-note">Each depends on a question without an answer. You can answer them under Prove.</p>
+              <p className="fp-val-note">Each depends on a question without an answer. You can answer them in the full checklist.</p>
               <div className="fp-val-plan-shots">
                 {ifs.map((g) => <Fragment key={g.when}><p className="fp-val-plan-if">{g.when}:</p><Shots shots={g.shots} /></Fragment>)}
               </div>
@@ -133,7 +133,7 @@ function Plan({ ref }: { ref?: Ref<HTMLHeadingElement> }) {
         </>
       )}
       {plan.words.length > 0 && (
-        <p className="fp-val-note">Some of this is here because you wrote {plan.words.map((w) => `“${w}”`).join(", ")}. If that is wrong, correct it under Prove.</p>
+        <p className="fp-val-note">Some of this is here because you wrote {plan.words.map((w) => `“${w}”`).join(", ")}. If that is wrong, correct it in the full checklist.</p>
       )}
       {plan.example && <p className="fp-val-note">A video cannot show everything. For example, “{plan.example.title}” is proven with {plan.example.how}. You do that after the upload.</p>}
       {elsewhere > 0 && (

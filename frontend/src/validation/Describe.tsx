@@ -1,7 +1,7 @@
 import { useId, useRef, useState } from "react";
 import { usePage } from "./page";
 import { Go, Outcome, Panel, Said } from "./parts";
-import { focusField, useArrive } from "./unsaved";
+import { focusField, useArrive, type Place } from "./unsaved";
 import { useDoing, useDraft } from "./useValidation";
 import { readUserAgent } from "./userAgent";
 
@@ -14,24 +14,24 @@ function UserAgentField({ value, onChange, inputRef }: { value: string; onChange
   const wrong = read !== null && "problem" in read;
   return (
     <div className="fp-val-field">
-      <label htmlFor={id}>The User-Agent your product sends</label>
+      <label htmlFor={id}>The User-Agent your product sends (optional)</label>
       <input ref={inputRef} id={id} className="fp-val-input fp-val-mono" value={value} placeholder="Acme_Sync/1.2" autoComplete="off" autoCapitalize="none" spellCheck={false}
         maxLength={2048} aria-invalid={wrong} aria-describedby={`${id}-note`} onChange={(e) => onChange(e.target.value)} />
       <p className="fp-val-note" id={`${id}-note`} data-tone={wrong ? "warn" : undefined} aria-live="polite">
         {read === null
-          ? "Paste it exactly as it is sent. It earns credit once it is seen in your logs or your code."
+          ? "Paste it exactly as it is sent."
           : "problem" in read
             ? read.problem
-            : `We will look for ${read.product}. It earns credit once it is seen in your logs or your code.`}
+            : `We will look for ${read.product} in your logs or your code, if you share them.`}
       </p>
     </div>
   );
 }
 
-/** The User-Agent alone, for an item that needs it. */
-export function UserAgentForm({ item, primary, onDone }: { item: string; primary: boolean; onDone?(): void }) {
+/** The User-Agent alone, to search the logs for. */
+export function UserAgentForm({ place }: { place: Place }) {
   const { id: validation, view, write } = usePage();
-  const [text, setText, saved] = useDraft(`${validation}:agent`, view.user_agent_product ?? "", { kind: "item", item, way: "log" });
+  const [text, setText, saved] = useDraft(`${validation}:agent`, view.user_agent_product ?? "", place);
   const { busy, error, run } = useDoing();
   const read = readUserAgent(text);
   const product = read && "product" in read ? read.product : null;
@@ -40,16 +40,12 @@ export function UserAgentForm({ item, primary, onDone }: { item: string; primary
       className="fp-val-form"
       onSubmit={(e) => {
         e.preventDefault();
-        if (product) void run(() => write((api, id) => api.setUserAgent(id, product))).then((ok) => {
-          if (!ok) return;
-          saved();
-          onDone?.();
-        });
+        if (product) void run(() => write((api, id) => api.setUserAgent(id, product))).then((ok) => ok && saved());
       }}
     >
       <UserAgentField value={text} onChange={setText} />
       <div className="fp-val-row fp-val-actions">
-        <Go primary={primary} busy={busy} busyLabel="Saving" disabled={!product}>
+        <Go primary={false} busy={busy} busyLabel="Saving" disabled={!product}>
           Save the User-Agent
         </Go>
       </div>
@@ -107,7 +103,7 @@ export function DescribeForm({ primary, onDone }: { primary: boolean; onDone?():
             Cancel
           </button>
         )}
-        {!text.trim() ? <p className="fp-val-note">Write a sentence or two first.</p> : !agent && <p className="fp-val-note">You can add the User-Agent later.</p>}
+        {!text.trim() && <p className="fp-val-note">Write a sentence or two first.</p>}
       </div>
       <Outcome error={error} />
     </form>
@@ -144,12 +140,9 @@ export function DescribePanel() {
         <dt>User-Agent</dt>
         <dd>
           {view.user_agent_product ? (
-            <>
-              <span className="fp-val-mono">{view.user_agent_product}</span>
-              <span className="fp-val-note">It earns credit once it is seen in your logs or your code.</span>
-            </>
+            <span className="fp-val-mono">{view.user_agent_product}</span>
           ) : (
-            <span className="fp-val-note">Not given yet. Some items need it.</span>
+            <span className="fp-val-note">Not given. It is optional.</span>
           )}
         </dd>
       </dl>

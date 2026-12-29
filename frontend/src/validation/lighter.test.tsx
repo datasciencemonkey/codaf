@@ -64,7 +64,7 @@ it.each(["review", "approved", "sent", "record"])("says no sentence twice: %s", 
   open(id);
   await screen.findByRole("region", { name: /^(Read exactly|Send the package|Your package was|Upload a recording)/ });
   if (id === "record") await click(await screen.findByRole("button", { name: "Skip to the list" }));
-  else await screen.findByText(/^(The pages Databricks reads, as they will be sent|You approved this|Show it)/);
+  else await screen.findByText(/^(The pages Databricks reads|You approved this|Show it)/);
   expect(twice()).toEqual([]);
 });
 
@@ -126,7 +126,7 @@ it("has the button first once it is approved, and the contents behind one line",
   expect(document.querySelector("iframe")).toBeNull();
 });
 
-it("shows a question in the step only there, and what stays in a new check only where one starts", async () => {
+it("shows a copied question once, and what stays in a new check only where one starts", async () => {
   const api = open("sent");
   await screen.findByText("Show it");
   const stays = /so does what we already compared/g;
@@ -134,7 +134,9 @@ it("shows a question in the step only there, and what stays in a new check only 
   await click(screen.getByRole("button", { name: "Check my latest code" }));
   expect(main().match(stays)).toHaveLength(1);
   await act(async () => void (await api.validations.addQuestions("sent", [{ words: "Which regions?", item_id: null }])));
-  await screen.findByRole("heading", { level: 3, name: /^Answer the question/ });
+  await act(async () => api.fake.advance(1000));
+  await screen.findByRole("button", { name: "Approve this package" });
+  await click(screen.getByRole("button", { name: "See the full checklist" }));
   expect(main().match(/Which regions\?/g)).toHaveLength(1);
 });
 
