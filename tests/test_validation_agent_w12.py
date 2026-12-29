@@ -41,7 +41,7 @@ TABLES = (
     "validations", "validation_cycles", "validation_files", "validation_points",
     "validation_facts", "validation_observations", "validation_work", "validation_alerts",
     "validation_packages", "validation_questions", "validation_not_real", "validation_settings",
-    "validation_volume_roles",
+    "validation_volume_roles", "validation_wordings",
 )
 VERDICT = re.compile(r"\b(passed|certif\w*|verified)\b", re.IGNORECASE)
 

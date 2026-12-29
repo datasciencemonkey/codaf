@@ -12,6 +12,10 @@ Each answer of a model keeps what it was asked with (``asked_with``), in three p
 3. The reader: its version, its model and the checklist's own text. The partner changed nothing, so
    nobody is asked for anything. Check asks again what is not settled.
 
+A small change of the description (``rewording.py``, #514) is as if the partner changed nothing for
+what is settled. Each answer keeps the hash of the text it was given with (``said``), and the new
+text is judged against that one.
+
 If all three are the same, asking again would only cost a model call.
 
 Pure functions over a ``record.Snapshot``. The planner, the readers, the progress, the next step and
@@ -106,14 +110,32 @@ def review_model() -> str:
     return os.environ.get("CODAF_ORCHESTRATOR_MODEL") or DEFAULT_MAIN_AGENT_MODEL
 
 
-def asked_with(now: Snapshot, source: str, subject: str | None) -> str:
-    """What a model would be asked with now about ``subject``: ``<evidence>:<words>:<reader>``."""
-    own, by_hand = [], []
+def text_key(text: str | None) -> str:
+    """A description by its words. Other spaces and line breaks are the same text (#514)."""
+    return hashlib.sha256(" ".join((text or "").split()).encode()).hexdigest()
+
+
+def _moments(now: Snapshot, source: str, subject: str | None) -> tuple[list[Any], list[Any]]:
+    """The confirmed moments of the clip itself, and those of no clip."""
+    own: list[Any] = []
+    by_hand: list[Any] = []
     if source == "demo":
         for p in now.points:
             if p["state"] == "confirmed" and p.get("file_id") in (None, subject):
                 words = [p.get("start_s"), p.get("detail") or p.get("title")]
                 (by_hand if p.get("file_id") is None else own).append(words)
+    return own, by_hand
+
+
+def said_with(now: Snapshot, source: str, subject: str | None) -> str:
+    """The partner's words in a question, each part by itself: ``<description>:<moments>``."""
+    _, by_hand = _moments(now, source, subject)
+    return f"{text_key(now.validation.get('expectations'))}:{_sha(by_hand)}"
+
+
+def asked_with(now: Snapshot, source: str, subject: str | None) -> str:
+    """What a model would be asked with now about ``subject``: ``<evidence>:<words>:<reader>``."""
+    own, by_hand = _moments(now, source, subject)
     words = [now.validation.get("expectations"), by_hand]
     model = review_model() if source == "repo" else EVIDENCE_MODEL
     reader = [READER_VERSION, model, now.checklist_sha256]
@@ -126,6 +148,12 @@ def asked_the_same(asked: str, before: str, after: str) -> str:
     parts = zip(asked.split(":"), before.split(":"), after.split(":"), strict=True)
     own, words, (reader, _, _) = parts
     return ":".join([*(new if was == then else was for was, then, new in (own, words)), reader])
+
+
+def said_the_same(said: str, before: str, after: str) -> str:
+    """The same for ``said``. The description stays the one that the answer was given with."""
+    (text, by_hand), then, new = (s.split(":") for s in (said, before, after))
+    return f"{text}:{new[1] if by_hand == then[1] else by_hand}"
 
 
 def _answers(now: Snapshot, source: str, subject: str | None) -> list[Row]:
@@ -164,16 +192,66 @@ def _words(asked: str | None) -> str | None:
     return asked.rpartition(":")[0] if asked else None
 
 
-def asked_otherwise(now: Snapshot, source: str, subject: str | None) -> set[str]:
-    """Items with an answer that counts, but was asked for with other words of the partner."""
+def _other_words(now: Snapshot, source: str, subject: str | None) -> dict[str, Row]:
+    """Per item the answer that counts, if it was asked for with other words of the partner."""
     if source == "log":
-        return set()
+        return {}
     words = _words(asked_with(now, source, subject))
     newest = _newest(_answers(now, source, subject))
     return {
-        item_id for item_id in compared(now, source, subject)
+        item_id: newest[item_id] for item_id in compared(now, source, subject)
         if _words(newest[item_id]["evidence"].get("asked_with")) not in (None, words)
     }
+
+
+def _text_of(now: Snapshot, source: str, subject: str | None, answer: Row) -> str | None:
+    """The key of the description that a settled answer was given with, if that is all that could
+    have changed since. None: it is asked again, whatever a judge says of the description.
+
+    Settled: nothing speaks against the item, and it does not wait for this kind of evidence.
+    """
+    text, _, by_hand = (answer["evidence"].get("said") or "").partition(":")
+    result = next((r for r in now.results if r.item.id == answer["item_id"]), None)
+    if (
+        not text or by_hand != said_with(now, source, subject).partition(":")[2]
+        or answer["observation"] == "contradicts"
+        or result is None or result.status in ("failed", "conflict")
+        or any(source in group for group in result.unmet)
+    ):
+        return None
+    return text
+
+
+def asked_otherwise(now: Snapshot, source: str, subject: str | None) -> set[str]:
+    """Items with an answer that counts, but was asked for with other words of the partner, so that
+    it could be another one now. Not a settled one after a small change (#514)."""
+    current = text_key(now.validation.get("expectations"))
+    same = {current, *(w["sha256"] for w in now.wordings if w["verdict"] == "small")}
+    return {
+        item_id for item_id, answer in _other_words(now, source, subject).items()
+        if _text_of(now, source, subject, answer) not in same
+    }
+
+
+def to_judge(now: Snapshot) -> list[str]:
+    """The keys of the texts that settled answers were given with and that nobody compared with the
+    description of now, the newest answer's first."""
+    known = {text_key(now.validation.get("expectations")), *(
+        w["sha256"] for w in now.wordings if w["verdict"] is not None)}
+    found: dict[str, int] = {}
+    for source, subject, _ in _subjects(now):
+        for answer in _other_words(now, source, subject).values():
+            text = _text_of(now, source, subject, answer)
+            if text is not None and text not in known:
+                found[text] = max(found.get(text, 0), answer["observation_id"])
+    return sorted(found, key=lambda text: -found[text])
+
+
+def found_before_rewording(now: Snapshot, answer: Row) -> bool:
+    """Whether the description says something else now than when this answer was given. Not known,
+    so not said, of an answer from before the app kept that."""
+    said = answer["evidence"].get("said")
+    return bool(said) and said.partition(":")[0] != text_key(now.validation.get("expectations"))
 
 
 def answered(

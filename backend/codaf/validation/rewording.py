@@ -13,16 +13,27 @@ The rules below are the ones that were tried on made-up pairs
 
 from __future__ import annotations
 
-from typing import Final, Literal
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
+from typing import Any, Final, Literal
 
 import httpx
 from pydantic import BaseModel, ConfigDict
 
+from codaf.validation import compared, record
 from codaf.validation.gateway import UnusableAnswer, ask, quote_untrusted, text_part
+
+logger = logging.getLogger(__name__)
 
 Verdict = Literal["small", "significant", "unsure"]
 JUDGE_MODEL: Final = "system.ai.claude-haiku-5-5"
 MAX_TOKENS: Final = 2000  # it thinks before some answers, and that counts too
+# The owner waits for this while the description is saved. 19 of 20 answers took under 2 seconds
+SECONDS = 10.0
+# Settled answers can be from several texts. The newest are judged, the others compared again
+MAX_JUDGED: Final = 3
 
 _RULES: Final = (
     "A partner described an integration with Databricks. Reviewers compared evidence with that"
@@ -59,3 +70,41 @@ async def judge(
         return "unsure"
     verdict: Verdict = reply.value.verdict
     return verdict
+
+
+async def judge_saved(
+    connect: Callable[[], AbstractAsyncContextManager[Any]], validation_id: str, *, owner: str,
+    ask: Callable[[str, str], Awaitable[Verdict]],
+) -> None:
+    """Judge the description that was just saved against each text that settled answers were given
+    with, and keep what comes of it. No call if there is none, or if it is known already.
+
+    It never raises: the text is saved, and without a verdict the answers are compared again. No
+    connection is held while the model answers.
+    """
+    try:
+        async with connect() as db:
+            now = await record.get_validation(db, validation_id, owner=owner)
+            keys = compared.to_judge(now)[:MAX_JUDGED]
+            texts = await record.replaced_descriptions(
+                db, validation_id, keys, owner=owner) if keys else {}
+        after = now.validation["expectations"]
+
+        async def one(key: str) -> None:
+            try:
+                async with asyncio.timeout(SECONDS):
+                    verdict = await ask(texts[key], after)
+            except Exception as error:  # noqa: BLE001 - its type only: a text can be in it
+                logger.warning("a changed description was not judged: %s", type(error).__name__)
+                return
+            logger.info("a changed description was judged: %s", verdict)
+            async with connect() as db:
+                await record.keep_verdict(
+                    db, validation_id, key, compared.text_key(after), verdict, owner=owner)
+
+        async with asyncio.TaskGroup() as group:
+            for key in keys:
+                if key in texts:
+                    group.create_task(one(key))
+    except Exception as error:  # noqa: BLE001 - as above
+        logger.warning("a changed description was not judged: %s", type(error).__name__)
