@@ -83,6 +83,7 @@ def _snapshot(
         },
         [{"fact_id": fact, "value": value} for fact, value in (facts or {}).items()],
         [{"file_id": kind, "kind": kind, "state": state, "name": f"{kind}.bin",
+          "sha256": f"sha of {kind}",
           "reject_code": "broken_file" if state == "rejected" else None}
          for kind, state in files.items()],
         [{"state": state} for state in points],
@@ -300,10 +301,12 @@ def test_a_question_is_asked_in_its_own_words_before_the_words_of_the_partner_co
 
 
 def test_an_uploaded_bundle_is_a_file_to_remove_and_two_files_are_two() -> None:
-    now = _snapshot(files={"demo": "checked", "diagram": "checked", "clip": "checked"})
+    now = _snapshot(files={
+        "demo": "checked", "diagram": "checked", "clip": "checked", "bundle": "checked"})
     now.cycle.update(repo=None, source_file_id="bundle")
     against = [{"observation_id": n, "item_id": "connected.public_apis", "source": source,
-                "observation": "contradicts", "subject": subject, "evidence": {}}
+                "observation": "contradicts", "subject": subject,
+                "evidence": {"code_of": "sha of bundle"} if source == "repo" else {}}
                for n, (source, subject) in enumerate((("repo", COMMIT), ("demo", "clip")))]
     for answers, words in ((against[:1], "A file you uploaded speaks"),
                            (against, "Files you uploaded speak")):

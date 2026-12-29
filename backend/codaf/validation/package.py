@@ -209,6 +209,7 @@ def _evidence(snapshot: Snapshot) -> tuple[dict[str, list[Row]], list[Row]]:
     """
     listed: dict[str, list[Row]] = {}
     claims: list[Row] = []
+    older = {o["observation_id"] for o in compared.of_older_code(snapshot)}
     for row in sorted(
         compared.counting(snapshot), key=lambda o: (o["item_id"], o["source"], o["subject"])
     ):
@@ -223,6 +224,8 @@ def _evidence(snapshot: Snapshot) -> tuple[dict[str, list[Row]], list[Row]]:
             entry["from_check"] = first
         if compared.found_before_rewording(snapshot, row):  # the words of now are others (#514)
             entry["found_before_rewording"] = True
+        if row["observation_id"] in older:  # the last code that was read, not the one of now (#560)
+            entry["commit_sha"] = subject
         if source in FILE_SOURCES:
             entry["file_id"] = subject
         if source == "demo":
@@ -604,7 +607,8 @@ def as_approved(now: Snapshot, approved: dict[str, Any]) -> tuple[dict[str, Any]
 
 # Fields that are only there when they say something. One that comes or goes is another value
 _SOMETIMES: Final = {
-    "questions_copied_by_partner", "from_check", "partner_says_not_real", "found_before_rewording"}
+    "questions_copied_by_partner", "from_check", "partner_says_not_real", "found_before_rewording",
+    "commit_sha"}
 
 
 def _in_both(value: Any, other: Any) -> Any:

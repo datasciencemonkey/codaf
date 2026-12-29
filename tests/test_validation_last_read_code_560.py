@@ -57,8 +57,10 @@ async def test_code_that_nobody_can_read_clears_nothing(
     await partner.code("acme/a")
     before = partner.calls
     await _name(partner, **NOBODY_CAN_READ[code])
+    partner.no_head = "private_or_missing"  # a new check looks for the newest commit
     await partner.between(between)
-    if between != "nothing":  # a new check looks for the newest commit of what is named
+    partner.no_head = None
+    if between != "nothing":
         await _name(partner, **NOBODY_CAN_READ[code])
     await _refused(partner)
     if between == "nothing":
@@ -99,6 +101,22 @@ async def test_a_mistake_in_the_name_is_put_right_by_correcting_it(
     await _name(partner, **NOBODY_CAN_READ[why])
     await partner.offered()
     await _name(partner, repo="acme/b")
+    await partner.send()
+
+
+@pytest.mark.parametrize("between", ["nothing", "a new check"])
+async def test_going_back_to_good_code_that_is_gone_clears_nothing(
+    partner: Partner, between: str  # noqa: F811
+) -> None:
+    """That it was good once says nothing about what the partner has now."""
+    await partner.code("acme/b")
+    await partner.code("acme/a")
+    await partner.between(between)
+    partner.no_head = "private_or_missing"
+    await partner.code("acme/b")
+    await _refused(partner)
+    partner.no_head = None
+    await partner.again()
     await partner.send()
 
 

@@ -411,13 +411,11 @@ def _failure(work: Row) -> str:
 def _against(now: Snapshot) -> dict[str, dict[str, Any]]:
     """By item, what speaks against it now: the same story as the way out on the screen. With the
     names of the files, or the agent takes back which one it was as soon as it is asked."""
-    files = {f["file_id"]: f for f in now.files}
     found: dict[str, dict[str, Any]] = {}
     for o in compared.counting(now):
         if o["observation"] != "contradicts":
             continue
-        bundle = now.cycle["source_file_id"] if o["source"] == "repo" else None
-        file = files.get(bundle or o["subject"])
+        file = compared.file_of(now, o)
         said = found.setdefault(o["item_id"], {})
         if file is not None:
             said.setdefault("files", []).append(untrusted(file["name"]))

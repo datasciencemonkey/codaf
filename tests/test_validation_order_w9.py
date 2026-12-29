@@ -347,8 +347,6 @@ class World:
         manifest, _ = build_manifest(now)
         mine = {i["id"] for i in manifest["items"]}
         shas = {f["sha256"] for f in now.files if f["state"] == "checked"}
-        # Also while its newest commit is not known (#552). Here each repository has only one
-        commit = _commit(now.cycle["repo"]) if now.cycle["repo"] else now.basis.commit_sha
         # A search for another User-Agent is no later look at this one's logs
         agent = now.basis.user_agent_product or ""
         looks = await self.case.sql(
@@ -374,11 +372,9 @@ class World:
             for item in e["items"]:
                 if item["id"] not in mine or e["why"] == compared._OTHER_AGENT:
                     continue
-                if e["sha256"] and e["sha256"] not in shas or e["commit_sha"] and (
-                    e["commit_sha"] != commit
-                ):
+                if e["sha256"] and e["sha256"] not in shas or e["commit_sha"]:  # the code: below
                     continue
-                about = e["sha256"] or e["commit_sha"] or ""
+                about = e["sha256"] or ""
                 (against,) = (await self.case.sql(
                     "SELECT max(o.observation_id) FROM codaf.validation_observations o"
                     " JOIN codaf.validation_cycles c USING (cycle_id)"
@@ -395,6 +391,24 @@ class World:
                     continue
                 kind = "file" if e["sha256"] else e["source"]
                 assert newest[item["id"], kind, about] > against, (item["id"], e["why"])
+        # The code (#560): the last answer about the commit named now decides. Without one, the
+        # last answer about this repository counts, and the last one about any code
+        read: dict[str, list[tuple[str, str, str]]] = {}
+        for item, repo, commit, said in await self.case.sql(
+            "SELECT o.item_id, lower(w.input ->> 'repo'), o.subject, o.observation"
+            " FROM codaf.validation_observations o JOIN codaf.validation_work w USING (work_id)"
+            " JOIN codaf.validation_cycles c ON c.cycle_id = o.cycle_id"
+            " WHERE c.validation_id = %s AND o.source = 'repo' AND o.observation <> 'unusable'"
+            " AND NOT o.evidence ? 'from_check' ORDER BY o.observation_id", self.case.vid):
+            read.setdefault(item, []).append((repo, commit, said))
+        against = set()
+        for item, answers in read.items():
+            exact = [said for _, commit, said in answers if commit == now.cycle["commit_sha"]]
+            same = [said for repo, _, said in answers if repo == now.cycle["repo"]]
+            if "contradicts" in (exact[-1:] or same[-1:] + [answers[-1][2]]):
+                against.add(item)
+        assert {o["item_id"] for o in compared.counting(now) if o["source"] == "repo"
+                and o["observation"] == "contradicts"} == against & mine
 
     async def told(self, now: record.Snapshot) -> None:
         """Nothing that ever spoke against an item leaves the package without a word (#439): it is
@@ -407,8 +421,8 @@ class World:
             assert e["sha256"] is None or (e["sha256"] in shas.values()) == (e["file_id"] in shas)
             assert e["why"] != "The file was removed." or e["sha256"] not in shas.values()
         still = {
-            (i["id"], e["source"], manifest["commit_sha"] if e["source"] == "repo"
-             else shas.get(e.get("file_id"), ""))
+            (i["id"], e["source"], e.get("commit_sha", manifest["commit_sha"])
+             if e["source"] == "repo" else shas.get(e.get("file_id"), ""))
             for i in manifest["items"] for e in i["evidence"] if e["observation"] == "contradicts"
         }
         earlier = [
@@ -1083,7 +1097,7 @@ async def test_any_order_ends_like_comparing_everything_at_once(
 
         async def change(
             when: str = "between", what: str | None = None, roll: random.Random = roll,
-            did: list[str] = did, small: bool = small,
+            did: list[str] = did, small: bool = small, gone: random.Random = gone,
         ) -> None:
             now = await case.now()
             what = what or roll.choice(
@@ -1114,8 +1128,10 @@ async def test_any_order_ends_like_comparing_everything_at_once(
                         ("delta_sharing",) * 3 + ("built_on",) * 3 + ("connected_isv",)),
                         owner=OWNER)
                 elif what == "code":
+                    repo, nobody = roll.choice(("acme/a", "acme/b")), gone.random()
                     await record.set_source(
-                        case.db, case.vid, repo=roll.choice(("acme/a", "acme/b")), owner=OWNER)
+                        case.db, case.vid, repo=TYPO if nobody < 0.2 else repo,
+                        commit_sha=NO_COMMIT if nobody > 0.8 else None, owner=OWNER)
                 elif what == "logs":
                     await record.set_user_agent(
                         case.db, case.vid, roll.choice(("Acme", "Acme2")), owner=OWNER)
@@ -1180,17 +1196,20 @@ async def test_any_order_ends_like_comparing_everything_at_once(
                     await world.offered()
             # Chance seldom goes back to code that is gone by then (#552)
             first, second = gone.sample(("acme/a", "acme/b"), 2)
-            back = ((first, None), (second, None), (first, "private_or_missing"))
-            for repo, world.no_head in back if gone.random() < 0.4 else ():
-                did.append(repo)
-                await record.set_source(case.db, case.vid, repo=repo, owner=OWNER)
+            last = gone.choice((
+                (first, None, "private_or_missing"), (TYPO, None, None), (second, NO_COMMIT, None)))
+            back = ((first, None, None), (second, None, None), last)
+            for repo, commit, world.no_head in back if gone.random() < 0.4 else ():
+                did.append(f"{repo} {commit}" if commit else repo)
+                await record.set_source(
+                    case.db, case.vid, repo=repo, commit_sha=commit, owner=OWNER)
                 await world.settle()
                 await change()
                 await world.settle()
                 now = await case.now()
                 await world.known(now)
                 await world.offered()
-                done["an older commit counts"] += compared.from_older_code(now)
+                done["older code counts"] += bool(compared.of_older_code(now))
             # Seldom one after the other above, and each order can leave a point without a state
             await world.settle()
             steps = ("points at once", "remove", "taken back", "another set",
@@ -1207,6 +1226,12 @@ async def test_any_order_ends_like_comparing_everything_at_once(
         await world.confirm_points()
         await world.settle()
         world.during = world.no_head = None
+        cycle = (await case.now()).cycle
+        if TYPO == cycle["repo"] or NO_COMMIT == cycle["commit_sha"]:  # a mistake is put right
+            done["a mistake"] += 1
+            await record.set_source(case.db, case.vid, owner=OWNER, repo=(
+                "acme/a" if cycle["repo"] == TYPO else cycle["repo"]))
+            await world.settle()
         try:
             now = await world.check(some_failed=True)
             missed = compared.not_compared(now)
@@ -1252,7 +1277,7 @@ async def test_any_order_ends_like_comparing_everything_at_once(
             assert world.calls == before
         except AssertionError as error:
             raise AssertionError(f"seed {seed}: {did}\n{error}") from error
-    assert len(done) == 35 and min(done.values()) >= 1, done  # each change, at both times
+    assert len(done) == 36 and min(done.values()) >= 1, done  # each change, at both times
 
 
 async def test_no_order_clears_a_finding_by_uploading_the_same_bytes_again(

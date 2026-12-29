@@ -171,18 +171,20 @@ _FIX_FILES = (
     "Files you uploaded speak against this item: {title}. They count until you remove them."
 )
 _FIX_CODE = "Your code speaks against this item: {title}. Fix it, then check your latest code."
-# In place of "check again" and of the words above, when the newest commit could not be looked up
-# (#552). More proof clears nothing here, and the repository may never be there again
-_CODE_NOT_READ = (
-    "you", "Your code spoke against this item when it was last read: {title}. Its newest version"
-    " could not be read now. Make sure that the repository is public and that its name is right,"
-    " then check again."
+# In place of the words above, while the last code that was read is not the code named now (#560).
+# More proof clears nothing here, and the code may never be there again
+_LAST_READ = "Your code spoke against this item when it was last read: {title}."
+_NOT_READ = " Its newest version could not be read."
+_LATEST = (
+    "check your latest code. If it is gone, point to the public repository that your code is in"
+    " now."
 )
-_FIX_CODE_NOT_READ = (
-    "Your code spoke against this item when it was last read: {title}. Its newest version could"
-    " not be read. Make the repository public, then check your latest code. If it is gone, point to"
-    " the public repository that your code is in now."
-)
+_PUBLIC = " Make sure that the repository is public and that its name is right, then "
+_POINT_TO = " Fix it, and point to the public repository that your code is in now."
+# What the partner can put right in the name, or by making the repository public
+_WRONG_NAME = frozenset({
+    "private_or_missing", "commit_not_found", "not_public_github", "no_head", "bad_commit",
+})
 _FIX_LOGS = (
     "Your logs speak against this item: {title}. Fix it, run the product again, then check your"
     f" logs. What it did in the last {log_checks.WINDOW.days} days counts."
@@ -193,12 +195,19 @@ _FIX_SET_UP = (
 )
 
 
-def _code_not_read(now: Snapshot) -> bool:
-    """Whether the look-up of the repository's newest commit failed for good, and not for an access
-    that has words of its own (``_WHY_FAILED``)."""
-    return now.cycle["repo"] is not None and compared.from_older_code(now) and any(
-        w["kind"] == "repo_review" and w["error_code"] not in _WHY_FAILED
-        for w in _readers(now, "failed"))
+def _fix_code(now: Snapshot, older: bool) -> str:
+    """``older``: what speaks against the item is not from the code named now."""
+    if not older:
+        return _FIX_CODE
+    if now.cycle["repo"] is None:
+        return _LAST_READ + _POINT_TO
+    why = {w["error_code"] for w in _readers(now, "failed") if w["kind"] == "repo_review"}
+    if not why:
+        return f"{_LAST_READ} Fix it, then check your latest code."
+    first = _PUBLIC if why & _WRONG_NAME else (
+        " Ask an admin for access to what the check needs, then " if "needs_grant" in why
+        else " Fix it, then ")
+    return f"{_LAST_READ}{_NOT_READ}{first}{_LATEST}"
 
 
 def _fix(now: Snapshot, item: Any) -> NextStepView:
@@ -208,13 +217,15 @@ def _fix(now: Snapshot, item: Any) -> NextStepView:
                if o["item_id"] == item.id and o["observation"] == "contradicts"]
     logs = [o for o in against if o["source"] == "log"]
     # An uploaded bundle is a file to remove; its next version is another upload
-    code = [o for o in against if o["source"] == "repo" and not now.cycle["source_file_id"]]
+    code = {o["observation_id"] for o in against
+            if o["source"] == "repo" and compared.file_of(now, o) is None}
+    older = {o["observation_id"] for o in compared.of_older_code(now)}
     files = len(against) - len(logs) - len(code)
     check = log_checks.CHECKS.get(item.id)
     logs_words = _FIX_LOGS if check is None or check.tables else _FIX_SET_UP
     found = [(name, words) for name, there, words in (
         ("your files", files, _FIX_FILES if files > 1 else _FIX_FILE),
-        ("your code", code, _FIX_CODE_NOT_READ if _code_not_read(now) else _FIX_CODE),
+        ("your code", code, _fix_code(now, bool(code & older))),
         ("your logs", logs, logs_words),
     ) if there]
     if len(found) < 2:
@@ -509,7 +520,10 @@ def _looking_again(now: Snapshot) -> NextStepView | None:
         return _step("wait_for_checks", words=_SIGN_IN_AGAIN)
     if any(w["state"] in ("ready", "running") for w in rows):
         return _step("wait_for_checks", words=_comparing(now))
-    return _step("wait_for_checks", words=_trying_again("Comparing your evidence", rows))
+    who, text = _trying_again("Comparing your evidence", rows)
+    if compared.of_older_code(now) and any(w["kind"] == "repo_review" for w in rows):
+        text = f"The newest version of your code could not be read yet. {text}"
+    return _step("wait_for_checks", words=(who, text))
 
 
 def _is_from_before(now: Snapshot, item: Any) -> tuple[bool, list[Row]]:
@@ -517,9 +531,10 @@ def _is_from_before(now: Snapshot, item: Any) -> tuple[bool, list[Row]]:
     check looked again, and the rows that failed to look again only once."""
     against = [o for o in compared.counting(now)
                if o["item_id"] == item.id and o["observation"] == "contradicts"]
+    older = {o["observation_id"] for o in compared.of_older_code(now)}
     if not all(
         o["source"] in ("log", "repo") and o["evidence"].get("from_check")
-        or o["source"] == "repo" and compared.from_older_code(now) for o in against
+        or o["observation_id"] in older for o in against
     ):
         return False, []
     sources = {o["source"] for o in against}
@@ -528,6 +543,21 @@ def _is_from_before(now: Snapshot, item: Any) -> tuple[bool, list[Row]]:
         and m["source"] in sources and m["row"] and m["row"]["state"] == "failed"
         and m["tries"] < 2
     ]
+
+
+def _look_again(now: Snapshot, item: Any, failed: list[Row]) -> NextStepView:
+    """After the first failure: ask for another try, and say which code speaks against the item."""
+    why = {w["error_code"] for w in failed if w["kind"] == "repo_review"}
+    if now.cycle["repo"] is None or not why - {*_WHY_FAILED}:
+        return _check_again(failed)
+    if why & _WRONG_NAME and not any(
+        o["item_id"] == item.id and o["source"] == "repo"
+        and o["evidence"].get("code_of") == now.basis.code for o in compared.counting(now)
+    ):
+        return _fix(now, item)  # another try with the same wrong name is none: it has the field
+    first = _PUBLIC + "check again." if why & _WRONG_NAME else " Check again."
+    return _step("check_again", words=(
+        "you", (_LAST_READ + _NOT_READ + first).format(title=item.title)))
 
 
 def _also_paused(now: Snapshot, step: NextStepView) -> NextStepView:
@@ -642,13 +672,8 @@ def stage_and_next_step(
                 before, failed_once = _is_from_before(now, r.item)
                 if before and looks:
                     continue  # it may be fixed already
-                if failed_once and _code_not_read(now) and any(
-                    w["kind"] == "repo_review" for w in failed_once
-                ):
-                    who, text = _CODE_NOT_READ
-                    return "prove", _step(
-                        "check_again", words=(who, text.format(title=r.item.title)))
-                return "prove", _check_again(failed_once) if failed_once else _fix(now, r.item)
+                return "prove", _look_again(now, r.item, failed_once) if failed_once else _fix(
+                    now, r.item)
         if looks and any(r.status in _BAD for r in must):
             return "prove", looks
         if signed_out:
