@@ -217,13 +217,85 @@ async def test_few_downloads_at_once_and_each_gives_its_place_back(
     assert (await _download(owner, sha256)).content == content
 
 
+async def _raw(owner: Owner, sha256: str, receive: Any, send: Any) -> None:  # noqa: F811
+    """As the server calls the app, for what an HTTP client cannot do."""
+    at = f"/api/validations/{owner.vid}{CONTENT}"
+    async with asyncio.timeout(20):
+        await owner.app({
+            "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET",
+            "scheme": "http", "path": at, "raw_path": at.encode(), "root_path": "",
+            "query_string": f"sha256={sha256}".encode(), "client": ("127.0.0.1", 1),
+            "server": ("localhost", 8000),
+            "headers": [(k.lower().encode(), v.encode()) for k, v in owner.client.headers.items()],
+        }, receive, send)
+
+
+async def test_a_browser_that_leaves_during_the_check_gives_its_place_back(
+    owner: Owner, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    await owner.ready()
+    _, content = await _send(owner)
+    stopped: list[str] = []
+
+    async def never(*_: Any, **__: Any) -> Any:
+        try:
+            await asyncio.sleep(3600)
+        finally:
+            stopped.append("read")
+
+    monkeypatch.setattr(package, "read_sent", never)
+    messages = [{"type": "http.disconnect"}, {"type": "http.request", "more_body": False}]
+
+    async def receive() -> Any:
+        return messages.pop() if len(messages) > 1 else messages[0]
+
+    async def send(_: Any) -> None: ...
+
+    await _raw(owner, hashlib.sha256(content).hexdigest(), receive, send)
+    assert stopped == ["read"] and validations._downloads == 0
+
+
+async def test_a_full_disk_has_words(
+    owner: Owner, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """/dev/full refuses each write as a full disk does. A small file fails only when the buffer
+    is written out, and closing it fails once more."""
+    await owner.ready()
+    _, content = await _send(owner)
+    sha256 = hashlib.sha256(content).hexdigest()
+    with monkeypatch.context() as full:
+        full.setattr(package.tempfile, "TemporaryFile", lambda: open("/dev/full", "r+b"))
+        full.setattr(package, "WRITE_CHUNK_BYTES", 100)
+        assert await _refused(owner, sha256) == (503, "copy_not_stored")
+
+        def no_file() -> Any:
+            raise OSError(28, "No space left on device")
+
+        full.setattr(package.tempfile, "TemporaryFile", no_file)
+        assert await _refused(owner, sha256) == (503, "copy_not_stored")
+    assert (await _download(owner, sha256)).content == content
+
+
+@pytest.mark.parametrize("path", [
+    "/Volumes/main/pf/outbox/folder/a.zip", "/Volumes/main/pf/outbox/a.txt",
+])
+async def test_a_path_that_is_no_package_is_refused_in_words_about_a_download(
+    owner: Owner, path: str  # noqa: F811
+) -> None:
+    await owner.ready()
+    _, content = await _send(owner)
+    await owner.pool_run("UPDATE codaf.validation_packages SET outbox_path = %s", path)
+    owner.files_api.calls.clear()
+    assert await _refused(owner, hashlib.sha256(content).hexdigest()) == (409, "not_a_package")
+    assert owner.files_api.calls == []
+
+
 async def test_a_browser_that_stops_reading_does_not_hold_its_place_for_ever(
     owner: Owner, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
     await owner.ready()
     _, content = await _send(owner)
     monkeypatch.setattr(validations, "DOWNLOAD_SECONDS", 0.05)
-    query = f"sha256={hashlib.sha256(content).hexdigest()}"
     sent: list[Any] = []
     asked = [{"type": "http.request", "body": b"", "more_body": False}]
 
@@ -237,13 +309,5 @@ async def test_a_browser_that_stops_reading_does_not_hold_its_place_for_ever(
             return asked.pop()
         await asyncio.sleep(3600)
 
-    async with asyncio.timeout(20):
-        await owner.app({
-            "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET",
-            "scheme": "http", "path": f"/api/validations/{owner.vid}{CONTENT}",
-            "raw_path": f"/api/validations/{owner.vid}{CONTENT}".encode(), "root_path": "",
-            "query_string": query.encode(), "client": ("127.0.0.1", 1),
-            "server": ("localhost", 8000),
-            "headers": [(k.lower().encode(), v.encode()) for k, v in owner.client.headers.items()],
-        }, receive, send)
+    await _raw(owner, hashlib.sha256(content).hexdigest(), receive, send)
     assert sent[0]["status"] == 200

@@ -39,6 +39,7 @@ export function HandOver({ sha256 }: { sha256: string | null }) {
           `Its fingerprint (SHA-256): ${sha256}`,
           `To check that the file is unchanged, run this where you saved it. It must give the same fingerprint:\nshasum -a 256 ${FILE}`,
           `On Windows, in PowerShell (it prints capital letters):\nGet-FileHash ${FILE}`,
+          `If it is not found, your browser may have unpacked or renamed it. Save it again as ${FILE}.`,
         ]
       : []),
   ].join("\n\n");
@@ -56,6 +57,13 @@ export function HandOver({ sha256 }: { sha256: string | null }) {
         </button>
       )}
       <Outcome error={getting.error} />
+      {/* The file was not at fault, as far as anybody knows, so there is another way to it */}
+      {getting.error && (getting.error.status === 0 || getting.error.status >= 500) && view.package_path && (
+        <p className="fp-val-note">
+          You can also take it from your outbox yourself: its path is under “What is in your package”. Save it as {FILE}, and check it with
+          the command in the message.
+        </p>
+      )}
       <div className="fp-val-code">
         <p className="fp-val-code-title">A message to send with it</p>
         <div className="fp-val-message" tabIndex={0} role="group" aria-label="A message to send with it">{message}</div>
