@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useApi } from "../api/context";
 import { ApiError } from "../api/views";
-import { ALREADY_SENT, NOT_READY, type PackageView } from "../api/validations";
+import { ALREADY_SENT, NOT_READY, type Fact, type PackageView } from "../api/validations";
 import { HoldButton } from "../components/HoldButton";
 import { ApprovalEnded, partsSince } from "./ApprovalEnded";
 import { MissingProof } from "./MissingProof";
@@ -19,6 +19,30 @@ const REFUSED: readonly (string | undefined)[] = [NOT_READY, "storage_refused", 
 /** The outbox is the partner's own: nothing here may read as if Databricks had it (#438). */
 const IN_OUTBOX = "A package of this check is already in your outbox. Start a new check to change anything.";
 const NOT_SURE = "We do not know yet if the package is in your outbox.";
+
+/**
+ * Once it is approved there is nothing in it to decide: one line, and the rest a press away (#512). The pages are there only
+ * while it is open: Chrome keeps the frames of a closed `details` where they were, catching presses.
+ */
+function Folded({ line, pkg, facts }: { line: string; pkg: PackageView; facts: readonly Fact[] }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className="fp-val-fold" open={open}>
+      <summary
+        onClick={(e) => {
+          e.preventDefault();
+          setOpen(!open);
+        }}
+      >
+        {line}
+      </summary>
+      <div className="fp-val-review">
+        <PackageContents manifest={pkg.manifest} facts={facts} />
+        {open && <PackagePages pages={pkg.pages} named={pkg.manifest.pages !== null} />}
+      </div>
+    </details>
+  );
+}
 
 /** The package, read again whenever the validation was: anything in it may have changed. */
 function usePackage() {
@@ -61,13 +85,7 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
   }, [written, onSent]);
 
   if (written) {
-    return (
-      <div className="fp-val-review">
-        <p className="fp-val-lede">This is what is in it.</p>
-        <PackageContents manifest={written.manifest} facts={view.facts} />
-        <PackagePages pages={written.pages} named={written.manifest.pages !== null} />
-      </div>
-    );
+    return <Folded line="See what is in it" pkg={written} facts={view.facts} />;
   }
   if (!shown) {
     if (!latest.error) return <p className="fp-val-note">Putting the package together…</p>;
@@ -157,13 +175,7 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
 
   return (
     <div className="fp-val-review" ref={top} tabIndex={-1}>
-      <p className="fp-val-lede">
-        {!approved
-          ? "This is what a Databricks partner engineer will get. Your code is not in it."
-          : unsure || unchecked || late || sending.busy
-            ? "You approved this package."
-            : "You approved this package. It has not been sent yet."}
-      </p>
+      {!approved && <p className="fp-val-lede">Your code is not in it.</p>}
       {stale && (
         <div className="fp-val-stale" role="alert">
           <p>Something changed since you opened this. What is below is no longer what would be sent.</p>
@@ -172,13 +184,17 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
       )}
       {changed.length > 0 && !stale && <p className="fp-val-took" role="status">This is the new version. The parts that changed are open and marked.</p>}
       {ended && <ApprovalEnded ended={ended} version={shown.manifest.app_version} />}
-      <PackageContents key={shown.manifest_sha256} manifest={shown.manifest} facts={view.facts} changed={[...changed, ...partsSince(ended)]} />
-      <PackagePages pages={shown.pages} named={shown.manifest.pages !== null} />
+      {!approved && (
+        <>
+          <PackageContents key={shown.manifest_sha256} manifest={shown.manifest} facts={view.facts} changed={[...changed, ...partsSince(ended)]} />
+          <PackagePages pages={shown.pages} named={shown.manifest.pages !== null} />
+        </>
+      )}
       {/* Sent already, and what was sent could not be read yet: all there is to do is to read it */}
       {late && <button type="button" className="fp-val-quiet fp-val-start" onClick={() => { latest.read(); read(); }}>Check again</button>}
       {!late && !stale && !approved && open > 0 && (
         <p className="fp-val-note">
-          {open === 1 ? "One question has no answer, so it counts as a yes. Its items are" : `${open} questions have no answer, so each counts as a yes. Their items are`} in this package with what we found for them. The package says so at each of them. To take items off, answer no under Prove first.
+          {open === 1 ? "One question has no answer, so it counts as a yes, and the package has its items" : `${open} questions have no answer, so each counts as a yes, and the package has their items`}. To take them off, answer no under Prove first.
         </p>
       )}
       {!late && !stale && !approved && (
@@ -222,6 +238,7 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
         </>
       )}
       {latest.error && !failed && <Outcome error={latest.error} />}
+      {approved && <Folded line="You approved this package. See what is in it" pkg={shown} facts={view.facts} />}
     </div>
   );
 }
@@ -232,7 +249,7 @@ export function SentPanel() {
   const { view: sent, error } = usePackage();
   return (
     <Panel title="What is in your package" note={view.sent_at ? `Written to your outbox ${new Date(view.sent_at).toLocaleString(undefined, { dateStyle: "long", timeStyle: "short" })}.` : undefined}>
-      {sent?.state === "written" && <><PackageContents manifest={sent.manifest} facts={view.facts} /><PackagePages pages={sent.pages} named={sent.manifest.pages !== null} /></>}
+      {sent?.state === "written" && <Folded line="Show it" pkg={sent} facts={view.facts} />}
       <Outcome error={error} />
       <NewCheck />
     </Panel>

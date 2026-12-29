@@ -1535,7 +1535,7 @@ span.fp-val-time {
 /* On a phone a swipe over the frame would scroll the frame, not the page: here it is only a look */
 @media (max-width: 640px), (pointer: coarse) {
   .fp-val-sheet .fp-val-paper {
-    height: 280px;
+    height: 160px;
     pointer-events: none;
   }
 }

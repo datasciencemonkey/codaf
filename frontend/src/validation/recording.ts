@@ -214,18 +214,25 @@ export function clipsInWords(parts: readonly Part[], left: number | null): strin
 
 /** 24 MB at 1 Mbit/s is a little over three minutes. */
 export const EXPORT = `${megabytes(UPLOADS.demo.max)} is about 3 minutes at 1 Mbit/s, so export at 720p. Keep passwords, tokens and customer data off the screen.`;
-export const HAS_IFS = "What is under an “If” depends on a question without an answer. Leave it out if it does not fit your product.";
+/** What depends on a question without an answer, under one line of its own (#512). */
+export const ONLY_IF = "Only if your product does this";
 
-/** The shots of a part with the condition said once: first what applies, then each "If …". */
-export function byCondition(shots: readonly Shot[]): { when: string | null; shots: Shot[] }[] {
+/** The shots with the condition said once. */
+function byCondition(shots: readonly Shot[]): { when: string | null; shots: Shot[] }[] {
   const groups = new Map<string | null, Shot[]>();
   for (const s of shots) groups.set(s.when, [...(groups.get(s.when) ?? []), s]);
   return [...groups].map(([when, all]) => ({ when, shots: all }));
 }
 
+/** The parts with what applies for sure, and apart from them what may not. */
+export const surely = (parts: readonly Part[]): Part[] => parts.map((p) => ({ ...p, shots: p.shots.filter((s) => !s.when) })).filter((p) => p.shots.length > 0);
+export const maybe = (parts: readonly Part[]): { when: string; shots: Shot[] }[] =>
+  byCondition(parts.flatMap((p) => p.shots.filter((s) => s.when))).map(({ when, shots }) => ({ when: when!, shots }));
+
 /** The plan as plain text, for whoever makes the recording. */
 export function planText(plan: RecordingPlan, view: ValidationView): string {
   const line = (s: Shot) => `- ${s.film}${s.item.must_pass ? "" : " (Good to have.)"}${onlyRecorded(s.item) ? " (Only a recording can show this.)" : ""}`;
+  const ifs = maybe(plan.parts);
   const together = view.demo_limit_s === null ? "" : ` All clips together: up to ${lengthInWords(view.demo_limit_s)}.`;
   return [
     `What to record for ${nameText(view.product_name)}`,
@@ -234,9 +241,9 @@ export function planText(plan: RecordingPlan, view: ValidationView): string {
       plan.parts.length > 0 && clipsInWords(plan.parts, view.demo_left_s),
       `Each clip: ${UPLOADS.demo.types}, up to ${megabytes(UPLOADS.demo.max)}.${together}`,
       EXPORT,
-      plan.parts.some((p) => p.shots.some((s) => s.when)) && HAS_IFS,
     ].filter(Boolean).join("\n"),
-    ...plan.parts.map((p, n) => `${n + 1}. ${p.title}\n${byCondition(p.shots).map((g) => (g.when ? `${g.when}:\n` : "") + g.shots.map((s) => (g.when ? "  " : "") + line(s)).join("\n")).join("\n")}`),
+    ...surely(plan.parts).map((p, n) => `${n + 1}. ${p.title}\n${p.shots.map(line).join("\n")}`),
+    ...(ifs.length ? [`${ONLY_IF}\n${ifs.map((g) => `${g.when}:\n${g.shots.map((s) => `  ${line(s)}`).join("\n")}`).join("\n")}`] : []),
     ...(plan.elsewhere.length ? [`A video cannot show these\n${plan.elsewhere.map((e) => `- With ${e.how}: ${e.titles.join("; ")}`).join("\n")}`] : []),
   ].join("\n\n");
 }

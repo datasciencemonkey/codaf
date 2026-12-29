@@ -1418,7 +1418,7 @@ def _presses_reach_approve(ctx: Any, url: str) -> None:
       };
       window.addEventListener('click', window.__count, true);
     }""")
-    results = pages.get_by_text("app-results.html")
+    results = pages.get_by_text("the app's own results")
     approve = page.get_by_role("button", name="Approve this package")
     for number, (width, height) in enumerate([(390, 844), (1440, 900)] * 3, 1):
         page.set_viewport_size({"width": width, "height": height})
@@ -2194,6 +2194,7 @@ def _answer_what_databricks_asked(
     desk.get_by_role("button", name="Save the answer").click()
     # The logs are searched again before anything can be approved
     page.get_by_role("button", name="Approve this package").wait_for()
+    page.locator("[data-part=asked] > summary").click()
     told = page.locator("[data-part=asked]").inner_text()
     assert "With OAuth, at 0:06." in told and "Copied in after check 1" in told
     # What was brought along says so, and the page for the engineer has the question (#450)
@@ -2209,7 +2210,7 @@ def _answer_what_databricks_asked(
     assert page.locator("main").evaluate("e => getComputedStyle(e).borderTopWidth") == "0px"
     approve = page.get_by_role("button", name="Approve this package")
     approve.scroll_into_view_if_needed()
-    page.wait_for_timeout(300)  # as above: a click in the moment of a scroll can land in the frame
+    page.wait_for_timeout(300)  # as above
     approve.click()
     hold = page.get_by_role("button", name="Hold to send")
     hold.focus()
@@ -2274,6 +2275,16 @@ def _long_name_fits_the_step_card(page: Any, pg_dsn: str) -> None:
     page.set_viewport_size(before)
 
 
+def _within_two_screens(page: Any, button: Any) -> None:
+    """On a phone, from the top of the page (#512). At a desktop's width it is made one for this."""
+    before = page.viewport_size
+    page.set_viewport_size({"width": 390, "height": 844})
+    box = button.bounding_box()
+    end = box["y"] + box["height"] + page.evaluate("scrollY")
+    assert end <= 2 * 844, end
+    page.set_viewport_size(before)
+
+
 def _long_file_names_wrap(page: Any) -> None:
     """With every part of the package open, a file name with nowhere to break stays in its own
     column, and the page never scrolls sideways, at both widths."""
@@ -2291,10 +2302,6 @@ def _long_file_names_wrap(page: Any) -> None:
         assert wide == [], (width, wide)
     page.set_viewport_size(before)
     page.evaluate(folds % "false")
-    page.evaluate(
-        "document.querySelectorAll('[data-part=description], [data-part=files]')"
-        ".forEach(d => d.open = true)"
-    )
 
 
 def _what_to_record_comes_first(page: Any, pg_dsn: str, shot: Callable[[str], None]) -> None:
@@ -2337,6 +2344,7 @@ def _what_to_record_comes_first(page: Any, pg_dsn: str, shot: Callable[[str], No
     parts = desk.locator(".fp-val-plan-parts h5").all_inner_texts()
     assert parts[:2] == ["Connect it to Databricks", "Use it on data"]
     desk.get_by_text("Show a person signing in to Databricks with OAuth").wait_for()
+    desk.get_by_text(re.compile("^Only if your product does this")).click()
     desk.get_by_text("If it loads data into Databricks:").wait_for()
     # Whoever has a recording already sees where it goes without scrolling
     button = desk.get_by_role("button", name="Choose a recording").bounding_box()
@@ -2524,12 +2532,17 @@ def _check_validation_screens_379(
             missing = page.locator("[data-part=uncompared]")
             assert "demo_customer_walkthrough" in missing.inner_text()
             # What spoke against an item is there to read before the approval, and stops nothing
+            _within_two_screens(page, page.get_by_role("button", name="Approve this package"))
+            # Each folded part has a line that names it (#512), and is a press away
             before = page.locator("[data-part=earlier]")
+            assert "1 item" in before.locator("summary").inner_text()
+            before.locator("summary").click()
             before.get_by_text("The file was removed.").wait_for()
             assert "An architecture diagram" in before.inner_text()
             # Each point as what it is: kept, reworded with both texts, or left out (#442)
             points = page.locator("[data-part=points]")
-            assert points.get_attribute("open") is not None
+            assert "1 reworded, 1 left out" in points.locator("summary").inner_text()
+            points.locator("summary").click()
             told = points.inner_text()
             assert "2 points, 1 reworded, 1 left out" in told
             for text in ("Lists my tables", "Lists all tables", "Runs a SQL query <img", "At 0:44"):
@@ -2542,6 +2555,8 @@ def _check_validation_screens_379(
             missing_proof = page.get_by_role("region", name="Must-haves without evidence")
             assert re.search(r"\d+ must-haves? ha(s|ve) no evidence\.", missing_proof.inner_text())
             assert page.get_by_role("button", name="Approve this package").is_enabled()
+            before.locator("summary").click()
+            points.locator("summary").click()
             _shot("uncompared-package")
             missing_proof.get_by_role("button", name="Show more first").click()
             page.wait_for_function(
@@ -2586,12 +2601,25 @@ def _check_validation_screens_379(
             _shot("whole-page")
             whole.get_by_role("button", name=re.compile("^Close")).click()
             whole.wait_for(state="detached")
-            pages.get_by_text("app-results.html").click()
+            pages.get_by_text("the app's own results").click()
             read = pages.locator("iframe").evaluate_all("all => all.map(f => f.srcdoc)")
-            pages.get_by_text("app-results.html").click()
+            pages.get_by_text("the app's own results").click()
             _presses_reach_approve(ctx, page.url)
-            page.get_by_role("button", name="Approve this package").click()
+            approve = page.get_by_role("button", name="Approve this package")
+            approve.scroll_into_view_if_needed()
+            page.wait_for_timeout(300)  # a click in the moment of a scroll can land in the frame
+            approve.click()
             hold = page.get_by_role("button", name="Hold to send")
+            hold.wait_for()
+            _within_two_screens(page, hold)
+            # The contents are one line under it, with no frame that could catch a press
+            assert page.locator("main iframe").count() == 0
+            line = page.get_by_text("You approved this package. See what is in it")
+            line.click()
+            page.locator("main iframe").wait_for()
+            _shot("approved-open")
+            line.click()
+            page.locator("main iframe").wait_for(state="detached")
             hold.scroll_into_view_if_needed()
             _shot("approved")
             assert files_api.within("/Volumes/main/partyfact/partyfact_outbox") == {}

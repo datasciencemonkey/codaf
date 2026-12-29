@@ -56,7 +56,6 @@ describe("reading and sending the package", () => {
     await screen.findByRole("button", { name: "Hold to send" });
     await otherTabApproves(api, "approved", { signal: true, readsFail: true });
     await screen.findByText(/could not check that this is still the package you approved/);
-    expect(screen.queryByText(/It has not been sent yet/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Hold to send" })).toBeNull();
     delete api.fake.world.failures["GET /api/validations/approved/package"];
     await press("Check again");
@@ -87,18 +86,15 @@ describe("reading and sending the package", () => {
     const shown = await api.validations.getPackage("approved");
     open(api, "approved");
     await screen.findByRole("button", { name: "Hold to send" });
-    expect(screen.getByText(/It has not been sent yet/)).toBeTruthy();
     let answer = (_: typeof shown) => {};
     vi.spyOn(api.validations, "getPackage")
       .mockRejectedValueOnce(new ApiError(502, "Bad gateway"))
       .mockImplementation(() => new Promise((done) => (answer = done)));
     await hold();
     await screen.findByText("Bad gateway");
-    expect(screen.queryByText(/It has not been sent yet/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Hold to send" })).toBeNull();
     await act(async () => answer(shown));
     await screen.findByRole("button", { name: "Hold to send" });
-    expect(screen.getByText(/It has not been sent yet/)).toBeTruthy();
     expect(sends(api, "approved")).toBe(0);
   });
 
@@ -184,7 +180,7 @@ describe("reading and sending the package", () => {
     api.fake.world.failures["GET /api/validations/approved"] = BAD_GATEWAY;
     await hold();
     await sent();
-    expect(screen.getByText("This is what is in it.")).toBeTruthy();
+    expect(screen.getByText("See what is in it")).toBeTruthy();
     expect(screen.queryByText(/You approved this package|do not know yet/)).toBeNull();
     expect(screen.queryByRole("button", { name: /Approve this|Hold to send/ })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Send the package you approved." })).toBeNull();
@@ -240,7 +236,7 @@ describe("reading and sending the package", () => {
       const frames = () => [...region.querySelectorAll("iframe")];
       // The evidence is there to read. The app's results are one press away, as for the engineer
       expect([...region.querySelectorAll("details")].map((d) => d.open)).toEqual([true, false]);
-      const results = within(region).getByText("app-results.html");
+      const results = within(region).getByText(/the app's own results/);
       fireEvent.click(results);
       expect(frames().map((f) => f.getAttribute("srcdoc"))).toEqual(pages!.map((p) => p.html));
       expect(frames().map((f) => f.getAttribute("sandbox"))).toEqual(["", ""]);
@@ -251,6 +247,9 @@ describe("reading and sending the package", () => {
     await press("Approve this package");
     await hold();
     await sent();
+    // What was sent is one line until it is asked for, and then the same
+    expect(document.querySelector("iframe")).toBeNull();
+    fireEvent.click(await screen.findByText("Show it"));
     await same();
   });
 
@@ -290,7 +289,7 @@ describe("reading and sending the package", () => {
     open(api, "review");
     const region = await screen.findByRole("region", { name: "The pages Databricks reads" });
     const frames = () => [...document.querySelectorAll("iframe")].map((f) => f.title);
-    const [first, second] = ["To read first: the evidence", "To open after that: the app's own results"];
+    const [first, second] = ["To read first: the evidence", "After that: the app's own results"];
     expect(frames()).toEqual([first]);
     const fold = (title: string) => fireEvent.click(within(region).getByText(title));
     fold(second);
@@ -316,7 +315,7 @@ describe("reading and sending the package", () => {
         return { ...now, state: "written", pages: null, manifest: { ...now.manifest, pages: pages && { ...pages, files: [] } } };
       });
       open(api, "approved");
-      await screen.findByText("This is what is in it.");
+      fireEvent.click(await screen.findByText("See what is in it"));
       expect(screen.queryByText(/this version of the app can no longer show them/) !== null).toBe(said);
     }
   });
@@ -332,7 +331,7 @@ describe("reading and sending the package", () => {
     expect(screen.queryByRole("button", { name: "Approve this package" })).toBeNull();
     await press("Show what changed");
     expect(part("description").textContent).toContain("It also reads Genie answers.");
-    expect([...document.querySelectorAll(".fp-val-part")].filter((p) => p.textContent!.includes("Changed")).map((p) => p.getAttribute("data-part"))).toEqual(["description"]);
+    expect([...document.querySelectorAll(".fp-val-part")].filter((p) => p.textContent!.includes("Changed")).map((p) => [p.getAttribute("data-part"), p.hasAttribute("open")])).toEqual([[null, true], ["description", true]]);
     await press("Approve this package");
     await screen.findByRole("button", { name: "Hold to send" });
 
@@ -393,7 +392,6 @@ describe("reading and sending the package", () => {
     await hold();
     expect((await screen.findByRole("alert")).textContent).toBe("The server's own words.");
     expect(screen.queryByText(/do not know yet/)).toBeNull();
-    expect(screen.getByText(/It has not been sent yet/)).toBeTruthy();
   });
 
   it("claims nothing about a send that got no answer while the package cannot be read", async () => {
@@ -408,7 +406,6 @@ describe("reading and sending the package", () => {
     });
     await hold();
     await screen.findByText("We do not know yet if the package is in your outbox. Check again to find out.");
-    expect(screen.queryByText(/It has not been sent yet/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Hold to send" })).toBeNull();
     delete api.fake.world.failures["GET /api/validations/approved/package"];
     await press("Check again");
@@ -536,7 +533,7 @@ describe("a new check", () => {
     await press("Check my latest code");
     const box = screen.getByRole("group", { name: "Start a new check" });
     expect(document.activeElement).toBe(within(box).getByRole("button", { name: "Cancel" }));
-    expect(box.textContent).toMatch(/newest commit in acme\/reports.*told us in words stay, and so does what we already compared\. We look at your newest code again first\. Until that is done, what was found there before still counts, and you cannot approve a package\. The package in your outbox stays as it is/);
+    expect(box.textContent).toMatch(/newest commit in acme\/reports.*told us in words stay, and so does what we already compared\. We look at your newest code again first\. Until that is done you cannot approve a package\. The package in your outbox stays as it is/);
     expect(count(api, "POST /api/validations/sent/cycles")).toBe(0);
     await act(async () => fireEvent.click(within(box).getByRole("button", { name: "Start a new check" })));
     await waitFor(() => expect(world(api, "sent")).toMatchObject({ cycle: 2, sentAt: null, commit: null }));
@@ -619,7 +616,7 @@ describe("a new check on the page that sent the last one", () => {
     await act(async () => void (await api.validations.startNewCheck(ID)));
     await act(async () => api.fake.advance(1000));
     await checked(api, { evidence, commit });
-    expect(screen.getByText("This is what is in it.")).toBeTruthy();
+    expect(screen.getByText("See what is in it")).toBeTruthy();
     delete api.fake.world.failures[`GET /api/validations/${ID}`];
     await press("Read it again");
     await screen.findByRole("button", { name: "Approve this package" });

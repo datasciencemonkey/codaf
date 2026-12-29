@@ -39,8 +39,10 @@ export function MissingProof({ manifest, onShowMore }: { manifest: Manifest; onS
           <Titles titles={claimed} />
         </div>
       )}
-      <p className="fp-val-note">You can approve and send without more. Databricks will see this too.</p>
-      <button type="button" className="fp-val-quiet fp-val-start" onClick={onShowMore}>Show more first</button>
+      <div className="fp-val-row">
+        <button type="button" className="fp-val-quiet" onClick={onShowMore}>Show more first</button>
+        <p className="fp-val-note">This stops nothing.</p>
+      </div>
     </section>
   );
 }

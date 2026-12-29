@@ -2,7 +2,6 @@ import { useId, useState } from "react";
 import type { CopiedQuestion } from "../api/validations";
 import { ConfirmButton } from "../floor/ConfirmButton";
 import { EvidenceList, ItemStatusLine } from "./Item";
-import { Kept } from "./NewCheck";
 import { usePage } from "./page";
 import { Go, Outcome, Panel, Said } from "./parts";
 import { goToStep } from "./StepCard";
@@ -99,10 +98,10 @@ export function AskedPanel() {
   return (
     <Panel
       title="Databricks asked for something"
-      note="Copy their question in here. PartyFact has no link to Databricks and cannot see what they ask. A new check opens for you to answer it, and your next package has the question and your answer."
+      note="Copy their question in here. A new check opens for you to answer it, with all that is here already, and your next package has the question and your answer."
     >
       <CopyIn opens />
-      <p className="fp-val-note"><Kept /> The package in your outbox stays as it is.{view.cycle.repo && ` If you changed ${view.cycle.repo} for this, push that first.`}</p>
+      {view.cycle.repo && <p className="fp-val-note">If you changed {view.cycle.repo} for this, push that first.</p>}
     </Panel>
   );
 }
@@ -162,7 +161,6 @@ export function AnswerCopied({ question }: { question: CopiedQuestion }) {
   const item = view.items.find((i) => i.item_id === question.item_id);
   const at = view.questions?.findIndex((q) => q.question_id === question.question_id) ?? 0;
   const count = view.questions?.length ?? 1;
-  const cameAlong = view.items.some((i) => i.evidence.some((e) => e.from_check !== null));
   return (
     <>
       {count > 1 && <p className="fp-val-note">Question {at + 1} of {count}</p>}
@@ -174,25 +172,22 @@ export function AnswerCopied({ question }: { question: CopiedQuestion }) {
       <div className="fp-val-row" role="group" aria-label="Show it with a file">
         {MORE.filter(([kind]) => kind !== more).map(([kind, words]) => <button type="button" className="fp-val-quiet" key={kind} onClick={() => setMore(kind)}>{words}</button>)}
       </div>
-      {cameAlong && <p className="fp-val-note">This is check {view.cycle_number}. <Kept /></p>}
       <TakeOut question={question} />
     </>
   );
 }
 
 function Row({ question }: { question: CopiedQuestion }) {
-  const { view, editable } = usePage();
+  const { editable } = usePage();
   const [changing, setChanging] = useState(false);
-  // The step above has this one's form already
-  const current = view.next_step.question_id === question.question_id;
   return (
     <li>
       <p className="fp-val-ask-title">{question.title ?? "Not about one item"}</p>
       <Said by="copied">{nameText(question.words)}</Said>
       {question.answer !== null && !changing && <Said by="partner">{question.answer}</Said>}
-      {question.answer === null && <p className="fp-val-note">{current ? "The step above is where to answer it." : "Not answered yet."}</p>}
+      {question.answer === null && <p className="fp-val-note">Not answered yet.</p>}
       {changing && <AnswerForm question={question} primary={false} onDone={() => setChanging(false)} />}
-      {editable && !changing && !current && (
+      {editable && !changing && (
         <div className="fp-val-row">
           <button type="button" className="fp-val-quiet" onClick={() => setChanging(true)}>{question.answer === null ? "Answer it" : "Change the answer"}</button>
           <TakeOut question={question} />
@@ -206,7 +201,8 @@ function Row({ question }: { question: CopiedQuestion }) {
 export function CopiedPanel() {
   const { view, editable } = usePage();
   const [adding, setAdding] = useState(false);
-  const questions = view.questions ?? [];
+  // The step above has the one to answer now: not twice on one page
+  const questions = (view.questions ?? []).filter((q) => q.question_id !== view.next_step.question_id);
   if (view.last_sent_check === null || (questions.length === 0 && !editable)) return null;
   return (
     <Panel

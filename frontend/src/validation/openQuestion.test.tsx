@@ -187,5 +187,5 @@ it("says before the approval which answers were only assumed", async () => {
     v.evidence["connected.jdbc.driver"] = [];
   }, "review", "validations");
   await screen.findByRole("button", { name: "Approve this package" });
-  expect(screen.getByText(/^One question has no answer, so it counts as a yes\. Its items are in this package/)).toBeTruthy();
+  expect(screen.getByText(/^One question has no answer, so it counts as a yes, and the package has its items\. To take them off/)).toBeTruthy();
 });

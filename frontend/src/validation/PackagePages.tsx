@@ -8,7 +8,7 @@ type Page = NonNullable<PackageView["pages"]>[number];
 /** The pages in the order to read them. A name this build does not know is still shown, by that name. */
 const TITLE: Readonly<Record<string, string>> = {
   "read-first.html": "To read first: the evidence",
-  "app-results.html": "To open after that: the app's own results",
+  "app-results.html": "After that: the app's own results",
 };
 const titleOf = (page: Page) => TITLE[page.entry] ?? page.entry;
 
@@ -32,7 +32,6 @@ function Sheet({ page, first }: { page: Page; first: boolean }) {
         }}
       >
         <span className="fp-val-part-title">{titleOf(page)}</span>
-        <span className="fp-val-part-count">{page.entry}</span>
       </summary>
       {open && (
         <div className="fp-val-sheet">
@@ -58,10 +57,9 @@ export function PackagePages({ pages, named }: { pages: PackageView["pages"]; na
   if (!pages && !named) return null;
   return (
     <section aria-label="The pages Databricks reads">
-      <p className="fp-val-ask-title">The pages Databricks reads</p>
+      <p className="fp-val-ask-title">The pages Databricks reads{pages && ", as sent"}</p>
       {pages ? (
         <>
-          <p className="fp-val-note">These are in the package, exactly as here. The engineer is asked to look at the evidence first, and to open the app's results after that.</p>
           {pages.map((page, i) => <Sheet key={page.entry} page={page} first={i === 0} />)}
         </>
       ) : (

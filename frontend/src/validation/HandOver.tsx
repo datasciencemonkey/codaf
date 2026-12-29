@@ -36,7 +36,7 @@ export function HandOver({ path }: { path: string | null }) {
         )}
       </div>
       <Outcome error={error} />
-      <p className="fp-val-note">PartyFact does not tell Databricks, and cannot see if you did. If they ask for something, copy it in below.</p>
+      <p className="fp-val-note">PartyFact does not tell Databricks, and cannot see if you did.</p>
     </>
   );
 }

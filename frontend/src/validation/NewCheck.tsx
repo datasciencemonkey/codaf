@@ -4,7 +4,7 @@ import { Go, Outcome, Panel } from "./parts";
 import { useDoing } from "./useValidation";
 
 /** What a new check brings along, and what it looks at again. */
-export function Kept() {
+function Kept() {
   const { view } = usePage();
   const code = view.cycle.repo !== null || view.cycle.source_file_id !== null;
   const logs = view.items.some((i) => i.evidence.some((e) => e.source === "log"));
@@ -12,7 +12,7 @@ export function Kept() {
   return (
     <>
       Your description, files, points, answers and what you told us in words stay, and so does what we already compared.
-      {what && ` We look at ${what} again first. Until that is done, what was found there before still counts, and you cannot approve a package.`}
+      {what && ` We look at ${what} again first. Until that is done you cannot approve a package.`}
     </>
   );
 }

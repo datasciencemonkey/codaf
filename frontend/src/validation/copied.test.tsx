@@ -45,8 +45,7 @@ afterEach(() => {
 it("goes from sent, through two questions at once, to a second package that names both", async () => {
   const { api, v } = open("sent");
   const panel = await screen.findByRole("region", { name: "Databricks asked for something" });
-  expect(panel.textContent).toContain("cannot see what they ask");
-  expect(panel.textContent).toMatch(/told us in words stay, and so does what we already compared/);
+  expect(panel.textContent).toContain("A new check opens for you to answer it, with all that is here already");
   const go = within(panel).getByRole<HTMLButtonElement>("button", { name: "Open a new check on it" });
   await type("The question, as you got it", EVIL);
   expect(go.disabled).toBe(true); // it has to say what it is about
@@ -62,7 +61,6 @@ it("goes from sent, through two questions at once, to a second package that name
   expect(desk.textContent).toContain("Question 1 of 2");
   expect(desk.textContent).toContain(`${SHOWN}You copied this in`); // as text
   expect(desk.querySelector("img")).toBeNull();
-  expect(desk.textContent).toContain("This is check 2.");
   expect(desk.querySelectorAll(".fp-next-action")).toHaveLength(1);
   expect(v).toMatchObject({ cycle: 2, questions: [{ words: EVIL, after_check: 1 }, { item_id: null }] });
   await type("Your answer to Databricks", "EU and US, at 0:06 in the demo.");
@@ -78,7 +76,7 @@ it("goes from sent, through two questions at once, to a second package that name
   expect(document.querySelector(".fp-val-package")!.textContent).toMatch(/^In this check nothing was compared again/);
   expect(document.querySelector('[data-part="items"]')!.textContent).toContain("Your demo shows this, from check 1");
   const part = await waitFor(() => document.querySelector<HTMLDetailsElement>('details[data-part="asked"]')!);
-  await waitFor(() => expect(part.open).toBe(true));
+  expect(part.querySelector("summary")!.textContent).toBe("Questions you copied in2 questions");
   expect(part.textContent).toContain(`${SIGN_IN}Copied in after check 1${SHOWN}You copied this inEU and US, at 0:06 in the demo.Your words`);
   expect(part.textContent).toContain("Not about one item");
   await send();
@@ -112,7 +110,7 @@ it("takes one more, a changed answer and one taken back while the check is open"
   await act(async () => void (await api.validations.addQuestions("sent", [{ words: "First?", item_id: null }])));
   await heading("Answer the question you copied in from Databricks.");
   const panel = await screen.findByRole("region", { name: "Questions you copied in" });
-  expect(panel.textContent).toContain("The step above is where to answer it.");
+  expect(panel.textContent).not.toContain("First?"); // the step above has it
   await press("Copy in a question", panel);
   await type("The question, as you got it", "Second?");
   await about(0, "Not about one item");

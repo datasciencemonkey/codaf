@@ -116,11 +116,11 @@ it("lets the logs be searched again, also when no User-Agent was needed for it",
   expect(api.fake.requests).toContain("POST /api/validations/fixLogs/check");
 });
 
-it("shows before the approval what spoke against an item, open, and it does not stop a send", async () => {
+it("shows before the approval what spoke against an item, by name, and it does not stop a send", async () => {
   open("review");
   await screen.findByRole("button", { name: "Approve this package" });
   const part = document.querySelector<HTMLDetailsElement>("[data-part=earlier]")!;
-  expect(part.open).toBe(true);
+  expect(part.querySelector("summary")!.textContent).toBe("What spoke against an item before1 item");
   expect(part.textContent).toContain("first-try.mp4 (not in this package), in check 1. The file was removed.");
   expect(part.textContent).toContain("at 1:13 to 1:18");
   expect((screen.getByRole("button", { name: "Approve this package" }) as HTMLButtonElement).disabled).toBe(false);
