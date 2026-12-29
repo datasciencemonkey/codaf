@@ -217,7 +217,8 @@ async def test_code_named_while_the_partner_type_was_another_one(partner: Partne
 
 
 @pytest.mark.parametrize("between", ["nothing", "a new check"])
-@pytest.mark.parametrize(("order", "status"), [("bad, good", "verified"), ("good, bad", "conflict")])
+@pytest.mark.parametrize(
+    ("order", "status"), [("bad, good", "verified"), ("good, bad", "conflict")])
 async def test_the_last_commit_that_was_read_is_the_one_that_stands(
     partner: Partner, order: str, status: str, between: str
 ) -> None:
