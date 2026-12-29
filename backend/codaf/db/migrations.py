@@ -1332,6 +1332,15 @@ MIGRATION_V214_SQL: tuple[str, ...] = (
     """,
 )
 
+MIGRATION_V215_SQL: tuple[str, ...] = (
+    # #511: when the partner said that they told Databricks of this check's package. Their own
+    # word, which they can take back: the app sees nothing of it.
+    """
+    ALTER TABLE codaf.validation_cycles
+        ADD COLUMN IF NOT EXISTS told_at TIMESTAMPTZ CHECK (told_at IS NULL OR sent_at IS NOT NULL)
+    """,
+)
+
 # --- Migration numbering (PartyFact spec §18, #137) -------------------------------------------
 # Versions 1..LEGACY_MAX_VERSION predate PartyFact and are frozen: never add another one there.
 # PartyFact build-plan issue N (the §18 build-plan number, NOT the GitHub issue number) appends
@@ -1420,6 +1429,7 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     (212, "validation_volume_roles", MIGRATION_V212_SQL),
     (213, "validation_point_reader_text", MIGRATION_V213_SQL),
     (214, "validation_questions", MIGRATION_V214_SQL),
+    (215, "validation_told_databricks", MIGRATION_V215_SQL),
 )
 
 

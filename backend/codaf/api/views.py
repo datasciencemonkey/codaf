@@ -1152,6 +1152,14 @@ class ValidationSettingsView(View):
     ready: bool = Field(description="Both volumes are set; until then nothing can be uploaded")
 
 
+class RefusedFileView(View):
+    """The file that the partner sent for this step, and that could not be used."""
+
+    file_id: str
+    name: str = Field(description="Untrusted")
+    reject_code: str | None
+
+
 class NextStepView(View):
     """The one thing to do now, computed together with the stage."""
 
@@ -1164,7 +1172,10 @@ class NextStepView(View):
         description="check_again: a check failed or never ran, and only the owner's Check starts it"
     )
     text: str
-    who: Literal["you", "app", "databricks"] = Field(description="Who acts next")
+    who: Literal["you", "app", "databricks"] = Field(
+        description="Who acts next. databricks: nobody here does, by the partner's own word that"
+        " they told Databricks. Not that Databricks has the package"
+    )
     item_id: str | None = Field(
         description="The checklist item, for fix_item, prove_item and answer_question. For"
         " answer_databricks too, unless the question is about no item, or one that is gone"
@@ -1174,6 +1185,10 @@ class NextStepView(View):
     )
     question_id: str | None = Field(
         description="For answer_databricks: which of the validation's questions"
+    )
+    refused_file: RefusedFileView | None = Field(
+        description="For upload_demo and upload_diagram: the newest file sent for it, if it was"
+        " refused and there is no other. text never has its name"
     )
 
 
@@ -1446,6 +1461,10 @@ class ValidationView(ValidationProgress):
     package_path: str | None = Field(
         description="The full path of the package that was sent, in the partner's own outbox."
         " Databricks is not told of it. Null: not sent"
+    )
+    told_databricks_at: str | None = Field(
+        description="When the partner said that they told Databricks of it. Their own word, which"
+        " they can take back; the app cannot see if it is so. Null: they did not say it"
     )
     outbox_leftover: str | None = Field(
         description="A failed send may have left this package in the outbox, and it is no longer"

@@ -784,6 +784,22 @@ async def mark_sent(db: DbTarget, cycle_id: str, *, owner: str) -> bool:
         return True
 
 
+async def set_told(
+    db: DbTarget, validation_id: str, check: int, told: bool, *, owner: str
+) -> None:
+    """The partner's own word that they told Databricks of the package of this check, or that they
+    did not. ``check``: a page may not have heard of a newer one, which nobody was told of."""
+    async with _tx(db) as conn:
+        await _lock(conn, validation_id, owner)
+        cycle = await _newest_cycle(conn, validation_id)
+        if cycle["number"] != check or cycle["sent_at"] is None:
+            raise RecordError("not_the_last_sent")
+        await conn.execute(
+            "UPDATE codaf.validation_cycles SET told_at = CASE WHEN %s THEN"
+            " COALESCE(told_at, NOW()) END WHERE cycle_id = %s", (told, cycle["cycle_id"]),
+        )
+
+
 # --- What the partner says --------------------------------------------------------------------
 
 

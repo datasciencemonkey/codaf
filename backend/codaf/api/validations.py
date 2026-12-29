@@ -79,6 +79,7 @@ from codaf.api.views import (
     PackageQuestionView,
     PackageView,
     PointView,
+    RefusedFileView,
     Track,
     ValidationChangedView,
     ValidationCycleView,
@@ -115,6 +116,16 @@ _STEPS: Final[dict[str, tuple[Literal["you", "app", "databricks"], str]]] = {
     "describe_expectations": ("you", "Say in your own words what the integration should do."),
     "upload_demo": ("you", "Upload a recording that shows the product working with Databricks."),
     "upload_diagram": ("you", "Upload an architecture diagram of the integration."),
+    # In place of the two above, while a file that was refused is all there is (#511). Its name and
+    # the reason are in ``refused_file``: the agent reads these words, and a name can say anything
+    "refused_demo": (
+        "you", "Your recording could not be used. Upload another one that shows the product working"
+        " with Databricks."
+    ),
+    "refused_diagram": (
+        "you", "Your diagram could not be used. Upload another one of the integration's"
+        " architecture."
+    ),
     "wait_for_files": ("app", "Your files are being checked."),
     "wait_for_demo": ("app", "Your demo is being read."),
     "confirm_points": ("you", "Confirm what the demo shows, or correct it."),
@@ -142,11 +153,18 @@ _STEPS: Final[dict[str, tuple[Literal["you", "app", "databricks"], str]]] = {
     ),
     "review_package": ("you", "Read exactly what will be sent, then approve it."),
     "send_package": ("you", "Send the package you approved."),
-    # Nothing tells Databricks, so it is still the partner's turn, until a receipt exists (#381)
+    # Nothing tells Databricks, so it is still the partner's turn, until a receipt exists (#381).
+    # The app cannot see if they did, so this has to stay true if they have (#511)
     "wait_for_databricks": (
         "you",
-        "Databricks does not have your package yet. Tell your Databricks partner contact, often"
-        " your partner engineer, that it is ready.",
+        "Your package is in your outbox. Tell your Databricks partner contact that it is ready, if"
+        " you have not yet.",
+    ),
+    # By their own word only: never that Databricks has it
+    "told_databricks": (
+        "databricks",
+        "You said that you told Databricks about your package. There is nothing more to do here"
+        " for now.",
     ),
 }
 
@@ -188,8 +206,19 @@ def _step(code: Any, item: Any = None, words: tuple[Any, str] | None = None) -> 
     who, text = words or _STEPS[code]
     return NextStepView(
         code=code, who=who, text=text.format(title=item.title) if item else text,
-        item_id=item.id if item else None, fact_id=None, question_id=None,
+        item_id=item.id if item else None, fact_id=None, question_id=None, refused_file=None,
     )
+
+
+def _upload(now: Snapshot, kind: str) -> NextStepView:
+    """The first file of this kind, or another one if the newest was refused: that one is named,
+    or the partner would think that it was lost."""
+    refused = [f for f in now.files if f["kind"] == kind and f["state"] == "rejected"]
+    if not refused:
+        return _step(f"upload_{kind}")
+    step = _step(f"upload_{kind}", words=_STEPS[f"refused_{kind}"])
+    return step.model_copy(update={"refused_file": RefusedFileView(
+        **{k: refused[-1][k] for k in RefusedFileView.model_fields})})
 
 
 def _answer_databricks(now: Snapshot) -> NextStepView | None:
@@ -207,6 +236,7 @@ def _answer_databricks(now: Snapshot) -> NextStepView | None:
     step = NextStepView(
         code="answer_databricks", who="you", text=words.format(title=title),
         item_id=item.id if item else None, fact_id=None, question_id=asked["question_id"],
+        refused_file=None,
     )
     return step
 
@@ -224,7 +254,7 @@ def _ask(now: Snapshot, result: ItemResult) -> NextStepView:
     who, text = _STEPS["answer_question"]
     return NextStepView(
         code="answer_question", who=who, item_id=result.item.id, fact_id=fact_id, question_id=None,
-        text=text.format(question=questions[fact_id], title=result.item.title),
+        text=text.format(question=questions[fact_id], title=result.item.title), refused_file=None,
     )
 
 
@@ -606,7 +636,8 @@ def stage_and_next_step(
     ``package_approved``: the owner approved the package as it would be built now.
     """
     if not now.is_open:
-        return "send", _step("wait_for_databricks")
+        words = _STEPS["told_databricks"] if now.cycle["told_at"] else None
+        return "send", _step("wait_for_databricks", words=words)
     if "expectations_not_confirmed" in now.stops:
         return "describe", _step("describe_expectations")
 
@@ -615,7 +646,7 @@ def stage_and_next_step(
         states.setdefault(file["kind"], set()).add(file["state"])
     for kind in ("demo", "diagram"):
         if not states.get(kind, set()) & {"received", "checked"}:
-            return "show", _step(f"upload_{kind}")
+            return "show", _upload(now, kind)
     # Work that waits for a time can wait for hours, so only this holds the owner up
     # Another try without a warehouse is over in seconds, and must not take away what is on the page
     busy = {w["kind"] for w in now.work
@@ -870,6 +901,7 @@ def validation_view(
         demo_limit_s=MAX_DEMO_SECONDS,
         demo_left_s=now.demo_seconds_left,
         package_path=sent_path(now),
+        told_databricks_at=_at(cycle["told_at"]),
         outbox_leftover=leftover,
         cycle=ValidationCycleView(
             cycle_id=cycle["cycle_id"],
@@ -1084,6 +1116,9 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
     "nothing_sent": (
         409, "No package was put in your outbox yet, so there is nothing for Databricks to ask"
         " about. Do that first."
+    ),
+    "not_the_last_sent": (
+        409, "This page is not about the last package that was put in your outbox. Reload it."
     ),
     "too_many_questions": (
         409, f"One check can answer {record.MAX_QUESTIONS} questions. Put some of them together,"
@@ -1370,6 +1405,11 @@ class QuestionAnswerBody(_Body):
     answer: str = Field(description="At most 4000 characters")
 
 
+class ToldBody(_Body):
+    check: int = Field(description="cycle_number of the validation on the screen", ge=1, le=10**6)
+    told: bool = Field(description="False takes it back")
+
+
 class ApprovePackageBody(_Body):
     manifest_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
@@ -1440,6 +1480,7 @@ async def _view(db: DbTarget, validation_id: str, request: Request) -> Validatio
 # Changes that neither create work nor set a date, so they give the runner no reason to look
 _NO_WORK = frozenset({
     record.mark_alert_seen, record.add_claim, record.answer_question, record.remove_question,
+    record.set_told,
 })
 
 
@@ -1613,6 +1654,15 @@ async def remove_question(
     validation_id: Id, question_id: Id, request: Request
 ) -> ValidationView:
     return await _write(request, record.remove_question, validation_id, question_id)
+
+
+@router.put("/{validation_id}/told", response_model=ValidationView)
+async def tell_databricks(
+    validation_id: Id, body: ToldBody, request: Request
+) -> ValidationView:
+    """The partner's own word that they told Databricks of the package in their outbox. The app
+    tells nobody, and cannot see if it is so."""
+    return await _write(request, record.set_told, validation_id, body.check, body.told)
 
 
 @router.post("/{validation_id}/alerts/{alert_id}/seen", response_model=ValidationView)

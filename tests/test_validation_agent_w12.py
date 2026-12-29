@@ -416,9 +416,16 @@ async def test_a_sent_package_is_in_the_outbox_and_not_with_databricks(
     await db_conn.execute("UPDATE codaf.validation_cycles SET sent_at = NOW()")
     told = await _state(db_conn)
     assert (told["stage"], told["next_step"]["who"]) == ("in the owner's outbox", "you")
-    assert "Databricks does not have your package yet." in told["next_step"]["what"]
-    assert path in told["package"] and "Databricks does not have it yet" in told["package"]
+    assert "if you have not yet." in told["next_step"]["what"]
+    assert path in told["package"] and "cannot see if Databricks has it" in told["package"]
     assert "sent" not in told  # a model reads that as "sent to Databricks"
+    assert "The owner said" not in told["package"]
+    # Once the owner said that they told Databricks, that is their word, and nothing to do (#511)
+    await record.set_told(db_conn, vid, 1, True, owner=OWNER)
+    told = await _state(db_conn)
+    assert told["next_step"]["who"] == "databricks"
+    assert re.search(r"The owner said on [-0-9]{10} that they told", told["package"])
+    assert "cannot see if Databricks has it" in told["package"]
 
 
 async def test_hostile_text_is_marked_and_the_largest_state_still_fits(

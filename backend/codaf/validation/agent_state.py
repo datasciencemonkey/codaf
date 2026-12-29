@@ -317,10 +317,13 @@ def _package(now: Snapshot) -> str:
     if now.is_open:
         return "Not sent yet."
     path = sent_path(now)
+    told = now.cycle["told_at"]
     return (
-        f"{f'It is at {path}' if path else 'It is'} in the owner's own outbox volume. Databricks"
-        " does not have it yet, and nothing tells Databricks by itself. If Databricks asks for"
-        " something, the owner copies it in on that screen, and a new check opens for it."
+        f"{f'It is at {path}' if path else 'It is'} in the owner's own outbox volume. Nothing tells"
+        " Databricks by itself, and PartyFact cannot see if Databricks has it."
+        + (f" The owner said on {told:%Y-%m-%d} that they told Databricks." if told else "")
+        + " If Databricks asks for something, the owner copies it in on that screen, and a new"
+        " check opens for it."
     )
 
 
