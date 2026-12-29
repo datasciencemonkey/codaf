@@ -358,6 +358,18 @@ def not_compared(now: Snapshot) -> list[Row]:
     return missing
 
 
+def tried_in_vain(now: Snapshot) -> set[tuple[str, str, str | None]]:
+    """Item, source and file of each look that this check tried and could not make: it failed for
+    good, had no warehouse, or gave no usable answer."""
+    return {
+        (m["item_id"], m["source"], m["file_id"]) for m in not_compared(now)
+        if (row := m["row"]) is not None and (
+            row["state"] == "failed" or row["error_code"] in NO_WAREHOUSE
+            or m["item_id"] in (row["input"].get("failed_items") or {})
+            or row["state"] == "done" and m["tries"] > 0)
+    }
+
+
 def by_evidence(missing: list[Row]) -> list[Row]:
     """``not_compared`` for a reader: per piece of evidence and reason, the items."""
     grouped: dict[tuple[str, str, str], list[str]] = {}
