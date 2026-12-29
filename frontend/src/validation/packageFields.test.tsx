@@ -22,16 +22,20 @@ const textOf = (manifest: Manifest) => renderToStaticMarkup(<PackageContents man
 
 it("knows every way the server begins the words for a pause, or a pause would be told twice", () => {
   const said = [...routes.matchAll(/_trying_again\(\s*"([^"]+)"/g)].map((m) => m[1]);
-  expect([...new Set(said)].sort()).toEqual([...new Set(Object.values(SUBJECT))].sort());
+  expect(said).not.toHaveLength(0);
+  // Two servers for now: the next one says fewer of them. The change of the screens after it (#567) makes this the exact set again
+  expect(Object.values(SUBJECT)).toEqual(expect.arrayContaining(said));
   expect(routes).toContain('f"{what} hit a temporary problem.');
   // The whole sentence: other messages of the server ask for a reload too
   expect(/_SIGN_IN_AGAIN = \(\s*"you", "([^"]+)"\s*\)/.exec(routes)?.[1]).toBe(`${SIGNED_OUT} Reload the page to go on.`);
 });
 
 it("knows the end of the server's words that ask for a check, or its button would be missing", () => {
-  const why = /_NO_WAREHOUSE = \([\s\S]*?\n\}/.exec(routes)![0].replace(/"\s*\n\s*"/g, "");
-  const said = [...why.matchAll(/"you", "([^"]+)"/g)].map((m) => m[1]);
-  expect(said).toHaveLength(2);
+  // Found by how they begin, so that another end is seen
+  const words = [...routes.replace(/"\s*\n\s*"/g, "").matchAll(/"you", "([^"]+)"/g)].map((m) => m[1]);
+  const said = words.filter((text) => /^(A check needs access|No SQL warehouse is running)/.test(text));
+  // Two servers for now: the next one has no words about a warehouse. The change of the screens after it (#567) makes the number exact again
+  expect(said).toHaveLength(routes.includes("_NO_WAREHOUSE = (") ? 2 : 1);
   for (const text of said) expect(asksToCheck({ next_step: { code: "wait_for_files", who: "app", text, item_id: null } } as unknown as ValidationView), text).toBe(true);
 });
 
