@@ -9373,6 +9373,18 @@
             ],
             "title": "From Check",
             "description": "The earlier check that found it, if this one did not look again. Null: it did"
+          },
+          "found_before_rewording": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Found Before Rewording",
+            "description": "True: the description was changed after this was found, and it was not compared again. Null: not so, or not known"
           }
         },
         "additionalProperties": false,
@@ -9382,7 +9394,8 @@
           "answer",
           "file_id",
           "moments",
-          "from_check"
+          "from_check",
+          "found_before_rewording"
         ],
         "title": "PackageEvidenceView",
         "description": "Only where an answer came from: no code, repo path or reasoning leaves the install."

@@ -1553,6 +1553,10 @@ class PackageEvidenceView(View):
     from_check: int | None = Field(
         description="The earlier check that found it, if this one did not look again. Null: it did"
     )
+    found_before_rewording: bool | None = Field(
+        description="True: the description was changed after this was found, and it was not"
+        " compared again. Null: not so, or not known"
+    )
 
 
 class PackageItemView(View):

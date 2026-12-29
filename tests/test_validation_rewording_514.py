@@ -13,10 +13,14 @@ from typing import Any
 import httpx
 import pytest
 
-from codaf.api.validations import _asked_otherwise
-from codaf.validation import compared, gateway, record, rewording
+from codaf.api import validations
+from codaf.api.validations import _asked_otherwise, _manifest_view
+from codaf.validation import compared, gateway, package, record, rewording
+from test_validation_api_w6 import OWNER as SIGNED_IN
+from test_validation_api_w6 import _app, _client, _ok, empty_volumes  # noqa: F401 - fixture
 from test_validation_handlers_w9 import OWNER, Case, case, rig  # noqa: F401 - fixtures
 from test_validation_order_w9 import PATTERNS, SETUP, World
+from test_validation_package_w7 import _approve, _manifest, _ready, _stands, pool  # noqa: F401
 
 HOST = "https://workspace.example.com"
 BEFORE, AFTER = "It copies orders with OAuth.", "It copies the orders with OAuth."
@@ -277,3 +281,94 @@ async def test_at_most_three_texts_are_judged_for_one_save(edits: Edits) -> None
     before = len(edits.asked)
     await edits.reword("The last text")
     assert [b for b, _ in edits.asked[before:]] == [f"Text number {n}" for n in (3, 2, 1)]
+
+
+# --- The package --------------------------------------------------------------------------------
+
+
+def _marked(manifest: dict[str, Any]) -> list[bool]:
+    return [e.get("found_before_rewording", False)
+            for i in manifest["items"] for e in i["evidence"] if e["source"] != "log"]
+
+
+@pytest.mark.parametrize("verdict", ["small", "significant"])
+async def test_the_package_says_which_answers_are_from_before_the_change(
+    edits: Edits, verdict: str
+) -> None:
+    edits.verdict = verdict
+    before = await edits.start()
+    assert not any(_marked(package.build_manifest(before)[0]))
+    assert "found_before_rewording" not in str(package.build_manifest(before)[0])
+    now = await edits.reword("It shares  tables with OAuth")  # a space changes nothing
+    assert not any(_marked(package.build_manifest(now)[0]))
+    now = await edits.reword("It shares the tables with OAuth")
+    manifest, _ = package.build_manifest(now)
+    assert _marked(manifest) and all(_marked(manifest))
+    view = _manifest_view(manifest)
+    assert {(e.source == "log", e.found_before_rewording)
+            for i in view.items for e in i.evidence} == {(False, True), (True, None)}
+    await edits.press_check()  # what is asked again is about the new text
+    manifest, _ = package.build_manifest(await edits.case.now())
+    assert all(_marked(manifest)) if verdict == "small" else not any(_marked(manifest))
+
+
+async def test_an_approval_ends_with_a_small_change_as_with_any_other(pool: Any) -> None:  # noqa: F811
+    vid = await _ready(pool)
+    now = await record.get_validation(pool, vid, owner=OWNER)
+    async with pool.connection() as conn:
+        await conn.execute(
+            "UPDATE codaf.validation_observations SET evidence = evidence || jsonb_build_object("
+            "'said', %s::text, 'asked_with', %s::text) WHERE source <> 'log'",
+            (compared.said_with(now, "document", None), compared.asked_with(now, "document", "")))
+    await _approve(pool, vid)
+    approved = (await _manifest(pool, vid))[0]
+
+    async def small(before: str, after: str) -> Any:
+        return "small"
+
+    await record.confirm_expectations(pool, vid, "It copies the tables.", owner=OWNER)
+    await rewording.judge_saved(pool.connection, vid, owner=OWNER, ask=small)
+    manifest = (await _manifest(pool, vid))[0]
+    assert any(_marked(manifest)) and not await _stands(pool, vid)
+    # The partner changed one thing, and that is what the page names
+    assert package.changes(approved, manifest) == [{"field": "expectations", "by_update": False}]
+    # Back to the approved text: it is the approved package again, as before this
+    await record.confirm_expectations(pool, vid, "It copies tables.", owner=OWNER)
+    assert await _stands(pool, vid)
+
+
+# --- The route ----------------------------------------------------------------------------------
+
+
+async def test_saving_the_description_asks_the_judge_as_the_owner_and_never_fails_with_it(
+    db_conn: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vid = await _ready(db_conn)
+    now = await record.get_validation(db_conn, vid, owner=OWNER)
+    await db_conn.execute(
+        "UPDATE codaf.validation_observations SET evidence = evidence || jsonb_build_object("
+        "'said', %s::text, 'asked_with', %s::text) WHERE source <> 'log'",
+        (compared.said_with(now, "document", None), compared.asked_with(now, "document", "")))
+    for table in ("validations", "validation_cycles"):
+        await db_conn.execute(f"UPDATE codaf.{table} SET launched_by = %s", (SIGNED_IN,))  # noqa: S608
+    asked: list[Any] = []
+
+    async def judge(before: str, after: str, *, host: str, token: str) -> Any:
+        asked.append((before, after, host, token))
+        if after == "It fails.":
+            raise gateway.TemporaryFailure("timeout")
+        return "small"
+
+    monkeypatch.setattr(validations.rewording, "judge", judge)
+    monkeypatch.setenv("DATABRICKS_HOST", "workspace.example.com")
+    async with _client(_app(db_conn)) as client:
+        client.headers["X-Forwarded-Access-Token"] = "owner-token"
+        view = await _ok(client, "PUT", f"/{vid}/expectations", {"text": "It copies the tables."})
+        assert view["expectations"] == "It copies the tables."
+        now = await record.get_validation(db_conn, vid, owner=SIGNED_IN)
+        assert compared.could_differ(now) == set()
+        assert asked == [("It copies tables.", "It copies the tables.", HOST, "owner-token")]
+        view = await _ok(client, "PUT", f"/{vid}/expectations", {"text": "It fails."})
+        assert view["expectations"] == "It fails."  # saved all the same
+        now = await record.get_validation(db_conn, vid, owner=SIGNED_IN)
+        assert compared.could_differ(now)
