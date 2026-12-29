@@ -100,6 +100,7 @@ from codaf.api.views import (
 )
 from codaf.db.pool import DbTarget, request_db_connection
 from codaf.observability import emit_security_audit
+from codaf.tasks import stop_tasks
 from codaf.validation import compared, log_checks, package, record, volumes
 from codaf.validation.file_checks import MAX_BYTES, MAX_DEMO_SECONDS, secret_in
 from codaf.validation.gateway import AuthExpired, GatewayError, TemporaryFailure
@@ -768,6 +769,7 @@ def sent_sha256(now: Snapshot) -> str | None:
 # --- Views ------------------------------------------------------------------------------------
 
 _V = TypeVar("_V", bound=View)
+_T = TypeVar("_T")
 
 
 def _at(value: datetime | None) -> str | None:
@@ -1095,6 +1097,8 @@ _TOO_LARGE = {
     "other": "Split it, or export it with smaller pictures.",
     "repo_bundle": "Give the public repository instead.",
 }
+# Each keeps a copy of the package on the app's disk (``package.MAX_ZIP_BYTES``) until it ends
+MAX_DOWNLOADS = 2
 # Each code's HTTP status, and what to do about it. The record's codes, then this module's own.
 ANSWERS: Final[dict[str, tuple[int, str]]] = {
     **{f"{k}_empty": (422, f"{v} is empty. Fill it in and try again.") for k, v in _TEXTS.items()},
@@ -1143,7 +1147,16 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
         " start a new check to make a new one."
     ),
     "download_busy": (
-        409, "Other downloads are still running. Wait until one of them ends, then try again."
+        409, f"{MAX_DOWNLOADS} downloads are still running. One that broke off can count for up to"
+        f" {package.READ_SECONDS / 60:.0f} minutes. Try again after that."
+    ),
+    "copy_not_stored": (
+        503, "The app could not store the copy that it checks first, so nothing was downloaded."
+        " Its disk may be full. Try again later."
+    ),
+    "not_a_package": (
+        409, "The app has no valid place for this package in its records, so nothing was"
+        " downloaded. Start a new check to make a new package."
     ),
     "too_many_questions": (
         409, f"One check can answer {record.MAX_QUESTIONS} questions. Put some of them together,"
@@ -2055,8 +2068,6 @@ async def get_package(validation_id: Id, request: Request) -> PackageView:
         return await _package_view(conn, validation_id, request)
 
 
-# Each keeps a copy of the package on the app's disk (``package.MAX_ZIP_BYTES``) until it ends
-MAX_DOWNLOADS = 2
 DOWNLOAD_SECONDS = 1800.0  # for the way to the browser: the largest needs about 1.4 Mbit/s
 DOWNLOAD_NAME = "validation-package.zip"  # the screen's message names it (``HandOver.tsx``)
 _downloads = 0
@@ -2093,6 +2104,22 @@ class _Download(StreamingResponse):
             self._copy.close()
 
 
+async def _while_there(request: Request, work: Coroutine[Any, Any, _T]) -> _T | None:
+    """What ``work`` gives, or None if the browser, or the proxy for it, went away first. Then
+    ``work`` is stopped, so that a new try does not wait for it."""
+
+    async def gone() -> None:
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    working, leaving = asyncio.create_task(work), asyncio.create_task(gone())
+    try:
+        await asyncio.wait({working, leaving}, return_when=asyncio.FIRST_COMPLETED)
+        return working.result() if working.done() else None
+    finally:
+        await stop_tasks((working, leaving))
+
+
 @router.get(
     "/{validation_id}/package/content", response_class=Response,
     responses={200: {"content": {"application/zip": _BINARY}}},
@@ -2122,7 +2149,10 @@ async def download_package(
     _downloads += 1
     details = {"validation_id": validation_id, "package_id": now.package["package_id"]}
     try:
-        copy = await package.read_sent(path, sent, **_access(request))
+        copy = await _while_there(request, package.read_sent(path, sent, **_access(request)))
+        if copy is None:
+            _downloads -= 1
+            return Response(status_code=503)  # nobody is left to read this
     except BaseException as exc:
         _downloads -= 1
         if isinstance(exc, RecordError):
