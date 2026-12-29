@@ -1399,6 +1399,31 @@ def _ground(page: Any) -> tuple[int, ...]:
     return tuple(zlib.decompress(packed)[1:4])
 
 
+def _keeps_the_keyboard(page: Any, dialog: Any, opener: str) -> None:
+    """Tab goes round in an open dialog and the page behind it is inert. Escape gives the page and
+    the focus back at once, and the next press is the page's (#503)."""
+    inside = "() => document.activeElement.closest('[role=dialog]') !== null"
+    for key in ["Tab"] * 8 + ["Shift+Tab"] * 8:
+        page.keyboard.press(key)
+        page.wait_for_function(inside)  # nowhere for a moment, on its way through a frame
+        assert page.evaluate("document.getElementById('root').inert") is True
+    at = dialog.bounding_box()
+    # In the page of a sandboxed frame the app hears no key, so not from there
+    dialog.get_by_role("button", name=re.compile("^Close")).focus()
+    page.evaluate("""() => {
+      window.__reached = 0;
+      window.addEventListener('pointerdown', (e) => {
+        window.__reached += 1; e.stopPropagation();
+      }, { capture: true, once: true });
+    }""")
+    page.keyboard.press("Escape")
+    assert page.evaluate("document.activeElement.textContent") == opener
+    page.mouse.click(at["x"] + at["width"] / 2, at["y"] + at["height"] - 60)
+    assert page.evaluate("window.__reached") == 1
+    dialog.wait_for(state="detached")
+    assert page.evaluate("document.querySelectorAll('body > [inert]').length") == 0
+
+
 def _presses_reach_approve(ctx: Any, url: str) -> None:
     """Straight after the second page was opened and closed, at both sizes: Chrome keeps the frame
     of a closed fold where it was, and it caught every press on what is there now (#450). In a tab
@@ -1617,7 +1642,7 @@ def _check_notifications_260(browser: Any, origin: str, seen: _Seen, pg_dsn: str
 
     # Back in front: the next one shows on the Floor, not in the notification centre
     page.bring_to_front()
-    assert page.evaluate("document.hasFocus()") is True
+    _until(page, "() => document.hasFocus()")  # Chrome tells the page a moment later
     _ask_again(pg_dsn, "run-260-ask-2", 6)
     _until(page, "() => document.querySelectorAll('article.fp-card').length === 2")
     assert page.evaluate("window.__notes.length") == 1
@@ -2727,8 +2752,7 @@ def _check_validation_screens_379(
             end = whole.frame_locator("iframe").get_by_text("About this package")
             end.scroll_into_view_if_needed()
             _shot("whole-page")
-            whole.get_by_role("button", name=re.compile("^Close")).click()
-            whole.wait_for(state="detached")
+            _keeps_the_keyboard(page, whole, "Read the whole page")
             pages.get_by_text("the app's own results").click()
             read = pages.locator("iframe").evaluate_all("all => all.map(f => f.srcdoc)")
             pages.get_by_text("the app's own results").click()
