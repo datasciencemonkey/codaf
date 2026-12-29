@@ -79,7 +79,8 @@ it("is on top of Review before the approval and after the send, and is not there
   vi.spyOn(api.validations, "getPackage").mockImplementation(async (id) => ({ ...(await get.call(api.validations, id)), summary: null }));
   open("review");
   await screen.findByRole("region", { name: "What is in your package" });
-  await act(async () => fireEvent.click(await screen.findByText("Show it")));
+  const fold = await screen.findByText("Show it"); // not within act, where nothing new is drawn
+  await act(async () => fireEvent.click(fold));
   await screen.findByText(/^The pages Databricks reads/);
   expect(screen.queryByRole("region", { name: NAME })).toBeNull();
 });
