@@ -185,6 +185,54 @@ NAMES: Mapping[str, re.Pattern[str]] = {
     }.items()
 }
 
+_IT = r"(?:it|the (?:app|product|connector|integration))"
+_WITH = r"(?:with|through|over|via|using) (?:the )?"
+_SOME = r"[\w' -]{1,40}"
+_ABOUT = r"(?: about [\w' -]{1,80})?"
+
+
+def _answers(name: str) -> str:
+    return (
+        rf"(?:{name} (?:answers|replies)(?: (?:a|the|another) (?:[\w-]+ )?question)?"
+        rf"|(?:a|the) (?:user|person|presenter|customer) asks {name} (?:a|the|another) question"
+        rf"|{_IT} shows (?:an|the) answer from {name}){_ABOUT}")
+
+
+def _connects(name: str) -> str:
+    return (
+        rf"{_IT} connects to (?:databricks|(?:a|the) (?:databricks )?(?:sql )?warehouse)"
+        rf" {_WITH}(?:databricks )?{name}(?: driver)?")
+
+
+# Per question the name of the thing, which can mean nothing else, and the whole sentences that say
+# plainly that the demo shows it. For the line "The partner says No, and the demo seems to show it":
+# rather none than one against an honest partner. Add no "dashboard", "API" or "agent" here
+SHOWN: Mapping[str, tuple[re.Pattern[str], re.Pattern[str]]] = {
+    fact: (re.compile(rf"\b(?:{name})\b"), re.compile(sentence))
+    for fact, (name, sentence) in {
+        "uses_genie": (r"genie(?! one\b)", _answers("genie")),
+        "uses_genie_one": (r"genie one", _answers("genie one")),
+        "uses_lakebase": (
+            r"lakebase",
+            rf"{_IT} (?:(?:stores|keeps|saves) {_SOME} in|reads {_SOME} from) lakebase"),
+        "uses_jdbc": (r"jdbc", _connects("jdbc")),
+        "uses_sql": (r"odbc", _connects("odbc")),
+        # Not every Iceberg table: the question is about this catalog
+        "uses_iceberg": (
+            r"iceberg", rf"{_IT} (?:reads|writes) {_SOME} {_WITH}(?:unity catalog )?"
+            r"iceberg rest catalog"),
+        "uses_metric_views": (
+            r"metric views?", rf"{_IT} (?:reads|queries) (?:(?:a|the) )?(?:unity catalog )?"
+            rf"metric views?{_ABOUT}"),
+        "embeds_sharing": (
+            r"opensharing|delta sharing",
+            rf"(?:{_IT}|(?:a|the) customer) shares {_SOME} {_WITH}(?:opensharing|delta sharing)"),
+    }.items()
+}
+# Beside ``half_no``, in the other sentences of the moment. It need not be complete: a sentence that
+# names the thing has to be one of the above
+SWITCHED_OFF = re.compile(r"\b(?:off|disabled|absent|skip(?:s|ped)?|replace[sd]?)\b")
+
 _SAYS_NO = re.compile(
     r"\b(?:no(?![ -](?:code|matter|problem|doubt)\b)|not(?! (?:only|just)\b)|never|none|nobody"
     r"|nothing|nope|nah|neither|nor|cannot|without|avoids?|instead|rather|unlike|unsupported"

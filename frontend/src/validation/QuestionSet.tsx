@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { ChecklistItem, Fact } from "../api/validations";
 import { OlderPackage } from "./OlderPackage";
 import { usePage } from "./page";
@@ -190,7 +190,7 @@ const off = (n: number) => `${n} ${n === 1 ? "item" : "items"}`;
  * something off are asked, three at a time; what the demo or the description already says is taken
  * as a yes and can be corrected below.
  */
-export function QuestionsPanel() {
+export function QuestionsPanel({ ref: panel }: { ref: RefObject<HTMLElement | null> }) {
   const { view, editable } = usePage();
   const all = questionsFor(view);
   // Chosen in a form that is gone: first here, whatever else there is to ask
@@ -199,7 +199,6 @@ export function QuestionsPanel() {
   const kept = useRef(new Set<string>());
   for (const f of view.facts) if (choices[f.fact_id]?.by === "") kept.current.add(f.fact_id);
     else if (!choices[f.fact_id]) kept.current.delete(f.fact_id);
-  const panel = useRef<HTMLElement>(null);
   useArrive((l) => l.place === null, (going) => {
     going.done();
     focusField(() => panel.current);
