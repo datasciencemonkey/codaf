@@ -55,6 +55,11 @@ Code: `backend/codaf/validation/readable.py`, `build_manifest` in `package.py`. 
 - **Never keep such a frame in a closed `details`.** Chrome keeps a sandboxed frame there where it was, and it goes on
   catching presses on what moved into its place: Approve could not be pressed. So the frame is there only while the
   fold is open, and the fold's state is set with the press. A wait in the test hid this at first.
+- **A frame that appears during a scroll takes presses for a moment, `pointer-events: none` or not.** The Chrome test made one tab
+  grow from a phone (first frame hidden) to a desktop, scrolled and pressed at once. On a busy machine the press reached neither the
+  page nor its fold, and the test waited 30 s for the second page. Measured on one core: 19 of 50 presses lost at once, none from 50 ms on, none
+  without the frame, none when only the page scrolls. Two drawn frames, or a pointer the page has already seen, did not end it.
+  So the test has a tab for each size. Pin a Chrome test to one core (`taskset -c 3`) to see such a fault every time.
 - **The frame is only a look, at every size (#512)** (`pointer-events: none`), so that a swipe moves the page on to Approve. "Read the
   whole page" is where it is read.
 - **A new class must not be one that exists.** The frame was called `fp-val-page`, as the whole page is: every screen
