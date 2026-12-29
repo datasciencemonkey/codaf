@@ -45,8 +45,8 @@ PLAIN_WORDS: Final[Mapping[str, str]] = {
     "The product sets the User-Agent, not the customer":
         "Your product sets its User-Agent itself, and never asks the customer to",
     "An embedded product keeps its own User-Agent":
-        "Requests made through another partner's platform keep or add your product's own "
-        "User-Agent",
+        "When one partner's product is embedded in another's platform, requests to Databricks keep "
+        "or add the embedded product's User-Agent",
     "People sign in with OAuth":
         "A person connects to Databricks with OAuth, using the authorization code flow with PKCE, "
         "or token federation",
