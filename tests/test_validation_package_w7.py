@@ -61,9 +61,12 @@ async def _observe(
     db: Any, vid: str, item: str, source: str, subject: str, observation: str = "supports",
     **evidence: Any,
 ) -> None:
+    """``repo``: by the review that naming the code asked for, which says what code it is about."""
     snap = await record.get_validation(db, vid, owner=OWNER)
+    reviews = [w["work_id"] for w in snap.work if w["kind"] == "repo_review"]
     await record.add_observation(
-        db, cycle_id=snap.cycle["cycle_id"], work_id=f"w{len(snap.observations)}", item_id=item,
+        db, cycle_id=snap.cycle["cycle_id"], item_id=item,
+        work_id=reviews[-1] if source == "repo" and reviews else f"w{len(snap.observations)}",
         source=source, subject=subject, observation=observation, evidence=evidence,
     )
 
@@ -325,7 +328,9 @@ async def _code_changed(db: Any, vid: str) -> None:
     await record.set_source(db, vid, repo="acme/leak", commit_sha=COMMIT, owner=OWNER)
     await _observe(db, vid, CODE_ITEM, "repo", COMMIT, "contradicts", reasoning="LEAK",
                    citations=[{"path": "leak.py", "line": 1, "text": "LEAK"}])
-    await record.set_source(db, vid, repo="acme/leak2", owner=OWNER)
+    await record.set_source(db, vid, repo="acme/leak2", commit_sha="e" * 40, owner=OWNER)
+    assert await _earlier(db, vid) == []  # it stands until the other code was read (#560)
+    await _observe(db, vid, CODE_ITEM, "repo", "e" * 40)
 
 
 async def _looked_at(db: Any) -> None:
@@ -343,6 +348,8 @@ async def _latest_code(db: Any, vid: str) -> None:
     async with record.acquire_connection(db) as conn:
         await conn.execute(
             "UPDATE codaf.validation_cycles SET commit_sha = %s WHERE number = 2", ("e" * 40,))
+    assert await _earlier(db, vid) == []  # and until that one was read (#560)
+    await _observe(db, vid, CODE_ITEM, "repo", "e" * 40)
 
 
 async def _logs_of_a_new_check(db: Any, vid: str) -> None:

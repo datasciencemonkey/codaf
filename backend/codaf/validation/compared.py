@@ -38,6 +38,7 @@ from codaf.interfaces.main_agent import DEFAULT_MAIN_AGENT_MODEL
 from codaf.validation import status
 from codaf.validation.gateway import EVIDENCE_MODEL
 from codaf.validation.log_checks import CHECKS
+from codaf.validation.repo_source import PROBLEMS
 from codaf.validation.status import Observation
 
 if TYPE_CHECKING:
@@ -75,6 +76,7 @@ _WHY: Final[dict[str, str]] = {
     "document_too_long": "It is too long for the reader.",
     "file_changed": "The stored file is not the one that was uploaded.",
     **dict.fromkeys(NO_WAREHOUSE, LOGS_NOT_SEARCHED),
+    **dict.fromkeys(PROBLEMS, "The code could not be read."),
 }
 _UNUSABLE = "The reader looked at it and gave no usable answer."
 _FAILED = "The check did not finish because of an error."
@@ -544,29 +546,36 @@ def answered_against(now: Snapshot) -> list[Row]:
     ]
 
 
-def from_older_code(now: Snapshot) -> bool:
-    """Whether what counts about the code is from the last commit that was read, because the newest
-    one is not known (``record._commit_in_use``)."""
-    return now.basis.commit_sha is not None and not now.basis.commit_is_known
+def of_older_code(now: Snapshot) -> list[Row]:
+    """The answers that count and are not about the code named now, because nobody read that for
+    their item yet (``status.counting``)."""
+    basis = now.basis
+    return [o for o in counting(now) if o["source"] == "repo" and not (
+        basis.commit_is_known and o["subject"] == basis.commit_sha)]
+
+
+def file_of(now: Snapshot, answer: Row) -> Row | None:
+    """The file that an answer is about and that takes it away when it is removed. The code of an
+    uploaded bundle is one too, whatever code is named now."""
+    if answer["source"] != "repo":
+        return next((f for f in now.files if f["file_id"] == answer["subject"]), None)
+    return next(
+        (f for f in now.files if f["sha256"] == answer["evidence"].get("code_of")), None)
 
 
 def unfinished(now: Snapshot) -> list[Row]:
     """The search of the logs and the review of the code that a check after the first still owes.
     Until each was made once, what is known about them is from an earlier check, so nothing may be
-    approved or sent. The first check owes one too: the look-up of the newest commit, once the
-    partner went back to code that it had read (#552).
+    approved or sent.
 
     One that failed for good, that found no rows yet and looks again later, or that had no
     warehouse to run on was made: a check that can never work holds nobody up (#480).
     """
-    kinds = ("log_check", "repo_review")
-    if now.cycle["number"] == 1:
-        kinds = ("repo_review",) if from_older_code(now) else ()
-    if not now.is_open:
+    if not now.is_open or now.cycle["number"] == 1:
         return []
     rows: dict[str, list[Row]] = {}
     for w in now.work:  # oldest first
-        if w["kind"] not in kinds or w["state"] == "cancelled":
+        if w["kind"] not in ("log_check", "repo_review") or w["state"] == "cancelled":
             continue
         # A newest commit that could not be looked up was a look too, also once another row did
         commit = w["input"].get("commit_sha") or now.cycle["commit_sha"]
@@ -744,6 +753,7 @@ def no_longer_counts(now: Snapshot) -> list[tuple[Row, str]]:
             asked.setdefault((o["check"], o["item_id"], o["source"], about), []).append(o)
     gone: dict[tuple[Any, ...], tuple[Row, str]] = {}
     still = set()
+    counts = {o["observation_id"] for o in counting(now)}
     for (_, item_id, source, about), answers in asked.items():
         last = max(
             (n for n, o in enumerate(answers) if o["observation"] == "contradicts"), default=None
@@ -758,7 +768,8 @@ def no_longer_counts(now: Snapshot) -> list[tuple[Row, str]]:
         ):
             continue  # that check ended before it looked up the newest commit
         evidence = (item_id, source, row["file_sha256"] or about)
-        why = _replaced(now, row, answers[last + 1] if last + 1 < len(answers) else None)
+        why = None if row["observation_id"] in counts else _replaced(
+            now, row, answers[last + 1] if last + 1 < len(answers) else None)
         if why is None:
             still.add(evidence)
         else:

@@ -38,7 +38,16 @@ from codaf.validation import compared
 from codaf.validation.checklist import Checklist, Item, current_version, load_checklist, load_ref
 from codaf.validation.compared import FILE_SOURCE as FILE_SOURCE
 from codaf.validation.file_checks import CLIP_ENDINGS, MAX_DEMO_SECONDS, kinds_in
-from codaf.validation.status import Basis, ItemResult, Observation, Score, can_send, evaluate, score
+from codaf.validation.status import (
+    Basis,
+    ItemResult,
+    Observation,
+    Score,
+    can_send,
+    counting,
+    evaluate,
+    score,
+)
 from codaf.validation.unseen_words import HEADINGS, PLAIN_WORDS
 
 Row = dict[str, Any]
@@ -119,7 +128,8 @@ class Snapshot:
     def never_looked_at(self) -> list[Row]:
         """Of ``brought_along``, those that this check did not even try to look at again. One that
         it tried in vain is as if the check had started from nothing: the package says so. But if
-        no look at all succeeded, there is nothing newer than what was brought along (#507)."""
+        no look at all succeeded, there is nothing newer than what was brought along (#507). With
+        no code named, there is none to look at, so what older code said is not late (#560)."""
         out = {r.item.id for r in self.results if r.status == "not_applicable"}
         if not any(o["source"] != "partner" and not o["evidence"].get("from_check")
                    and o["item_id"] not in out for o in compared.counting(self)):
@@ -127,7 +137,8 @@ class Snapshot:
         tried = compared.tried_in_vain(self)
         return [o for o in self.brought_along if (
             o["item_id"], o["source"],
-            o["subject"] if o["source"] in FILE_SOURCE.values() else None) not in tried]
+            o["subject"] if o["source"] in FILE_SOURCE.values() else None) not in tried
+            and (o["source"] != "repo" or self.basis.code is not None)]
 
     @property
     def progress(self) -> tuple[int, int]:
@@ -630,8 +641,6 @@ async def _carry_answers(
         if copy is None or o["item_id"] not in items:
             continue
         evidence = {"from_check": before.cycle["number"], **o["evidence"]}
-        if source == "repo":
-            evidence["code_of"] = _code_of(before.cycle, before.files)
         if unchanged and source != "log" and (asked := evidence.get("asked_with")):
             evidence["asked_with"] = compared.asked_the_same(
                 asked, compared.asked_with(before, source, subject),
@@ -699,50 +708,6 @@ async def _bring_back(
     await _carry_answers(conn, before, after, unchanged=False)
     if old["checklist"] != after.cycle["checklist"]:
         await _ask_everything_again(conn, cycle_id)
-
-
-async def _bring_back_code(conn: psycopg.AsyncConnection, validation: Row) -> None:
-    """What was last found against an item in the code of the open check counts again, also if an
-    earlier check went on to other code before it ended. Otherwise two changes of the code and a
-    review that fails would clear it. It is asked again, but not of a bundle, which is an upload of
-    the same bytes (``_take_over``). Not what spoke for an item: an old yes proves nothing, in the
-    yearly check least of all. Call it as soon as the commit is stored, and when a look-up of the
-    newest one begins: until that works, the last commit that was read stands for it (#552)."""
-    now = (await _snapshots(conn, [validation], evidence=False))[0]
-    commit = now.cycle["commit_sha"]
-    if commit is None:
-        last = await _one(
-            conn,
-            "SELECT o.subject FROM codaf.validation_observations o"
-            " JOIN codaf.validation_cycles c USING (cycle_id)"
-            " JOIN codaf.validation_work w ON w.work_id = o.work_id"
-            " LEFT JOIN codaf.validation_files f ON f.file_id = w.input ->> 'file_id'"
-            " WHERE c.validation_id = %s AND o.source = 'repo' AND o.observation <> 'unusable'"
-            " AND lower(COALESCE(w.input ->> 'repo', f.sha256)) = %s"
-            " ORDER BY o.observed_at DESC, o.observation_id DESC LIMIT 1",
-            validation["validation_id"], _code_of(now.cycle, now.files))
-        if last is None:
-            return
-        commit = last["subject"]
-    yearly = await _last_yearly(conn, validation["validation_id"])
-    here = {o["item_id"] for o in now.observations if o["source"] == "repo"
-            and o["subject"] == commit and o["observation"] != "unusable"}
-    for o in await _all(
-        conn,
-        "SELECT DISTINCT ON (o.item_id) o.*, c.number FROM codaf.validation_observations o"
-        " JOIN codaf.validation_cycles c USING (cycle_id) WHERE c.validation_id = %s"
-        " AND c.cycle_id <> %s AND o.source = 'repo' AND o.subject = %s"
-        " AND o.observation <> 'unusable' AND o.item_id = ANY(%s)"
-        " ORDER BY o.item_id, o.observed_at DESC, o.observation_id DESC",
-        validation["validation_id"], now.cycle["cycle_id"], commit,
-        [r.item.id for r in now.results if r.item.id not in here],
-    ):
-        if o["observation"] == "contradicts":
-            keeps = now.cycle["source_file_id"] is not None and o["number"] >= yearly
-            await _copy_answer(conn, o, now.cycle["cycle_id"], commit, {
-                "from_check": o["number"], **o["evidence"],
-                "code_of": _code_of(now.cycle, now.files),
-                **({} if keeps else {"ask_again": True})})
 
 
 async def _last_yearly(conn: psycopg.AsyncConnection, validation_id: str) -> int:
@@ -840,39 +805,6 @@ async def _take_moments(
         )
         changed = True
     return changed
-
-
-def _code_of(source: Row, files: Sequence[Row]) -> str | None:
-    """Which code a check looks at, by a name that stays the same in the next check. GitHub takes a
-    name in capitals for the same repository."""
-    if source["repo"]:
-        return str(source["repo"]).lower()
-    return next((f["sha256"] for f in files if f["file_id"] == source["source_file_id"]), None)
-
-
-def _commit_in_use(
-    cycle: Row, files: Sequence[Row], observations: Sequence[Row], work: Sequence[Row]
-) -> str | None:
-    """The commit under review. Until this check has looked up the newest one, the last commit of
-    this code that was read, if an answer about it still counts (``status.counting``): what the
-    code said stands until it is read again, also if it was read in this same check (#552)."""
-    code = _code_of(cycle, files)
-    if cycle["commit_sha"] or code is None:
-        return cycle["commit_sha"]
-    read = {w["work_id"]: _code_of(
-        {"repo": w["input"].get("repo"), "source_file_id": w["input"].get("file_id")}, files)
-        for w in work if w["kind"] == "repo_review"}
-    about = [
-        o for o in observations if o["source"] == "repo" and (
-            (o["evidence"].get("code_of") or "").lower() == code if o["evidence"].get("from_check")
-            else read.get(o["work_id"]) == code and o["observation"] != "unusable")
-    ]
-    if not about:
-        return None
-    commit = max(about, key=lambda o: (o["observed_at"], o["observation_id"]))["subject"]
-    stands = any(o["subject"] == commit and (
-        o["evidence"].get("from_check") or o["observation"] == "contradicts") for o in about)
-    return str(commit) if stands else None
 
 
 # --- What Databricks asked, as the partner copied it in (#451) --------------------------------
@@ -1056,7 +988,6 @@ async def confirm_track(db: DbTarget, validation_id: str, track: str, *, owner: 
                 (cycle_id, [f.id for f in checklist.facts]),
             )
             await _bring_back(conn, validation, cycle_id, track)
-            await _bring_back_code(conn, validation)
             await _forget_wordings(conn, validation_id)
             await create_work_for(conn, "track_confirmed", cycle_id=cycle_id)
             return cycle_id
@@ -1209,6 +1140,8 @@ async def set_source(
 
     False when it has that source already. That changes nothing: the commit it resolved, the review
     of it and the answers all stay. A newer commit is asked for by name, or by a new cycle.
+    Only a commit that does not exist is given up for the newest one: a mistake is put right by
+    naming the code again (#560).
     """
     if (repo is None) == (file_id is None) or (file_id is not None and commit_sha is not None):
         raise RecordError("one_source_needed")
@@ -1224,7 +1157,12 @@ async def set_source(
         cycle_id = cycle["cycle_id"]
         if (repo, file_id) == (cycle["repo"], cycle["source_file_id"]) and commit_sha in (
             None, cycle["commit_sha"]
-        ):
+        ) and (commit_sha is not None or not await _one(
+            conn,
+            "SELECT 1 FROM codaf.validation_work WHERE cycle_id = %s AND kind = 'repo_review'"
+            " AND input ->> 'commit_sha' = %s AND error_code = 'commit_not_found'",
+            cycle_id, cycle["commit_sha"],
+        )):
             return False
         if file_id is not None and await _one(
             conn,
@@ -1239,9 +1177,10 @@ async def set_source(
             (repo, commit_sha, file_id, cycle_id),
         )
         await _cancel(conn, cycle_id, kinds=("repo_review",))
-        await _bring_back_code(conn, validation)
         await _forget_wordings(conn, validation_id)
-        await create_work_for(conn, "source_set", cycle_id=cycle_id)
+        if not await create_work_for(conn, "source_set", cycle_id=cycle_id) and commit_sha:
+            await _note_named(conn, validation, {
+                **cycle, "repo": repo, "source_file_id": None, "commit_sha": commit_sha})
         return True
 
 
@@ -1757,6 +1696,82 @@ ORDER BY c.number, o.observation_id
 """
 
 
+# Which code an answer is about, by a name that stays the same in the next check: the repository
+# (GitHub takes a name in capitals for the same one), or the bytes of a bundle. None once that
+# bundle was removed: then what it said, for or against an item, counts for nothing.
+_CODE_OF = """(SELECT COALESCE(lower(w.input ->> 'repo'), (
+    SELECT CASE WHEN b.state IN ('received', 'checked') THEN b.sha256 END
+    FROM codaf.validation_files f JOIN codaf.validation_files b ON b.sha256 = f.sha256
+    JOIN codaf.validation_cycles bc ON bc.cycle_id = b.cycle_id
+    WHERE f.file_id = w.input ->> 'file_id' AND bc.validation_id = c.validation_id
+    ORDER BY bc.number DESC, b.state IN ('received', 'checked') DESC LIMIT 1))
+  FROM codaf.validation_work w WHERE w.work_id = o.work_id)"""
+# When its commit was last the code under review, up to check {upto}: going back to code that was
+# read before may ask no model again. A yes is only about the check that has it: a later one that
+# could not read the code has no yes to clear anything with
+_NAMED_AT = """COALESCE((SELECT max(w.created_at) FROM codaf.validation_work w
+    JOIN codaf.validation_cycles wc ON wc.cycle_id = w.cycle_id
+    WHERE wc.validation_id = c.validation_id AND wc.number <= {upto}.number
+    AND w.kind = 'repo_review' AND w.input ->> 'commit_sha' = o.subject AND o.source = 'repo'
+    AND (o.observation = 'contradicts' OR wc.cycle_id = o.cycle_id)),
+  o.observed_at) AS named_at"""
+_OBSERVED = f"""
+  o.observation_id, o.item_id, o.source, o.subject, o.observation, o.work_id, o.observed_at,
+  CASE WHEN %s THEN o.evidence ELSE jsonb_build_object(
+    'user_agent', o.evidence -> 'user_agent', 'asked_with', o.evidence -> 'asked_with',
+    'from_check', o.evidence -> 'from_check', 'said', o.evidence -> 'said',
+    'ask_again', o.evidence -> 'ask_again', 'moments_to_come', o.evidence -> 'moments_to_come')
+  END || CASE WHEN o.source = 'repo' THEN jsonb_build_object('code_of', {_CODE_OF})
+    ELSE '{{}}' END AS evidence
+FROM codaf.validation_observations o JOIN codaf.validation_cycles c USING (cycle_id)
+"""  # noqa: S608 - constants
+_OBSERVATIONS = f"""
+SELECT o.cycle_id, {_NAMED_AT.format(upto='c')}, {_OBSERVED}
+WHERE o.cycle_id = ANY(%s) ORDER BY o.observation_id
+"""  # noqa: S608 - constants
+_CODE_BEFORE = f"""
+SELECT n.cycle_id AS for_cycle, c.number, NOT EXISTS (
+    SELECT 1 FROM codaf.validation_cycles y WHERE y.validation_id = n.validation_id
+    AND y.origin = 'renewal' AND y.number > c.number AND y.number <= n.number) AS this_year,
+  {_NAMED_AT.format(upto='n')},
+  {_OBSERVED}
+JOIN codaf.validation_cycles n ON n.validation_id = c.validation_id AND n.number > c.number
+WHERE n.cycle_id = ANY(%s) AND o.source = 'repo' AND o.observation <> 'unusable'
+ORDER BY named_at, o.observed_at, o.observation_id
+"""  # noqa: S608 - constants
+
+
+def _code_of(cycle: Row, files: Sequence[Row]) -> str | None:
+    """The same name for the code that a check looks at."""
+    return str(cycle["repo"]).lower() if cycle["repo"] else next(
+        (f["sha256"] for f in files if f["file_id"] == cycle["source_file_id"]), None)
+
+
+def _with_the_code_before(
+    cycle: Row, files: Sequence[Row], own: Sequence[Row], before: Sequence[Row]
+) -> list[Row]:
+    """The answers of a check, ``own``, with what the checks before it last found against an item
+    in the code named now, and in any code (``before``: oldest first). That is read each time and
+    not taken from copies, so nothing that starts a check or names other code can forget it, and
+    ``status.counting`` says what of it counts. A copy is only for the same commit.
+
+    It is asked again, but not of a bundle that was read since the last yearly check: another
+    upload of the same bytes is no new try (#533)."""
+    items = {i.id for i in load_ref(cycle["checklist"])[0].items} if cycle["checklist"] else set()
+    code, last = _code_of(cycle, files), dict[tuple[str, bool], Row]()
+    for o in before:
+        about = o["evidence"]["code_of"]
+        if about is not None and o["item_id"] in items:
+            last |= {(o["item_id"], same): o for same in {False, about == code}}
+    found = {o["observation_id"]: o for o in last.values() if o["observation"] == "contradicts"}
+    return [*({**o, "evidence": {
+        **o["evidence"], "from_check": o["evidence"].get("from_check") or o["number"],
+        "ask_again": cycle["source_file_id"] is None or not o["this_year"],
+    }} for _, o in sorted(found.items())), *(
+        o for o in own if o["source"] != "repo" or o["observation"] != "contradicts"
+        or not o["evidence"].get("from_check") or o["subject"] == cycle["commit_sha"])]
+
+
 async def _snapshots(
     conn: psycopg.AsyncConnection, validations: Sequence[Row], *, evidence: bool,
     cycle_id: str | None = None,
@@ -1798,18 +1813,8 @@ async def _snapshots(
         " ORDER BY start_s NULLS LAST, created_at, point_id",
         cycle_ids,
     )
-    observations = await by(
-        "cycle_id",
-        "SELECT observation_id, cycle_id, item_id, source, subject, observation, work_id,"
-        " observed_at, CASE WHEN %s THEN evidence ELSE"
-        " jsonb_build_object('user_agent', evidence -> 'user_agent',"
-        " 'asked_with', evidence -> 'asked_with', 'from_check', evidence -> 'from_check',"
-        " 'said', evidence -> 'said',"
-        " 'code_of', evidence -> 'code_of', 'ask_again', evidence -> 'ask_again',"
-        " 'moments_to_come', evidence -> 'moments_to_come') END AS evidence"
-        " FROM codaf.validation_observations WHERE cycle_id = ANY(%s) ORDER BY observation_id",
-        evidence, cycle_ids,
-    )
+    observations = await by("cycle_id", _OBSERVATIONS, evidence, cycle_ids)
+    code_before = await by("for_cycle", _CODE_BEFORE, evidence, cycle_ids)
     work = await by(
         "cycle_id",
         "SELECT * FROM codaf.validation_work WHERE cycle_id = ANY(%s)"
@@ -1850,7 +1855,9 @@ async def _snapshots(
     found = [
         _snapshot(
             v, c, facts.get(c["cycle_id"], []), files.get(c["cycle_id"], []),
-            points.get(c["cycle_id"], []), observations.get(c["cycle_id"], []),
+            points.get(c["cycle_id"], []), _with_the_code_before(
+                c, files.get(c["cycle_id"], []), observations.get(c["cycle_id"], []),
+                code_before.get(c["cycle_id"], [])),
             work.get(c["cycle_id"], []), alerts.get(v["validation_id"], []),
             next(iter(packages.get(c["cycle_id"], [])), None),
             earlier.get(v["validation_id"], []), questions.get(c["cycle_id"], []),
@@ -1932,10 +1939,15 @@ def _snapshot(
     basis = Basis(
         facts={f["fact_id"]: f["value"] for f in facts},
         checked_files=frozenset(f["file_id"] for f in checked),
-        commit_sha=_commit_in_use(cycle, files, observations, work),
+        commit_sha=cycle["commit_sha"],
         user_agent_product=validation["user_agent_product"],
         commit_is_known=cycle["commit_sha"] is not None,
+        code=_code_of(cycle, files),
     )
+    if not basis.commit_is_known:
+        basis = replace(basis, commit_sha=next((
+            o.subject for o in counting(map(Observation.of, observations), basis)
+            if o.source == "repo" and o.evidence.get("code_of") == basis.code), None))
     results = evaluate(
         checklist.items if checklist else (),
         map(Observation.of, observations),
@@ -2249,6 +2261,16 @@ _TAKES_ON = """w.input || jsonb_build_object('item_ids', (
   || CASE WHEN w.state = 'running' THEN '{{"again": true}}'::jsonb ELSE '{{}}'::jsonb END"""
 
 
+async def _note_named(conn: psycopg.AsyncConnection, validation: Row, cycle: Row) -> None:
+    """Keep that this commit is named now, where no new row looks at it: every item has its answer,
+    or a row from before still reads it. It is the last code from now on (``_NAMED_AT``). Nothing
+    else goes by a row that was cancelled."""
+    await _insert(
+        conn, "validation_work", validation, work_id=_new_id(), cycle_id=cycle["cycle_id"],
+        kind="repo_review", state="cancelled",
+        input=Jsonb({**_source_input(cycle), "item_ids": []}))
+
+
 def _source_input(cycle: Row) -> dict[str, Any]:
     """What a ``repo_review`` row reads. ``target`` is what makes two live rows the same work."""
     where = cycle["repo"] or cycle["source_file_id"]
@@ -2419,7 +2441,6 @@ async def open_renewal(db: DbTarget, validation_id: str) -> str | None:
     waits for the partner's new demo, but the logs are searched by themselves, as in every check:
     nothing else would ever start that, because the partner type and the User-Agent are there
     already (#531). The newest commit is reviewed with the partner's first upload, or Check.
-    Until it is, what was last found against an item in the code counts (#552).
     """
     async with _tx(db) as conn:
         validation = await _lock(conn, validation_id, _RUNNER)
@@ -2445,7 +2466,6 @@ async def open_renewal(db: DbTarget, validation_id: str) -> str | None:
             conn, validation, previous, origin="renewal", checklist=checklist.ref,
             checklist_sha256=sha256,
         )
-        await _bring_back_code(conn, validation)
         await _forget_wordings(conn, validation_id)
         await raise_alert(conn, cycle_id, "renewal_started")
         await create_work_for(conn, "cycle_copied", cycle_id=cycle_id)
@@ -2674,7 +2694,6 @@ async def resolve_commit(db: DbTarget, work_id: str, commit_sha: str) -> str | N
             "UPDATE codaf.validation_cycles SET commit_sha = %s WHERE cycle_id = %s",
             (commit_sha, cycle["cycle_id"]),
         )
-        await _bring_back_code(conn, validation)
         await _forget_wordings(conn, cycle["validation_id"])
         # The row now stands for this commit, so asking again while it runs is no second review
         source = _source_input({**cycle, "commit_sha": commit_sha})
@@ -2686,6 +2705,7 @@ async def resolve_commit(db: DbTarget, work_id: str, commit_sha: str) -> str | N
                     (Jsonb(source), work_id),
                 )
         except psycopg.errors.UniqueViolation:
+            await _note_named(conn, validation, {**cycle, "commit_sha": commit_sha})
             # The other row may have been made when fewer items counted
             await conn.execute(
                 "UPDATE codaf.validation_work w SET input = "  # noqa: S608 - a constant

@@ -183,7 +183,15 @@ def _note(text: str) -> str:
 
 def _from(row: Row) -> str:
     """Which earlier check it is from, for what this one did not look at again (#451)."""
-    return f" (from check {_text(row['from_check'])})" if "from_check" in row else ""
+    return _text(_origin(row))
+
+
+def _origin(row: Row) -> str:
+    """The same, and the commit if it is not the code of now that says it (#560)."""
+    found = [text.format(row[name]) for name, text in (
+        ("commit_sha", "commit {}, the last code that was read"),
+        ("from_check", "from check {}")) if name in row]
+    return f" ({', '.join(found)})" if found else ""
 
 
 class _Names:
@@ -755,8 +763,8 @@ class _Digest:
                       else _t("a file that is not in this package")]
         if evidence.get("moments"):
             parts.append(_t(f", at {_times(evidence['moments'])}"))
-        if "from_check" in evidence:
-            parts.append(_t(f" (from check {evidence['from_check']})"))
+        if origin := _origin(evidence):
+            parts.append(_t(origin))
         return parts
 
     # Rows
