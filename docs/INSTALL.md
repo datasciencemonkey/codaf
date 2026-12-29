@@ -128,9 +128,10 @@ your partner type at the start, and the app lists what to record before you make
    looks at everything that is not settled.
 5. **Review and send.** You read exactly what the package holds and approve it. Only then does the
    app write it to your outbox. If anything changes after that, it asks you to approve again.
-6. **Tell Databricks.** The package is in your own workspace, so Databricks does not have it yet and
-   is not told. The page shows its full path and a short message to copy. Send it to your Databricks
-   partner contact, often your partner engineer, and agree how they get the package.
+6. **Tell Databricks.** The package is in your own workspace, and the app does not tell Databricks.
+   The page shows its full path and a short message to copy. Send it to your Databricks partner
+   contact, often your partner engineer, and agree how they get the package. Then press **I told
+   them**, and the app stops reminding you. That is only your own note, and you can take it back.
 
 Checks run in the background, so you can close the page. They use your Databricks sign-in: if it
 expires, they pause until you open the app again. A log search with no rows yet looks again every

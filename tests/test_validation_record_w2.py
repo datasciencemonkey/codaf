@@ -877,6 +877,7 @@ async def test_every_request_is_scoped_to_its_owner(db_conn: psycopg.AsyncConnec
         "name": "n", "media_type": None, "size_bytes": 1, "sha256": SHA, "state": "confirmed",
         "volume_path": f"{PRIVATE}/x", "repo": "a/b", "package_id": "p1", "began": None,
         "questions": [{"words": "Why?"}], "question_id": "q1", "answer": "Because",
+        "check": 1, "told": True,
     }
     ids = {"validation_id", "cycle_id", "file_id", "work_id", "package_id"}
     now = await record.get_validation(db_conn, vid, owner=OWNER)
@@ -901,7 +902,7 @@ async def test_every_request_is_scoped_to_its_owner(db_conn: psycopg.AsyncConnec
         # A caller that lost its owner is refused too, never let through unscoped
         for stranger in ("other@example.com", None):
             await _refused("not_found", function(db_conn, **given, owner=stranger))
-    assert len(scoped) == 23
+    assert len(scoped) == 24
     assert await record.get_manifest(db_conn, "p1", owner=OWNER) == {"score": 60}
     assert len(await record.request_check(db_conn, vid, owner=OWNER)) == 1
     assert set(await _live(db_conn, vid)) == {("read_demo", "demo1"), ("match_evidence", "demo1")}

@@ -256,7 +256,11 @@ def _in_short(now: Snapshot, approved: bool, *, running: bool, host: str) -> dic
         "partner_type": _TYPES.get(said["track"] or "", "not confirmed yet"),
         # "send" would read as if Databricks had it
         "stage": stage if now.is_open else "in the owner's outbox",
-        "next_step": {"who": step.who, "what": text, "item_id": step.item_id},
+        "next_step": {
+            # The owner said that they told Databricks. A model reads that name as "they have it"
+            "who": "nobody" if step.who == "databricks" else step.who,
+            "what": text, "item_id": step.item_id,
+        },
         "screen": screen_link(host, said["validation_id"]),
     }
 
@@ -328,10 +332,13 @@ def _package(now: Snapshot) -> str:
     if now.is_open:
         return "Not sent yet."
     path = sent_path(now)
+    told = now.cycle["told_at"]
     return (
-        f"{f'It is at {path}' if path else 'It is'} in the owner's own outbox volume. Databricks"
-        " does not have it yet, and nothing tells Databricks by itself. If Databricks asks for"
-        " something, the owner copies it in on that screen, and a new check opens for it."
+        f"{f'It is at {path}' if path else 'It is'} in the owner's own outbox volume. Nothing tells"
+        " Databricks by itself, and PartyFact cannot see if Databricks has it."
+        + (f" The owner said on {told:%Y-%m-%d} that they told Databricks." if told else "")
+        + " If Databricks asks for something, the owner copies it in on that screen, and a new"
+        " check opens for it."
     )
 
 

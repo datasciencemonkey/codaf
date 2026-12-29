@@ -19,7 +19,7 @@ import pytest
 
 from codaf.api import _validation_signals as signals
 from codaf.api import validations
-from codaf.api.validations import _progress, stage_and_next_step
+from codaf.api.validations import _STEPS, _progress, stage_and_next_step
 from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
@@ -78,9 +78,12 @@ def _snapshot(
             "checklist_sha256": load_ref(REF)[1] if track else None, "commit_sha": COMMIT,
             "repo": "acme/sync", "source_file_id": None,
             "sent_at": NOW if sent else None, "closed_at": None, "last_sent": 1 if sent else None,
+            "told_at": None,
         },
         [{"fact_id": fact, "value": value} for fact, value in (facts or {}).items()],
-        [{"file_id": kind, "kind": kind, "state": state} for kind, state in files.items()],
+        [{"file_id": kind, "kind": kind, "state": state, "name": f"{kind}.bin",
+          "reject_code": "broken_file" if state == "rejected" else None}
+         for kind, state in files.items()],
         [{"state": state} for state in points],
         observations,
         [{"work_id": f"{kind} {state} {given}", "kind": kind, "state": state,
@@ -326,13 +329,44 @@ def _again(now: record.Snapshot, observations: list[dict[str, Any]]) -> record.S
     )
 
 
-def test_after_a_send_databricks_does_not_have_it_and_the_partner_has_one_step() -> None:
-    """Nothing tells Databricks (#438), so nobody there acts next until a receipt exists (#381)."""
+@pytest.mark.parametrize("kind", ["demo", "diagram"])
+def test_a_refused_file_is_named_until_a_good_one_is_there(kind: str) -> None:
+    """#511: its name only as a field, because the agent reads the words of the step."""
+    now = _snapshot(files={"demo": "checked", "diagram": "checked"})
+    good = [f for f in now.files if f["kind"] != kind]
+    old, new = (
+        {"file_id": n, "kind": kind, "state": "rejected", "name": f"{n}.bin", "reject_code": n}
+        for n in ("old", "new"))
+
+    def step_with(*files: dict[str, Any]) -> tuple[Any, str]:
+        step = stage_and_next_step(dataclasses.replace(now, files=[*good, *files]))[1]
+        return step.refused_file, f"{step.code}: {step.text}"
+
+    refused, said = step_with(old, new)
+    assert refused.model_dump() == {
+        "file_id": "new", "name": "new.bin", "reject_code": "new", "demo_limit_s": 900}
+    assert said.startswith(f"upload_{kind}: Your ") and "could not be used. Upload another" in said
+    assert "new.bin" not in said
+    # Not once it is removed, nor for a file of the other kind, nor beside a good one
+    for files in ((), ({**new, "state": "removed"},), ({**new, "kind": "other"},)):
+        assert step_with(*files) == (None, f"upload_{kind}: {_STEPS[f'upload_{kind}'][1]}")
+    for state in ("received", "checked"):
+        refused, said = step_with({**new, "file_id": "ok", "state": state}, new)
+        assert refused is None and "upload" not in said
+
+
+def test_after_a_send_the_words_stay_true_whatever_the_partner_did_since() -> None:
+    """Nothing tells the app if Databricks was told (#438, #511). By the partner's own word nobody
+    here acts next, and it is still not said that Databricks has it, before a receipt (#381)."""
     now = _snapshot(answers=MUST, sent=True)
     step = stage_and_next_step(now)[1]
-    assert step.who == "you"
-    assert "Databricks does not have your package yet." in step.text
-    assert "Tell your Databricks partner contact, often your partner engineer" in step.text
+    assert (step.who, step.text) == (
+        "you", "Your package was put in your outbox. Tell your Databricks partner contact that it"
+        " is ready, if you have not yet.")
+    now.cycle["told_at"] = NOW
+    step = stage_and_next_step(now)[1]
+    assert (step.code, step.who) == ("wait_for_databricks", "databricks")
+    assert step.text.startswith("You said that you told Databricks about your package.")
 
 
 @pytest.mark.parametrize(("state", "shown"), [("written", True), ("approved", False)])
@@ -705,6 +739,7 @@ OF_ONE: list[tuple[str, str, Any]] = [
     ("POST", "/questions", {"questions": [{"words": "How?", "item_id": "connected.docs"}]}),
     ("PUT", "/questions/{question_id}", {"answer": "Like this"}),
     ("DELETE", "/questions/{question_id}", None),
+    ("PUT", "/told", {"check": 1, "told": True}),
     ("POST", "/check", None),
     ("GET", "/package", None),
     ("POST", "/package/approve", {"manifest_sha256": "a" * 64}),
@@ -1013,7 +1048,7 @@ async def test_no_change_that_leaves_the_runner_asleep_creates_work(
 ) -> None:
     source = {f.__name__: inspect.getsource(f) for f in validations._NO_WORK}
     assert set(source) == {
-        "mark_alert_seen", "add_claim", "answer_question", "remove_question"}
+        "mark_alert_seen", "add_claim", "answer_question", "remove_question", "set_told"}
     assert not any("create_work_for" in text for text in source.values())
 
 
@@ -1030,6 +1065,8 @@ async def test_a_refused_request_gets_its_code_and_never_a_raw_error(
             ("POST", "", {"partner_name": " ", "product_name": "x"}, (422, "partner_name_empty")),
             ("POST", "", {"partner_name": "a"}, (422, "invalid_request")),
             ("POST", f"/{vid}/cycles", None, (409, "track_not_confirmed")),
+            ("PUT", f"/{vid}/told", {"check": 1, "told": True}, (409, "not_the_last_sent")),
+            ("PUT", f"/{vid}/told", {"told": True}, (422, "invalid_request")),
             ("PUT", f"/{vid}/track", {"track": "other"}, (422, "invalid_request")),
             ("PUT", f"/{vid}/track", {"track": "mcpm", "status": "verified"},
              (422, "invalid_request")),
@@ -1257,11 +1294,16 @@ async def test_an_open_page_gets_a_frame_after_every_write_and_no_other(
     changed = ("changed", {"validation_id": vid})
     writes = [w for w in OF_ONE
               if w[0] != "GET" and w[1].partition("?")[0] not in WITH_VOLUMES]
-    writes.sort(key=lambda w: w[1] == "/cycles")  # last: the ids are of the first cycle
+    # Last: the ids are of the first cycle, and only of a sent one was anybody told
+    writes.sort(key=lambda w: {"/cycles": 1, "/told": 2}.get(w[1], 0))
     async with _client(app) as client, _open_page(app, vid) as page, _open_page(app, other) as idle:
         assert await page.frame() == changed  # connecting counts as a change
         await idle.frame()
         for method, path, body in writes:
+            if path == "/told":
+                cycle = (await record.get_validation(db_conn, vid, owner=OWNER)).cycle
+                await record.mark_sent(db_conn, cycle["cycle_id"], owner=OWNER)
+                body = {**body, "check": cycle["number"]}
             reply = await client.request(method, f"{ROOT}/{vid}{path.format(**ids)}", json=body)
             assert reply.is_success, reply.text
             assert await page.frame() == changed, path

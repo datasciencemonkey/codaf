@@ -2239,7 +2239,7 @@ def _long_name_fits_the_step_card(page: Any, pg_dsn: str) -> None:
                 }"""
             )
             assert outside == [], (width, outside)
-            assert "that it is ready." in card.inner_text()
+            assert "that it is ready, if you have not yet." in card.inner_text()
     page.set_viewport_size(before)
 
 
@@ -2598,8 +2598,8 @@ def _check_validation_screens_379(
             hold.hover()
             page.mouse.down()
             ready = (
-                "Databricks does not have your package yet. Tell your Databricks partner contact,"
-                " often your partner engineer, that it is ready."
+                "Your package was put in your outbox. Tell your Databricks partner contact that it"
+                " is ready, if you have not yet."
             )
             _step(ready)
             page.mouse.up()

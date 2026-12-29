@@ -803,3 +803,32 @@ async def test_a_yearly_look_that_cannot_be_made_opens_no_second_check(
     assert (await case.now()).cycle["number"] == 2  # and no other check opened
     assert await case.sql("SELECT next_check_at > NOW() + INTERVAL '330 days'"
                           " FROM codaf.validations") == [(True,)]
+
+
+async def test_the_partners_word_that_they_told_databricks_is_about_one_package(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """#511: only the last one that was sent, the first time counts, and it can be taken back."""
+    vid = await _ready(db_conn)
+    for check in (1, 2):
+        await _refused("not_the_last_sent", record.set_told(db_conn, vid, check, True, owner=OWNER))
+    await _send(db_conn, vid)
+    await _refused("not_found", record.set_told(db_conn, vid, 1, True, owner="somebody"))
+
+    async def told(check: int, word: bool) -> Any:
+        await record.set_told(db_conn, vid, check, word, owner=OWNER)
+        now = await _snap(db_conn, vid)
+        assert (stage_and_next_step(now)[1].who == "databricks") is word
+        return validation_view(now).told_databricks_at
+
+    first = await told(1, True)
+    assert first and await told(1, True) == first
+    assert await told(1, False) is None
+    await told(1, True)
+    # A page that did not hear of the new check says nothing about it, open or sent
+    await _ask(db_conn, vid, ("Why?", DOCS))
+    for _ in ("open", "sent"):
+        await _refused("not_the_last_sent", record.set_told(db_conn, vid, 1, False, owner=OWNER))
+        await _send(db_conn, vid) if (await _snap(db_conn, vid)).is_open else None
+        assert validation_view(await _snap(db_conn, vid)).told_databricks_at is None
+    assert await told(2, True)
