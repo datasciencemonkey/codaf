@@ -126,12 +126,15 @@ async def ask(
     host: str,
     token: str,
     transport: httpx.AsyncBaseTransport | None = None,
+    once: bool = False,
+    **options: Any,
 ) -> Reply[Any]:
-    """Send ``parts`` and return the JSON reply as ``shape``. Asks again once if it is not that."""
+    """Send ``parts`` and return the JSON reply as ``shape``. Asks again once if it is not that,
+    but not with ``once``. ``options`` are for ``_body``."""
     adapter: TypeAdapter[Any] = TypeAdapter(shape)
-    for extra in ([], [text_part(_ASK_AGAIN)]):
+    for extra in ([], [text_part(_ASK_AGAIN)])[: 1 if once else 2]:
         sent = [*parts, *extra]
-        data = await _post(_body(sent), host=host, token=token, transport=transport)
+        data = await _post(_body(sent, **options), host=host, token=token, transport=transport)
         try:
             return Reply(adapter.validate_json(_text(data)), _input_tokens(data), sent)
         except (ValueError, OverflowError, RecursionError):  # ValidationError is a ValueError
@@ -170,12 +173,15 @@ async def file_tokens(
     return FileTokens(max(0, reply.input_tokens - counted), exact=True)
 
 
-def _body(parts: list[dict[str, Any]], **options: Any) -> bytes:
+def _body(
+    parts: list[dict[str, Any]], *, rules: str = UNTRUSTED_RULES, **options: Any
+) -> bytes:
+    """``options`` such as ``model`` or ``max_tokens`` go into the request as they are."""
     return json.dumps(
         {
             "model": EVIDENCE_MODEL,
             "messages": [
-                {"role": "system", "content": UNTRUSTED_RULES},
+                {"role": "system", "content": rules},
                 {"role": "user", "content": parts},
             ],
             **options,
