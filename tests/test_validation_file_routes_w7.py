@@ -395,7 +395,7 @@ def _sent_from(shown: dict[str, Any]) -> dict[str, Any]:
         for e in item["evidence"]:
             absent = () if e["source"] == "demo" else ("moments",)
             absent += () if e["source"] in FILE_SOURCES else ("file_id",)
-            absent += ("from_check",) if e["from_check"] is None else ()
+            absent += tuple(k for k in ("from_check", "found_before_rewording") if e[k] is None)
             evidence.append(renamed(without(e, *absent), answer="observation"))
         if item["claim"] is not None:
             said = {"from_check": item["claim_from_check"]} if item["claim_from_check"] else {}

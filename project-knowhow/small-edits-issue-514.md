@@ -27,9 +27,9 @@ judge what to say), 33 do not.
 
 | | significant called small | small called significant | unsure | median, p95 | DBU for one |
 |---|---|---|---|---|---|
-| `system.ai.claude-haiku-5-5` | 0 of 204 | 1 of 99 | 0 | 0.7 s, 1.5 s | about 0.0024 |
+| `system.ai.claude-haiku-5-5` | 0 of 204 | 1 of 99 | 0 | 0.7 s, 1.4 s | about 0.0024 |
 | `ai_decide` on a running warehouse | 0 of 204, with limits on three questions | 0 of 99 | 57 | 1.1 s, 1.5 s | not known, and a warehouse |
-| `system.ai.openjev-qwen35-4b` | 3 of 204 | 3 of 99 | 143 | 0.2 s, 1 s | about 0.0015 |
+| `system.ai.openjev-qwen35-4b` | 3 of 204 | 3 of 99 | 143 | 0.2 s, 0.7 s | about 0.0015 |
 
 - The limits for the last two were set after the first 61 pairs and then held for the other 40. Haiku has none.
 - The shipped `judge` was run over the same pairs again: 0 of 204 wrong, 6 of 99 small ones compared again for nothing.
