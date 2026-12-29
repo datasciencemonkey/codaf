@@ -65,11 +65,10 @@ Code: `no_longer_counts` in `backend/codaf/validation/compared.py`, `_earlier_co
 - **The check in that test must not use the code's own rule.** It would then be wrong in the same way, and pass. Work out
   what must hold from what was done and answered.
 - **An item keeps the title of the checklist it was judged by**, because this check's list may not have it.
-- **More proof never clears an item, so the step's words say what does:** a file counts until it is removed,
+- **More proof never clears an item, so its row says what does:** a file counts until it is removed,
   code needs a new check, and logs count for 14 days (`log_checks.WINDOW`), also those from before the fix.
 - **Saving the same source again is `source_unchanged` in the API.** `record.set_source` itself only answers
   False, and still keeps the commit and the review.
-- **On the page:** `WayOut.tsx` has the way out, also in the checklist's rows. `againstOf` picks the one main action:
-  Remove once something else shows the item, an upload before that, "Check my latest code" for code.
+- **On the page:** `WayOut.tsx` has the way out, in the item's row of the full checklist only. Nothing asks for it (#567).
 - **To see every way out:** `npm run dev:fake`, then `#validations/fix?fake=validations`, or `fixDiagram`, `fixCode` and
   `fixLogs` with `?fake=validationWaits`. The fake's seeds share their file objects: replace one, never change it.

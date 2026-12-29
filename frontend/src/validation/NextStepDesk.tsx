@@ -1,23 +1,20 @@
 import { useEffect, useRef, useState } from "react";
 import type { NextStep, PackageView } from "../api/validations";
 import type { ApiError } from "../api/views";
-import { AnswerCopied } from "./Copied";
 import { DescribeForm } from "./Describe";
 import { HandOver } from "./HandOver";
-import { CheckAgain, EvidenceList, ItemStatusLine, needs, Ways } from "./Item";
+import { CheckAgain } from "./Item";
 import { usePage } from "./page";
 import { Go, Mark, Outcome } from "./parts";
 import { PackageDesk } from "./PackageDesk";
 import { PartnerTypeForm } from "./PartnerType";
 import { PointReview } from "./Points";
-import { ItemQuestion } from "./QuestionSet";
 import { UploadBox } from "./UploadBox";
 import { WhatToRecord } from "./WhatToRecord";
+import type { ListPart } from "./FullChecklist";
 import { AskAdmin, ComparisonBar } from "./Waits";
-import { asksToCheck, atAbout, comparisonPaused, SIGNED_OUT, stepRetriesAt, waitsOf } from "./waits";
+import { atAbout, comparisonPaused, SIGNED_OUT, stepRetriesAt, waitsOf } from "./waits";
 import { focusIsFree } from "./StepCard";
-import { InStep } from "./unsaved";
-import { againstOf, WayOut } from "./WayOut";
 import { refusedWords, SENT, TURN } from "./words";
 
 /** How the server says how far the comparison is. */
@@ -30,7 +27,7 @@ const PACKAGE: readonly NextStep["code"][] = ["review_package", "send_package"];
  * The one thing to do now, done right here (#379). The server says what it is, in its own words;
  * this gives it the one action. It is the page's only box and holds its only Lava fill.
  */
-export function NextStepDesk({ onShowAnswers, onShowMore }: { onShowAnswers(): void; onShowMore(): void }) {
+export function NextStepDesk({ onShowMore }: { onShowMore(at: ListPart): void }) {
   const { view } = usePage();
   const step = view.next_step;
   const desk = useRef<HTMLElement>(null);
@@ -38,7 +35,7 @@ export function NextStepDesk({ onShowAnswers, onShowMore }: { onShowAnswers(): v
   // Finishing a step takes the control that had focus with it: the new step gets it, in view. A control
   // that is still there keeps it: after an approval, a send can have begun before the step is read
   const acted = useRef(false);
-  const key = `${step.code}:${step.item_id ?? ""}:${step.fact_id ?? ""}:${step.question_id ?? ""}`;
+  const key = step.code;
   const last = useRef(key);
   useEffect(() => {
     if (last.current === key) return;
@@ -58,6 +55,8 @@ export function NextStepDesk({ onShowAnswers, onShowMore }: { onShowAnswers(): v
   const sent = packing && out?.manifest.cycle_number === view.cycle_number ? out : null;
   const [who, text] = sent ? (["you", SENT] as const) : [step.who, step.text];
   const mine = who === "you";
+  // What could still be done before the review is smaller: Approve has to stay near on a phone (#512)
+  const [, first, more] = (step.code === "review_package" && /^(.*?then approve [^.]*\.) (.+)$/.exec(text)) || [null, text, null];
   // Read out when the step changes, not at every item that is counted: the bar has the count
   const refused = refusedWords(step);
   const said = [text.replace(COUNT, ""), refused].filter(Boolean).join(" ");
@@ -68,14 +67,13 @@ export function NextStepDesk({ onShowAnswers, onShowMore }: { onShowAnswers(): v
         {TURN[who]}
       </p>
       <h3 className="fp-val-desk-title" id="val-next" tabIndex={-1} ref={title}>
-        {text}
+        {first}
+        {more && <span className="fp-val-desk-more"> {more}</span>}
       </h3>
       <p className="fp-visually-hidden" role="status">{said}</p>
       {refused && <p className="fp-val-error">{refused}</p>}
       {/* Approving and sending are about one package: what was on screen stays there between them */}
-      <InStep value={true}>
-        <Task key={packing ? `package:${view.cycle_number}` : key} step={step} onShowAnswers={onShowAnswers} onShowMore={onShowMore} sent={sent} onSent={setOut} onLate={(error) => setLate({ check: view.cycle_number, error })} />
-      </InStep>
+      <Task key={packing ? `package:${view.cycle_number}` : key} step={step} onShowMore={onShowMore} sent={sent} onSent={setOut} onLate={(error) => setLate({ check: view.cycle_number, error })} />
       {late?.check === view.cycle_number && <Outcome error={late.error} />}
     </section>
   );
@@ -108,16 +106,14 @@ function Waiting() {
 
 interface TaskProps {
   step: NextStep;
-  onShowAnswers(): void;
-  onShowMore(): void;
+  onShowMore(at: ListPart): void;
   sent: PackageView | null;
   onSent(sent: PackageView): void;
   onLate(error: ApiError): void;
 }
 
-function Task({ step, onShowAnswers, onShowMore, sent, onSent, onLate }: TaskProps) {
+function Task({ step, onShowMore, sent, onSent, onLate }: TaskProps) {
   const { view, settings } = usePage();
-  const item = view.items.find((i) => i.item_id === step.item_id);
   switch (step.code) {
     case "describe_expectations":
       return <DescribeForm primary />;
@@ -148,60 +144,14 @@ function Task({ step, onShowAnswers, onShowMore, sent, onSent, onLate }: TaskPro
           </div>
         );
       }
-      return (
-        <>
-          <Waiting />
-          {asksToCheck(view) && <AskAndCheck />}
-        </>
-      );
+      return <Waiting />;
     case "confirm_points":
       return <PointReview />;
     case "confirm_track":
       return <PartnerTypeForm primary />;
-    case "fix_item":
-    case "prove_item": {
-      if (!item) return null;
-      const { main } = againstOf(view, item);
-      const other = main === "remove" || main === "code"; // what clears it is no upload
-      return (
-        <>
-          {!other && <p className="fp-val-lede">{item.ask}</p>}
-          <p className="fp-val-note">{item.why}</p>
-          <ItemStatusLine item={item} must />
-          <EvidenceList item={item} />
-          {needs(item) && <p className="fp-val-note">{needs(item)}</p>}
-          <WayOut item={item} primary />
-          <Ways key={String(other)} item={item} primary={!other} startOpen={!other} />
-        </>
-      );
-    }
-    case "answer_question": {
-      const fact = view.facts.find((f) => f.fact_id === step.fact_id);
-      if (!item || !fact) return null;
-      return (
-        <>
-          <ItemQuestion fact={fact} item={item} primary />
-          <EvidenceList item={item} />
-        </>
-      );
-    }
-    case "answer_databricks": {
-      const question = view.questions?.find((q) => q.question_id === step.question_id);
-      return question ? <AnswerCopied question={question} /> : null;
-    }
     case "check_again":
       return (
-        <>
-          {/* The step can say that one may still send, and no package is here before this check is over */}
-          {view.stage === "review" && view.check_note === null && <p className="fp-val-lede">Your package comes after this check, unless it finds something to fix.</p>}
-          <AskAndCheck />
-        </>
-      );
-    case "review_facts":
-      return (
-        <div className="fp-val-row fp-val-actions">
-          <Go type="button" primary onClick={onShowAnswers}>Go over my answers</Go>
-        </div>
+        <AskAndCheck />
       );
     case "review_package":
     case "send_package":
@@ -213,5 +163,7 @@ function Task({ step, onShowAnswers, onShowMore, sent, onSent, onLate }: TaskPro
       );
     case "wait_for_databricks":
       return <HandOver sha256={view.package_sha256} />;
+    default:
+      return null; // the contract still names steps about single items, and no server has them any more (#567)
   }
 }

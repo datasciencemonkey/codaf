@@ -32,9 +32,9 @@ it("says the open validation's product, stage and next step, and goes there with
   const api = createFakeApi("validations");
   open(api, "/prove");
   await waitFor(() => expect(card()).not.toBeNull());
-  expect(card()!.textContent).toBe("Acme PipelineProveShow more for this item: SQL connections carry your User-Agent.Go to this step");
+  expect(card()!.textContent).toBe("Acme PipelineReviewRead exactly what will be sent, then approve it.Go to this step");
   expect(within(card()!).queryAllByRole("button")).toEqual([]);
-  expect(document.querySelectorAll(".fp-next-action, .fp-val-lava").length).toBe(1);
+  await waitFor(() => expect(document.querySelectorAll(".fp-next-action, .fp-val-lava").length).toBe(1)); // the package is read after the step
   expect(card()!.querySelector("[data-testid=a2ui-blocked]")).toBeNull();
   expect(card()!.closest("aside")!.getAttribute("aria-label")).toBe("Agent");
 

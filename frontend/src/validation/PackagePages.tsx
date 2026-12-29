@@ -57,7 +57,7 @@ export function PackagePages({ pages, named, sent = false }: { pages: PackageVie
   if (!pages && !named) return null;
   return (
     <section aria-label="The pages Databricks reads">
-      <p className="fp-val-ask-title">The pages Databricks reads{pages && (sent ? ", as sent" : ", as they will be sent")}</p>
+      <p className="fp-val-ask-title">The pages Databricks reads{pages && sent && ", as sent"}</p>
       {pages ? (
         <>
           {pages.map((page, i) => <Sheet key={page.entry} page={page} first={i === 0} />)}

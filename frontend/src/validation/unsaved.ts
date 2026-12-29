@@ -13,6 +13,7 @@ import { usePage } from "./page";
 export type Place =
   | { kind: "item"; item: string; way: Way }
   | { kind: "describe" | "moment" | "pasted" }
+  | { kind: "share"; way: "repo" | "log" }
   | { kind: "answer"; question: string };
 
 /** `by`: the form a choice was made in, "" while it is in none: then the next form with its question takes it over, with its reason. */
@@ -31,9 +32,6 @@ interface Kept {
   /** Its form went while something was being saved, so this may be saved already: the page can hear of a save before its reply. */
   saving?: boolean;
 }
-
-/** The next step: its forms go when the server moves on, not when the partner does. */
-export const InStep = createContext(false);
 
 const choices = new Map<string, Choices>();
 /** The forms on screen with something typed, each with what would be kept of it. */
@@ -154,16 +152,16 @@ const stillAsked = (facts: readonly Fact[], factId: string) => facts.some((f) =>
 
 /**
  * True while a form has something that is not saved. One in the step goes with the step, so it does not hold the stage for long.
- * Under Prove a yes or no goes on in the questions there, so that one does.
+ * With the full checklist open (`list`) a yes or no goes on in the questions there, so that one does.
  */
-export function useHolds(id: string, facts: readonly Fact[], prove: boolean): boolean {
+export function useHolds(id: string, facts: readonly Fact[], list: boolean): boolean {
   useAll();
-  return (forms.get(id)?.size ?? 0) > 0 || Object.entries(choicesOf(id)).some(([f, { by }]) => by !== "" || (prove && stillAsked(facts, f)));
+  return (forms.get(id)?.size ?? 0) > 0 || Object.entries(choicesOf(id)).some(([f, { by }]) => by !== "" || (list && stillAsked(facts, f)));
 }
 
 export interface Left {
   key: string;
-  /** Null: a yes or no, which is under Prove. */
+  /** Null: a yes or no, which is in the full checklist. */
   place: Place | null;
   /** For a choice: its question, and what was chosen. */
   chose?: { question: string; value: boolean };
@@ -240,17 +238,15 @@ export function useUnsaved(name = "", place: Place | null = null, filled = true)
 /** A press on the line: the form that has the text next opens itself, and calls `done`. */
 export interface Going {
   left: Left;
-  /** The step is about this item: it is written there. */
-  inStep: boolean;
   done(): void;
 }
 export const GoingTo = createContext<Going | null>(null);
 
 /** Runs `open` when the line leads here, before the page is drawn. */
-export function useArrive(here: (left: Left, inStep: boolean) => boolean, open: (going: Going) => void) {
+export function useArrive(here: (left: Left) => boolean, open: (going: Going) => void) {
   const going = useContext(GoingTo);
   useLayoutEffect(() => {
-    if (going && here(going.left, going.inStep)) open(going);
+    if (going && here(going.left)) open(going);
   }, [going]);
 }
 

@@ -244,7 +244,7 @@ export function PointReview() {
           </>
         )}
       </div>
-      <p className="fp-val-note">If you change this or leave it out, the package says so and shows what we wrote. It does not stop you from sending.</p>
+      <p className="fp-val-note">If you change this or leave it out, the package says so and shows what we wrote.</p>
       <Outcome error={error} />
       <TheRest waiting={waiting} now={point} changed={edited?.id ?? null} onAnswered={(ids) => {
           done(ids);

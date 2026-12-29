@@ -1,9 +1,9 @@
 import type { ValidationSummary } from "../api/validations";
 import { Mark, Score } from "./parts";
-import { nameText, refusedWords, stageName, STAGES, typeName } from "./words";
+import { nameText, refusedWords, stageName, stageOf, STAGES, typeName } from "./words";
 
 function Task({ task, href }: { task: ValidationSummary; href: string }) {
-  const at = task.sent_at ? STAGES.length : STAGES.findIndex((s) => s.id === task.stage);
+  const at = task.sent_at ? STAGES.length : STAGES.findIndex((s) => s.id === stageOf(task));
   const { who, text } = task.next_step;
   const refused = refusedWords(task.next_step);
   return (
@@ -31,8 +31,7 @@ function Task({ task, href }: { task: ValidationSummary; href: string }) {
         </p>
         {task.items_total > 0 && (
           <div className="fp-val-task-score">
-            <Score score={task.score} brief />
-            <p className="fp-val-note">{task.items_verified} of {task.items_total} items have their evidence</p>
+            <Score of={task} brief />
           </div>
         )}
       </article>

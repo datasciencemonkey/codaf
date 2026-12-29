@@ -51,10 +51,11 @@ type SentPoint = Manifest["points"][number];
 /** Whose words a point has. An older package, or a point answered before the app kept its own text, does not say. */
 const authorOf = (p: SentPoint) => (p.source === "partner" ? "partner" : p.source === null || p.edited === null ? "either" : p.edited ? "edited" : "agent");
 
-function Fold({ part, title, count, changed, open = false, children }: { part: Part; title: string; count?: string; changed: readonly Part[]; open?: boolean; children: ReactNode }) {
+/** `long`: it stays closed when it changed, or it would push Approve far down after each answer (#567). The mark on its line says so. */
+function Fold({ part, title, count, changed, open = false, long = false, children }: { part: Part; title: string; count?: string; changed: readonly Part[]; open?: boolean; long?: boolean; children: ReactNode }) {
   const isNew = changed.includes(part);
   return (
-    <details className="fp-val-part" data-part={part} open={open || isNew || undefined}>
+    <details className="fp-val-part" data-part={part} open={open || (isNew && !long) || undefined}>
       <summary>
         <span className="fp-val-part-title">{title}</span>
         {isNew && <span className="fp-val-changed">Changed</span>}
@@ -166,7 +167,7 @@ export function PackageContents({ manifest: m, facts, summed = false, changed = 
     </Fold>
   ) : null;
   const itemsPart = (
-    <Fold part="items" title="The checklist" count={`${many(m.items.length, "item")}, score ${m.score}`} changed={changed}>
+    <Fold part="items" title="The checklist" count={`${many(m.items.length, "item")}, score ${m.score}`} changed={changed} long>
       <p className="fp-val-note">For each item: where the evidence came from and what it says. For a demo, also the times. Not the reasoning.</p>
       <ul className="fp-val-plain">
         {m.items.map((i) => (
@@ -291,7 +292,6 @@ export function PackageContents({ manifest: m, facts, summed = false, changed = 
           </Fold>
           {told.length > 0 || changed.includes("told") ? (
             <Fold part="told" title="What you told us" count={many(told.length, "item")} changed={changed}>
-              <p className="fp-val-note">You told us this. Databricks will check it.</p>
               {told.map((i) => <div key={i.item_id}><p>{i.title}{fromCheck(i.claim_from_check)}</p><Said by="partner">{i.claim}</Said></div>)}
             </Fold>
           ) : null}

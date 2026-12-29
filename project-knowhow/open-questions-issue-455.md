@@ -22,14 +22,10 @@ asks such a question and it stops no send (`three-things-issue-567.md`).
 
 On the page (`ItemQuestion` in `QuestionSet.tsx`, `answerFirst` in `questions.ts`):
 
-- **The step chooses nothing for the partner**, also when the description suggests a yes: it says where the word is.
-- **A question is once on the page.** `QuestionsPanel` leaves out the one in the step, also from a group with unsaved
-  choices: saved later, such a choice would replace the answer given in the step.
-- **Other such items are under "Answer first"**, not "Fix first", with the question in the row and no way to clear them yet.
+- **The row chooses nothing for the partner**, also when the description suggests a yes: it says where the word is.
+- **Such an item is under "These may not apply"**, not with what something speaks against, with the question in the row and no way to clear it yet.
 - **A choice that is not saved is shared by every form that shows its question (#480)**, by `unsaved` in
   `QuestionSet.tsx`: an open row and the list cannot hold different ones. Only the form it was made in saves it and asks
   for its reason, so neither form can turn off the other's button, or store a reason for another question.
-- **Under "Answer first", only a must-have stops a send.** A sentence about sending has to say so.
-- **`PackageDesk` says before the approval** how many questions had no answer. The package names them at each item (`unanswered`, #487).
-- **To see it:** `npm run dev:fake`, then `#validations/question?fake=validationWaits`. A fake validation that is stuck on
-  an item with a question needs that answer in its `facts`, or the step asks for it.
+- **`MissingProof` says before the approval** how many questions had no answer. The package names them at each item (`unanswered`, #487).
+- **To see it:** `npm run dev:fake`, then `#validations/question?fake=validationWaits`, and open the full checklist.

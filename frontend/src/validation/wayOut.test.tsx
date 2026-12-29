@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi, type FakeApi } from "../api/fake";
@@ -7,7 +7,7 @@ import { FloorShell } from "../floor/FloorShell";
 import { waysToShow } from "./checklistModel";
 import { againstOf } from "./WayOut";
 
-// How a partner clears what speaks against a must-have, from inside the step (#439)
+// How a partner clears what speaks against a must-have, in its row of the full checklist (#439). Nothing asks for it: a send needs none of it (#567)
 
 const TABLES = "connected.uc.managed_tables";
 const open = (id: string, change: (v: FakeValidation) => void = () => {}) => {
@@ -18,50 +18,61 @@ const open = (id: string, change: (v: FakeValidation) => void = () => {}) => {
   render(<ApiProvider api={api}><FloorShell /></ApiProvider>);
   return { api, v };
 };
-const desk = () => within(document.querySelector<HTMLElement>(".fp-val-desk")!);
-const press = async (name: string | RegExp) => act(async () => fireEvent.click(await desk().findByRole("button", { name })));
-const heading = (name: RegExp) => screen.findByRole("heading", { level: 3, name });
-/** What is Lava now: the page's one main action. */
-const main = () => [...document.querySelectorAll(".fp-next-action, [data-main] .fp-confirm-btn")].map((b) => b.getAttribute("aria-label") ?? b.textContent);
+const row = () => within(document.querySelector<HTMLElement>("[data-group=fix] .fp-val-check")!);
+/** The full checklist, and the row that something speaks against in it. */
+async function openRow() {
+  fireEvent.click(await screen.findByRole("button", { name: "See the full checklist" }));
+  fireEvent.click(row().getAllByRole("button")[0]);
+  return row;
+}
+const press = async (name: string | RegExp) => {
+  const found = await row().findByRole("button", { name });
+  await act(async () => fireEvent.click(found));
+};
 const contradictions = async (api: FakeApi, id: string) => (await api.validations.getPackage(id)).manifest.earlier_contradictions;
 
 beforeEach(() => window.localStorage.setItem("pf-view", "validation"));
 afterEach(() => window.history.replaceState(null, "", window.location.pathname));
 
-it("clears a contradicting clip: names it, says what goes with it, and Remove is in the step", async () => {
+it("clears a contradicting clip: names it, says what goes with it, and removes it", async () => {
   // It says nothing about this item, so nothing goes with it there
   const { api, v } = open("fix", (v) => (v.evidence["connected.guided_setup"] = [noEvidence({ answer: "not_found", file_id: "demo1" })]));
-  await heading(/^A file you uploaded speaks against this item: .* It counts until you remove it\.$/);
-  expect(desk().getByText("Your demo speaks against this (acme-sync-demo.mp4).")).toBeTruthy();
-  const row = within(desk().getByRole("list", { name: "Files that speak against it" })).getByRole("listitem");
-  expect(row.textContent).toContain("This demo speaks against the item, and counts until you remove it.");
-  expect(row.textContent).toMatch(/Removing it also takes away what it shows for 3 other items: \S.*, .*, .*\./);
-  expect(row.textContent).toContain("It is your only demo, so you will be asked for a new one.");
-  expect(desk().getByText(/^Your package will still say what spoke against this item/)).toBeTruthy();
-  // Nothing else shows it yet, so a new recording comes first
-  expect(main()).toEqual(["Choose a recording"]);
+  const row = await openRow();
+  expect(row().getByText("Your demo speaks against this (acme-sync-demo.mp4).")).toBeTruthy();
+  const out = within(row().getByRole("list", { name: "Files that speak against it" })).getByRole("listitem");
+  expect(out.textContent).toContain("This demo speaks against the item, and counts until you remove it.");
+  expect(out.textContent).toMatch(/Removing it also takes away what it shows for 3 other items: \S.*, .*, .*\./);
+  expect(out.textContent).toContain("It is your only demo, so you will be asked for a new one.");
+  expect(row().getByText(/^Your package will still say what spoke against this item/)).toBeTruthy();
   await press("Remove acme-sync-demo.mp4");
   expect(v.files[0].state).toBe("checked"); // asked once
   await press("Confirm remove");
-  await heading(/^Upload a recording/);
+  await screen.findByRole("heading", { level: 3, name: /^Upload a recording/ });
   expect(await contradictions(api, "fix")).toMatchObject([{ source: "demo", name: "acme-sync-demo.mp4", why: "The file was removed.", items: [{ item_id: TABLES }] }]);
 });
 
-it("names both diagrams after a conflict, and removing the old one is the main action", async () => {
+it("stops nothing: the package can be approved, and the row says who goes through it with them", async () => {
+  open("fix", (v) => v.evidence[TABLES].push(noEvidence({ source: "partner", words: "It writes managed tables." })));
+  const approve = await screen.findByRole<HTMLButtonElement>("button", { name: "Approve this package" });
+  await waitFor(() => expect(approve.disabled).toBe(false));
+  const row = await openRow();
+  expect(document.querySelector("[data-group=fix]")!.textContent).toContain("Something speaks against these 1Your partner engineer will ask about them. Nothing stops you from sending.");
+  expect(row().getByText(/You say that it does this\. Your partner engineer will go through it with you\.$/)).toBeTruthy();
+  expect([...document.querySelectorAll(".fp-next-action")]).toEqual([approve]); // none of the row's buttons
+});
+
+it("names both diagrams after a conflict, and removing the old one settles it", async () => {
   open("fixDiagram");
-  await heading(/^A file you uploaded speaks against this item: /);
-  expect(desk().getByText("Your diagram speaks against this (old-plan.png).")).toBeTruthy();
-  expect(desk().getByText("Your diagram shows this (new-plan.png, page 2).")).toBeTruthy();
-  expect(main()).toEqual(["Remove old-plan.png"]);
-  expect(desk().queryByText(/^Upload a diagram of/)).toBeNull(); // that is done, and clears nothing
-  expect(desk().queryByText(/It is your only/)).toBeNull();
-  expect(desk().queryByRole("button", { name: "Choose a recording" })).toBeNull();
+  const row = await openRow();
+  expect(row().getByText("Your diagram speaks against this (old-plan.png).")).toBeTruthy();
+  expect(row().getByText("Your diagram shows this (new-plan.png, page 2).")).toBeTruthy();
+  expect(row().queryByText(/It is your only/)).toBeNull();
   // Another version of what disagrees, not a recording
   await press("Upload a diagram");
-  expect(desk().getByRole("button", { name: "Choose a diagram" })).toBeTruthy();
+  expect(row().getByRole("button", { name: "Choose a diagram" })).toBeTruthy();
   await press("Remove old-plan.png");
   await press("Confirm remove");
-  await heading(/^Show more for this item/);
+  await waitFor(() => expect(document.querySelector("[data-group=fix]")).toBeNull());
 });
 
 it("goes on to the next file that speaks against it, with the keyboard", async () => {
@@ -69,50 +80,54 @@ it("goes on to the next file that speaks against it, with the keyboard", async (
     v.evidence["connected.diagram"].push(noEvidence({ source: "document", answer: "contradicts", file_id: "guide" }));
     v.files.push({ ...v.files[1], file_id: "guide", kind: "other", name: "guide.pdf" });
   });
-  await heading(/^Files you uploaded speak against this item: .* They count until you remove them\.$/);
-  expect(main()).toEqual(["Remove old-plan.png"]); // one main action, however many files
-  expect(desk().queryByText(/It is your only/)).toBeNull(); // no document has to be there
-  desk().getByRole("button", { name: "Remove old-plan.png" }).focus();
+  const row = await openRow();
+  expect(row().queryByText(/It is your only/)).toBeNull(); // no document has to be there
+  row().getByRole("button", { name: "Remove old-plan.png" }).focus();
   await press("Remove old-plan.png");
   await press("Confirm remove");
   await waitFor(() => expect(document.activeElement?.getAttribute("aria-label")).toBe("Remove guide.pdf"));
 });
 
-it("clears a contradicting commit with Check my latest code, the main action", async () => {
+it("clears a contradicting commit with Check my latest code, and keeps the row open while the stage moves", async () => {
   const { api, v } = open("fixCode");
-  await heading(/^Your code speaks against this item: .* then check your latest code\.$/);
-  expect(main()).toEqual(["Check my latest code"]);
-  expect(desk().getByText(/^Your code was read at commit/).textContent).toContain("4f1c2a90b7de");
+  const row = await openRow();
+  expect(row().getByText(/^Your code was read at commit/).textContent).toContain("4f1c2a90b7de");
   await press("Check my latest code");
-  expect(desk().getByText("Start a new check of the newest commit in acme/vault?")).toBeTruthy();
-  expect(main()).toEqual(["Start a new check"]);
+  expect(row().getByText("Start a new check of the newest commit in acme/vault?")).toBeTruthy();
   await press("Start a new check");
-  // It stands until the newest commit was read, and nobody is asked to fix it again meanwhile
-  await heading(/^Your evidence is being compared with the checklist\.$/);
+  // It stands until the newest commit was read
+  await screen.findByRole("heading", { level: 3, name: /^Your evidence is being compared with the checklist\.$/ });
+  expect(row().getByText(/^Your code was read at commit/)).toBeTruthy();
   expect(await contradictions(api, "fixCode")).toEqual([]);
   await act(async () => api.fake.advance(1000));
-  await heading(/^Show more for this item/);
+  await waitFor(() => expect(document.querySelector("[data-group=fix]")).toBeNull());
   expect(v.cycle).toBe(2);
   expect(await contradictions(api, "fixCode")).toMatchObject([{ check_number: 1, source: "repo", commit_sha: "4f1c2a90b7de3318c05a6f2e9d714b8860aa3c55", why: "That code is no longer the code under review." }]);
 });
 
 it("says that the same repository is saved already, and offers the new check there", async () => {
   const { v } = open("fixCode");
-  await heading(/^Your code speaks/);
+  const row = await openRow();
   await press("Point to your code");
   await press("Save the repository");
-  const said = await desk().findByRole("alert");
+  const said = await row().findByRole("alert");
   expect(said.textContent).toContain("This code is saved already, so nothing changed");
   expect(within(said.parentElement!).getByRole("button", { name: "Check my latest code" })).toBeTruthy();
   expect(v.cycle).toBe(1);
 });
 
-it("lets the logs be searched again, also when no User-Agent was needed for it", async () => {
-  const { api } = open("fixLogs", (v) => (v.userAgent = null));
-  await heading(/^Your logs speak against this item/);
-  expect(main()).toEqual(["Check my logs"]);
-  await press("Check my logs");
-  expect(api.fake.requests).toContain("POST /api/validations/fixLogs/check");
+it("lets the logs be searched again, also when no User-Agent was needed for it, and while they wait for others", async () => {
+  const waiting = { work_id: "w1", kind: "log_check", file_id: null, updated_at: "2026-12-29T10:00:00Z", needs: null, state: "waiting", waiting_for: "time", error_code: null, failed_items: null, tries_again_at: "2099-01-01T00:00:00Z" } as const;
+  for (const change of [(v: FakeValidation) => void (v.userAgent = null), (v: FakeValidation) => void (v.work = [waiting])]) {
+    const { api } = open("fixLogs", change);
+    const row = await openRow();
+    await press("Use your logs");
+    // Something from it was found, so nothing says that there is nothing
+    expect(row().queryByText(/There is nothing from it in the logs yet/)).toBeNull();
+    await press("Check my logs");
+    expect(api.fake.requests).toContain("POST /api/validations/fixLogs/check");
+    cleanup();
+  }
 });
 
 it("shows before the approval what spoke against an item, by name, and it does not stop a send", async () => {
@@ -128,7 +143,7 @@ it("shows before the approval what spoke against an item, by name, and it does n
 it("treats an uploaded bundle as a file to remove, and offers what disagrees before what is missing", () => {
   const view = validationView(everyWait(0).find((x) => x.id === "fixCode")!);
   const item = view.items.find((i) => i.item_id === TABLES)!;
-  expect(againstOf(view, item)).toMatchObject({ files: [], code: true, main: "code" });
+  expect(againstOf(view, item)).toMatchObject({ files: [], code: true });
   view.files = [...view.files, { ...view.files[0], file_id: "bundle", kind: "repo_bundle", name: "code.bundle" }];
   view.cycle.source_file_id = "bundle";
   expect(againstOf(view, item)).toMatchObject({ files: [{ name: "code.bundle" }], code: false });

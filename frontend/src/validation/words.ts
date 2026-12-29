@@ -7,10 +7,11 @@ import type { MarkKind } from "../floor/StateMark";
  * only a Databricks partner engineer decides, so no "passed", "certified" or "verified".
  */
 
-export const STAGES: readonly { id: ValidationStage; name: string }[] = [
+/** The contract still has "prove", which no server says any more (#567). */
+export type Stage = Exclude<ValidationStage, "prove">;
+export const STAGES: readonly { id: Stage; name: string }[] = [
   { id: "describe", name: "Describe" },
   { id: "show", name: "Show" },
-  { id: "prove", name: "Prove" },
   { id: "review", name: "Review" },
   { id: "send", name: "Send" },
 ];
@@ -33,7 +34,7 @@ export const STATUS: Readonly<Record<ItemStatus, { word: string; mark: MarkKind 
   unclear: { word: "We looked and did not find it", mark: "queued" },
   shown: { word: "Seen, but it needs another kind of proof", mark: "starting" },
   partly: { word: "Partly shown", mark: "publishing" },
-  claimed: { word: "You told us this. Databricks will check it.", mark: "waiting" },
+  claimed: { word: "You told us this", mark: "waiting" },
   verified: { word: "Evidence found", mark: "shipped" },
   not_applicable: { word: "Does not apply", mark: "cancelled" },
   databricks: { word: "Later, with Databricks", mark: "queued" },
@@ -138,9 +139,11 @@ export const ALERT: Readonly<Record<ValidationView["alerts"][number]["kind"], st
   time_to_check_again: "It is time for the yearly check.",
 };
 
+export const stageOf = ({ stage }: Pick<ValidationView, "stage">): Stage => (stage === "prove" ? "review" : stage);
+
 /** Where a validation stands, on its card in the list and in the chat. */
 export const stageName = (v: Pick<ValidationView, "stage" | "sent_at">) =>
-  v.sent_at ? "In your outbox" : (STAGES.find((s) => s.id === v.stage)?.name ?? "");
+  v.sent_at ? "In your outbox" : (STAGES.find((s) => s.id === stageOf(v))!.name);
 
 /** Whose turn it is. Databricks' only by the partner's own word, so never that it is waiting or reviewing (#511), before a receipt exists (#381). */
 export const TURN: Readonly<Record<NextStep["who"], string>> = {
@@ -152,18 +155,13 @@ export const TURN: Readonly<Record<NextStep["who"], string>> = {
 /** What the server says once a package is sent; said here too, until the page has read it. */
 export const SENT = "Your package was put in your outbox. Tell your Databricks partner contact that it is ready, if you have not yet.";
 
-/** What keeps a package from being sent, and where to do something about it. */
-export const STOP: Readonly<Record<Stop, string>> = {
+/** All that keeps a package from being sent (#567): the three things a partner gives, and what is still being looked at. */
+export const STOP: Readonly<Partial<Record<Stop, string>>> = {
   track_not_confirmed: "The partner type is not confirmed yet.",
   expectations_not_confirmed: "The description is not written yet.",
   no_demo: "There is no demo that could be opened yet.",
   no_diagram: "There is no diagram that could be opened yet.",
-  must_pass_failed: "Something you showed speaks against a must-have item.",
-  must_pass_conflict: "Your evidence disagrees about a must-have item.",
-  question_unanswered: "Something you showed speaks against an item that may not apply. Its question needs your answer first.",
-  points_not_confirmed: "A moment of your demo still needs your answer: yes, other words, or leave it out.",
-  score_too_low: "The score is under 60.",
-  still_checking: "Your logs or your code are being looked at right now. It ends by itself.",
+  still_checking: "Your evidence is still being looked at.",
   already_sent: "The package of this check is already in your outbox.",
 };
 

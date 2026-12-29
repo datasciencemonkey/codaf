@@ -54,9 +54,10 @@ describe("the plan", () => {
     const plan = recordingPlan(viewOf(track));
     expect(shotsOf(viewOf(track)).filter((s) => s.when).every((s) => /^If (?!yes to)/.test(s.when!))).toBe(true);
     expect(planText(plan, viewOf(track)).includes(ONLY_IF)).toBe(LISTS[track].facts.length > 0);
-    // What no video shows is named with what proves it
-    const others = LISTS[track].items.filter((i) => i.proof.length > 0 && !i.proof.some((g: string[]) => g.includes("demo"))).map((i) => i.title);
+    // What no video shows is named with what proves it, but for the diagram: that one is needed, and these are not
+    const others = LISTS[track].items.filter((i) => !i.id.endsWith(".diagram") && i.proof.length > 0 && !i.proof.some((g: string[]) => g.includes("demo"))).map((i) => i.title);
     expect(recordingPlan(viewOf(track, { answers: all(track) })).elsewhere.flatMap((e) => e.titles)).toEqual(expect.arrayContaining(others));
+    expect(planText(recordingPlan(viewOf(track, { answers: all(track) })), viewOf(track))).not.toContain("An architecture diagram");
   });
 
   it("asks at most three questions that most products can answer, and a rare one only when it is named", () => {
@@ -74,7 +75,8 @@ describe("the plan", () => {
     expect(plan.parts[0].shots.map((s) => s.item.item_id)).toContain("connected.oauth.u2m");
     expect(planText(plan, open)).toContain("\nIf people sign in to Databricks through it:\n  - Show a person signing in");
     expect(plan.words).toEqual(["genie"]);
-    expect(plan.example).toEqual({ title: "SQL connections carry your User-Agent", how: "your code or your logs" });
+    expect(plan.elsewhere.find((e) => e.how === "your code or your logs")?.titles).toContain("SQL connections carry your User-Agent");
+    expect(planText(plan, open)).toContain("\nA video cannot show these. You can share these later. You do not need to.\n- With ");
     // The half of an item that is no picture
     expect(plan.elsewhere.find((e) => e.how === "a document or your code" || e.how === "your code or a document")?.titles).toContain("How tokens are stored, refreshed, kept out of logs and revoked");
     expect(plan.elsewhereOpen).toBe(true);
