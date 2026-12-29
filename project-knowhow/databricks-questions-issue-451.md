@@ -39,8 +39,9 @@ Code: `_start_again`, `_carry_answers` and `add_questions` in `backend/codaf/val
   against, or only partly proven). What is proven stays, with the answer of the older reader. Who wants all of it asked by the
   newer one takes "Check everything again".
 - **The yearly check always looks at everything.** A check with brought-along answers does not move its date: `mark_sent` counts
-  from the oldest answer that counts in it, and never moves a date back. So if one look could not be made in the yearly check either, the
-  next yearly check opens soon after the send.
+  from the oldest answer that counts in it, and never moves a date back. Two kinds hold no date back:
+  answers about an item that does not apply, and those whose new look was tried in this check and could not be made (`tried_in_vain`).
+  They still count, and the package says that they were not looked at again.
 - **Known limits, left as they are:** the wait for a new look holds in every check after the first, also after a change of the partner
   type. A must-have that the code or the logs spoke against still stops the partner while the new look keeps failing; the ways out
   are a look that works, other code or another User-Agent. If the yearly date comes in an open check, answers that

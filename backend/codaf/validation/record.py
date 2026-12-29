@@ -99,9 +99,20 @@ class Snapshot:
 
     @property
     def brought_along(self) -> list[Row]:
-        """The answers that count now and that an earlier check gave. Not the partner's words."""
-        return [o for o in compared.counting(self)
-                if o["evidence"].get("from_check") and o["source"] != "partner"]
+        """The answers that count now and that an earlier check gave. Not the partner's words, and
+        not about an item that does not apply: nobody asks about that one again."""
+        out = {r.item.id for r in self.results if r.status == "not_applicable"}
+        return [o for o in compared.counting(self) if o["evidence"].get("from_check")
+                and o["source"] != "partner" and o["item_id"] not in out]
+
+    @property
+    def never_looked_at(self) -> list[Row]:
+        """Of ``brought_along``, those that this check did not even try to look at again. One that
+        it tried in vain is as if the check had started from nothing: the package says so."""
+        tried = compared.tried_in_vain(self)
+        return [o for o in self.brought_along if (
+            o["item_id"], o["source"],
+            o["subject"] if o["source"] in FILE_SOURCE.values() else None) not in tried]
 
     @property
     def progress(self) -> tuple[int, int]:
@@ -746,13 +757,14 @@ async def mark_sent(db: DbTarget, cycle_id: str, *, owner: str) -> bool:
     """Record that the open cycle's package was sent, and set the dates that follow from it.
 
     Not ``NOW()``: that is when the transaction began, before a write that can take minutes.
-    The dates count from when everything was looked at: with answers of an earlier check, from the
-    oldest of those. So such a check never puts off the yearly one.
+    The dates count from when everything was looked at: with answers of an earlier check that this
+    one did not try to look at again, from the oldest of those. So such a check never puts off the
+    yearly one.
     """
     async with _tx(db) as conn:
         validation, _ = await _lock_cycle(conn, cycle_id, owner)
         now = (await _snapshots(conn, [validation], evidence=False))[0]
-        looked_at = min((o["observed_at"] for o in now.brought_along), default=None)
+        looked_at = min((o["observed_at"] for o in now.never_looked_at), default=None)
         sent = await _one(
             conn,
             "UPDATE codaf.validation_cycles SET sent_at = clock_timestamp()"
@@ -1831,7 +1843,9 @@ async def open_renewal(db: DbTarget, validation_id: str) -> str | None:
             return None
         previous = await _newest_cycle(conn, validation_id)
         if previous["sent_at"] is None and previous["closed_at"] is None:
-            if (await _snapshots(conn, [validation], evidence=False))[0].brought_along:
+            now = (await _snapshots(conn, [validation], evidence=False))[0]
+            if any(o["evidence"].get("from_check") and o["source"] != "partner"
+                   for o in now.observations):  # also of an item that may apply again later
                 await _ask_everything_again(conn, previous["cycle_id"])
                 await raise_alert(conn, previous["cycle_id"], "lapsed")
                 await create_work_for(conn, "cycle_copied", cycle_id=previous["cycle_id"])

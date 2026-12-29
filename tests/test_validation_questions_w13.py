@@ -729,3 +729,77 @@ async def test_going_back_to_a_type_with_a_newer_checklist_asks_all_of_it_again(
     assert next(r.status for r in now.results if r.item.id == "mcpm.demo") == "failed"
     left = build_manifest(now)[0]["earlier_contradictions"]
     assert [i["id"] for e in left for i in e["items"]] == ["mcpm.gone"]
+
+
+@pytest.mark.parametrize("how", ["everything again", "the yearly date"])
+async def test_a_full_new_look_moves_the_date_whatever_no_longer_applies(
+    case: Case, monkeypatch: pytest.MonkeyPatch, how: str  # noqa: F811
+) -> None:
+    """A no after the item had an answer: that answer is never asked again, and holds no date."""
+    world = World(case, monkeypatch, lambda *_: "supports")
+    await case.open("delta_sharing")
+    await world.upload("demo", "good")
+    await world.settle()
+    await world.confirm_points()
+    await world.settle()
+    await world.answer(False)
+    await _send(case.db, case.vid)
+    await case.sql("UPDATE codaf.validation_observations SET observed_at = NOW()"
+                   " - INTERVAL '300 days'")
+    await case.sql("UPDATE codaf.validations SET valid_until = NOW() + INTERVAL '40 days',"
+                   " next_check_at = NOW() + INTERVAL '10 days'")
+    await record.open_resubmit(
+        case.db, case.vid, everything=how == "everything again", owner=OWNER)
+    if how == "the yearly date":
+        await world.settle()
+        assert (await case.now()).never_looked_at  # by a check that asked nothing again
+        await case.sql("UPDATE codaf.validations SET next_check_at = NOW()")
+        await record.open_renewal(case.db, case.vid)
+    assert (await case.now()).never_looked_at  # not tried yet
+    await world.settle()
+    now = await case.now()
+    assert any(o["evidence"].get("from_check") for o in compared.counting(now))
+    assert now.brought_along == []
+    await _send(case.db, case.vid)
+    assert await case.sql("SELECT valid_until > NOW() + INTERVAL '364 days', next_check_at >"
+                          " NOW() + INTERVAL '330 days' FROM codaf.validations") == [(True, True)]
+
+
+async def test_a_yearly_look_that_cannot_be_made_opens_no_second_check(
+    case: Case, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """No warehouse for the logs, and a model that gives no usable answer for one item. What was
+    known stands and is said to be from before, and the next date is in a year all the same."""
+    world = World(case, monkeypatch, lambda *_: "supports")
+    await case.open("delta_sharing")
+    await world.upload("demo", "good")
+    await world.settle()
+    await world.confirm_points()
+    await world.settle()
+
+    async def no_warehouse(*_: Any, **__: Any) -> Any:
+        raise PermanentFailure("no_running_warehouse")
+
+    monkeypatch.setattr("codaf.validation.log_checks.run_log_check", no_warehouse)
+    await record.open_resubmit(case.db, case.vid, owner=OWNER)
+    await world.settle()
+    world.says = lambda item, _: "unusable" if item == PATTERNS else "supports"
+    await case.sql("UPDATE codaf.validation_observations SET observed_at = NOW()"
+                   " - INTERVAL '300 days'")
+    await case.sql("UPDATE codaf.validations SET next_check_at = NOW(),"
+                   " valid_until = NOW() + INTERVAL '30 days'")
+    await record.open_renewal(case.db, case.vid)
+    await world.settle()
+    now = await case.now()
+    left = {(o["item_id"], o["source"]) for o in now.brought_along}
+    assert (PATTERNS, "demo") in left and {source for _, source in left} == {"demo", "log"}
+    assert now.never_looked_at == []
+    manifest, _ = build_manifest(now)
+    assert {n["source"] for n in manifest["not_compared"]} == {"demo", "log"}
+    assert any("from_check" in e for i in manifest["items"] for e in i["evidence"])
+    await _send(case.db, case.vid)
+    case.rig.runners[0].kick("the dates")
+    await world.settle()
+    assert (await case.now()).cycle["number"] == 2  # and no other check opened
+    assert await case.sql("SELECT next_check_at > NOW() + INTERVAL '330 days'"
+                          " FROM codaf.validations") == [(True,)]

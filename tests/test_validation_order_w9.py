@@ -228,13 +228,17 @@ class World:
         manifest, _ = build_manifest(now)
         mine = {i["id"] for i in manifest["items"]}
         shas = {f["sha256"] for f in now.files if f["state"] == "checked"}
+        # A search for another User-Agent is no later look at this one's logs
+        agent = now.basis.user_agent_product or ""
         looks = await self.case.sql(
             "SELECT o.item_id, o.source, COALESCE(f.sha256, CASE WHEN o.source = 'repo' THEN"
             " o.subject END, ''), max(o.observation_id) FROM codaf.validation_observations o"
             " JOIN codaf.validation_cycles c USING (cycle_id)"
             " LEFT JOIN codaf.validation_files f ON f.file_id = o.subject"
             " WHERE c.validation_id = %s AND NOT o.evidence ? 'from_check'"
-            " AND o.observation <> 'unusable' GROUP BY 1, 2, 3", self.case.vid)
+            " AND o.observation <> 'unusable' AND (o.source <> 'log' OR COALESCE("
+            " o.evidence ->> 'user_agent', %s) = %s) GROUP BY 1, 2, 3",
+            self.case.vid, agent, agent)
         newest = {(item, source, about): number for item, source, about, number in looks}
         for e in manifest["earlier_contradictions"]:
             for item in e["items"]:
@@ -251,8 +255,11 @@ class World:
                     " LEFT JOIN codaf.validation_files f ON f.file_id = o.subject"
                     " WHERE c.validation_id = %s AND o.item_id = %s AND o.source = %s"
                     " AND o.observation = 'contradicts' AND NOT o.evidence ? 'from_check'"
-                    " AND (%s = '' OR f.sha256 = %s OR o.subject = %s)", self.case.vid,
-                    item["id"], e["source"], about, about, about))[0]
+                    " AND (%s = '' OR f.sha256 = %s OR o.subject = %s) AND (o.source <> 'log'"
+                    " OR COALESCE(o.evidence ->> 'user_agent', %s) = %s)", self.case.vid,
+                    item["id"], e["source"], about, about, about, agent, agent))[0]
+                if against is None:
+                    continue  # only under another User-Agent
                 assert newest[item["id"], e["source"], about] > against, (item["id"], e["why"])
 
     async def told(self, now: record.Snapshot) -> None:
