@@ -61,7 +61,7 @@ export interface ValidationsApi {
   answerPoints(id: string, body: Schemas["PointAnswersBody"]): Promise<ValidationView>;
   setRepo(id: string, repo: string): Promise<ValidationView>;
   claim(id: string, itemId: string, words: string): Promise<ValidationView>;
-  /** One yes to the lines of `unseen`. Both together have to be the whole list, or nothing is saved (`draft_changed`). */
+  /** One yes to the lines of `unseen`. Both together have to be the whole list, with the digest of what was on screen, or nothing is saved (`draft_changed`). */
   claimAll(id: string, body: Schemas["ClaimsBody"]): Promise<ValidationView>;
   check(id: string): Promise<ValidationView>;
   markAlertSeen(id: string, alertId: number): Promise<ValidationView>;

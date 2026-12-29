@@ -36,6 +36,11 @@ export function UnseenList({ added, onYes, onEditing }: { added: boolean; onYes(
   const editing = out !== null && all.length > 0;
   const shown = editing ? all : asked;
   const yes = shown.filter((l) => !out?.has(l.item_id));
+  // The list that the partner began to read. The lines follow the page, and a press sends the digest of the very lines that are
+  // drawn, so all that is left to do is to say that they are others now
+  const [begun, setBegun] = useState<string | null>(null);
+  if ((begun === null) !== (shown.length === 0)) setBegun(shown.length === 0 ? null : view.unseen_digest);
+  const changed = begun !== null && begun !== view.unseen_digest;
   useEffect(() => {
     onEditing(editing);
     return () => onEditing(false);
@@ -69,7 +74,7 @@ export function UnseenList({ added, onYes, onEditing }: { added: boolean; onYes(
     const before = view.score_by_word ?? 0;
     onYes(listed.length > 0 ? new Set(listed) : null);
     const ok = await run(async () => {
-      const next = await write((api, v) => api.claimAll(v, { listed, left_out: all.map((l) => l.item_id).filter((i) => !listed.includes(i)) }));
+      const next = await write((api, v) => api.claimAll(v, { listed, left_out: all.map((l) => l.item_id).filter((i) => !listed.includes(i)), digest: view.unseen_digest ?? "" }));
       setSaved(listed.length > 0 ? { half: (next.score_by_word ?? 0) > before } : null);
       setOut(null);
       setAnswered((n) => n + 1);
@@ -123,6 +128,7 @@ export function UnseenList({ added, onYes, onEditing }: { added: boolean; onYes(
           </ul>
         </div>
       ))}
+      {changed && error?.code !== "draft_changed" && <p className="fp-val-note" role="status">This list changed while you were here. Look at it again.</p>}
       <Outcome error={error} />
       <div className="fp-val-row fp-val-actions">
         <Go type="button" primary={false} busy={busy} busyLabel="Saving" onClick={() => void answer()}>

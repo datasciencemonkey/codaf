@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:3c317b9dd6c00c7904744ed24c9e3928954ca04d7ee63f3b736cfc4a1685f45d
+// shared/openapi.json sha256:9af3e8f908d2a5d5168ff4fd750b03af2c78cc5c307fe39e1f54c3317697ac14
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -7148,6 +7148,11 @@ export interface components {
              * @description item_id of each line that they took out. It stays open
              */
             left_out: string[];
+            /**
+             * Digest
+             * @description unseen_digest of the view that the list was drawn from
+             */
+            digest: string;
         };
         /**
          * CloseRunReply
@@ -10020,6 +10025,11 @@ export interface components {
              * @description What the app did not see and the partner did not say yes to, in the order to show it, for one yes to all. POST .../claims takes every line, left_out or not. Nothing waits for it. Empty while a file is read and before a demo was compared. Never null
              */
             unseen: components["schemas"]["UnseenItemView"][] | null;
+            /**
+             * Unseen Digest
+             * @description What the lines of unseen say. POST .../claims sends it back, and is refused if a line or its words are others by then. Never null
+             */
+            unseen_digest: string | null;
             /** Facts */
             facts: components["schemas"]["FactView"][];
             /** Points */

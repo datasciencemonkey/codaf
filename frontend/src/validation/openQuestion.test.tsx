@@ -154,7 +154,7 @@ it("says before the approval which answers were only assumed, and leads to them"
   }, "review", "validations");
   await screen.findByRole("button", { name: "Approve this package" });
   const box = await screen.findByRole("region", { name: "Questions without an answer" });
-  expect(box.textContent).toMatch(/1 question has no answer and counts as a yes\.A no takes its items off your list\./);
+  expect(box.textContent).toMatch(/1 unanswered question counts as a yes\.A no takes its items off your list\./);
   fireEvent.click(within(box).getByRole("button", { name: "Answer it", hidden: true }));
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("region", { name: "Make your list shorter" })));
 });

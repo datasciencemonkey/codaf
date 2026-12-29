@@ -24,7 +24,7 @@ export function NoAnswer({ manifest, assumed, onShowMore }: { manifest: Manifest
       )}
       {assumed > 0 && (
         <details className="fp-val-fold">
-          <summary>{many(assumed, "question has", "questions have")} no answer and {assumed === 1 ? "counts" : "count"} as a yes.</summary>
+          <summary>{many(assumed, "unanswered question counts", "unanswered questions count")} as a yes.</summary>
           <p className="fp-val-note">A no takes its items off your list.</p>
           <button type="button" className="fp-val-quiet" onClick={() => onShowMore("questions")}>{assumed === 1 ? "Answer it" : "Answer them"}</button>
         </details>

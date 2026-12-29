@@ -38,7 +38,8 @@ it("shows every line under its heading, above the package, and one yes puts the 
   const { api, now } = await review(6);
   const claimAll = vi.spyOn(api.validations, "claimAll");
   const box = await list();
-  const { unseen, score } = now();
+  const now0 = now();
+  const { unseen, score } = now0;
   expect(unseen!.length).toBeGreaterThan(5);
   expect(lines(box)).toEqual(unseen!.map((l) => l.words));
   for (const group of new Set(unseen!.map((l) => l.group!))) {
@@ -49,7 +50,7 @@ it("shows every line under its heading, above the package, and one yes puts the 
   expect(button("Approve this package").disabled).toBe(false);
 
   await press("Yes, it does all of these");
-  expect(claimAll.mock.calls).toEqual([["review", { listed: unseen!.map((l) => l.item_id), left_out: [] }]]);
+  expect(claimAll.mock.calls).toEqual([["review", { listed: unseen!.map((l) => l.item_id), left_out: [], digest: now0.unseen_digest }]]);
   await screen.findByText("Saved, and in the package below. Your word counts for half and is marked as your word.");
   expect(screen.queryByRole("region", { name: NAME })).toBeNull();
   expect(document.activeElement).toBe(screen.getByRole("group", { name: "What we did not see in your demo" }));
@@ -101,7 +102,7 @@ it("takes lines out with ticked boxes, keeps them as one quiet line, and lets th
   fireEvent.click(screen.getByRole("checkbox", { name: first.words }));
   screen.getByText("Your changes in the list at the top are not saved yet.");
   await press("Yes, it does these 2");
-  expect(claimAll).toHaveBeenLastCalledWith("review", { listed: [second.item_id, third.item_id], left_out: [first.item_id] });
+  expect(claimAll).toHaveBeenLastCalledWith("review", { listed: [second.item_id, third.item_id], left_out: [first.item_id], digest: expect.any(String) });
   await screen.findByText("You left 1 open.");
   expect(v.evidence[first.item_id]).toEqual([]);
   expect(screen.queryByRole("region", { name: NAME })).toBeNull();
@@ -133,7 +134,7 @@ it("asks nobody again about what was left out, until the server does, and then s
   expect(lines(box)).toEqual([second.words]);
   const claimAll = vi.spyOn(api.validations, "claimAll");
   await press("Yes, it does this");
-  expect(claimAll).toHaveBeenCalledWith("review", { listed: [second.item_id], left_out: [first.item_id] });
+  expect(claimAll).toHaveBeenCalledWith("review", { listed: [second.item_id], left_out: [first.item_id], digest: expect.any(String) });
   await screen.findByText("You left 1 open.");
 });
 
@@ -159,11 +160,43 @@ it("shows the new list when it changed, says that nothing was saved, and keeps w
   expect(screen.queryByText(/nothing was saved/)).toBeNull();
 });
 
+it("sends the digest of the lines on screen, and says so when a line reads differently by then", async () => {
+  const { api, now } = await review(2);
+  const { get, claimAll } = api.validations;
+  const old = now();
+  // An update of the app gave a line other words. The page has read it, or has not yet
+  const updated = { ...old, unseen: old.unseen!.map((l, i) => (i === 0 ? { ...l, words: "Other words" } : l)), unseen_digest: "other" };
+  const spy = vi.spyOn(api.validations, "claimAll").mockImplementation((id, body) => (body.digest === "other" ? claimAll(id, { ...body, digest: old.unseen_digest! }) : Promise.reject(new ApiError(409, "This list changed since you saw it.", "draft_changed"))));
+  const reads = vi.spyOn(api.validations, "get").mockImplementation(async () => updated);
+  await press("Yes, it does all of these");
+  expect(spy.mock.lastCall![1].digest).toBe(old.unseen_digest);
+  await screen.findByText("This list changed since you saw it.");
+  await waitFor(() => expect(lines(screen.getByRole("region", { name: NAME }))[0]).toBe("Other words"));
+  reads.mockImplementation(get);
+  await press("Yes, it does all of these");
+  expect(spy.mock.lastCall![1].digest).toBe("other");
+  await screen.findByText(/^Saved/);
+});
+
+it("says that the list changed when the page read a new one while it was on screen", async () => {
+  const { v } = await review(2);
+  await list();
+  expect(screen.queryByText(/^This list changed/)).toBeNull();
+  await elsewhere(() => {
+    v.evidence["connected.oauth.u2m"] = [];
+    v.facts.has_users = { value: true, reason: null, at: "2026-12-27T15:00:00Z" };
+  });
+  await screen.findByText("This list changed while you were here. Look at it again.");
+  await press("Yes, it does all of these");
+  await screen.findByText(/^Saved/);
+  expect(screen.queryByText(/^This list changed/)).toBeNull();
+});
+
 it("says that nothing was saved when the list is gone altogether", async () => {
   const { api, v, now } = await review(2);
   const { claimAll } = api.validations;
   vi.spyOn(api.validations, "claimAll").mockImplementation(async (id, body) => {
-    await claimAll(id, { listed: now().unseen!.map((l) => l.item_id), left_out: [] }); // another tab was first
+    await claimAll(id, { listed: now().unseen!.map((l) => l.item_id), left_out: [], digest: now().unseen_digest! }); // another tab was first
     return claimAll(id, body);
   });
   await press("Yes, it does all of these");
@@ -179,6 +212,25 @@ it("lets the package be approved after a yes that did not get through", async ()
   await screen.findByText("Couldn't reach PartyFact. Try again.");
   await list();
   expect(button("Approve this package").disabled).toBe(false);
+});
+
+it("says why there is no list when a file could not be compared, before and after the approval", async () => {
+  const { v } = await review(2);
+  await list();
+  const why = "The reader looked at it and gave no usable answer.";
+  expect(screen.queryByText(why)).toBeNull();
+  await elsewhere(() => {
+    v.notCompared = [{ source: "demo", file_id: "demo1", why, item_ids: ["connected.demo"] }];
+    v.checkNote = "Nothing changed since the last check.";
+    v.evidence = Object.fromEntries(Object.entries(v.evidence).map(([id, all]) => [id, all.filter((e) => e.source !== "demo")]));
+  });
+  const checks = () => within(screen.getByRole("region", { name: "Your checks" })).getByText(why);
+  await waitFor(checks);
+  expect(screen.queryByRole("region", { name: NAME })).toBeNull();
+  await press("Show what changed");
+  await press("Approve this package");
+  await screen.findByRole("button", { name: "Hold to send" });
+  checks();
 });
 
 it("is gone once the package is approved, though nobody answered", async () => {

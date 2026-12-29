@@ -483,6 +483,9 @@ function unseenOf(v: FakeValidation, items: readonly ChecklistItem[], reading: b
   return [...new Set(lines.map((l) => l.group))].flatMap((group) => lines.filter((l) => l.group === group));
 }
 
+/** `record.digest_of`: the lines as they are read. */
+const digestOf = (lines: NonNullable<ValidationView["unseen"]>) => hex(JSON.stringify(lines.map((l) => [l.item_id, l.words]))).slice(0, 16);
+
 /** Not the steps about single items: the contract still names them, and no server has them (#567). */
 type Step = Exclude<NextStep["code"], "fix_item" | "prove_item" | "answer_question" | "answer_databricks" | "review_facts">;
 const TEXT: Record<Step, [NextStep["who"], string]> = {
@@ -537,6 +540,7 @@ export function validationView(v: FakeValidation): ValidationView {
     : seenIn(v).some((s) => !s.not_real) ? ["review", "review_package"]
     : v.approved !== null && isApproved(v, hex(JSON.stringify(manifestOf(v, { items, score } as ValidationView)))) ? ["send", "send_package"]
     : ["review", "review_package"];
+  const unseen = unseenOf(v, items, stops.includes("still_checking"));
   const code = v.code ?? worked;
   const asked = code === "review_package" && v.questions.some((q) => q.answer === null) ? " A question you copied in from Databricks has no answer yet." : "";
   const done = v.comparison && code === "wait_for_checks" ? ` ${v.comparison.items_compared} of ${v.comparison.items_to_compare} items done.` : "";
@@ -562,7 +566,7 @@ export function validationView(v: FakeValidation): ValidationView {
     points: v.points.map(({ neverAnswered, ownLook, ...p }) => ({
       ...p, answered: p.state !== "proposed" && !neverAnswered, clip_withdrawn: isGone(v, p.file_id), own_look: p.state === "proposed" && ownLook === true,
     })),
-    items, unseen: unseenOf(v, items, stops.includes("still_checking")), facts, questions: v.questions, last_sent_check: v.lastSent, files: v.files.map((f) => ({ ...f, seen_secrets: seenIn(v).filter((s) => s.file_id === f.file_id) })), demo_limit_s: DEMO_LIMIT, demo_left_s: demoLeft(v), work: v.work, alerts: v.alerts, package_path: v.sent?.package_path ?? null, package_sha256: v.sent?.package_sha256 ?? null, told_databricks_at: v.toldAt, outbox_leftover: v.leftover,
+    items, unseen, unseen_digest: digestOf(unseen), facts, questions: v.questions, last_sent_check: v.lastSent, files: v.files.map((f) => ({ ...f, seen_secrets: seenIn(v).filter((s) => s.file_id === f.file_id) })), demo_limit_s: DEMO_LIMIT, demo_left_s: demoLeft(v), work: v.work, alerts: v.alerts, package_path: v.sent?.package_path ?? null, package_sha256: v.sent?.package_sha256 ?? null, told_databricks_at: v.toldAt, outbox_leftover: v.leftover,
   };
 }
 
@@ -695,7 +699,7 @@ export function validationRoutes(world: ValidationsWorld, changed: (id: string) 
       const [listed, left] = [body.listed as string[], body.left_out as string[]];
       const lines = validationView(v).unseen!;
       const named = new Set([...listed, ...left]);
-      if (named.size !== listed.length + left.length || named.size !== lines.length || !lines.every((l) => named.has(l.item_id)))
+      if (body.digest !== digestOf(lines) || named.size !== listed.length + left.length || named.size !== lines.length || !lines.every((l) => named.has(l.item_id)))
         return refuse(409, "draft_changed", "This list changed since you saw it, so nothing was saved. Look at the list again.");
       for (const { item_id, words } of lines) {
         if (listed.includes(item_id)) v.evidence[item_id] = [...(v.evidence[item_id] ?? []), noEvidence({ source: "partner", words: `Confirmed in the list after the demo, 2026-12-29: "${words}".` })];
