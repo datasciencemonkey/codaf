@@ -1,0 +1,156 @@
+{
+  "parts": [
+    "Connect it to Databricks",
+    "Use it on data",
+    "Do what your product is for",
+    "Genie and agents",
+    "The guardrail at work"
+  ],
+  "whole": {
+    "connected.demo": "Show the product being connected to Databricks, then used."
+  },
+  "when": {
+    "has_users": "If people sign in to Databricks through it",
+    "runs_unattended": "If it connects with no person signed in",
+    "has_connector_list": "If it has a list of connectors",
+    "touches_data": "If it reads, writes or manages data in Databricks",
+    "writes_data": "If it loads data into Databricks",
+    "stages_files": "If it stages files",
+    "uses_lakebase": "If it uses Lakebase",
+    "uses_iceberg": "If it uses the Iceberg REST Catalog",
+    "uses_genie": "If it shows answers from Genie",
+    "uses_genie_one": "If it uses Genie One",
+    "is_agent": "If it is an AI agent, or a chat that acts for its users",
+    "is_guardrail": "If it is a guardrail that Databricks calls",
+    "is_bi": "If it is a BI or analytics product",
+    "uses_metric_views": "If it reads metric views",
+    "is_transform": "If it transforms data in Databricks",
+    "is_reverse_etl": "If it moves data from Databricks to other systems",
+    "is_orchestrator": "If it schedules or runs Databricks jobs",
+    "is_data_security": "If it manages who may see which data",
+    "is_data_privacy": "If it encrypts or tokenizes data"
+  },
+  "film": {
+    "connected.guided_setup": {
+      "part": "Connect it to Databricks",
+      "film": "Show the whole setup, from the first screen to a working connection."
+    },
+    "connected.oauth.u2m": {
+      "part": "Connect it to Databricks",
+      "film": "Show a person signing in to Databricks with OAuth from the product.",
+      "rest": "Sign-in uses PKCE or token federation"
+    },
+    "connected.oauth.m2m": {
+      "part": "Connect it to Databricks",
+      "film": "Show the service principal in the connection settings, with OAuth client credentials or workload identity federation, and the connection working."
+    },
+    "connected.named_connector": {
+      "part": "Connect it to Databricks",
+      "film": "Show Databricks as its own choice in the connector list, and set it up from there."
+    },
+    "connected.named_connector.lakebase": {
+      "part": "Connect it to Databricks",
+      "film": "Show Lakebase as its own choice in the connector list, apart from PostgreSQL and Databricks."
+    },
+    "connected.telemetry.set_by_product": {
+      "part": "Connect it to Databricks",
+      "film": "Show that the setup never asks the customer for the User-Agent.",
+      "rest": "Where the product sets its User-Agent, with a different value for each product"
+    },
+    "connected.oauth.token_care": {
+      "part": "Connect it to Databricks",
+      "film": "Show a customer disconnecting the product.",
+      "rest": "How tokens are stored, refreshed, kept out of logs and revoked"
+    },
+    "connected.uc.namespace": {
+      "part": "Use it on data",
+      "film": "Show the product using catalog.schema.table names, and a user without access being refused."
+    },
+    "connected.uc.least_privilege": {
+      "part": "Use it on data",
+      "film": "Show the product working for a user who is not an admin.",
+      "rest": "The list of permissions a customer grants"
+    },
+    "connected.uc.metadata": {
+      "part": "Use it on data",
+      "film": "Show what the product reads from Unity Catalog, and what it writes back, such as tags or lineage."
+    },
+    "connected.uc.staging": {
+      "part": "Use it on data",
+      "film": "Show where the product puts files on their way in or out."
+    },
+    "connected.uc.managed_tables": {
+      "part": "Use it on data",
+      "film": "Show a table the product creates, and in Databricks that it is a managed table."
+    },
+    "connected.lakebase.access": {
+      "part": "Use it on data",
+      "film": "Show the product connecting to Lakebase with OAuth, and no manual step.",
+      "rest": "Lakebase projects are created only through the management APIs"
+    },
+    "connected.iceberg.catalog": {
+      "part": "Use it on data",
+      "film": "Show the product using the Iceberg REST Catalog on a managed Iceberg table.",
+      "rest": "Iceberg access uses OAuth and vended credentials"
+    },
+    "connected.bi.warehouse": {
+      "part": "Do what your product is for",
+      "film": "Show the product querying a SQL warehouse, and waiting for one that is starting.",
+      "rest": "The page that recommends serverless for BI"
+    },
+    "connected.bi.metric_views": {
+      "part": "Do what your product is for",
+      "film": "Show a metric view in the product, with its measures and their types."
+    },
+    "connected.transform.in_place": {
+      "part": "Do what your product is for",
+      "film": "Show a transformation running in Databricks."
+    },
+    "connected.reverse_etl.warehouse": {
+      "part": "Do what your product is for",
+      "film": "Show the query that reads the data from a SQL warehouse.",
+      "rest": "The page that recommends a serverless warehouse for delivering data"
+    },
+    "connected.orchestrate.api": {
+      "part": "Do what your product is for",
+      "film": "Show the product starting a Databricks job and reading its result."
+    },
+    "connected.security.policies": {
+      "part": "Do what your product is for",
+      "film": "Show a policy made in the product, and the same policy in Unity Catalog, using governed tags."
+    },
+    "connected.privacy.in_place": {
+      "part": "Do what your product is for",
+      "film": "Show data being protected in Databricks, on a serverless SQL warehouse."
+    },
+    "connected.genie.attribution": {
+      "part": "Genie and agents",
+      "film": "Show a Genie answer in your product with its Explore in Genie link, or with “Powered by Genie” and a link to the source."
+    },
+    "connected.genie.links": {
+      "part": "Genie and agents",
+      "film": "Show a Genie answer that contains a link, and open the link."
+    },
+    "connected.genie.branding": {
+      "part": "Genie and agents",
+      "film": "Show the name “Databricks Genie”, its logo and “Powered by Genie” in the settings and connection screens.",
+      "rest": "The Genie name and logo in listings and documents"
+    },
+    "connected.genie_mcp": {
+      "part": "Genie and agents",
+      "film": "Show the agent answering a question through the Genie MCP."
+    },
+    "connected.genie_mcp.per_user": {
+      "part": "Genie and agents",
+      "film": "Show two people with different access asking the same question and getting different answers."
+    },
+    "connected.guardrail.contract": {
+      "part": "The guardrail at work",
+      "film": "Show one request being allowed and one being denied, with their timing, and the OAuth client in the connection."
+    },
+    "connected.guardrail.workspace": {
+      "part": "The guardrail at work",
+      "film": "Show the connection, the external policy in Enforce mode and a blocked request in AI Playground."
+    }
+  }
+}
