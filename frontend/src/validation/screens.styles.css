@@ -1760,7 +1760,8 @@ span.fp-val-time {
 }
 
 .fp-val-unseen:focus-visible {
-  outline: none;
+  outline: 2px solid var(--accent-ink);
+  outline-offset: 2px;
 }
 
 .fp-val-unseen h5 {

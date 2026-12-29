@@ -6,6 +6,7 @@ import { validationView } from "../api/fake/validations.fake";
 import { ApiError } from "../api/views";
 import { FloorShell } from "../floor/FloorShell";
 import { changedBesides } from "./PackageContents";
+import { ON_ITS_WAY_MS } from "./UnseenList";
 
 // One yes to what the demo did not show, at the top of the review (#567).
 
@@ -17,6 +18,18 @@ const list = () => screen.findByRole("region", { name: NAME });
 const lines = (el: HTMLElement) => within(el).getAllByRole("listitem").map((li) => li.textContent);
 const button = (name: string | RegExp) => screen.getByRole<HTMLButtonElement>("button", { name });
 const press = async (name: string | RegExp) => act(async () => fireEvent.click(await screen.findByRole("button", { name })));
+
+const NOTHING = "This list changed since you saw it, so nothing was saved. Look at the list again.";
+/** Told that nothing was saved, and time to see the new list. */
+const told = async (words = NOTHING) => {
+  await screen.findByText(words);
+  await act(async () => new Promise((done) => setTimeout(done, ON_ITS_WAY_MS + 50)));
+};
+/** Something that puts "People sign in with OAuth" on the list. */
+const oneMore = (v: { evidence: Record<string, unknown>; facts: Record<string, unknown> }) => {
+  delete v.evidence["connected.oauth.u2m"];
+  v.facts.has_users = { value: true, reason: null, at: "2026-12-27T15:00:00Z" };
+};
 
 /** The review page, where the first `open` items of the checklist were not seen, or this one validation. */
 async function review(open: number, id = "review") {
@@ -142,16 +155,17 @@ it("shows the new list when it changed, says that nothing was saved, and keeps w
   const { api, v, now, ids } = await review(3);
   const { claimAll } = api.validations;
   const spy = vi.spyOn(api.validations, "claimAll").mockImplementationOnce((id, body) => {
-    delete v.evidence["connected.oauth.u2m"];
-    v.facts.has_users = { value: true, reason: null, at: "2026-12-27T15:00:00Z" };
+    oneMore(v);
     return claimAll(id, body);
   });
   const [first] = now().unseen!;
   await press("Change something");
   fireEvent.click(screen.getByRole("checkbox", { name: first.words }));
   await press("Yes, it does these 2");
-  await screen.findByText("This list changed since you saw it, so nothing was saved. Look at the list again.");
-  expect(await screen.findByRole("checkbox", { name: "People sign in with OAuth" })).toHaveProperty("checked", true);
+  await told();
+  // Named as new, and in words
+  expect(await screen.findByRole("checkbox", { name: "People sign in with OAuth New" })).toHaveProperty("checked", true);
+  expect(within(await list()).getAllByText("New")).toHaveLength(1);
   expect(screen.getByRole("checkbox", { name: first.words })).toHaveProperty("checked", false);
   expect(ids.every((i) => v.evidence[i].length === 0)).toBe(true);
   await press("Yes, it does these 3");
@@ -164,32 +178,95 @@ it("sends the digest of the lines on screen, and says so when a line reads diffe
   const { api, now } = await review(2);
   const { get, claimAll } = api.validations;
   const old = now();
-  // An update of the app gave a line other words. The page has read it, or has not yet
+  // An update of the app gave a line other words, and the page has not read it yet
   const updated = { ...old, unseen: old.unseen!.map((l, i) => (i === 0 ? { ...l, words: "Other words" } : l)), unseen_digest: "other" };
   const spy = vi.spyOn(api.validations, "claimAll").mockImplementation((id, body) => (body.digest === "other" ? claimAll(id, { ...body, digest: old.unseen_digest! }) : Promise.reject(new ApiError(409, "This list changed since you saw it.", "draft_changed"))));
   const reads = vi.spyOn(api.validations, "get").mockImplementation(async () => updated);
   await press("Yes, it does all of these");
   expect(spy.mock.lastCall![1].digest).toBe(old.unseen_digest);
-  await screen.findByText("This list changed since you saw it.");
-  await waitFor(() => expect(lines(screen.getByRole("region", { name: NAME }))[0]).toBe("Other words"));
+  await told("This list changed since you saw it.");
+  await waitFor(() => expect(lines(screen.getByRole("region", { name: NAME }))[0]).toBe("Other words New"));
   reads.mockImplementation(get);
   await press("Yes, it does all of these");
   expect(spy.mock.lastCall![1].digest).toBe("other");
   await screen.findByText(/^Saved/);
 });
 
-it("says that the list changed when the page read a new one while it was on screen", async () => {
+it.each(["the list", "boxes"])("takes no yes for a line that came while they read, before they were told and pressed again: %s", async (how) => {
+  const { api, v, now, ids } = await review(3);
+  const claimAll = vi.spyOn(api.validations, "claimAll");
+  const read = now();
+  const [first, ...rest] = read.unseen!.map((l) => l.item_id);
+  const boxes = how === "boxes";
+  if (boxes) {
+    await press("Change something");
+    fireEvent.click(screen.getByRole("checkbox", { name: read.unseen![0].words }));
+  }
+  const box = await list();
+  // The press is on its way when the lines are swapped: it lands before anybody can read the new one
+  const swapped = new MutationObserver(() => {
+    swapped.disconnect();
+    fireEvent.click(within(box).getByRole("button", { name: /^Yes, it does/ }));
+  });
+  swapped.observe(box, { childList: true, subtree: true });
+  await elsewhere(() => oneMore(v));
+  await told();
+  expect(claimAll.mock.calls).toEqual([["review", { listed: boxes ? rest : [first, ...rest], left_out: boxes ? [first] : [], digest: read.unseen_digest }]]);
+  expect(ids.every((i) => v.evidence[i].length === 0)).toBe(true);
+  expect(v.evidence["connected.oauth.u2m"]).toBeUndefined();
+  if (boxes) expect(screen.getByRole("checkbox", { name: read.unseen![0].words })).toHaveProperty("checked", false);
+  // Told, and pressed again
+  await press(/^Yes, it does/);
+  await screen.findByText(/^Saved/);
+  expect(claimAll).toHaveBeenCalledTimes(2);
+  expect(v.evidence["connected.oauth.u2m"]).toHaveLength(1);
+});
+
+it("says at once that the list changed, and still needs one press after the refusal", async () => {
   const { v } = await review(2);
   await list();
   expect(screen.queryByText(/^This list changed/)).toBeNull();
-  await elsewhere(() => {
-    v.evidence["connected.oauth.u2m"] = [];
-    v.facts.has_users = { value: true, reason: null, at: "2026-12-27T15:00:00Z" };
-  });
+  await elsewhere(() => oneMore(v));
   await screen.findByText("This list changed while you were here. Look at it again.");
+  await press("Yes, it does all of these");
+  await told();
+  expect(v.evidence["connected.oauth.u2m"]).toBeUndefined();
+  // Another change after the refusal needs its own
+  await elsewhere(() => void (v.evidence[Object.keys(v.evidence).find((i) => validationView(v).items.some((x) => x.item_id === i && x.status === "verified"))!] = []));
+  await press("Yes, it does all of these");
+  await told();
+  expect(v.evidence["connected.oauth.u2m"]).toBeUndefined();
   await press("Yes, it does all of these");
   await screen.findByText(/^Saved/);
   expect(screen.queryByText(/^This list changed/)).toBeNull();
+});
+
+it("refuses a press that was on its way when the refusal put the new list on screen", async () => {
+  const { api, v } = await review(2);
+  const { claimAll } = api.validations;
+  const spy = vi.spyOn(api.validations, "claimAll").mockImplementationOnce((id, body) => {
+    oneMore(v);
+    return claimAll(id, body);
+  });
+  await press("Yes, it does all of these");
+  await screen.findByText(NOTHING);
+  await press("Yes, it does all of these");
+  await told();
+  expect(spy.mock.calls.map(([, body]) => body.listed.length)).toEqual([2, 2]);
+  expect(v.evidence["connected.oauth.u2m"]).toBeUndefined();
+  await press("Yes, it does all of these");
+  await screen.findByText(/^Saved/);
+});
+
+it("does not take a list that went away and came back as another one for the one they read", async () => {
+  const { api, v } = await review(2);
+  await list();
+  const get = vi.spyOn(api.validations, "get").mockImplementation(async () => ({ ...validationView(v), unseen: [], unseen_digest: "none" }));
+  await elsewhere(() => {});
+  await waitFor(() => expect(screen.queryByRole("region", { name: NAME })).toBeNull());
+  get.mockRestore();
+  await elsewhere(() => oneMore(v));
+  await screen.findByText("This list changed while you were here. Look at it again.");
 });
 
 it("says that nothing was saved when the list is gone altogether", async () => {
@@ -212,6 +289,26 @@ it("lets the package be approved after a yes that did not get through", async ()
   await screen.findByText("Couldn't reach PartyFact. Try again.");
   await list();
   expect(button("Approve this package").disabled).toBe(false);
+});
+
+it.each([0, 1])("says that an answer may have been saved when only the reply was lost, with %i taken out", async (out) => {
+  const { api, now } = await review(2);
+  const { claimAll } = api.validations;
+  vi.spyOn(api.validations, "claimAll").mockImplementation(async (id, body) => {
+    await claimAll(id, body);
+    throw new ApiError(0, "Couldn't reach PartyFact. Try again.", "network");
+  });
+  if (out) {
+    await press("Change something");
+    fireEvent.click(screen.getByRole("checkbox", { name: now().unseen![0].words }));
+  }
+  await press(/^Yes, it does/);
+  expect((await screen.findByText("Your answer may have been saved. Look at the package below.")).getAttribute("role")).toBe("alert");
+  expect(screen.queryByText(/^Couldn't reach/)).toBeNull();
+  expect(screen.queryAllByRole("checkbox")).toEqual([]);
+  expect(document.activeElement).toBe(screen.getByRole("group", { name: "What we did not see in your demo" }));
+  if (out) await screen.findByText("You left 1 open.");
+  await screen.findByRole("button", { name: "Show what changed" });
 });
 
 it("says why there is no list when a file could not be compared, in the package itself", async () => {
@@ -238,6 +335,8 @@ it("puts no package on screen by itself while a change from the checklist waits 
   fireEvent.click(answers.getAllByRole("button", { name: "Save answers" })[0]);
   await screen.findByText(/^Your package above changed\./);
   const by = now().score_by_word ?? 0;
+  await press("Yes, it does all of these"); // their answer changed the list too
+  await told();
   await press("Yes, it does all of these");
   await waitFor(() => expect(now().score_by_word ?? 0).toBeGreaterThan(by));
   await screen.findByRole("group", { name: "What we did not see in your demo" });
@@ -259,9 +358,15 @@ it("takes only the partner's word on these very items for their own change", asy
   const api = createFakeApi("validations");
   const { manifest: before } = await api.validations.getPackage("review");
   const [a, b] = before.items;
-  const after = (change: Partial<typeof a>, item = a) => ({ ...before, score: 1, items: before.items.map((i) => (i === item ? { ...i, ...change } : i)) });
   const yes = new Set([a.item_id]);
-  expect(changedBesides(before, after({ claim: "Yes.", status: "claimed" }), yes)).toEqual([]);
-  expect(changedBesides(before, after({ evidence: [] }), yes)).toEqual(["items"]);
-  expect(changedBesides(before, after({ claim: "Yes.", status: "claimed" }, b), yes)).toEqual(["items", "told"]);
+  const said = (from: typeof a.status, to: typeof a.status, item = a, more: Partial<typeof a> = {}) => {
+    const set = (change: Partial<typeof a>) => ({ ...before, items: before.items.map((i) => (i === item ? { ...i, ...change } : i)) });
+    return changedBesides(set({ status: from, claim: null }), { ...set({ status: to, claim: "Yes.", ...more }), score: 1 }, yes);
+  };
+  for (const from of ["open", "unclear"] as const) expect(said(from, "claimed")).toEqual([]);
+  for (const from of ["shown", "partly"] as const) expect(said(from, from)).toEqual([]);
+  // What a yes cannot do, so somebody or something else did
+  for (const [from, to] of [["open", "failed"], ["open", "not_applicable"], ["partly", "claimed"], ["partly", "verified"], ["shown", "conflict"]] as const) expect(said(from, to)).toEqual(["items"]);
+  expect(said("open", "claimed", a, { evidence: b.evidence.length ? [] : b.evidence, title: "Other" })).toEqual(["items"]);
+  expect(said("open", "claimed", b)).toEqual(["items", "told"]);
 });

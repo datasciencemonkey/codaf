@@ -11,8 +11,13 @@ Tests: `unseenList.test.tsx` and the validation journey. The server's half: `uns
   anything else is different, the page says "Something changed" as for any other change. Until the new package is read,
   Approve says "Adding your answers".
 - **The page notes what is said yes to before it saves,** because the stream can bring the new package before the answer does.
-- **A press sends the digest of the lines that are drawn.** Lines and digest are of one view. A list that changes under the
-  reader says so, and a refused press reads the page again and keeps what was taken out.
+- **A press sends the list that the partner began to read,** its lines and its digest (`begun`), and not the one on screen. The
+  lines follow the page, so one can come in the moment before the press. The server then refuses it, the page shows the new
+  list with "New" at the new lines, and the next press counts. Only after 0.4 s (`ON_ITS_WAY_MS`): React runs an effect in the
+  same task as the commit, so without the wait a press that was on its way still counted in Chrome.
+- **A list in a newly drawn step is read anew.** When files are compared again the page leaves the review step and comes back.
+- **A lost reply is not a "no".** With no answer (status 0 or 5xx) and the lines gone, the page says that it may have been saved.
+- **`changedBesides` knows what a yes does to a status:** open and unclear become claimed, and nothing else moves (`status.py`).
 - **A press names every line,** also those that were left out before and are not drawn.
 - **Approve on a phone:** all but the list stays within two screens (1688 px). A line is about 70 px. With the words of
   2026-12-29, Approve ends at 1385 px with 4 lines, 1575 with 7, 2001 with 12, 3033 with 28 and 3935 with 42.
