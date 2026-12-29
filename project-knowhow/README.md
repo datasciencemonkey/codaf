@@ -160,6 +160,7 @@ Durable, high-signal engineering learnings captured before every pull request. E
 - [`setup-screens-issue-368.md`](setup-screens-issue-368.md) — Words for a fresh install that is not ready (#368): where they live, and which advice really works.
 - [`installs-upgrades-issue-448.md`](installs-upgrades-issue-448.md) — Second installs on a used database and failed upgrades (#448): how another install's schema is recognised, and what the deploy health check does.
 - [`guidance-lookup-issue-380.md`](guidance-lookup-issue-380.md) — Reading a public docs page safely (#380): httpx with redirects, cookies and compressed bodies, and what to settle before registering the tool.
+- [`interview-bookkeeping-issue-568.md`](interview-bookkeeping-issue-568.md) — The bookkeeping of the interview (#568): whose words count for a yes or a no, what goes on the list, what the caller must pass, and traps with quotes and negations.
 - [`validation-agent-issue-380.md`](validation-agent-issue-380.md) — The agent and the validation (#380): how the current state gets into every turn, why the agent cannot change the record, and what to do when you add a tool, a word or a field.
 - [`postgres-versioned-migrations.md`](postgres-versioned-migrations.md) — Why a new column or table is always a new `VERSIONED_MIGRATIONS` entry, and the guardrails for it.
 - [`backend-durability-and-sse.md`](backend-durability-and-sse.md) — Run uniqueness constraints (#61), worker supervision and lease recovery (#56), and live SSE with `202` turns (#60).
