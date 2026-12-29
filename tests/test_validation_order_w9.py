@@ -325,6 +325,10 @@ class World:
         # code or logs (#567)
         assert step.code in STEPS and (step.item_id, step.fact_id) == (None, None), said
         assert not re.search(r"\b(code|repository|logs|warehouse|prove)\b", step.text, re.I), said
+        # One yes for all (#567): never to what something speaks against, or while a file is read
+        against = {i.item_id for i in view.items if i.status in ("failed", "conflict")}
+        listed = {line.item_id for line in view.unseen or ()}
+        assert not listed & against and not (listed and compared.being_read(now)), said
         # A press on "Check again". None: something goes on or waits to
         would = record.check_would(now)
         if re.search("check again", step.text, re.IGNORECASE):  # the note takes the button's place
