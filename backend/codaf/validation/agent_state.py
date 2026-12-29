@@ -104,7 +104,6 @@ _STATUS: Final[dict[str, str]] = {
 # In place of the first two, while nobody said whether the item applies at all (#455)
 _MAY_NOT_APPLY = "may not apply, so nothing counts against it yet"
 _ANSWERS = {"supports": "shown", "contradicts": "spoken_against", "not_found": "not_found"}
-_NO_WAREHOUSE = ("no_running_warehouse", "warehouse_not_running")
 _ALERTS: Final[dict[str, str]] = {
     "renewal_started": "It is time to check this again.",
     "no_longer_compliant": "Something shown before no longer holds.",
@@ -367,7 +366,7 @@ def _ended(work: Row, now: Snapshot, files: Mapping[str, Row]) -> dict[str, Any]
 def _why(work: Row) -> str:
     if work["waiting_for"] == "owner":
         return "It needs a new sign-in. Reloading the page is enough."
-    if work["error_code"] in _NO_WAREHOUSE:
+    if work["error_code"] in compared.NO_WAREHOUSE:
         return (
             "No SQL warehouse is running, so the logs were not searched. The owner can start one."
         )
@@ -380,7 +379,7 @@ def _why(work: Row) -> str:
 def _failure(work: Row) -> str:
     if work["error_code"] == "needs_grant":
         return "It has no access to something it must read. An admin may have to grant it."
-    if work["error_code"] in _NO_WAREHOUSE:
+    if work["error_code"] in compared.NO_WAREHOUSE:
         return (
             "No SQL warehouse was running, so the logs were not searched. The owner can start one"
             " and check again, or go on without it."

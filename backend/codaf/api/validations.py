@@ -166,8 +166,7 @@ _WHY_FAILED: Final = {
     "needs_grant": (
         "you", "A check needs access that you do not have. Ask an admin for it, then check again."
     ),
-    "no_running_warehouse": _NO_WAREHOUSE,
-    "warehouse_not_running": _NO_WAREHOUSE,
+    **dict.fromkeys(compared.NO_WAREHOUSE, _NO_WAREHOUSE),
 }
 
 
@@ -371,7 +370,7 @@ _ANOTHER_WAY = (
 )
 # A pause without a warehouse lasts up to 21 minutes, and the owner may have none to start. So it
 # never holds the step: the owner is told, and goes on
-_WAREHOUSE = frozenset({"no_running_warehouse", "warehouse_not_running"})
+_WAREHOUSE = frozenset(compared.NO_WAREHOUSE)
 _LOGS_OR_ANOTHER_WAY = (
     "you", "Your logs were not searched, because no SQL warehouse is running. Start one, then"
     " check your logs, or show this item another way: {title}."

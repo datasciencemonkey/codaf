@@ -48,16 +48,16 @@ FILE_SOURCE = {"demo": "demo", "diagram": "diagram", "other": "document"}
 # In place of what a model was asked with: a search ran over its whole window and found no rows. It
 # replaces what an earlier search said, but its row goes on looking, because logs come late
 NO_ROWS_YET: Final = "no_rows_yet"
+# The codes of ``log_checks`` for logs that nobody searched. The only list of them: the runner hands
+# it to its SQL, and a test holds the page's own copy to it
 NO_WAREHOUSE: Final = ("no_running_warehouse", "warehouse_not_running")
 _WHY: Final[dict[str, str]] = {
     "needs_grant": "The check needs access that the app did not have.",
     "permission_denied": "The check needs access that the app did not have.",
     "document_too_long": "It is too long for the reader.",
     "file_changed": "The stored file is not the one that was uploaded.",
-    "no_running_warehouse": "No SQL warehouse was running.",
-    "warehouse_not_running": "No SQL warehouse was running.",
+    **dict.fromkeys(NO_WAREHOUSE, "No SQL warehouse was running."),
 }
-_NO_WAREHOUSE = ("no_running_warehouse", "warehouse_not_running")
 _UNUSABLE = "The reader looked at it and gave no usable answer."
 _FAILED = "The check did not finish because of an error."
 _NO_ROWS = "Nothing was found in the logs so far."
@@ -471,5 +471,5 @@ def _why(row: Row | None, item_id: str, source: str, unusable: bool) -> str:
         return _WHY.get(code, _FAILED)
     if row is not None and source == "log":
         # With no warehouse nothing was looked for. The same words as once the tries are used up
-        return _WHY[code] if (code := row["error_code"]) in _NO_WAREHOUSE else _NO_ROWS
+        return _WHY[code] if (code := row["error_code"]) in NO_WAREHOUSE else _NO_ROWS
     return _UNUSABLE if unusable else _NOT_YET

@@ -44,7 +44,7 @@ from codaf.db.leader import (
     PostgresLeaderLease,
     fenced_tx,
 )
-from codaf.validation import record
+from codaf.validation import compared, record
 from codaf.validation.gateway import AccessDenied, AuthExpired, GatewayError, TemporaryFailure
 from codaf.validation.status import ItemResult, Observation, _is_current
 
@@ -717,8 +717,7 @@ class ValidationRunner:
                     SET state = CASE WHEN {_LIVE} THEN 'running' ELSE 'cancelled' END,
                         leader_epoch = %s, updated_at = NOW(),
                         -- Kept for the length of a try, or the package would change with each one
-                        error_code = CASE WHEN w.error_code IN
-                          ('no_running_warehouse', 'warehouse_not_running') THEN w.error_code END,
+                        error_code = CASE WHEN w.error_code = ANY(%s) THEN w.error_code END,
                         input = w.input - 'again'
                     FROM codaf.validation_cycles c
                     WHERE c.cycle_id = w.cycle_id AND w.work_id = (
@@ -726,7 +725,7 @@ class ValidationRunner:
                       ORDER BY created_at, work_id LIMIT 1 FOR UPDATE SKIP LOCKED)
                     RETURNING w.*, c.validation_id
                     """,  # noqa: S608 - a constant
-                    fence.epoch,
+                    fence.epoch, list(compared.NO_WAREHOUSE),
                 )
             if not rows:
                 return None
