@@ -19,6 +19,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import psycopg
@@ -353,8 +354,12 @@ async def test_a_file_leaves_only_in_the_package_the_owner_approved(
     assert sum(method == "PUT" and p == path for method, p in api.calls) == 1
 
 
-async def test_the_same_file_uploaded_as_another_kind_is_the_same_file(owner: Owner) -> None:
-    """#509: a document that spoke against an item comes back as a diagram that shows it."""
+async def test_the_same_file_uploaded_as_another_kind_is_the_same_file(
+    owner: Owner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#509: a document that spoke against an item comes back as a diagram that shows it. In a
+    record from before #533, which keeps the first answer."""
+    monkeypatch.setattr(record, "_take_over", AsyncMock(return_value=False))
     await owner.ok("PUT", "/expectations", {"text": "It copies tables."})
     await owner.ok("PUT", "/track", {"track": "built_on"})
 
