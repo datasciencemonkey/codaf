@@ -86,9 +86,8 @@ the last part of #513.
 
 ## Not tested yet with a real model or workspace (2026-12-29)
 The pull requests name tests with fake readers, a fake Files API and a local Postgres. Still open:
-- **Demo times (#453):** a 2 minute and a 15 minute clip, read 10 times each, every time within 2 seconds.
-- **Asking several items per video call (#447):** not merged. Clips with sound at 15 minutes and real screen
-  recordings are not measured.
+- **Clips with sound at 15 minutes, and real screen recordings** (#447). Demo times (#453) and several items per
+  video call (#447) were tested since: `validation-round-three-368.md`.
 - **Installs and upgrades (#459):** the health check was seen to pass on a real deploy. Not seen: that it holds
   back a failed upgrade, and the way back for the owner of an old record.
 - **The outbox check (#483):** a real listing has the form that the check expects (#484). Not seen yet: the
