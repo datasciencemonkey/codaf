@@ -110,6 +110,7 @@ import time
 import zipfile
 import zlib
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -126,7 +127,7 @@ from codaf.github.vault import GitHubTokenVault
 from codaf.protocols import FakeCredentialBroker
 from codaf.runtime import bootstrap_runtime
 from codaf.server import DualListenerServer
-from codaf.validation import handlers, startup, volumes
+from codaf.validation import handlers, record, startup, volumes
 from codaf.validation.checklist import load_checklist
 from codaf.worker import messaging
 from cuj_matrix import FULL_MATRIX, THEMES, developer_view, views
@@ -2235,6 +2236,35 @@ def _answer_what_databricks_asked(
         ).fetchall() == []
 
 
+def _the_yearly_check_says_what_it_is(
+    page: Any, pg_dsn: str, shot: Callable[[str], None]
+) -> None:
+    """The date comes (#531): the alert says that it is the yearly check and what it needs, once,
+    and the step asks for the first of it."""
+    with psycopg.connect(pg_dsn, autocommit=True) as db:
+        db.execute("UPDATE codaf.validations SET product_name = 'Acme Sync',"
+                   " next_check_at = NOW(), valid_until = NOW()")
+        (vid,) = db.execute("SELECT validation_id FROM codaf.validations").fetchone()
+
+    async def date_comes() -> None:
+        async with await psycopg.AsyncConnection.connect(pg_dsn, autocommit=True) as conn:
+            assert await record.open_renewal(conn, vid)
+
+    with ThreadPoolExecutor(1) as other:  # Playwright has this thread's event loop
+        other.submit(asyncio.run, date_comes()).result(timeout=30)
+    page.keyboard.press("Escape")  # a phone's chat, which the test before this one left open
+    page.reload()  # as somebody who comes back after a year
+    page.get_by_role("heading", name=re.compile("^Upload a recording")).wait_for()
+    alert = page.locator(".fp-val-toast")
+    said = "^The yearly check has started. It needs your recording and your diagram again."
+    alert.get_by_text(re.compile(said)).wait_for()
+    assert alert.count() == 1 and "renew" not in page.inner_text("body").lower()
+    page.get_by_role("button", name="Choose a recording").wait_for()
+    shot("yearly")
+    alert.get_by_role("button", name="Got it").click()
+    alert.wait_for(state="detached")
+
+
 def _long_name_fits_the_step_card(page: Any, pg_dsn: str) -> None:
     """The longest product name the server takes ends in an ellipsis inside the chat's card, and
     pushes neither the stage nor the step out of it, at both widths."""
@@ -2812,6 +2842,7 @@ def _check_validation_screens_379(
             row.get_by_role("link", name="Acme Sync").click()
             _step(ready)
             _long_name_fits_the_step_card(page, pg_dsn)
+            _the_yearly_check_says_what_it_is(page, pg_dsn, _shot)
             seen.csp.extend(page.evaluate("window.__csp"))
             ctx.close()
 

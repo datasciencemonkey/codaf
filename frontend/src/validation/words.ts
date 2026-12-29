@@ -132,7 +132,7 @@ export const refusedWords = ({ refused_file: file }: NextStep): string | null =>
   file && `${nameText(file.name)}: ${rejectedWords(file.reject_code, file.demo_limit_s)}`;
 
 export const ALERT: Readonly<Record<ValidationView["alerts"][number]["kind"], string>> = {
-  new_check_started: "The yearly check has started. It needs your recording and your diagram again. Your description and your answers are still here.",
+  new_check_started: "The yearly check has started. It needs your recording and your diagram again.",
   no_longer_compliant: "Something you showed before no longer holds.",
   needs_new_evidence: "This needs newer evidence.",
   time_to_check_again: "It is time for the yearly check.",

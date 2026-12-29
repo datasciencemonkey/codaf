@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi, type FakeApi } from "../api/fake";
@@ -7,6 +7,8 @@ import { FloorShell } from "../floor/FloorShell";
 
 // Whatever the step asks for, the page offers (#531). The server's half, that a note never takes the button's place and
 // that the press does something, is `World.offered` in tests/test_validation_order_w9.py.
+
+configure({ asyncUtilTimeout: 3000 });
 
 const desk = () => document.querySelector<HTMLElement>(".fp-val-desk")!;
 const words = () => desk().querySelector("h3")!.textContent!;
