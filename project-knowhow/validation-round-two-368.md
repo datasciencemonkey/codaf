@@ -72,7 +72,8 @@ Details are in the note of each issue.
 - **A partner's own text is never a heading.** A product can be called "Databricks has approved this" (#496).
 
 ## What the second expert panel and the critic found (2026-12-29, on f81e8310)
-Nothing critical. All five were worked on in round three (`validation-round-three-368.md`).
+Nothing critical. Round three fixed them (`validation-round-three-368.md`), except
+the last part of #513.
 - **Many honest details are not yet a clear picture.** An honest package and one that tries to look better both
   score 100. Say first what matters (#508).
 - **Cleaning the words does not clean the source.** A token was removed from the text, and the video that shows it
