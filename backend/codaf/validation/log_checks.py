@@ -486,7 +486,7 @@ async def _warehouse(client: httpx.AsyncClient, configured: str | None) -> str:
 
 async def _run(
     client: httpx.AsyncClient, warehouse: str, sql: str, parameters: list[dict[str, str]],
-    took: Callable[[], Awaitable[None]],
+    took: Callable[[], Awaitable[None]] | None = None,
 ) -> tuple[str, list[Any]]:
     """The statement's id and its first row. ``took``: called once the warehouse has it."""
     try:
@@ -516,7 +516,8 @@ async def _run(
     query_id = str(reply.get("statement_id"))
     path = f"{_STATEMENTS}/{query_id}"
     try:
-        await took()
+        if took is not None:
+            await took()
         deadline = time.monotonic() + QUERY_SECONDS
         while _state(reply) in ("PENDING", "RUNNING"):
             await asyncio.sleep(POLL_SECONDS)

@@ -65,12 +65,16 @@ NO_ROWS_YET: Final = "no_rows_yet"
 # The codes of ``log_checks`` for logs that nobody searched. The only list of them: the runner hands
 # it to its SQL, and a test holds the page's own copy to it
 NO_WAREHOUSE: Final = ("no_running_warehouse", "warehouse_not_running")
+# In a package, for the source "log": the logs were not checked. It cannot be told whether there
+# never was a warehouse or it was stopped, and the page for Databricks should say both (#502).
+# These words are in approved packages, so they never change
+LOGS_NOT_SEARCHED: Final = "No SQL warehouse was running."
 _WHY: Final[dict[str, str]] = {
     "needs_grant": "The check needs access that the app did not have.",
     "permission_denied": "The check needs access that the app did not have.",
     "document_too_long": "It is too long for the reader.",
     "file_changed": "The stored file is not the one that was uploaded.",
-    **dict.fromkeys(NO_WAREHOUSE, "No SQL warehouse was running."),
+    **dict.fromkeys(NO_WAREHOUSE, LOGS_NOT_SEARCHED),
 }
 _UNUSABLE = "The reader looked at it and gave no usable answer."
 _FAILED = "The check did not finish because of an error."
