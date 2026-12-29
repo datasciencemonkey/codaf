@@ -166,8 +166,7 @@ _WHY_FAILED: Final = {
     "needs_grant": (
         "you", "A check needs access that you do not have. Ask an admin for it, then check again."
     ),
-    "no_running_warehouse": _NO_WAREHOUSE,
-    "warehouse_not_running": _NO_WAREHOUSE,
+    **dict.fromkeys(compared.NO_WAREHOUSE, _NO_WAREHOUSE),
 }
 
 
@@ -320,32 +319,13 @@ def _comparing(now: Snapshot) -> tuple[Any, str] | None:
     return who, f"{text} {done} of {total} item{'s' if total != 1 else ''} done."
 
 
+_READERS = ("read_demo", *record.EVIDENCE_KINDS)
+
+
 def _readers(now: Snapshot, state: str) -> list[Row]:
     """The reader rows in this state that have no newer row, and read what counts now."""
-    cycle = now.cycle
-    checked = {f["file_id"] for f in now.files if f["state"] == "checked"}
-    latest: dict[tuple[str, str | None], Row] = {}
-    for w in now.work:  # oldest first
-        given = w["input"]
-        if w["kind"] == "repo_review":
-            current = all(
-                given.get(k) == cycle[c]
-                for k, c in (("repo", "repo"), ("file_id", "source_file_id"),
-                             ("commit_sha", "commit_sha"), ("checklist", "checklist"))
-            )
-        elif w["kind"] == "log_check":
-            current = (given.get("user_agent"), given.get("checklist")) == (
-                now.validation["user_agent_product"], cycle["checklist"]
-            )
-        elif w["kind"] in ("match_evidence", "read_diagram"):
-            current = given.get("file_id") in checked and (
-                given.get("checklist") == cycle["checklist"]
-            )
-        else:
-            current = w["kind"] == "read_demo" and given.get("file_id") in checked
-        if current:
-            latest[w["kind"], given.get("file_id")] = w
-    return [w for w in latest.values() if w["state"] == state]
+    return [w for w in compared.newest_rows(now)
+            if w["state"] == state and w["kind"] in _READERS]
 
 
 def _missed(now: Snapshot, rows: list[Row]) -> list[tuple[Row, str, str]]:
@@ -371,7 +351,7 @@ _ANOTHER_WAY = (
 )
 # A pause without a warehouse lasts up to 21 minutes, and the owner may have none to start. So it
 # never holds the step: the owner is told, and goes on
-_WAREHOUSE = frozenset({"no_running_warehouse", "warehouse_not_running"})
+_WAREHOUSE = frozenset(compared.NO_WAREHOUSE)
 _LOGS_OR_ANOTHER_WAY = (
     "you", "Your logs were not searched, because no SQL warehouse is running. Start one, then"
     " check your logs, or show this item another way: {title}."
@@ -398,19 +378,16 @@ def _check_again(failed: list[Row], or_else: str = "") -> NextStepView:
     return _step("check_again", words=(why[0], why[1] + or_else) if why else None)
 
 
-_READS = ("file_id", "repo", "commit_sha", "user_agent", "checklist")
-
-
 def _given_up(now: Snapshot, work: Row, item_id: str) -> bool:
     """Whether the step goes on without this look at the item: no warehouse runs, or two tries in a
     row failed. The owner asked for the second one, and the check may never work."""
     if work["error_code"] in _WAREHOUSE:
         return True
     tries = 0
-    for w in reversed(now.work):  # newest first
+    for w in reversed(compared.live_rows(now)):  # newest first
         if (
             w["kind"] != work["kind"] or w["state"] == "cancelled"
-            or any(w["input"].get(k) != work["input"].get(k) for k in _READS)
+            or w["input"].get("file_id") != work["input"].get("file_id")
             or item_id not in (w["input"].get("item_ids") or ())
         ):
             continue
@@ -541,7 +518,7 @@ def _asked_otherwise(now: Snapshot) -> NextStepView | None:
     comparison goes on, or waits to."""
     if any(w["kind"] in record.EVIDENCE_KINDS and (
         w["state"] in ("ready", "running") or w["state"] == "waiting" and w["error_code"]
-    ) for w in now.work):
+    ) for w in compared.live_rows(now)):
         return None
     items = len(compared.could_differ(now))
     return _step("check_again", words=("you", (
@@ -584,7 +561,8 @@ def _also_paused(now: Snapshot, step: NextStepView) -> NextStepView:
     rows = [w for w in _readers(now, "waiting")
             if w["error_code"] and w["kind"] in record.EVIDENCE_KINDS]
     if not rows or any(
-        w["state"] in ("ready", "running") and w["kind"] in record.EVIDENCE_KINDS for w in now.work
+        w["state"] in ("ready", "running") and w["kind"] in record.EVIDENCE_KINDS
+        for w in compared.live_rows(now)
     ):
         return step
     signed_out = any(w.get("waiting_for") == "owner" for w in rows)
@@ -616,14 +594,15 @@ def stage_and_next_step(
     for kind in ("demo", "diagram"):
         if not states.get(kind, set()) & {"received", "checked"}:
             return "show", _step(f"upload_{kind}")
+    work = compared.live_rows(now)
     # Work that waits for a time can wait for hours, so only this holds the owner up
     # Another try without a warehouse is over in seconds, and must not take away what is on the page
-    busy = {w["kind"] for w in now.work
+    busy = {w["kind"] for w in work
             if w["state"] in ("ready", "running") and w["error_code"] not in _WAREHOUSE}
     # Work that waits for a sign-in goes on only when the owner does something
-    signed_out = {w["kind"] for w in now.work if w.get("waiting_for") == "owner"}
+    signed_out = {w["kind"] for w in work if w.get("waiting_for") == "owner"}
     being_checked = {
-        w["input"].get("file_id"): w for w in now.work
+        w["input"].get("file_id"): w for w in work
         if w["kind"] == "check_file" and w["state"] in ("ready", "running", "waiting")
     }
     unchecked = [kind for kind in ("demo", "diagram") if "checked" not in states[kind]]
@@ -631,7 +610,7 @@ def stage_and_next_step(
         if not any(f["file_id"] in being_checked for f in now.files
                    if f["kind"] == kind and f["state"] == "received"):
             return "show", _check_again([
-                w for w in now.work if w["kind"] == "check_file" and w["state"] == "failed"
+                w for w in work if w["kind"] == "check_file" and w["state"] == "failed"
             ][-1:])
     if unchecked:
         if "check_file" in signed_out:
@@ -1884,6 +1863,7 @@ async def _package_view(db: DbTarget, validation_id: str, request: Request) -> P
         approval_ended=ended,
         pages=[PackagePageView(entry=name, html=page) for name, page in pages.items()]
         if (pages := package.pages_of(manifest)) is not None else None,
+        summary=package.summary_of(manifest),  # type: ignore[arg-type]
         approved_at=_at(settled.get("approved_at")),
         # On an approved row it is when a write began that did not end well
         written_at=_at(settled.get("written_at")) if state == "written" else None,

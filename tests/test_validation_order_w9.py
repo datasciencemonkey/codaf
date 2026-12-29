@@ -40,6 +40,7 @@ from codaf.validation import (
     record,
     repo_source,
     review,
+    runner,
 )
 from codaf.validation.file_checks import CheckedFile
 from codaf.validation.gateway import PermanentFailure, TemporaryFailure
@@ -163,6 +164,12 @@ class World:
         assert now.checklist is not None
         await self.told(now)
         await self.known(now)
+        # The runner's SQL guard and the rule over the snapshot say the same (#513)
+        live = await self.case.sql(
+            "SELECT w.work_id FROM codaf.validation_work w JOIN codaf.validation_cycles c"  # noqa: S608
+            f" USING (cycle_id) WHERE c.cycle_id = %s AND {runner._LIVE}", now.cycle["cycle_id"])
+        assert {i for i, in live} == {
+            w["work_id"] for w in now.work if now.is_open and compared.goes_on(now, w["input"])}
         read: list[tuple[str, str, str, str | None]] = []  # source, subject, what is read, agent
         for f in now.files:
             if f["state"] == "checked":
@@ -267,6 +274,11 @@ class World:
         under the item, or among the earlier ones, and never in both."""
         manifest, _ = build_manifest(now)
         shas = {f["file_id"]: f["sha256"] for f in manifest["files"]}
+        # A file that is here is never said to be gone, whatever it was called before (#509)
+        assert not {f["sha256"] for f in manifest["withdrawn_files"]} & set(shas.values())
+        for e in manifest["earlier_contradictions"]:
+            assert e["sha256"] is None or (e["sha256"] in shas.values()) == (e["file_id"] in shas)
+            assert e["why"] != "The file was removed." or e["sha256"] not in shas.values()
         still = {
             (i["id"], e["source"], manifest["commit_sha"] if e["source"] == "repo"
              else shas.get(e.get("file_id"), ""))

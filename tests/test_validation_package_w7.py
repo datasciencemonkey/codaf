@@ -1221,10 +1221,10 @@ async def test_an_update_of_the_app_takes_back_no_approval(
 
     monkeypatch.setattr(package, "__version__", "99.0.0")
     monkeypatch.setitem(
-        readable.LAYOUTS, 2, lambda manifest, asked: {"read-first.html": "Other words"})
-    monkeypatch.setattr(readable, "LAYOUT", 2)
+        readable.LAYOUTS, 99, lambda manifest, terms: {"read-first.html": "Other words"})
+    monkeypatch.setattr(readable, "LAYOUT", 99)
     now = (await _manifest(pool, vid))[0]
-    assert (now["app_version"], now["pages"]["layout"]) == ("99.0.0", 2)  # what is new says so
+    assert (now["app_version"], now["pages"]["layout"]) == ("99.0.0", 99)  # what is new says so
     assert await _stands(pool, vid)
     assert await package.approve(pool, vid, sha256, owner=OWNER) == package_id
     volumes.on_write = None
@@ -1263,8 +1263,8 @@ async def test_an_approval_of_other_pages_is_asked_for_again(
             before.setattr(package, "build_manifest", without_pages)
         await _approve(pool, vid)
     if approved_before == "the layout was dropped":
-        monkeypatch.setattr(readable, "LAYOUTS", {2: lambda manifest, asked: {"a.html": "Other"}})
-        monkeypatch.setattr(readable, "LAYOUT", 2)
+        monkeypatch.setattr(readable, "LAYOUTS", {99: lambda manifest, terms: {"a.html": "Other"}})
+        monkeypatch.setattr(readable, "LAYOUT", 99)
     now = await _snap(pool, vid)
     approved = await package.approved_manifest(pool, now)
     assert approved is not None and not await _stands(pool, vid)
@@ -1282,7 +1282,7 @@ async def test_pages_that_are_not_the_approved_ones_are_never_written(
 
     async def later(*args: Any) -> None:
         monkeypatch.setitem(
-            readable.LAYOUTS, 1, lambda manifest, asked: {"read-first.html": "Other"})
+            readable.LAYOUTS, readable.LAYOUT, lambda manifest, terms: {"read-first.html": "Other"})
         await build(*args)
 
     monkeypatch.setattr(package, "_build_zip", later)
