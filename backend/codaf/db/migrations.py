@@ -46,6 +46,7 @@ EXPECTED_TABLES: frozenset[str] = frozenset(
         "validation_questions",
         "validation_not_real",
         "validation_wordings",
+        "validation_interviews",
     }
 )
 
@@ -1379,6 +1380,55 @@ MIGRATION_V217_SQL: tuple[str, ...] = (
     """,
 )
 
+# 218 belongs to an open branch (#465)
+MIGRATION_V219_SQL: tuple[str, ...] = (
+    # #568: the draft of the interview, which counts for nothing until the partner confirms it, and
+    # the number of the recording plan. One row for each validation (`validation.interview_store`).
+    # `state` "none": there is only a plan number.
+    # `heard`, `asked`: the talk's own masked copy. `described`: the partner's text.
+    # `base`: what was stored when the draft was saved last, so that a later change elsewhere wins.
+    # `confirmed_digest`: the card that was pressed last, for as long as nothing changed after it.
+    # `plan_changes`: what made the newest number. `plan_tx`: one transaction gives one number.
+    f"""
+    CREATE TABLE IF NOT EXISTS codaf.validation_interviews (
+        validation_id TEXT PRIMARY KEY REFERENCES codaf.validations (validation_id),
+        {_OWNED},
+        state TEXT NOT NULL DEFAULT 'none'
+            CHECK (state IN ('none', 'talking', 'ready', 'confirmed')),
+        draft JSONB NOT NULL DEFAULT '{{}}' CHECK (jsonb_typeof(draft) = 'object'),
+        base JSONB NOT NULL DEFAULT '{{}}' CHECK (jsonb_typeof(base) = 'object'),
+        heard JSONB NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(heard) = 'array'),
+        asked JSONB NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(asked) = 'array'),
+        described TEXT CHECK (char_length(described) <= 8000),
+        second_look TEXT CHECK (second_look IN ('done', 'not_run')),
+        confirmed_at TIMESTAMPTZ,
+        confirmed_digest TEXT,
+        tip TEXT CHECK (char_length(tip) BETWEEN 1 AND 200),
+        plan_number INT CHECK (plan_number >= 1),
+        plan_made_at TIMESTAMPTZ,
+        plan_changes JSONB NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(plan_changes) = 'array'),
+        plan_tx TEXT,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        CHECK ((plan_number IS NULL) = (plan_made_at IS NULL))
+    )
+    """,
+    # Where the demo shows what the partner said no to. By the clip's contents: a copy of it in the
+    # next check has another id
+    """
+    ALTER TABLE codaf.validation_facts
+        ADD COLUMN IF NOT EXISTS shown_sha256 TEXT CHECK (shown_sha256 ~ '^[0-9a-f]{64}$'),
+        ADD COLUMN IF NOT EXISTS shown_at_s DOUBLE PRECISION CHECK (shown_at_s >= 0)
+    """,
+    # For "Start over": what the partner had said until then stays with the check that ended
+    "ALTER TABLE codaf.validation_cycles ADD COLUMN IF NOT EXISTS said_before JSONB",
+    """
+    ALTER TABLE codaf.validation_cycles
+        DROP CONSTRAINT IF EXISTS validation_cycles_origin_check,
+        ADD CONSTRAINT validation_cycles_origin_check
+            CHECK (origin IN ('first', 'resubmit', 'renewal', 'start_over'))
+    """,
+)
+
 # --- Migration numbering (PartyFact spec §18, #137) -------------------------------------------
 # Versions 1..LEGACY_MAX_VERSION predate PartyFact and are frozen: never add another one there.
 # PartyFact build-plan issue N (the §18 build-plan number, NOT the GitHub issue number) appends
@@ -1470,6 +1520,7 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     (215, "validation_not_real", MIGRATION_V215_SQL),
     (216, "validation_told_databricks", MIGRATION_V216_SQL),
     (217, "validation_wordings", MIGRATION_V217_SQL),
+    (219, "validation_interviews", MIGRATION_V219_SQL),
 )
 
 

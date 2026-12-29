@@ -183,7 +183,15 @@ def _note(text: str) -> str:
 
 def _from(row: Row) -> str:
     """Which earlier check it is from, for what this one did not look at again (#451)."""
-    return f" (from check {_text(row['from_check'])})" if "from_check" in row else ""
+    return _text(_origin(row))
+
+
+def _origin(row: Row) -> str:
+    """The same, and the commit if it is not the code of now that says it (#560)."""
+    found = [text.format(row[name]) for name, text in (
+        ("commit_sha", "commit {}, the last code that was read"),
+        ("from_check", "from check {}")) if name in row]
+    return f" ({', '.join(found)})" if found else ""
 
 
 class _Names:
@@ -714,6 +722,9 @@ def _lines(parts: Sequence[Row], under: Sequence[Sequence[Row]]) -> list[Row]:
     ]
 
 
+_NONE: Final[Row] = _line([_t("None.")])
+
+
 class _Digest:
     """The summary's rows, from the manifest and its checklist. They say what there is and where,
     with no score and none of the app's status words, and draw no conclusion from it."""
@@ -755,8 +766,8 @@ class _Digest:
                       else _t("a file that is not in this package")]
         if evidence.get("moments"):
             parts.append(_t(f", at {_times(evidence['moments'])}"))
-        if "from_check" in evidence:
-            parts.append(_t(f" (from check {evidence['from_check']})"))
+        if origin := _origin(evidence):
+            parts.append(_t(origin))
         return parts
 
     # Rows
@@ -950,7 +961,7 @@ class _Digest:
                 rows.append([*self.title(item), _t(": "), *_joined(self.place(e) for e in shown)])
         return _lines(
             [_t("Nothing seen in a demo, in the logs or in the code shows these:")], rows
-        ) or [_line([_t("None.")])]
+        ) or [_NONE]
 
     def left_out(self) -> list[Row]:
         """Where to look for what the partner did not confirm. There are good reasons for that."""
@@ -1009,6 +1020,8 @@ class _Digest:
 
 
 class _DigestOf3(_Digest):
+    not_said = "The partner said nothing about"
+
     def __init__(self, manifest: Row, terms: Terms) -> None:
         super().__init__(manifest, terms)
         self.claims = {c["item_id"]: c for c in manifest["claims"]}
@@ -1031,7 +1044,7 @@ class _DigestOf3(_Digest):
             return [_t(". The partner says: "), *(_joined(nos) or [_t("that it does not apply")])]
         claim = self.claims.get(item["id"])
         if claim is None:
-            return [_t(". The partner said nothing about it")]
+            return [_t(f". {self.not_said} it")]
         first = f" (from check {claim['from_check']})" if "from_check" in claim else ""
         return [_t(". The partner says: "), _short(claim["words"]), *([_t(first)] if first else [])]
 
@@ -1064,15 +1077,25 @@ class _DigestOf3(_Digest):
                    *_joined(self.question(q) for q in item["unanswered"])]
                   if item["unanswered"] else []),
             ])
+        no_and_demo = [[
+            _n(self.terms.questions.get(f["id"], f["id"])), _t(" The partner says No, because "),
+            _short(f["reason"]),
+            # A reason of ours, and most of theirs, end with a period
+            _t(f"{'' if str(f['reason']).endswith(('.', '!', '?')) else '.'}"
+               " The demo seems to show it: "),
+            *self.place({"source": "demo", "file_id": f["file_id"]}),
+            _t(f", at {_clock(f['start_s'])}"),
+        ] for f in self.manifest["facts"] if "start_s" in f]
         for_databricks = [self.title(i, must=False) for i in self.manifest["items"]
                           if i["must_pass"] and i["status"] == "databricks"]
         found = [
             *_lines([_t("Something speaks against:")], kinds["against"]),
+            *_lines([_t("The partner says No, and the demo seems to show it:")], no_and_demo),
             *_lines([_t("There is only the partner's word for:")], kinds["word"]),
             *_lines([_t("There is something, but not every kind of proof that is asked for:")],
                     kinds["part"]),
-            *_lines([_t("The partner said nothing about these, and the app found nothing that"
-                        " shows them:")], kinds["nothing"]),
+            *_lines([_t(f"{self.not_said} these, and the app found nothing that shows them:")],
+                    kinds["nothing"]),
             *_lines([_t("The app cannot check these, only Databricks can:")], for_databricks),
         ]
         return [*found, _line([_t(
@@ -1081,13 +1104,22 @@ class _DigestOf3(_Digest):
         )])]
 
 
+class _DigestOf4(_DigestOf3):
+    """The partner saw these in the list after the demo and left them open, so "said nothing" is
+    not true (#568)."""
+
+    not_said = "The partner has not said yes to"
+
+
 def summary(manifest: Row, terms: Terms, layout: int) -> list[Row]:
     """What matters, for the first screen of the page and for the owner before they approve: rows
     with a ``title`` and ``lines``. The texts are plain, not HTML. ``kind`` "said" is what the
     partner wrote or named: it is shown in a box, so that it never reads as the app's words."""
-    of_3 = _DigestOf3(manifest, terms)
+    of_3 = (_DigestOf4 if layout >= FIRST_WITH_NO_AND_DEMO else _DigestOf3)(manifest, terms)
     digest = _Digest(manifest, terms) if layout < 3 else of_3
-    disputed = digest.disputed()
+    disputed, on_paper = digest.disputed(), digest.on_paper()
+    if layout >= FIRST_WITH_NO_AND_DEMO and on_paper == [_NONE]:
+        on_paper = []  # it made room for the No that the demo seems to speak against (#568)
     rows = [
         ("Questions answered", digest.answered()),
         *([("Open must-haves", digest.open())] if layout < 3 else []),
@@ -1095,7 +1127,7 @@ def summary(manifest: Row, terms: Terms, layout: int) -> list[Row]:
         ("What speaks against an item", digest.against()) if layout < 3 else (
             "What spoke against an item before", of_3.before("It no longer counts:")),
         ("Not compared by the app", digest.not_compared()),
-        ("Only a document or a diagram from the partner", digest.on_paper()),
+        ("Only a document or a diagram from the partner", on_paper),
         ("Looks like a password or a token", digest.not_real()),
         ("Other demo points", digest.left_out()),
         ("The checklist", digest.draft()),
@@ -1312,24 +1344,34 @@ def _layout_2(manifest: Row, terms: Terms) -> dict[str, str]:
     }
 
 
-def _layout_3(manifest: Row, terms: Terms) -> dict[str, str]:
+def _layout_3(manifest: Row, terms: Terms, layout: int = 3) -> dict[str, str]:
     """The second, with every gap and disagreement first, and the score in two parts (#567). An
     answer that was found with another description says so (#514)."""
     return {
-        EVIDENCE_PAGE: _short_evidence_page(manifest, terms, 3, _NamesOf3),
+        EVIDENCE_PAGE: _short_evidence_page(manifest, terms, layout, _NamesOf3),
         RESULTS_PAGE: _results_page(
             manifest, terms.questions, _marked, _STYLE + _MARK, _NamesOf3,
             _score(manifest, terms)),
     }
 
 
+def _layout_4(manifest: Row, terms: Terms) -> dict[str, str]:
+    """The third, with each No that the demo seems to speak against (#568), and without the row
+    about documents when it only says "None". Only a manifest for this layout names such a No
+    (``facts``), so the third is what it was."""
+    return _layout_3(manifest, terms, 4)
+
+
 LAYOUTS: Final[dict[int, Callable[[Row, Terms], dict[str, str]]]] = {
     1: _layout_1,  # its first page has no summary; only for what was approved with it
     2: _layout_2,  # the same: both were deployed, so neither is ever changed
     3: _layout_3,
+    4: _layout_4,
 }
 # The first with the partner's word in the score, so its manifest has the whole of it
 FIRST_WITH_WORD: Final = 3
+# The first with a No that the demo seems to speak against, so only from here on ``facts`` says it
+FIRST_WITH_NO_AND_DEMO: Final = 4
 LAYOUT: Final = max(LAYOUTS)
 
 

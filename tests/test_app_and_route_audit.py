@@ -120,7 +120,12 @@ PUT /api/validations/{validation_id}/facts/{fact_id}
 POST /api/validations/{validation_id}/files
 DELETE /api/validations/{validation_id}/files/{file_id}
 GET /api/validations/{validation_id}/files/{file_id}/content
+GET /api/validations/{validation_id}/interview
+POST /api/validations/{validation_id}/interview
+PUT /api/validations/{validation_id}/interview
+POST /api/validations/{validation_id}/interview/confirm
 POST /api/validations/{validation_id}/items/{item_id}/claim
+POST /api/validations/{validation_id}/claims
 GET /api/validations/{validation_id}/package
 GET /api/validations/{validation_id}/package/content
 POST /api/validations/{validation_id}/package/approve

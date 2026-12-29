@@ -49,7 +49,7 @@ import psycopg
 from psycopg_pool import AsyncConnectionPool
 
 from codaf import __version__
-from codaf.validation import compared, readable, record, volumes
+from codaf.validation import compared, interview_store, readable, record, volumes
 from codaf.validation.checklist import load_ref
 from codaf.validation.file_checks import (
     SECRET_WORDS,
@@ -209,6 +209,7 @@ def _evidence(snapshot: Snapshot) -> tuple[dict[str, list[Row]], list[Row]]:
     """
     listed: dict[str, list[Row]] = {}
     claims: list[Row] = []
+    older = {o["observation_id"] for o in compared.of_older_code(snapshot)}
     for row in sorted(
         compared.counting(snapshot), key=lambda o: (o["item_id"], o["source"], o["subject"])
     ):
@@ -223,6 +224,8 @@ def _evidence(snapshot: Snapshot) -> tuple[dict[str, list[Row]], list[Row]]:
             entry["from_check"] = first
         if compared.found_before_rewording(snapshot, row):  # the words of now are others (#514)
             entry["found_before_rewording"] = True
+        if row["observation_id"] in older:  # the last code that was read, not the one of now (#560)
+            entry["commit_sha"] = subject
         if source in FILE_SOURCES:
             entry["file_id"] = subject
         if source == "demo":
@@ -420,6 +423,9 @@ def build_manifest(
     evidence, claims = _evidence(snapshot)
     files = shareable_files(snapshot)
     included = {f["file_id"] for f in files}
+    # Not in a package that was approved before there was a place for it on the page
+    in_the_demo = {} if layout in readable.LAYOUTS and layout < readable.FIRST_WITH_NO_AND_DEMO \
+        else interview_store.against_a_no(snapshot)
     # The clips that the confirmed points are from: also one that was withdrawn, or is not known
     spoken_for = {
         record.clip_of(p) for p in snapshot.points
@@ -476,7 +482,11 @@ def build_manifest(
             and (p["file_id"] in included or record.clip_of(p) in spoken_for)
         ],
         "facts": [
-            {"id": fact_id, "value": f["value"], "reason": None if f["value"] else f["reason"]}
+            {"id": fact_id, "value": f["value"], "reason": None if f["value"] else f["reason"],
+             # Where the demo seems to show what the partner says no to (#568). Their answer
+             # stands, and it costs no points
+             **({"file_id": seen[0], "start_s": seen[1]}
+                if (seen := in_the_demo.get(fact_id)) else {})}
             for fact_id, f in sorted(snapshot.facts.items())
         ],
         "items": [
@@ -574,7 +584,8 @@ def as_approved(now: Snapshot, approved: dict[str, Any]) -> tuple[dict[str, Any]
 
 # Fields that are only there when they say something. One that comes or goes is another value
 _SOMETIMES: Final = {
-    "questions_copied_by_partner", "from_check", "partner_says_not_real", "found_before_rewording"}
+    "questions_copied_by_partner", "from_check", "partner_says_not_real", "found_before_rewording",
+    "commit_sha"}
 
 
 def _in_both(value: Any, other: Any) -> Any:
@@ -660,7 +671,7 @@ def _where(path: tuple[Any, ...], manifest: dict[str, Any], now: Snapshot) -> tu
     part = path[0]
     if part in ("partner_name", "product_name"):
         what = "partner" if part == "partner_name" else "product"
-        return f"The {what} name", "It cannot be changed, so start a new validation without it."
+        return f"The {what} name", "Take it out of the name, then approve again."
     if part == "expectations":
         return "Your description", "Take it out of the text, then approve again."
     if part == "points":

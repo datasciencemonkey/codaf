@@ -77,7 +77,8 @@ def _before_the_update() -> record.Snapshot:
          "checklist": ref, "checklist_sha256": load_ref(ref)[1], "repo": None, "commit_sha": None,
          "source_file_id": None, "started_at": THEN, "sent_at": None, "closed_at": None,
          "told_at": None, "last_sent": None},
-        [{"fact_id": "uses_genie", "value": False, "reason": "No Genie", "answered_at": THEN}],
+        [{"fact_id": "uses_genie", "value": False, "reason": "No Genie", "answered_at": THEN,
+          "shown_sha256": None, "shown_at_s": None}],
         files,
         [{"point_id": "p1", "file_id": "f1", "withdrawn_file_id": None, "source": "demo",
           "state": "confirmed", "title": "It syncs", "detail": None, "start_s": 1.0,
@@ -339,7 +340,7 @@ async def test_to_go_through_with_the_partner(db_conn: psycopg.AsyncConnection) 
     await record.add_claim(db_conn, vid, word, "People use OAuth", owner=OWNER)
     await _observe(db_conn, vid, word, "demo", "demo1", "not_found")
     manifest, _ = await _manifest(db_conn, vid)
-    assert manifest["pages"]["layout"] == 3
+    assert manifest["pages"]["layout"] == 4
     title = {i["id"]: i["title"] for i in manifest["items"]}
     summary = package.summary_of(manifest)
     assert summary is not None
@@ -353,14 +354,14 @@ async def test_to_go_through_with_the_partner(db_conn: psycopg.AsyncConnection) 
         " <doc1.bin>, which speaks against it"
     ) in {d.partition(". It may not apply")[0] for d in disputed}
     assert any(d.startswith(
-        f"{title[conflict]} Must have. The partner said nothing about it. The app saw: Demo:"
+        f"{title[conflict]} Must have. The partner has not said yes to it. The app saw: Demo:"
         " <demo1.bin>, at 1:05 to 1:10, which speaks against it; Document: <doc1.bin>, which shows"
         " it") for d in disputed)
     (only,) = lines["There is only the partner's word for:"]
     assert only.startswith(
         f"{title[word]} Must have. The partner says: <People use OAuth>. The app saw nothing that"
         " shows it")
-    missing = lines["The partner said nothing about these, and the app found nothing that shows"
+    missing = lines["The partner has not said yes to these, and the app found nothing that shows"
                     " them:"]
     assert any(m.startswith(f"{title[nothing]} Must have") for m in missing)
     musts = ["Must have" in m for m in missing]

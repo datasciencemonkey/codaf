@@ -27,6 +27,7 @@ Code: `backend/codaf/validation/readable.py`, `build_manifest` in `package.py`. 
     contradicts the item, now or in a file that was removed. "Not found" is no mark, and neither is a No given before
     any file was compared: then nothing is known, and the row "Not compared by the app" says why.
   - A diagram counts as a document in "Only a document or a diagram", and an item that asks for nothing else is not there.
+    From layout 4 on the row is left out when it would only say "None.": Approve must stay within two phone screens.
   - The list of the other Nos is the longest row, so it is last. Keep all the others within 768 pixels.
   - **What the partner wrote or named is in a box, everywhere** (`_marked`, kind "said"), because a reason or a file name
     can have quotation marks and whole sentences in the app's voice. A new inline place needs it too: the test with

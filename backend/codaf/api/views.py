@@ -1320,6 +1320,24 @@ class ChecklistItemView(View):
     evidence: list[EvidenceView]
 
 
+class UnseenItemView(View):
+    """One line of "We did not see these in your demo"."""
+
+    item_id: str
+    words: str = Field(
+        description="What the partner says yes to, in plain words. It is quoted in their answer, so"
+        " show it as it is"
+    )
+    group: str | None = Field(
+        description="The heading it stands under. The lines of one are together. Null: the list is"
+        " short, so it has no headings"
+    )
+    left_out: bool = Field(
+        description="The partner saw this line and took it out, so do not ask again. False again"
+        " once there is a demo that was not there then"
+    )
+
+
 class FactView(View):
     """A yes/no question that decides which items apply. Unanswered counts as yes."""
 
@@ -1328,6 +1346,59 @@ class FactView(View):
     value: bool | None = Field(description="null: not answered")
     reason: str | None = Field(description="Needed for a no; it goes to the partner engineer")
     answered_at: str | None
+
+
+class InterviewLineView(View):
+    """One line of the card of the interview. The words are the app's own."""
+
+    fact_ids: list[str] = Field(
+        description="The questions that it answers. More than one: a no is a no to each, and a yes"
+        " is one to the first only"
+    )
+    words: str
+    group: str = Field(description="The heading for it in a long list. Those of one are together")
+    source: Literal["said", "description", "demo", "card", "stored", "list"] | None = Field(
+        description="Where the answer is from. list: nobody mentioned it, so the partner confirms"
+        " it here. stored: they confirmed it before. Null: it is open"
+    )
+    quote: str | None = Field(
+        description="The partner's words, or the reason that is stored. With source demo: untrusted"
+    )
+    file_id: str | None = Field(description="The clip that shows it")
+    at_s: float | None = Field(
+        description="The second in that clip. On a line of does_not: the demo seems to show it all"
+        " the same, and the partner's answer stands"
+    )
+
+
+class InterviewView(View):
+    """The card of the interview: what the partner accepts with one press (#568). Until then it
+    counts for nothing. It is worked out on each read, so it is there without a talk."""
+
+    state: Literal["none", "talking", "ready", "confirmed"] = Field(
+        description="none: there was no talk and no card yet. ready: the talk is over, or the"
+        " partner saved the card"
+    )
+    digest: str = Field(description="Of all that is on the card. A save and a press name it")
+    partner_name: str
+    product_name: str
+    description: str | None = Field(
+        description="The agent may have written it, until it is confirmed"
+    )
+    track: Track | None
+    user_agent: str | None = Field(description="The product in it, such as Acme_Sync")
+    does: list[InterviewLineView]
+    does_not: list[InterviewLineView] = Field(
+        description="Every no that a press stores. Show all of them"
+    )
+    not_clear: list[InterviewLineView] = Field(description="They stay open. Must-haves first")
+    missing: list[Literal["description", "track"]] = Field(
+        description="What the press still needs"
+    )
+    changes: list[str] = Field(
+        description="What a press would change: names of the fields here, and fact ids"
+    )
+    confirmed_at: str | None = Field(description="The last press. Null: there was none")
 
 
 class PointView(View):
@@ -1476,6 +1547,15 @@ class ValidationView(ValidationProgress):
     )
     cycle: ValidationCycleView
     items: list[ChecklistItemView] = Field(description="Empty until a track is confirmed")
+    unseen: list[UnseenItemView] | None = Field(
+        description="What the app did not see and the partner did not say yes to, in the order to"
+        " show it, for one yes to all. POST .../claims takes every line, left_out or not. Nothing"
+        " waits for it. Empty while a file is read and before a demo was compared. Never null"
+    )
+    unseen_digest: str | None = Field(
+        description="What the lines of unseen say. POST .../claims sends it back, and is refused if"
+        " a line or its words are others by then. Never null"
+    )
     facts: list[FactView]
     points: list[PointView]
     questions: list[CopiedQuestionView] | None = Field(

@@ -12,6 +12,8 @@
 * ``GET .../package`` is exactly what would be sent. ``approve`` and ``send`` go through
   ``validation/package.py``, the one door to the outbox; only this module may import it.
 * ``GET .../package/content`` is the package that was sent, for the partner to hand over (#515).
+* ``POST .../claims`` is one yes to all that the app did not see (``unseen``, #567).
+* The interview has its own module, ``api/validation_interview.py`` (#568).
 * ``POST .../questions`` takes what the partner copied in from Databricks after a send. It opens
   the next check, or adds to the open one. The app itself has no link to Databricks.
 * ``POST .../check`` creates work for everything that is not settled. A change that creates work,
@@ -83,6 +85,7 @@ from codaf.api.views import (
     PointView,
     SeenSecretView,
     Track,
+    UnseenItemView,
     ValidationChangedView,
     ValidationCycleView,
     ValidationErrorView,
@@ -283,6 +286,8 @@ def validation_view(
     unanswered: Row = {"value": None, "reason": None, "answered_at": None}
     progress = _progress(now, package_approved=package_approved)
     own_look = record.need_own_look(now.points)
+    unseen, left_out = record.unseen(now), record.left_out(now)
+    headings = record.headings(unseen)
     seen: dict[str, list[SeenSecretView]] = {}
     for place in package.seen_secrets(now):
         seen.setdefault(place["file_id"], []).append(SeenSecretView(**place))
@@ -332,6 +337,13 @@ def validation_view(
             )
             for r in now.results
         ],
+        unseen=[
+            UnseenItemView(
+                item_id=i.id, words=record.plain_words(i), group=headings.get(i.id),
+                left_out=i.id in left_out,
+            ) for i in unseen
+        ],
+        unseen_digest=record.digest_of(unseen),
         facts=[
             FactView(
                 fact_id=f.id, question=f.question, value=answer["value"], reason=answer["reason"],
@@ -639,6 +651,15 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
         409, "Some of these moments changed or were answered since you saw them, so nothing was"
         " saved. Look at the list again."
     ),
+    "draft_changed": (
+        409, "This list changed since you saw it, so nothing was saved. Look at the list again."
+    ),
+    "card_changed": (
+        409, "This summary changed since you saw it, so nothing was saved. Look at it again."
+    ),
+    "draft_incomplete": (
+        409, "The description or the type of your product is missing. Fill it in and try again."
+    ),
     "point_needs_look": (
         409, "One of these moments shows what looks like a password or a token, so nothing was"
         " saved. Answer that one by itself."
@@ -867,6 +888,17 @@ class ClaimBody(_Body):
     words: str = Field(description="At most 4000 characters")
 
 
+class ClaimsBody(_Body):
+    """The list ``unseen`` as it was on the screen: each of its lines is in one of the two."""
+
+    listed: list[Annotated[str, Field(pattern=_ID)]] = Field(
+        max_length=1000, description="item_id of each line that the partner says yes to")
+    left_out: list[Annotated[str, Field(pattern=_ID)]] = Field(
+        max_length=1000, description="item_id of each line that they took out. It stays open")
+    digest: str = Field(
+        max_length=64, description="unseen_digest of the view that the list was drawn from")
+
+
 class CopiedQuestionBody(_Body):
     words: str = Field(description="As the partner pasted it. At most 4000 characters")
     item_id: str | None = Field(default=None, description="Left out: not about one item")
@@ -965,7 +997,7 @@ async def _view(db: DbTarget, validation_id: str, request: Request) -> Validatio
 # Changes that neither create work nor set a date, so they give the runner no reason to look
 _NO_WORK = frozenset({
     record.mark_alert_seen, record.add_claim, record.answer_question, record.remove_question,
-    record.set_told,
+    record.set_told, record.claim_all,
 })
 
 
@@ -1014,6 +1046,22 @@ async def _write(
     if change not in _NO_WORK:
         _wake_runner(request, "the owner changed something")
     await _changed(request, validation_id)
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        return await _view(conn, validation_id, request)
+
+
+async def _after_the_description(request: Request, validation_id: str) -> ValidationView:
+    """After a commit that may have changed the description: wake the runner once, tell the pages,
+    and let the judge say if the change is a small one (#514). It can take some seconds, so what
+    was saved is told before that, and told again if there is a verdict."""
+    _wake_runner(request, "the owner changed something")
+    await _changed(request, validation_id)
+    if await rewording.judge_saved(
+        partial(request_db_connection, request), validation_id, owner=_owner(request),
+        ask=partial(rewording.judge, **_access(request)),
+    ):
+        await _changed(request, validation_id)
     async with request_db_connection(request) as conn:
         assert conn is not None
         return await _view(conn, validation_id, request)
@@ -1164,21 +1212,11 @@ async def mark_alert_seen(
 async def confirm_expectations(
     validation_id: Id, body: ExpectationsBody, request: Request
 ) -> ValidationView:
-    """A small change keeps the answers that are settled (#514). The judge can take some seconds, so
-    the text is saved and told before that, and told again if there is a verdict."""
+    """A small change keeps the answers that are settled (#514)."""
     async with request_db_connection(request) as conn:
         assert conn is not None
         await record.confirm_expectations(conn, validation_id, body.text, owner=_owner(request))
-    _wake_runner(request, "the owner changed something")
-    await _changed(request, validation_id)
-    if await rewording.judge_saved(
-        partial(request_db_connection, request), validation_id, owner=_owner(request),
-        ask=partial(rewording.judge, **_access(request)),
-    ):
-        await _changed(request, validation_id)
-    async with request_db_connection(request) as conn:
-        assert conn is not None
-        return await _view(conn, validation_id, request)
+    return await _after_the_description(request, validation_id)
 
 
 @router.put("/{validation_id}/track", response_model=ValidationView)
@@ -1402,6 +1440,13 @@ async def add_claim(
 ) -> ValidationView:
     """What the partner says about an item. It earns half the points, marked as their word."""
     return await _write(request, record.add_claim, validation_id, item_id, body.words)
+
+
+@router.post("/{validation_id}/claims", response_model=ValidationView)
+async def claim_all(validation_id: Id, body: ClaimsBody, request: Request) -> ValidationView:
+    """The partner's yes to what the app did not see, in one press. ``draft_changed``: the list is
+    another one now, and nothing was saved."""
+    return await _write(request, record.claim_all, validation_id, **body.model_dump())
 
 
 @router.post(

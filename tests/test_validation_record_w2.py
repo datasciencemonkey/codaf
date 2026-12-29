@@ -21,6 +21,7 @@ VALIDATION_TABLES = {
     "validation_work", "validation_observations", "validation_packages", "validation_alerts",
     "validation_facts", "validation_settings", "validation_leader", "validation_volume_roles",
     "validation_questions", "validation_not_real", "validation_wordings",
+    "validation_interviews",
 }
 INSTALL_LEVEL = {"validation_settings", "validation_leader", "validation_volume_roles"}
 SHA = "a" * 64
@@ -73,6 +74,7 @@ GOOD: dict[str, dict[str, Any]] = {
     },
     "validation_not_real": {"validation_id": "v1", "sha256": SHA, "kinds": ["databricks_pat"]},
     "validation_wordings": {"validation_id": "v1", "sha256": SHA, "words": "It syncs"},
+    "validation_interviews": {"validation_id": "v1"},
 }
 
 CHECK, UNIQUE, FOREIGN = (
@@ -106,6 +108,12 @@ BAD: list[tuple[str, dict[str, Any], type[Exception]]] = [
     ("validation_wordings", {"words": "x" * 8001}, CHECK),
     ("validation_wordings", {"sha256": "zz"}, CHECK),
     ("validation_wordings", {"validation_id": "v0"}, FOREIGN),
+    ("validation_interviews", {"state": "over"}, CHECK),
+    ("validation_interviews", {"tip": "x" * 201}, CHECK),
+    ("validation_interviews", {"plan_number": 1}, CHECK),  # without its date
+    ("validation_interviews", {"heard": "{}"}, CHECK),
+    ("validation_interviews", {"validation_id": "v0"}, FOREIGN),
+    ("validation_facts", {"shown_sha256": "zz"}, CHECK),
     ("validation_cycles", {"number": 0}, CHECK),
     ("validation_cycles", {"number": 1}, UNIQUE),
     ("validation_cycles", {"closed_at": None}, UNIQUE),  # c1 is still open
@@ -883,6 +891,8 @@ async def test_every_request_is_scoped_to_its_owner(db_conn: psycopg.AsyncConnec
         "volume_path": f"{PRIVATE}/x", "repo": "a/b", "package_id": "p1", "began": None,
         "questions": [{"words": "Why?"}], "question_id": "q1", "answer": "Because",
         "check": 1, "told": True, "keys": [SHA], "before": SHA, "after": SHA, "verdict": "small",
+        "listed": [], "left_out": [], "digest": "0",
+        "partner_name": "A", "product_name": "B",
     }
     ids = {"validation_id", "cycle_id", "file_id", "work_id", "package_id"}
     now = await record.get_validation(db_conn, vid, owner=OWNER)
@@ -907,7 +917,7 @@ async def test_every_request_is_scoped_to_its_owner(db_conn: psycopg.AsyncConnec
         # A caller that lost its owner is refused too, never let through unscoped
         for stranger in ("other@example.com", None):
             await _refused("not_found", function(db_conn, **given, owner=stranger))
-    assert len(scoped) == 27
+    assert len(scoped) == 31
     assert await record.get_manifest(db_conn, "p1", owner=OWNER) == {"score": 60}
     assert len(await record.request_check(db_conn, vid, owner=OWNER)) == 1
     assert set(await _live(db_conn, vid)) == {("read_demo", "demo1"), ("match_evidence", "demo1")}

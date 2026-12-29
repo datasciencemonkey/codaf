@@ -2065,14 +2065,31 @@ class _Readers:
         return {item["id"]: ("not_found", {}) for item in items}
 
 
-def _everything_was_shown(pg_dsn: str, *, but_one: bool = False) -> None:
+# What a usual product does, and what its demo often does not show: the list after the demo (#567)
+_USUAL = ("uses_sql", "uses_api", "runs_unattended", "touches_data", "writes_data",
+          "has_connector_list")
+_NOT_SHOWN = ("connected.telemetry.", "connected.uc.", "connected.oauth.m2m", "connected.ingest.",
+              "connected.named_connector")
+
+
+def _everything_was_shown(pg_dsn: str, *, but_the_usual: bool = False) -> None:
     """The readers' answers, as the background runner will store them: evidence for every item.
-    ``but_one``: one item has it from the logs only, though the demo could speak for it as well."""
+    ``but_the_usual``: not for ``_NOT_SHOWN``, all of which applies. And one item has it from the
+    logs only, though the demo could speak for it as well."""
+    but_one = but_the_usual
     with psycopg.connect(pg_dsn, autocommit=True) as db:
         files = dict(db.execute(
             "SELECT kind, file_id FROM codaf.validation_files WHERE state = 'checked'"
         ).fetchall())
+        if but_the_usual:
+            db.execute(
+                "INSERT INTO codaf.validation_facts (cycle_id, fact_id, team_id, launched_by,"
+                " value) SELECT cycle_id, fact_id, team_id, launched_by, true"
+                " FROM codaf.validation_cycles, unnest(%s::text[]) fact_id ON CONFLICT DO NOTHING",
+                (list(_USUAL),))
         for item in load_checklist("connected_isv", 1)[0].items:
+            if but_the_usual and item.id.startswith(_NOT_SHOWN):
+                continue
             sources = {s for group in item.proof for s in group} & {"demo", "diagram", "log"}
             if but_one and {"demo", "log"} <= sources:
                 sources, but_one = sources - {"demo"}, False
@@ -2294,7 +2311,7 @@ def _answer_what_databricks_asked(
     page.wait_for_function(
         "() => document.activeElement.getAttribute('aria-label') === 'Questions you copied in'")
     page.get_by_role("heading", name=re.compile("has no answer yet\\.$")).wait_for()
-    fold = page.get_by_role("region", name="What would help most")
+    fold = page.get_by_role("region", name="Questions without an answer")
     fold.get_by_text("2 copied questions have no answer yet.").wait_for()
     page.get_by_role("button", name="Show: Evidence found").click()
     demo = _open_item(page, "found", "A recorded demo")
@@ -2425,14 +2442,50 @@ def _long_name_fits_the_step_card(page: Any, pg_dsn: str) -> None:
     page.set_viewport_size(before)
 
 
-def _within_two_screens(page: Any, button: Any, screens: int = 2) -> None:
-    """On a phone, from the top of the page (#512). At a desktop's width it is made one for this."""
+def _within_two_screens(page: Any, button: Any, screens: int = 2, but: float = 0) -> None:
+    """On a phone, from the top of the page (#512). At a desktop's width it is made one for this.
+    ``but``: what is not counted."""
     before = page.viewport_size
     page.set_viewport_size({"width": 390, "height": 844})
     box = button.bounding_box()
-    end = box["y"] + box["height"] + page.evaluate("scrollY")
+    end = box["y"] + box["height"] + page.evaluate("scrollY") - but
     assert end <= screens * 844, end
     page.set_viewport_size(before)
+
+
+_UNSEEN = "We did not see these in your demo. Does your app do them?"
+
+
+def _one_yes_to_what_was_not_seen(page: Any, shot: Callable[[str], None]) -> None:
+    """One line is taken out and the rest is said yes to in one press, by keyboard (#567). The score
+    moves, the package on screen has it with no press in between, and nobody is asked again."""
+    asked = page.get_by_role("region", name=_UNSEEN)
+    lines = asked.get_by_role("listitem").count()
+    assert lines > 1
+    asked.get_by_role("button", name="Change something").press("Enter")
+    page.wait_for_function("() => document.activeElement.type === 'checkbox'")
+    assert asked.get_by_role("checkbox", checked=True).count() == lines
+    page.keyboard.press("Space")
+    page.get_by_text("Your changes in the list at the top are not saved yet.").wait_for()
+    shot("unseen-boxes")
+    asked.get_by_role("button", name=re.compile("^Yes, it does th")).press("Enter")
+    said = page.get_by_role("group", name="What we did not see in your demo")
+    said.get_by_text("Saved, and in the package below.").wait_for()
+    said.get_by_text("Your word counts for half and is marked as your word.").wait_for()
+    score = said.locator(".fp-val-score")
+    shown, by_word = map(int, re.findall(r"(\d+) (?:shown|by your word)", score.inner_text()))
+    assert by_word > 0
+    assert abs(int(score.locator("strong").inner_text()) - shown - by_word) <= 1
+    assert said.evaluate(
+        "e => e === document.activeElement && e.getBoundingClientRect().top >= 0")
+    assert page.get_by_text("Something changed since you opened this").count() == 0
+    assert page.get_by_role("button", name="Approve this package").is_enabled()
+    shot("unseen-yes")
+    page.reload()
+    page.get_by_text("You left 1 open.").wait_for()
+    page.get_by_role("button", name="Approve this package").wait_for()
+    assert asked.count() == 0 and page.get_by_text("Saved, and in").count() == 0
+    shot("unseen-quiet")
 
 
 def _the_fullest_review_fits(page: Any, pg_dsn: str, shot: Any) -> None:
@@ -2470,7 +2523,18 @@ def _the_fullest_review_fits(page: Any, pg_dsn: str, shot: Any) -> None:
             " minutes. You can wait, or go on. A question you copied in from Databricks has no"
             " answer yet.")
         page.get_by_text("1 copied question has no answer yet.").wait_for()
-        _within_two_screens(page, approve)
+        # Every line of the list is in sight (#567): nobody can say yes to one that is folded away.
+        # So it is as long as its lines are, and all the rest stays within the two screens. A usual
+        # list has 7 to 15 lines of about 70 px: with 13 of them Approve ends near the end of
+        # the third screen here, where all else is as full as it can be.
+        asked = page.get_by_role("region", name=_UNSEEN)
+        before = page.viewport_size
+        page.set_viewport_size({"width": 390, "height": 844})
+        room = asked.bounding_box()["height"]
+        page.set_viewport_size(before)
+        lines = asked.get_by_role("listitem").count()
+        assert lines > 10 and room < 100 * lines, (lines, room)  # nothing but lines makes it long
+        _within_two_screens(page, approve, but=room)
         shot("full")
         db.execute(put, (words, point))
         db.execute("DELETE FROM codaf.validation_not_real")
@@ -2554,6 +2618,9 @@ def _what_to_record_comes_first(page: Any, pg_dsn: str, shot: Callable[[str], No
         gone = [row[0] for row in db.execute(cycles)]
         db.execute("DELETE FROM codaf.validation_facts WHERE cycle_id = ANY(%s)", (gone,))
         db.execute("DELETE FROM codaf.validation_cycles WHERE cycle_id = ANY(%s)", (gone,))
+        db.execute("DELETE FROM codaf.validation_interviews USING codaf.validations v"
+                   " WHERE v.validation_id = validation_interviews.validation_id"
+                   " AND v.product_name = 'Second'")
         db.execute("DELETE FROM codaf.validations WHERE product_name = 'Second'")
     page.goto(before)
 
@@ -2756,7 +2823,7 @@ def _check_validation_screens_379(
             asked.get_by_role("radio", name="No", exact=True).first.check()
             why = asked.get_by_role("textbox", name=re.compile("^Why not"))
             why.fill("It only reads.")
-            _everything_was_shown(pg_dsn, but_one=True)
+            _everything_was_shown(pg_dsn, but_the_usual=True)
             with psycopg.connect(pg_dsn, autocommit=True) as db:
                 db.execute(
                     "UPDATE codaf.validation_files SET name = kind || %s || right(name, 4)",
@@ -2818,21 +2885,23 @@ def _check_validation_screens_379(
             page.locator("[data-part=items] > summary").click()
             page.locator("[data-part=items]").get_by_text("You did not answer: ").first.wait_for()
             page.locator("[data-part=items] > summary").click()
-            # What the demo and the logs could not show is named right above Approve (#443)
-            missing_proof = page.get_by_role("region", name="What would help most")
-            helps = missing_proof.get_by_text(re.compile(
-                r"^You can send this as it is\. \d+ must-haves? (is|are) not shown yet\.$"))
+            # The questions that nobody answered are named right above Approve (#455)
+            no_answer = page.get_by_role("region", name="Questions without an answer")
             assert page.get_by_role("button", name="Approve this package").is_enabled()
             before.locator("summary").click()
             points.locator("summary").click()
             _shot("uncompared-package")
-            helps.click()
-            missing_proof.get_by_role("button", name="Show more first").click()
+            no_answer.get_by_text(
+                re.compile(r"^\d+ unanswered questions? counts? as a yes")).click()
+            no_answer.get_by_role("button", name=re.compile("^Answer (it|them)$")).click()
             page.wait_for_function(
-                "() => document.activeElement.getAttribute('aria-label') === 'Your checklist'"
+                "() => document.activeElement.getAttribute('aria-label')"
+                " === 'Make your list shorter'"
                 " && document.activeElement.getBoundingClientRect().top < innerHeight / 2"
             )
             page.get_by_role("button", name="Hide the full checklist").click()
+            _one_yes_to_what_was_not_seen(page, _shot)
+            page.get_by_text("Your checklist, files and answers").click()
             _everything_was_shown(pg_dsn)
             page.evaluate("window.dispatchEvent(new Event('focus'))")
             page.get_by_role("button", name="Show what changed").click()

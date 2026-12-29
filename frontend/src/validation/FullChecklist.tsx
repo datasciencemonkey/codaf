@@ -8,7 +8,7 @@ import { Panel } from "./parts";
 import { QuestionsPanel } from "./QuestionSet";
 import { focusField, useArrive } from "./unsaved";
 
-export type ListPart = "items" | "copied";
+export type ListPart = "questions" | "copied";
 
 /**
  * Behind one quiet link (#567): the checklist with its questions, and code and logs. Nothing in it is needed to send, and no
@@ -17,11 +17,11 @@ export type ListPart = "items" | "copied";
 export function FullChecklist({ open, onOpen, asked }: { open: boolean; onOpen(open: boolean): void; asked: { at: ListPart } | null }) {
   const { view } = usePage();
   const id = useId();
-  const items = useRef<HTMLElement>(null);
+  const questions = useRef<HTMLElement>(null);
   const copied = useRef<HTMLElement>(null);
   useEffect(() => {
     if (!asked) return;
-    const to = (asked.at === "copied" ? copied : items).current;
+    const to = (asked.at === "copied" ? copied : questions).current;
     to?.focus({ preventScroll: true });
     to?.scrollIntoView?.({ block: "start" });
   }, [asked]);
@@ -37,8 +37,8 @@ export function FullChecklist({ open, onOpen, asked }: { open: boolean; onOpen(o
         {open && (
           <>
             <CopiedPanel ref={copied} />
-            <ChecklistPanel ref={items} />
-            <QuestionsPanel />
+            <ChecklistPanel />
+            <QuestionsPanel ref={questions} />
             <CodePanel />
             <Share />
           </>
