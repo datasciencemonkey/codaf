@@ -75,7 +75,7 @@ says what has fixed it since.
   contradiction could leave the package without a trace (#439). **Fixed in #469:** the package lists it.
 - **Measure at the largest size you accept.** Demos up to 24 hours were accepted, but reading was measured
   up to 5 minutes (#447). **Limit fixed in #478 and #479:** 15 minutes, all clips together. The live run then
-  read 15 minutes without sound in full. Still open in #447: asking several items per video call.
+  read 15 minutes without sound in full. Asking several items per video call was tried and not merged (`validation-round-three-368.md`).
 - **Test with the database connections closed in the middle of work, twice.** After one database restart a
   comparison waited about 17 minutes, and after two it could stay "running" with no timer (#446, measured
   with a local Postgres and a fake clock). **Fixed in #471.**
@@ -91,7 +91,7 @@ From describing to sent took about 92 s with 21 model calls. All 26 answers for 
 right. A hard stop in the middle lost only the item in progress. Each point says what has fixed it since.
 - **Test with data that crosses a unit.** All earlier clips were under a minute. In a 2 minute clip the
   model wrote 1:10 as 110 seconds (#453). Ask for a form that cannot be misread, and convert it in code.
-  **The fix is merged (#458), but the live proof is still open.**
+  **Fixed in #458**, and seen to hold live on 2026-12-29.
 - **A value that is out of range is a sign, not noise.** The moments after the end of the clip were
   dropped silently, and with them the best proof (#453). **Since #458 the model is asked once more.**
 - **Measure "idle" after every feature was used once.** The app was silent for 18 minutes, but after one

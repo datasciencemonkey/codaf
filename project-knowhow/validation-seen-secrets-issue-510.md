@@ -11,6 +11,8 @@ Code: `seen_secrets`, `refuse_seen` and `answer_seen` in `backend/codaf/validati
   shows it was sent. Approve and send now stop on what the reader wrote, whatever became of the point.
 - **It goes by the file's SHA-256, over all checks of the validation.** A new check copies a clip but only the answers
   that count, and a clip can be uploaded twice. Do not search only `snapshot.points` and `snapshot.observations`.
+- **Also look at the time before a partner type is confirmed.** Files are read by then. The reason for the suggested type
+  went to the chat agent unmasked until #562.
 - **Every text of an answer is searched**, except where it is (`moments` gives the second, `page` the page), so a new
   field in the evidence is not missed.
 - **The partner's word** covers one file, one second or page, and the kinds they were shown. Another kind at that

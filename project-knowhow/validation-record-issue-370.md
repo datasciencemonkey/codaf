@@ -29,6 +29,9 @@ Code: `backend/codaf/validation/record.py` (every read and write), `status.py` (
   a crash between the write and the row would forget where the package went.
 - **An edited checklist file is a new version.** Cycles store the file's SHA-256, and
   `Snapshot.checklist_changed` turns true if the file under a cycle was edited in place.
+- **"Deleted" is a claim about every table.** Put a rare word in, delete it, then search each column of each table for it,
+  stored manifests too: an old approval kept a text that the partner had deleted (review of an unmerged change for #465).
+  Remove on a file deletes nothing; it only stops counting (#555).
 
 ## Postgres traps
 - **A CHECK that evaluates to NULL passes.** `value OR reason <> ''` accepts `(false, NULL)`. Use

@@ -48,8 +48,12 @@ Code: `no_longer_counts` in `backend/codaf/validation/compared.py`, `_earlier_co
   question, and this year the answer is yes.
 - **The step never says "show it another way" for such an item**, because more proof does not clear it. It asks to make the
   repository public, and after two tries names the other way out: the repository that the code is in now.
-- **To repeat a rare failure of the random-order test:** a seed alone is not the same twice, because readers run at once.
-  Take the list of changes from the failure, force that order, and vary the seed for the details.
+- **To repeat a rare failure of the random-order test:** keep the seed and the list of changes. A seed alone is not the same
+  twice, because readers run at once. Force that order, and vary the seed for the details.
+- **Then ask: could the partner send in that state?** One such failure looked like a detail of the words, and was a known
+  problem that was forgotten (#551).
+- **The check in that test must not use the code's own rule.** It would then be wrong in the same way, and pass. Work out
+  what must hold from what was done and answered.
 - **An item keeps the title of the checklist it was judged by**, because this check's list may not have it.
 - **More proof never clears an item, so the step's words say what does:** a file counts until it is removed,
   code needs a new check, and logs count for 14 days (`log_checks.WINDOW`), also those from before the fix.
