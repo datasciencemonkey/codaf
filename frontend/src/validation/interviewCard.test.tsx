@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi, type FakeApi } from "../api/fake";
 import { LIST_WORDS } from "../api/fake/interview.fake";
@@ -113,12 +113,16 @@ describe("a new validation", () => {
   });
 
   it("says as the step what is on the card, here and in the chat, and names a type only once there is one", async () => {
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled; // jsdom has none
+    onTestFinished(() => void delete (Element.prototype as Partial<Element>).scrollIntoView);
     await filledIn();
     const says = async (words: string) => {
       await screen.findByRole("heading", { level: 3, name: words });
       await within(screen.getByRole("region", { name: "Where Acme Sync stands" })).findByText(words);
     };
     await says("Read this once, then accept it.");
+    expect(scrolled.mock.contexts.at(-1)).toBe(document.querySelector(".fp-val-desk")); // to that title, not under it
     expect(document.querySelector(".fp-val-sub")!.textContent).toBe("Acme");
     await press("Change something");
     await says("Change what is not right, then read it once more.");
@@ -305,6 +309,10 @@ describe("the press is for the card that was read", () => {
     await press("Change something");
     fireEvent.change(name(), { target: { value: `Acme ${TAKEN_OUT}` } });
     expect(button("Show the summary").disabled).toBe(true);
+    expect(screen.getByText(`The product name had what looks like a password or a token. Take “${TAKEN_OUT}” out of it first.`)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Your company"), { target: { value: TAKEN_OUT } });
+    expect(screen.getByText(`Both names had what looks like a password or a token. Take “${TAKEN_OUT}” out of them first.`)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Your company"), { target: { value: "Acme" } });
     fireEvent.change(name(), { target: { value: "Acme Two" } });
     await press("Show the summary");
     await accept();
@@ -403,6 +411,7 @@ describe("a validation that has answers", () => {
     fireEvent.click(within(await screen.findByRole("radiogroup", { name: "Use Lakebase" })).getByRole("radio", { name: "Does it" }));
     await press("Show the summary");
     await screen.findByRole("button", { name: "Accept" });
+    expect(screen.queryByText(/^You approved a package/)).toBeNull(); // there is none here
     await press(/^Show (done|in progress)/);
     await screen.findByText(NOT_YET);
     unmount();
@@ -414,14 +423,15 @@ describe("a validation that has answers", () => {
     expect(Object.keys(window.sessionStorage)).toEqual([]);
   });
 
-  it("says before the press that it ends an approval, but not for what is not in the package", async () => {
+  it("says before the press that it ends an approval, or can end it for a new User-Agent alone", async () => {
     const { v } = open("approved");
     const ENDS = "You approved a package that is not sent yet. If you accept this, that approval ends and the package needs a new one.";
     await press(/^Describe/);
     await changeIt();
     fireEvent.change(screen.getByLabelText(/^The User-Agent/), { target: { value: "Acme_Other/2" } });
     await press("Show the summary");
-    await screen.findByRole("button", { name: "Accept" });
+    // The User-Agent is not in the package, but what the logs show for it can be
+    await screen.findByText(/^You approved a package that is not sent yet\. If you accept this, that approval can end, because what your logs show counts only for the User-Agent that was searched for\./);
     expect(screen.queryByText(ENDS)).toBeNull();
     await changeIt();
     fireEvent.change(await screen.findByLabelText("Your product"), { target: { value: "Acme Alarms" } });

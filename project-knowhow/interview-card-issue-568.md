@@ -24,7 +24,9 @@ Code: `InterviewCard.tsx` and `useInterview.ts` in `frontend/src/validation/`; t
   small card both show them. After a press the page scrolls to the step's title and not to the card's heading, or it would be under the bar.
 - **The wait for "read" depends on the digest, not on the card:** the card is read again at every signal, mostly with nothing new.
 - **A name with `TAKEN_OUT` in it cannot be accepted,** so the page offers no press for it. `recording.test.ts` compares the words with the server's.
-- **An approval ends with the press, except for the User-Agent alone:** that is not in the package.
+- **An approval ends with the press. For a new User-Agent alone it can end:** the text is not in the package, but what the logs show is,
+  and that counts only for the User-Agent that was searched for (`_is_current` in `status.py`). When the new one is found the same way,
+  the approval stands. So the note says "can end" then.
 - **jsdom keeps the focus on a button that is off; a browser does not.** A test of where the focus goes has to blur it by hand.
 - **`ACCEPT` is the only place with the button's words.** It may promise a demo script once the press makes one.
 - **The words of the lines are in the fake too.** `recording.test.ts` compares them with `interview_words.py`.

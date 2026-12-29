@@ -57,7 +57,8 @@ export function InterviewCard({ primary, opened = 0, onAccepted }: { primary: bo
   }, [card, opened]);
   const editing = card !== null && (typed.open === true || isTyped(typed) || card.missing.length > 0);
   // As the page's step, it says what is on it. The first time that is what the server says
-  const words = !primary || !card || (editing && !typed.was) ? null : editing ? "Change what is not right, then read it once more." : tokenIn(card) ? "Change the name first, then accept." : "Read this once, then accept it.";
+  const token = card && tokenIn(card);
+  const words = !primary || !card || (editing && !typed.was) ? null : editing ? "Change what is not right, then read it once more." : token ? `Change the ${token.names} first, then accept.` : "Read this once, then accept it.";
   useEffect(() => {
     setStepWords(words);
     return () => setStepWords(null);
@@ -88,9 +89,10 @@ function toTop(heading: HTMLElement | null) {
 export const TAKEN_OUT = "[a password or token was removed]";
 
 /** Which name has that, in words. */
-function tokenIn(names: Pick<Card, "partner_name" | "product_name">): string | null {
+function tokenIn(names: Pick<Card, "partner_name" | "product_name">) {
   const [company, product] = [names.partner_name, names.product_name].map((n) => n.includes(TAKEN_OUT));
-  return company && product ? "Both names had" : company ? "The company name had" : product ? "The product name had" : null;
+  if (company && product) return { had: "Both names had", names: "names", it: "them" };
+  return company || product ? { had: `The ${company ? "company" : "product"} name had`, names: "name", it: "it" } : null;
 }
 
 type Save = ReturnType<typeof useInterview>["save"];
@@ -125,7 +127,7 @@ function Fields({ card, typed, primary, change, save, onDone }: { card: Card; ty
     : track === null ? "Choose how it works with Databricks first."
     : !here ? "The list for this type comes first."
     : !names ? "Fill in both names first."
-    : token ? `${token} what looks like a password or a token. Take “${TAKEN_OUT}” out of it first.`
+    : token ? `${token.had} what looks like a password or a token. Take “${TAKEN_OUT}” out of ${token.it} first.`
     : agent && "problem" in agent ? "Correct the User-Agent first, or leave it empty."
     : null;
   // The fields are locked while they are saved, which drops the focus: after a refusal it goes back
@@ -307,6 +309,8 @@ function Summary({ card, theirs, primary, again, heading, pending, onChange, onA
       window.clearTimeout(soon);
       if (document.visibilityState !== "visible") return;
       soon = window.setTimeout(() => {
+        if (latest.current.digest !== card.digest) return; // another one by now, with a wait of its own
+        if (!begun && pending) window.getSelection()?.removeAllRanges(); // of a double click on "Show the summary"
         setBefore((b) => b ?? begun);
         setBegun(latest.current);
       }, ON_ITS_WAY_MS);
@@ -383,8 +387,14 @@ function Summary({ card, theirs, primary, again, heading, pending, onChange, onA
       {(known !== null || theirs.size > 0) && !refused && <p className="fp-val-note" role="status">This summary changed while you were here. Look at it again.</p>}
       {/* Beside the button: from here the start of the list is out of sight */}
       {!refused && <Outcome error={error} />}
-      {token && <p className="fp-val-note" data-tone="warn">{token} what looks like a password or a token. Take it out under “Change something”, then you can accept.</p>}
-      {open && !token && view.next_step.code === "send_package" && card.changes.some((c) => c !== "user_agent") && <p className="fp-val-note" data-tone="warn">You approved a package that is not sent yet. If you accept this, that approval ends and the package needs a new one.</p>}
+      {token && <p className="fp-val-note" data-tone="warn">{token.had} what looks like a password or a token. Take it out under “Change something”, then you can accept.</p>}
+      {open && !token && view.next_step.code === "send_package" && (
+        <p className="fp-val-note" data-tone="warn">
+          You approved a package that is not sent yet. If you accept this, that approval {card.changes.some((c) => c !== "user_agent")
+            ? "ends and the package needs a new one."
+            : "can end, because what your logs show counts only for the User-Agent that was searched for. The package then needs a new approval."}
+        </p>
+      )}
       <div className="fp-val-row fp-val-actions" ref={actions}>
         {open && !token && <Go type="button" primary={primary} busy={busy} busyLabel="Saving" onClick={() => void accept()}>{editable ? ACCEPT : ACCEPT_AFTER_A_SEND}</Go>}
         {token
