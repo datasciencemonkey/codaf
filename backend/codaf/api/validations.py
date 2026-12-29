@@ -1152,6 +1152,28 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
         409, "The volume for approved packages is not there, or you cannot see it. Create it"
         " first, or choose another volume."
     ),
+    "private_not_empty": (
+        409, "The volume for your uploads has something else in it, maybe approved packages, so it"
+        " is not used. Choose a new or empty volume, or the one your uploads were in before. If"
+        " the deployment set it, ask whoever deployed this app."
+    ),
+    "private_too_full": (
+        409, "The app could not look through all of the volume for your uploads, so it is not used."
+        " Choose another volume that is new or empty. If the deployment set it, ask whoever"
+        " deployed this app."
+    ),
+    "private_not_listed": (
+        409, "The app could not look inside the volume for your uploads, so it is not used. Ask"
+        " its owner for READ VOLUME and WRITE VOLUME, or choose another volume."
+    ),
+    "private_not_found": (
+        409, "The volume for your uploads is not there, or you cannot see it. Create it first, or"
+        " choose another volume."
+    ),
+    "private_no_answer": (
+        503, "The volume for your uploads did not answer in time, so it is not used yet. Try again"
+        " in a minute, or choose another volume."
+    ),
     "same_volume": (422, "The private volume and the outbox must be two different volumes."),
     "bad_volume_path": (422, "Write the volume as /Volumes/<catalog>/<schema>/<volume>."),
     "unknown_track": (422, "Choose one of the partner types on the screen."),
@@ -1560,7 +1582,10 @@ async def put_settings(body: ValidationSettingsBody, request: Request) -> Valida
     async with request_db_connection(request) as conn:
         assert conn is not None
         await record.check_volume_roles(conn, body.private_volume, body.outbox_volume)
+        in_use = await record.is_private(conn, body.private_volume)
         known = await record.is_outbox(conn, body.outbox_volume)
+    if not in_use:
+        await volumes.check_private(body.private_volume, **_access(request))
     if not known:
         await volumes.check_outbox(body.outbox_volume, **_access(request))
     async with request_db_connection(request) as conn:
@@ -1739,6 +1764,10 @@ async def upload_file(
             found, "The file's name", "Rename the file and upload it again."
         )
     volumes.check_access(**access)
+    # The settings route looked at a saved volume. This is the only look at a deployment's own
+    fixed = deploy["private_override"]
+    if fixed and not await record.is_private(request.app.state.db_pool, fixed):
+        await volumes.check_private(fixed, **access)
     async with request_db_connection(request) as conn:
         assert conn is not None
         # The last refusal that leaves both volumes free to change roles
