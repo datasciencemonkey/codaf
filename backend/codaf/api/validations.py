@@ -332,6 +332,7 @@ def validation_view(
             )
             for r in now.results
         ],
+        unseen=None,
         facts=[
             FactView(
                 fact_id=f.id, question=f.question, value=answer["value"], reason=answer["reason"],
@@ -639,6 +640,9 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
         409, "Some of these moments changed or were answered since you saw them, so nothing was"
         " saved. Look at the list again."
     ),
+    "draft_changed": (
+        409, "This list changed since you saw it, so nothing was saved. Look at the list again."
+    ),
     "point_needs_look": (
         409, "One of these moments shows what looks like a password or a token, so nothing was"
         " saved. Answer that one by itself."
@@ -865,6 +869,15 @@ class SourceBody(_Body):
 
 class ClaimBody(_Body):
     words: str = Field(description="At most 4000 characters")
+
+
+class ClaimsBody(_Body):
+    """The list ``unseen`` as it was on the screen: each of its lines is in one of the two."""
+
+    listed: list[Annotated[str, Field(pattern=_ID)]] = Field(
+        max_length=1000, description="item_id of each line that the partner says yes to")
+    left_out: list[Annotated[str, Field(pattern=_ID)]] = Field(
+        max_length=1000, description="item_id of each line that they took out. It stays open")
 
 
 class CopiedQuestionBody(_Body):
@@ -1402,6 +1415,20 @@ async def add_claim(
 ) -> ValidationView:
     """What the partner says about an item. It earns half the points, marked as their word."""
     return await _write(request, record.add_claim, validation_id, item_id, body.words)
+
+
+@router.post(
+    "/{validation_id}/claims", response_model=ValidationView, dependencies=[Depends(_owned)]
+)
+async def claim_all(validation_id: Id, body: ClaimsBody, request: Request) -> ValidationView:
+    """The partner's yes to what the app did not see, in one press. ``draft_changed``: the list is
+    another one now, and nothing was saved."""
+
+    async def change(*_: Any, owner: str) -> None:
+        if body.listed or body.left_out:  # there is no list yet
+            raise RecordError("draft_changed")
+
+    return await _write(request, change, validation_id)
 
 
 @router.post(

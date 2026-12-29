@@ -407,6 +407,7 @@ OF_ONE: list[tuple[str, str, Any]] = [
     ("PUT", "/points", {"state": "confirmed", "point_ids": ["p1"]}),
     ("PUT", "/source", {"repo": "acme/sync"}),
     ("POST", "/items/{item_id}/claim", {"words": "We do"}),
+    ("POST", "/claims", {"listed": [], "left_out": []}),
     ("POST", "/questions", {"questions": [{"words": "How?", "item_id": "connected.docs"}]}),
     ("PUT", "/questions/{question_id}", {"answer": "Like this"}),
     ("DELETE", "/questions/{question_id}", None),
