@@ -13,16 +13,28 @@ from __future__ import annotations
 
 import re
 
-# Of an OpenAI or Anthropic key, up to where the next one starts: a name before it hides nothing
-_REST_OF_KEY = r"(?:[A-Za-z0-9_]|-(?!sk-)){23,}[A-Za-z0-9_]"
+# After "sk-" in the keys of today
+_KINDS_OF_KEY = r"(?:ant|proj|svcacct|admin|None)-"
+# Of an OpenAI or Anthropic key, up to where the next one starts: a sample before it hides nothing
+_REST_OF_KEY = (
+    rf"(?:(?!sk-(?:{_KINDS_OF_KEY}|or-v1-))(?:[A-Za-z0-9]|[_-](?!sk-))){{23,}}[A-Za-z0-9_]"
+)
+# After a word that ends in "sk", digits with letters between them in two places, once with a
+# capital and more: random text has that, FY25Q3, 2026-12-29T10 and v2 have not
+_RANDOM = (
+    r"(?=[A-Za-z0-9_-]{0,80}?[0-9](?![A-Z][0-9])[a-z]{0,15}[A-Z][A-Za-z]{0,15}[0-9])"
+    r"(?=(?:[A-Za-z0-9_-]{0,80}?[0-9](?![A-Z][0-9])[A-Za-z]{1,16}(?=[0-9])){2})"
+)
 
 SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("databricks_pat", re.compile(r"dapi[0-9a-fA-F]{24,}")),
     ("github_token", re.compile(  # after a letter with a capital in it: highs_<hash>
-        r"gh[pousr]_(?:(?<![A-Za-z]gh[pousr]_)|(?=[a-z0-9]{0,35}[A-Z]))[A-Za-z0-9]{20,}"
+        r"gh[pousr]_(?:(?<![A-Za-z]gh[pousr]_)|(?=[a-z0-9]{0,35}[A-Z]))"
+        r"(?:(?!gh[pousr]_)[A-Za-z0-9]){20,}"
     )),
     ("github_fine_grained", re.compile(  # the same inside a name: my_github_pat_rotation_2026
-        r"github_pat_(?:(?<![A-Za-z0-9_]github_pat_)|(?=[a-z0-9_]{0,80}[A-Z]))[A-Za-z0-9_]{20,}"
+        r"github_pat_(?:(?<![A-Za-z0-9_]github_pat_)|(?=[a-z0-9_]{0,80}[A-Z]))"
+        r"(?:(?!github_pat_)[A-Za-z0-9_]){20,}"
     )),
     ("aws_access_key", re.compile(  # among capitals only with a digit, and not deep in a long run
         # of them: a protein, base32
@@ -31,12 +43,11 @@ SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     )),
     ("private_key_pem", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
     ("openai_or_anthropic_key", re.compile(
-        # After a letter or digit (task-<id>, disk-<hash>): capitals, small letters, and digits in
-        # two places, as only random text has. In a plain key also 40 of them without a "-"
+        # After a letter or digit (task-<id>, disk-<hash>): only what looks random. In a plain key
+        # 40 capitals, small letters and digits without a "-"
         r"sk-(?:(?<![A-Za-z0-9]sk-)"
         r"|or-v1-(?=[0-9a-f]{40})"
-        r"|(?:ant|proj|svcacct|admin|None)-(?=[a-z0-9_-]{0,40}[A-Z])(?=[A-Z0-9_-]{0,40}[a-z])"
-        r"(?=[A-Za-z0-9_-]{0,80}?[0-9](?!T[0-9])[A-Za-z]{1,16}[0-9])"  # not a time, 29T10
+        rf"|{_KINDS_OF_KEY}(?=[A-Z0-9_-]{{0,40}}[a-z]){_RANDOM}"
         r"|(?=[a-z0-9]{0,39}[A-Z])(?=[A-Z0-9]{0,39}[a-z])(?=[A-Za-z]{0,39}[0-9]+[A-Za-z]+[0-9])"
         rf"(?=[A-Za-z0-9]{{40}})){_REST_OF_KEY}"
     )),

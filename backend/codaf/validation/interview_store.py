@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import string
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
@@ -48,6 +49,7 @@ State = Literal["none", "talking", "ready", "confirmed"]
 SecondLook = Literal["done", "not_run"]
 # As long as a message in the chat can be. Masking and matching read all of it for each answer
 MAX_MESSAGE: Final = 8000
+_MAX_READ: Final = 4 * MAX_MESSAGE  # of a message, when it is looked at for tokens
 MAX_MESSAGES: Final = 40
 MAX_TIP: Final = 200
 MAX_REASON: Final = 1000
@@ -110,9 +112,20 @@ def _clean(text: str | None) -> str | None:
     return (without_secrets(text) or "").strip() or None
 
 
+_IN_A_TOKEN: Final = string.ascii_letters + string.digits + "_+/=.-"
+
+
 def _message(text: str) -> str:
     """A message to keep. Masked before it is cut: half a token would not be found. The cut is
     between two words, or a "nothing" could end as a "no", if there is a space close by."""
+    if len(text) > _MAX_READ:
+        # Not in a token either: after a space, or at least after what is in no token. If there is
+        # neither, the end is too far off to be kept
+        text = text[:_MAX_READ]
+        end = max(text.rfind(" "), text.rfind("\n"))
+        if end < MAX_MESSAGE:
+            end = len(text.rstrip(_IN_A_TOKEN))
+        text = text[:end] if end >= MAX_MESSAGE else text
     text = _clean(text) or ""
     if len(text) <= MAX_MESSAGE:
         return text

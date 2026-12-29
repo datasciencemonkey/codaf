@@ -270,6 +270,12 @@ _NOT_A_VALUE = re.compile(
     r"|\d+-[a-z]+$"  # 32-character
 )
 _PLACEHOLDER = re.compile(r"(?i)your|example|x{4}|placeholder|redacted|changeme|\.\.|\u2026")
+# The kinds that can run on into another word, and what each starts with
+_START_OF = {
+    "github_token": re.compile(r"^gh[pousr]_"),
+    "github_fine_grained": re.compile(r"^github_pat_"),
+    "openai_or_anthropic_key": re.compile(r"^sk-(?:[A-Za-z]+[0-9]*-){0,2}"),
+}
 _NO_KEY_FOLLOWS = re.compile(r"""(?:\s|\\[nr]|["'+>|]){0,40}(?:[.\u2026<\[{$*`]|(?i:your|x{4}))""")
 
 
@@ -325,8 +331,11 @@ def kinds_in(text: str) -> list[str]:
 
 
 TAKEN_OUT = "[a password or token was removed]"
-# With "." too: the parts of a signed token that follows
-_REST_OF_TOKEN = re.compile(r"[A-Za-z0-9_+/=-]*(?:\.[A-Za-z0-9_+/=-]+)*")
+# With "." too: the parts of the signed tokens that follow, or of an encrypted one, which has five
+_REST_OF_TOKEN = re.compile(
+    r"[A-Za-z0-9_+/=-]*(?:\.eyJ[A-Za-z0-9_+/=-]+(?:\.[A-Za-z0-9_+/=-]+)?)*"
+    r"(?:\.[A-Za-z0-9_+/=-]{1,16384}){0,4}"
+)
 _REST_OF_PASSWORD = re.compile(r"[^\s\"'`,;@]*")
 _TO_THE_QUOTE = {q: re.compile(rf"(?:\\.|[^{q}\\])*", re.DOTALL) for q in "\"'`"}
 _END_OF_KEY = re.compile(r"-----END [A-Z0-9 ]{0,40}-----")
@@ -373,8 +382,8 @@ def _spans(
                 continue
         if name == "signed_token":  # the pattern takes in what is glued before it
             start = text.index("eyJ", start)
-        if start < done:  # in the one before, which was followed to its end
-            end = max(end, done)
+        if end <= done:  # in the one before, which was followed to its end
+            end = done
         elif name == "private_key_pem":  # the pattern is only its first line
             foot = _END_OF_KEY.search(text, end)
             end = foot.end() if foot else len(text)
@@ -393,6 +402,15 @@ def is_text(name: str) -> bool:
     return os.path.splitext(name)[1].lower() in (".md", ".txt")
 
 
+def _looks_random(start: str) -> bool:
+    """Whether what is before the word "example" is already a whole token, and not of words."""
+    return (
+        len(start) >= 20
+        and all(any(map(is_one, start)) for is_one in (str.isdigit, str.isupper, str.islower))
+        and not all(_WORDISH.fullmatch(part) for part in re.split(r"[-_]", start))
+    )
+
+
 def _is_placeholder(name: str, match: re.Match[str]) -> bool:
     if name == "private_key_pem":  # the pattern is only its first line
         return _NO_KEY_FOLLOWS.match(match.string, match.end()) is not None
@@ -405,7 +423,9 @@ def _is_placeholder(name: str, match: re.Match[str]) -> bool:
     has_digit = any(c.isdigit() for c in found)
     if value is not None and not has_digit:  # first, as it is quick
         return True
-    if _PLACEHOLDER.search(found):
+    if (word := _PLACEHOLDER.search(found)) and not (
+        name in _START_OF and _looks_random(_START_OF[name].sub("", found[:word.start()]))
+    ):
         return True
     if name == "labelled_token" and (
         match.string[match.end():match.end() + 1] in tuple("([{<$")  # code, or a longer form

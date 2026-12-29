@@ -15,7 +15,7 @@ import pytest
 
 from codaf.db import migrations
 from codaf.db.migrations import VERSIONED_MIGRATIONS, run_migrations
-from codaf.validation import interview, package, readable, record
+from codaf.validation import file_checks, interview, package, readable, record
 from codaf.validation import interview_store as store
 from codaf.validation.checklist import current_version, load_checklist
 from codaf.validation.interview import Answer, Asked, Given, Talk, demo_shows, take
@@ -193,6 +193,28 @@ async def test_a_long_message_with_few_spaces_is_kept(db_conn: Conn) -> None:
     assert kept["none"] == long["none"][:limit] and kept["early"] == long["early"][:limit]
     assert "dapi" not in kept["token"] and len(kept["token"]) > limit - 50
     assert kept["words"].endswith("sync") and all(len(text) <= limit for text in kept.values())
+
+
+def test_a_huge_message_is_cut_before_it_is_masked_and_no_piece_of_a_token_stays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    looked: list[int] = []
+
+    def mask(text: str | None) -> str | None:
+        looked.append(len(text or ""))
+        return file_checks.without_secrets(text)
+
+    monkeypatch.setattr(store, "without_secrets", mask)
+    cap = store._MAX_READ
+    # All but the start is masked, so what is right before the first cut is kept
+    long = 'Our key: password="' + "a1B2 " * ((cap - 200) // 5) + '" and '
+    for between in (" ", ",", "/"):
+        for piece in range(1, len(TOKEN) + 2):
+            start = long + "x" * (cap - piece - len(long) - 1) + between
+            kept = store._message(start + TOKEN + " and more" * 100)
+            assert "da" + "pi" not in kept.replace(GONE, ""), (between, piece)
+            assert kept.startswith("Our key: ") and len(kept) <= store.MAX_MESSAGE
+    assert max(looked) <= cap
 
 
 async def test_only_the_newest_messages_are_kept(db_conn: Conn) -> None:
