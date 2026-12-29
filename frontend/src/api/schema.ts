@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:621076502c94dd096f14d84d3b0bb5c6287e0971cf0757ee3c3ffb2334b55eb3
+// shared/openapi.json sha256:ce5aa543408beb3aca97285e942c101a8f7b01beb5abffba89c81b1a100e0057
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -7884,6 +7884,45 @@ export interface components {
              */
             answer: string | null;
         };
+        /** PackageSummaryLineView */
+        PackageSummaryLineView: {
+            /**
+             * Parts
+             * @description A sentence. Empty: only the list
+             */
+            parts: components["schemas"]["PackageSummaryPartView"][];
+            /**
+             * Under
+             * @description The list under it
+             */
+            under: components["schemas"]["PackageSummaryPartView"][][];
+            /**
+             * Fold
+             * @description The words on the fold that has the list. Null: no fold
+             */
+            fold: string | null;
+        };
+        /** PackageSummaryPartView */
+        PackageSummaryPartView: {
+            /** Text */
+            text: string;
+            /**
+             * Kind
+             * @description said: untrusted, the partner's words or the name of a file. Show it so that it cannot read as the app's words. name: from the checklist or the record
+             * @enum {string}
+             */
+            kind: "text" | "name" | "said" | "strong";
+        };
+        /**
+         * PackageSummaryRowView
+         * @description One row of the summary that is on top of the first page, word for word (#508).
+         */
+        PackageSummaryRowView: {
+            /** Title */
+            title: string;
+            /** Lines */
+            lines: components["schemas"]["PackageSummaryLineView"][];
+        };
         /**
          * PackageView
          * @description The package as it would be sent now.
@@ -7911,6 +7950,11 @@ export interface components {
              * @description The pages a Databricks engineer reads, in the order to read them. Null: a package from before it had any, or one whose pages this version cannot make again
              */
             pages: components["schemas"]["PackagePageView"][] | null;
+            /**
+             * Summary
+             * @description What a Databricks engineer reads first: the summary on the first page, from the same manifest. Null: a package whose first page has none
+             */
+            summary: components["schemas"]["PackageSummaryRowView"][] | null;
             /** Approved At */
             approved_at: string | null;
             /** Written At */
