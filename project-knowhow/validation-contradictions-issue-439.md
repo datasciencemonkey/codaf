@@ -40,6 +40,14 @@ Code: `no_longer_counts` in `backend/codaf/validation/compared.py`, `_earlier_co
   `record.py`, #513). A new check copies only the answers that count as it opens, and those about code that was changed in
   between do not. They come back once the commit is known, and are asked again (`ask_again`). What spoke for an item does
   not come back: in a yearly check that failed to look, last year's yes would prove the item.
+- **The newest commit may never be known (#552).** A repository that is gone fails its look-up for good, and then the check
+  has no commit. The last commit of that code that was read stands for it (`_commit_in_use`), found by the code's name:
+  the repository in small letters, or the bundle's bytes. Only what spoke against an item counts then, also what this same
+  check had found. `Basis.commit_is_known` says which of the two it is. A new way to reach a check without a commit has to
+  call `_bring_back_code`. The yearly check does too: last year's package can have gone out with a no to an item's
+  question, and this year the answer is yes.
+- **The step never says "show it another way" for such an item**, because more proof does not clear it. It asks to make the
+  repository public, and after two tries names the other way out: the repository that the code is in now.
 - **To repeat a rare failure of the random-order test:** a seed alone is not the same twice, because readers run at once.
   Take the list of changes from the failure, force that order, and vary the seed for the details.
 - **An item keeps the title of the checklist it was judged by**, because this check's list may not have it.
