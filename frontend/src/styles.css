@@ -1209,11 +1209,18 @@ code {
   max-width: 40ch;
 }
 
+/* The two ends of a dialog, which send Tab round. Out of the flow, and never seen */
+.codaf-modal-edge {
+  position: fixed;
+  outline: none;
+}
+
 /* Command Palette Overlay */
 .codaf-palette-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 50;
+  /* As `.fp-overlay`: of two open dialogs, the one opened last is on top and has the keys (#503) */
+  z-index: 40;
   background: var(--scrim);
   -webkit-backdrop-filter: blur(6px) saturate(1.1);
   backdrop-filter: blur(6px) saturate(1.1);

@@ -10,13 +10,16 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from codaf.validation import package
 from codaf.validation.checklist import (
     CHECKLIST_DIR,
     TRACKS,
     Checklist,
     current_version,
     load_checklist,
+    load_ref,
 )
+from codaf.validation.readable import Terms
 
 ITEM = {
     "id": "connected.telemetry", "title": "t", "why": "w", "must_pass": True, "who": "app",
@@ -90,6 +93,16 @@ def test_load_returns_the_file_with_its_hash_and_refuses_an_unknown_one() -> Non
     for track, version in (("other", 1), ("../checklist", 1), ("mcpm", 99)):
         with pytest.raises(LookupError):
             load_checklist(track, version)
+
+
+@pytest.mark.parametrize("ref", [
+    "mcpm", "mcpm@", "mcpm@draft", "mcpm@-1", "mcpm@1.0", "mcpm@1@2", "mcpm@" + "9" * 5000, "",
+], ids=lambda ref: ref[:12])
+def test_a_name_without_a_version_number_is_no_checklist(ref: str) -> None:
+    """The one refusal its callers know. The pages of such a package then show ids (#503)."""
+    with pytest.raises(LookupError):
+        load_ref(ref)
+    assert package._terms({"checklist": {"id": ref, "sha256": ""}}) == Terms()
 
 
 # What each public guide requires, by the item that covers it. Read on 2026-12-27.
