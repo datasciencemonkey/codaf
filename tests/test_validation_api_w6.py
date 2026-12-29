@@ -374,7 +374,8 @@ def test_the_view_has_the_path_of_a_sent_package_only(state: str, shown: bool) -
     """From the row, so a package sent before #438 has it, also under its older name."""
     path = f"{OUTBOX}/c.zip"  # a send that failed leaves its path on the approved row
     now = dataclasses.replace(
-        _snapshot(answers=MUST, sent=shown), package={"state": state, "outbox_path": path}
+        _snapshot(answers=MUST, sent=shown),
+        package={"state": state, "outbox_path": path, "zip_sha256": "f" * 64},
     )
     now.validation.update(
         proposed_track=None, proposed_track_reason=None, expectations="x",
@@ -382,7 +383,8 @@ def test_the_view_has_the_path_of_a_sent_package_only(state: str, shown: bool) -
     )
     now.cycle.update(origin="first", started_at=NOW)
     now = dataclasses.replace(now, files=[], work=[], observations=[])
-    assert validations.validation_view(now).package_path == (path if shown else None)
+    view = validations.validation_view(now)
+    assert (view.package_path, view.package_sha256) == ((path, "f" * 64) if shown else (None, None))
 
 
 def _paused(seconds: int, *, since: int = 0) -> dict[str, Any]:
@@ -742,6 +744,7 @@ OF_ONE: list[tuple[str, str, Any]] = [
     ("PUT", "/told", {"check": 1, "told": True}),
     ("POST", "/check", None),
     ("GET", "/package", None),
+    ("GET", f"/package/content?sha256={'0' * 64}", None),
     ("POST", "/package/approve", {"manifest_sha256": "a" * 64}),
     ("POST", "/package/send", {"manifest_sha256": "a" * 64}),
     ("PUT", "/package/seen-secret", {"file_id": "demo1", "start_s": 1, "page": None,
