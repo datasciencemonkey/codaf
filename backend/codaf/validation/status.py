@@ -29,11 +29,13 @@ class Observation:
     subject: str
     observation: str
     evidence: Mapping[str, Any]
+    observed_at: Any = None
+    named_at: Any = None  # of the code: when it was last the code under review
 
     @classmethod
     def of(cls, row: Mapping[str, Any]) -> Observation:
         """From a stored row."""
-        return cls(**{name: row[name] for name in cls.__slots__})
+        return cls(**{name: row.get(name) for name in cls.__slots__})
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,9 +46,11 @@ class Basis:
     checked_files: frozenset[str]
     commit_sha: str | None
     user_agent_product: str | None
-    # False: the newest commit was not looked up yet, and ``commit_sha`` is the last one that was
-    # read (``record._commit_in_use``)
+    # False: the newest commit was not looked up yet, and ``commit_sha`` is the one that the answers
+    # about this code are from
     commit_is_known: bool = True
+    # The code named now (``code_of`` in the evidence of an answer about it)
+    code: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,8 +89,6 @@ def _is_current(obs: Observation, basis: Basis) -> bool:
         return False
     if obs.source in FILE_SOURCES:
         return obs.subject in basis.checked_files
-    if obs.source == "repo":
-        return obs.subject == basis.commit_sha
     if obs.source == "log":
         # The OpenSharing checks look at names a person chose, so they carry no User-Agent
         searched_for = obs.evidence.get("user_agent")
@@ -102,16 +104,42 @@ def counting(observations: Iterable[Observation], basis: Basis) -> list[Observat
     earlier failure. A file never replaces another file.
     """
     newest: dict[tuple[str, str, str], Observation] = {}
+    code: dict[str, list[Observation]] = {}
     for obs in sorted(observations, key=lambda o: o.observation_id):
-        if _is_current(obs, basis):
+        if not _is_current(obs, basis):
+            continue
+        if obs.source == "repo":
+            code.setdefault(obs.item_id, []).append(obs)
+        else:
             newest[obs.item_id, obs.source, "" if obs.source == "log" else obs.subject] = obs
-    # The partner went back to this code, and its newest commit is not known. What the check itself
-    # had found against an item stands, but an old yes proves nothing about a newer commit (#552)
-    return [
-        obs for obs in newest.values()
-        if basis.commit_is_known or obs.source != "repo" or obs.observation == "contradicts"
-        or obs.evidence.get("from_check")
-    ]
+    return [*newest.values(), *(
+        obs for answers in code.values() if (obs := _of_the_code(answers, basis)) is not None)]
+
+
+def _of_the_code(answers: Sequence[Observation], basis: Basis) -> Observation | None:
+    """The answer about the code that counts for one item. The one rule (#560): what the last code
+    that was read said against an item counts until the code named now was read for that item. So
+    it does not matter what that code is called, or why nobody could read it.
+
+    An answer about the commit named now counts, whatever it says. Without one, the last answer
+    about this code and the last one about any code count if they speak against the item: an old
+    yes proves nothing about code that was not read. Only while the newest commit is not looked up
+    yet, a yes that this check brought along for the same code still counts.
+    """
+    def last(answers: Iterable[Observation]) -> Observation | None:
+        return max(answers, default=None,
+                   key=lambda o: (o.named_at, o.observed_at, o.observation_id))
+
+    if basis.commit_is_known and (
+        exact := last(o for o in answers if o.subject == basis.commit_sha)
+    ):
+        return exact
+    known = [o for o in answers if o.evidence.get("code_of")]
+    same = last(o for o in known if o.evidence["code_of"] == basis.code)
+    for found in (same, last(known)):
+        if found and found.observation == "contradicts":
+            return found
+    return same if same and not basis.commit_is_known and same.evidence.get("from_check") else None
 
 
 def _answers(observations: Iterable[Observation], basis: Basis) -> dict[str, dict[str, set[str]]]:

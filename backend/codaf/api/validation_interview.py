@@ -7,7 +7,7 @@
 
 A save and a press name the card that was on the screen, by its ``digest``. The rules are in
 ``validation/interview_store.py``; refusals and the owner are as in ``api/validations.py``. Each
-change of the draft tells the open pages. Only a press that stored something wakes the runner.
+change of the draft tells the open pages. Only a press wakes the runner.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
 from pydantic import Field
 
 from codaf.api import _validation_signals as signals
@@ -24,8 +25,10 @@ from codaf.api.validations import (
     _at,
     _Body,
     _owner,
+    _refusal,
     _Route,
     _view,
+    _wake_runner,
 )
 from codaf.api.views import (
     InterviewLineView,
@@ -36,6 +39,7 @@ from codaf.api.views import (
 )
 from codaf.db.pool import request_db_connection
 from codaf.validation import interview_store
+from codaf.validation.file_checks import TAKEN_OUT
 from codaf.validation.interview import Line
 from codaf.validation.interview_store import Card, Interview
 from codaf.validation.record import RecordError
@@ -115,6 +119,18 @@ def _card(body: InterviewCardBody) -> Card:
     return Card(**body.model_dump(exclude={"digest"}))
 
 
+def _token_in_a_name(card: Interview) -> str:
+    """The words of the code are about a package, and there is none here. The card has the name
+    already masked."""
+    draft = card.talk.draft
+    names = [what for what, name in (
+        ("the partner name", draft.partner_name), ("the product name", draft.product_name),
+    ) if TAKEN_OUT in (name or "")]
+    where = " and ".join(names) or "a name"
+    return (f"{where[0].upper()}{where[1:]} {'have' if len(names) > 1 else 'has'} what looks like a"
+            " password or a token, so nothing was saved. Take it out, then accept again.")
+
+
 @router.get("", response_model=InterviewView)
 async def get_interview(validation_id: Id, request: Request) -> InterviewView:
     async with request_db_connection(request) as conn:
@@ -151,12 +167,20 @@ async def save_card(
 @router.post("/confirm", response_model=ValidationView)
 async def confirm_card(
     validation_id: Id, body: InterviewConfirmBody, request: Request
-) -> ValidationView:
+) -> ValidationView | JSONResponse:
     """The same press again, as after a reply that was lost, succeeds and changes nothing."""
     async with request_db_connection(request) as conn:
         assert conn is not None
-        if not await interview_store.confirm(
-            conn, validation_id, body.digest, new_check=body.new_check, owner=_owner(request)
-        ):
+        try:
+            stored = await interview_store.confirm(
+                conn, validation_id, body.digest, new_check=body.new_check, owner=_owner(request))
+        except RecordError as exc:
+            if exc.code != "secret_found":
+                raise
+            card = await interview_store.read(conn, validation_id, owner=_owner(request))
+            return _refusal(exc.code, words=_token_in_a_name(card))
+        if not stored:
+            # The wake of the first press can be lost with its reply, and then the work would wait
+            _wake_runner(request, "the owner pressed again")
             return await _view(conn, validation_id, request)
     return await _after_the_description(request, validation_id)

@@ -18,8 +18,9 @@ from codaf.db.migrations import VERSIONED_MIGRATIONS, run_migrations
 from codaf.validation import interview, package, readable, record
 from codaf.validation import interview_store as store
 from codaf.validation.checklist import current_version, load_checklist
-from codaf.validation.interview import Answer, Asked, Given, Talk, take
+from codaf.validation.interview import Answer, Asked, Given, Talk, demo_shows, take
 from codaf.validation.interview_store import Card
+from codaf.validation.interview_words import LIST_WORDS
 from test_unseen_list import DOES, TRACKS, Partner, case, files_api, rig  # noqa: F401 - fixtures
 from test_unseen_list import partner as partner  # noqa: PLC0414 - a fixture
 from test_validation_agent_w12 import TABLES as ALL_TABLES
@@ -169,12 +170,29 @@ async def test_a_token_is_masked_in_message_quote_and_description(
     kept = await store.read(db_conn, vid, owner=OWNER)
     first, second = (h.text for h in kept.talk.heard)
     assert first == f"We never use Genie. The key {GONE} is ours."
-    assert second.endswith("word") and "dapi" not in second and len(second) <= store.MAX_MESSAGE
+    assert GONE.startswith(second.rpartition("word ")[2])
+    assert "dapi" not in second and len(second) <= store.MAX_MESSAGE
     assert (await _facts(db_conn, vid))["uses_genie"] == (False, first)
     now = await record.get_validation(db_conn, vid, owner=OWNER)
     assert now.validation["expectations"] == kept.talk.described == f"It syncs with {GONE}"
     rows = await (await db_conn.execute("SELECT * FROM codaf.validation_interviews")).fetchall()
     assert "dapi" not in repr(rows) + await _dump(db_conn) + caplog.text
+
+
+async def test_a_long_message_with_few_spaces_is_kept(db_conn: Conn) -> None:
+    vid = await _new(db_conn)
+    limit = store.MAX_MESSAGE
+    long = {
+        "none": "x" * (limit + 500), "early": "We " + "x" * limit,
+        # The cut is in the middle of the token
+        "token": "x" * (limit - 21) + "/" + TOKEN + "." + "y" * 9, "words": "sync " * limit,
+    }
+    for turn, text in long.items():
+        await store.hear(db_conn, vid, turn, text, owner=OWNER)
+    kept = {h.turn_id: h.text for h in (await store.read(db_conn, vid, owner=OWNER)).talk.heard}
+    assert kept["none"] == long["none"][:limit] and kept["early"] == long["early"][:limit]
+    assert "dapi" not in kept["token"] and len(kept["token"]) > limit - 50
+    assert kept["words"].endswith("sync") and all(len(text) <= limit for text in kept.values())
 
 
 async def test_only_the_newest_messages_are_kept(db_conn: Conn) -> None:
@@ -267,9 +285,10 @@ async def test_confirm_stores_all_or_nothing(
     monkeypatch.undo()
     assert await _dump(db_conn) == before
     assert await store.read(db_conn, vid, owner=OWNER) == card
-    # A name that another validation has
-    await record.create_validation(
+    # A name that another validation of this type has
+    other = await record.create_validation(
         db_conn, partner_name="Acme", product_name="Taken", launched_by=OWNER)
+    await record.confirm_track(db_conn, other, "connected_isv", owner=OWNER)
     taken = await _fill(db_conn, vid, Card(product_name="Taken"))
     before = await _dump(db_conn)
     await _refused("validation_exists", store.confirm(db_conn, vid, taken.digest, owner=OWNER))
@@ -284,8 +303,87 @@ async def test_confirm_twice_is_one_plan(db_conn: Conn) -> None:
     assert await store.confirm(db_conn, vid, card.digest, owner=OWNER) is False
     assert (await _dump(db_conn), await store.read(db_conn, vid, owner=OWNER)) == before
     assert before[1].plan_number == 1
+    # What is only said since changes nothing that is stored
+    await store.hear(db_conn, vid, "t1", "Thanks", owner=OWNER)
+    assert await store.confirm(db_conn, vid, card.digest, owner=OWNER) is False
     # An answer that changed elsewhere since: the old card is no longer what is stored
     await record.set_fact(db_conn, vid, "uses_genie", True, owner=OWNER)
+    await _refused("card_changed", store.confirm(db_conn, vid, card.digest, owner=OWNER))
+
+
+async def test_each_accept_ends_the_talk(db_conn: Conn) -> None:
+    vid = await _new(db_conn)
+    await _press(db_conn, vid, _filled())
+    stored = await _facts(db_conn, vid)
+    for again in ("start", "start", "edit"):
+        if again == "start":
+            assert (await store.start(db_conn, vid, owner=OWNER)).state == "talking"
+        else:
+            await _fill(db_conn, vid, Card())
+        await _press(db_conn, vid)
+        assert not await _press(db_conn, vid)
+        now = await store.read(db_conn, vid, owner=OWNER)
+        assert (now.state, now.plan_number, now.changes) == ("confirmed", 1, ())
+    assert await _facts(db_conn, vid) == stored
+
+
+@pytest.mark.parametrize(("name", "track", "taken"), [
+    ("New", "mcpm", False), ("Old", "connected_isv", False), ("New", "connected_isv", True)])
+async def test_a_new_name_with_a_new_type_is_compared_as_a_pair(
+    db_conn: Conn, name: str, track: str, taken: bool
+) -> None:
+    """The other validation has the new name with the old type, the old name with the new type, or
+    just what this one wants to be."""
+    other, vid = [await record.create_validation(
+        db_conn, partner_name="Acme", product_name=n, launched_by=OWNER) for n in (name, "Mine")]
+    await record.confirm_track(db_conn, other, track, owner=OWNER)
+    await record.confirm_track(db_conn, vid, "mcpm", owner=OWNER)
+    if name == "Old":
+        await _press(db_conn, vid, Card(description="It syncs", product_name="Old"))
+    card = await _fill(db_conn, vid, _filled(product_name="New"))
+    before = await _dump(db_conn)
+    if taken:
+        await _refused("validation_exists", store.confirm(db_conn, vid, card.digest, owner=OWNER))
+        assert await _dump(db_conn) == before
+        return
+    assert await store.confirm(db_conn, vid, card.digest, owner=OWNER)
+    now = (await record.get_validation(db_conn, vid, owner=OWNER)).validation
+    assert (now["product_name"], now["track"]) == ("New", "connected_isv")
+
+
+async def test_a_name_with_a_token_is_not_replaced_by_the_mask(db_conn: Conn) -> None:
+    vid = await record.create_validation(
+        db_conn, partner_name="Acme", product_name=f"Sync {TOKEN}", launched_by=OWNER)
+    card = await _fill(db_conn, vid, _filled())
+    assert card.talk.draft.product_name == f"Sync {GONE}"
+    before = await _dump(db_conn)
+    await _refused("secret_found", store.confirm(db_conn, vid, card.digest, owner=OWNER))
+    assert await _dump(db_conn) == before
+    # And one that is typed on the card
+    typed = await _fill(db_conn, vid, Card(product_name=f"Other {TOKEN}"))
+    await _refused("secret_found", store.confirm(db_conn, vid, typed.digest, owner=OWNER))
+    assert await _press(db_conn, vid, Card(product_name="Sync"))
+    now = await record.get_validation(db_conn, vid, owner=OWNER)
+    assert now.validation["product_name"] == "Sync"
+
+
+@pytest.mark.parametrize("talked", [False, True])
+@pytest.mark.parametrize("what", ["description", "names", "user_agent"])
+async def test_an_old_card_after_a_field_changed_elsewhere(
+    db_conn: Conn, what: str, talked: bool
+) -> None:
+    vid = await _new(db_conn)
+    card = await _fill(db_conn, vid, _filled(user_agent="Acme_Sync/1.2"))
+    assert await store.confirm(db_conn, vid, card.digest, owner=OWNER)
+    if what == "description":
+        await record.confirm_expectations(db_conn, vid, "It copies views", owner=OWNER)
+    elif what == "names":
+        async with record._tx(db_conn) as conn:
+            await record.set_names(conn, vid, "Acme", "Other", owner=OWNER)
+    else:
+        await record.set_user_agent(db_conn, vid, "Acme_Other", owner=OWNER)
+    if talked:  # the draft is saved again, beside what is stored now
+        await store.hear(db_conn, vid, "t1", "Thanks", owner=OWNER)
     await _refused("card_changed", store.confirm(db_conn, vid, card.digest, owner=OWNER))
 
 
@@ -299,6 +397,20 @@ async def test_two_presses_at_the_same_moment_are_one(pool: Any) -> None:  # noq
     assert (await store.read(pool, vid, owner=OWNER)).plan_number == 1
 
 
+@pytest.mark.parametrize("does", [{"has_users"}, {"uses_jdbc", "writes_data"}])
+async def test_the_same_edit_again_is_no_error(db_conn: Conn, does: set[str]) -> None:
+    """A double click, or the reply was lost. Also where a yes made another unticked line a yes."""
+    vid = await _new(db_conn)
+    old = (await store.read(db_conn, vid, owner=OWNER)).digest
+    card = _filled(does=does, description=f"It syncs {TOKEN}", user_agent="Acme_Sync/1.2")
+    saved = await store.edit(db_conn, vid, old, card, owner=OWNER)
+    assert saved.digest != old
+    assert await store.edit(db_conn, vid, old, card, owner=OWNER) == saved
+    for other in (replace(card, description="Other"), replace(card, choices={"is_bi": "yes"})):
+        await _refused("card_changed", store.edit(db_conn, vid, old, other, owner=OWNER))
+    assert await store.read(db_conn, vid, owner=OWNER) == saved
+
+
 async def test_an_old_card_is_refused(db_conn: Conn, monkeypatch: pytest.MonkeyPatch) -> None:
     vid = await _new(db_conn)
     await _upload(db_conn, vid, "demo1")
@@ -307,8 +419,8 @@ async def test_an_old_card_is_refused(db_conn: Conn, monkeypatch: pytest.MonkeyP
     async def refused() -> None:
         nonlocal seen
         before = await _dump(db_conn)
-        for call in (store.confirm(db_conn, vid, seen.digest, owner=OWNER),
-                     store.edit(db_conn, vid, seen.digest, Card(), owner=OWNER)):
+        for call in (store.confirm(db_conn, vid, seen.digest, owner=OWNER), store.edit(
+                db_conn, vid, seen.digest, Card(description="Other words"), owner=OWNER)):
             await _refused("card_changed", call)
         assert await _dump(db_conn) == before
         new = await store.read(db_conn, vid, owner=OWNER)
@@ -321,7 +433,8 @@ async def test_an_old_card_is_refused(db_conn: Conn, monkeypatch: pytest.MonkeyP
     await _says(db_conn, vid, "t1", "We use Lakebase.", Given(
         "uses_lakebase", "yes", "We use Lakebase"))
     await refused()
-    await record.propose_points(db_conn, "demo1", [{"start_s": 5, "what": "It uses JDBC"}])
+    await record.propose_points(
+        db_conn, "demo1", [{"start_s": 5, "what": "It connects to Databricks with JDBC"}])
     await refused()
     monkeypatch.setattr(interview, "LIST_WORDS", {
         **interview.LIST_WORDS, "is_bi": "Show other words"})
@@ -460,8 +573,8 @@ async def test_a_no_against_the_video_is_shown_to_both_and_stands(db_conn: Conn)
     await _upload(db_conn, vid, "demo1")
     await record.propose_points(db_conn, "demo1", [
         {"start_s": 134, "what": "A user asks a question in plain words", "evidence": "Ask"},
-        {"start_s": 200, "what": "It shows a dashboard", "evidence": "Jobs, Lakebase"},
-        {"start_s": 210, "what": "It connects without JDBC", "evidence": ""}])
+        {"start_s": 200, "what": "It reads a metric view", "evidence": "Jobs, Lakebase"},
+        {"start_s": 210, "what": "It connects to Databricks without JDBC", "evidence": ""}])
     await store.start(db_conn, vid, owner=OWNER)
     now = await record.get_validation(db_conn, vid, owner=OWNER)
     ask = now.points[0]["point_id"]
@@ -475,13 +588,13 @@ async def test_a_no_against_the_video_is_shown_to_both_and_stands(db_conn: Conn)
     assert (line["uses_genie"].quote, line["uses_genie"].file_id, line["uses_genie"].at_s) == (
         "We never use Genie", "demo1", 134)
     # And what the words of a moment say, for a line that nobody mentioned
-    assert (line["is_bi"].file_id, line["is_bi"].at_s) == ("demo1", 200)
+    assert (line["uses_metric_views"].file_id, line["uses_metric_views"].at_s) == ("demo1", 200)
     # Not what a menu names, or what the demo says no to
     assert line["uses_lakebase"].at_s is None and line["uses_jdbc"].at_s is None
     assert await store.confirm(db_conn, vid, card.digest, owner=OWNER)
     facts = await _facts(db_conn, vid)
     assert facts["uses_genie"] == (False, "We never use Genie")
-    assert facts["is_bi"] == (False, IN_THE_LIST)
+    assert facts["uses_metric_views"] == (False, IN_THE_LIST)
 
     async def said() -> list[str]:
         now = await record.get_validation(db_conn, vid, owner=OWNER)
@@ -494,9 +607,9 @@ async def test_a_no_against_the_video_is_shown_to_both_and_stands(db_conn: Conn)
 
     # The same No in other words keeps what the talk found
     await record.set_fact(db_conn, vid, "uses_genie", False, "We never use Genie", owner=OWNER)
-    bi = f"{IN_THE_LIST}. The demo seems to show it: Demo: demo1.bin, at 3:20"
+    views = f"{IN_THE_LIST} The demo seems to show it: Demo: demo1.bin, at 3:20"
     assert await said() == [
-        bi, "We never use Genie. The demo seems to show it: Demo: demo1.bin, at 2:14"]
+        "We never use Genie. The demo seems to show it: Demo: demo1.bin, at 2:14", views]
     # A new check has a copy of the clip
     await record.open_resubmit(db_conn, vid, owner=OWNER)
     assert len(await said()) == 2
@@ -505,7 +618,7 @@ async def test_a_no_against_the_video_is_shown_to_both_and_stands(db_conn: Conn)
     # The partner says that this moment is something else
     await record.update_point(
         db_conn, vid, now.points[0]["point_id"], state="dismissed", owner=OWNER)
-    assert await said() == [bi]
+    assert await said() == [views]
     # Without the clip there is nothing to show, on the card either
     (clip,) = now.files
     await record.remove_file(db_conn, vid, clip["file_id"], owner=OWNER)
@@ -518,6 +631,81 @@ async def test_a_no_against_the_video_is_shown_to_both_and_stands(db_conn: Conn)
     assert await said() == [
         "We never use Genie. The demo seems to show it: Demo: demo2.bin, at 0:07"]
     assert (await _facts(db_conn, vid)) == facts
+
+
+def _moment(title: str, detail: str | None = None, **given: Any) -> dict[str, Any]:
+    return {"title": title, "detail": detail, "evidence_text": None, "state": "proposed",
+            "file_id": "demo1", "start_s": 5, "clip_withdrawn": False, **given}
+
+
+def _against(*points: dict[str, Any]) -> set[str]:
+    return {fact for fact in LIST_WORDS if demo_shows(fact, points)}
+
+
+@pytest.mark.parametrize("title", [
+    "A dashboard in Acme Sync shows the status of each sync",
+    "Mosaic AI is listed in the left menu",
+    "The new table is visible in Catalog Explorer",
+    "Genie is turned off", "Genie is disabled", "Genie is off", "Genie is absent",
+    "Acme skips Genie", "Acme replaces Genie with its own chat",
+    "The presenter is sharing the screen", "Login page of Salesforce",
+    "Acme calls the Salesforce API", "The connection uses TLS encryption",
+    # And more that an honest demo shows
+    "Genie is listed in the left menu", "Genie answers a question, but Acme has its own chat",
+    "Genie answers a question. It is turned off in Acme", "Genie would answer a question",
+    "Genie answers a question. The next slide shows Acme with Genie disabled",
+    "Genie answers a question. It is not part of Acme",
+    "Genie answers a question. Acme has its own chat in place of Genie",
+    "It connects to Oracle with JDBC", "It reads an Iceberg table", "Lakebase is in the menu",
+    "It does not connect to Databricks with JDBC", "A competitor connects to Databricks with JDBC",
+    "The table arrived with Delta Sharing", "A SQL query runs in the staging workspace",
+    "A Python job writes a report", "The CLI prints the monitoring data",
+])
+def test_an_honest_demo_accuses_nobody(title: str) -> None:
+    assert _against(_moment(title)) == set()
+    assert _against(_moment("Acme at work", title)) == set()
+
+
+@pytest.mark.parametrize(("title", "fact"), [
+    ("Genie answers a question about sales", "uses_genie"),
+    ("A user asks Genie a question.", "uses_genie"),
+    ("The app shows an answer from Genie", "uses_genie"),
+    ("Genie One answers a question", "uses_genie_one"),
+    ("The app stores its settings in Lakebase", "uses_lakebase"),
+    ("The app connects to Databricks through JDBC", "uses_jdbc"),
+    ("It connects to a SQL warehouse with the ODBC driver", "uses_sql"),
+    ("It reads a table through the Iceberg REST Catalog", "uses_iceberg"),
+    ("The app reads a metric view", "uses_metric_views"),
+    ("A customer shares a table with OpenSharing", "embeds_sharing"),
+    ("A customer shares a table through Delta Sharing", "embeds_sharing"),
+])
+def test_what_the_demo_plainly_shows(title: str, fact: str) -> None:
+    assert _against(_moment(title)) == {fact} == _against(_moment("Acme at work", title))
+
+
+@pytest.mark.parametrize("given", [
+    {"clip_withdrawn": True}, {"clip_withdrawn": None}, {"state": "dismissed"},
+    {"file_id": None}, {"start_s": None},
+])
+def test_a_moment_that_no_longer_counts_shows_nothing(given: dict[str, Any]) -> None:
+    gone, good = (_moment("Genie answers a question", **g) for g in (given, {"start_s": 9}))
+    assert demo_shows("uses_genie", [gone]) is None
+    assert demo_shows("uses_genie", [gone, good]) == good
+
+
+async def test_a_new_moment_beside_a_no_keeps_its_reason(db_conn: Conn) -> None:
+    vid = await _new(db_conn)
+    await _press(db_conn, vid, _filled())
+    old = "Confirmed in the list before the demo script, 2026-01-02."
+    await record.set_fact(db_conn, vid, "uses_genie", False, old, owner=OWNER)
+    await _upload(db_conn, vid, "demo1")
+    await record.propose_points(db_conn, "demo1", [{"start_s": 9, "what": "A user asks for it"}])
+    now = await record.get_validation(db_conn, vid, owner=OWNER)
+    await _says(db_conn, vid, "t1", "Look.", Given(
+        "uses_genie", "yes", "asks for it", now.points[0]["point_id"]))
+    assert await _press(db_conn, vid)
+    fact = (await record.get_validation(db_conn, vid, owner=OWNER)).facts["uses_genie"]
+    assert (fact["value"], fact["reason"], fact["shown_at_s"]) == (False, old, 9)
 
 
 async def test_what_only_the_demo_said_goes_with_its_clip(db_conn: Conn) -> None:

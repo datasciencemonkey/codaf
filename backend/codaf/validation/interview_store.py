@@ -27,7 +27,7 @@ from psycopg.types.json import Jsonb
 from codaf.db.pool import DbTarget
 from codaf.validation import plan_number, record
 from codaf.validation.checklist import Checklist, current_version, load_checklist
-from codaf.validation.file_checks import without_secrets
+from codaf.validation.file_checks import TAKEN_OUT, without_secrets
 from codaf.validation.interview import (
     Answer,
     Asked,
@@ -111,11 +111,14 @@ def _clean(text: str | None) -> str | None:
 
 
 def _message(text: str) -> str:
-    """A message to keep. It is cut between two words: half a token would not be found."""
-    if len(text) > MAX_MESSAGE:
-        head = text[:MAX_MESSAGE]
-        text = head[:max(head.rfind(" "), head.rfind("\n"), 0)]
-    return _clean(text) or ""
+    """A message to keep. Masked before it is cut: half a token would not be found. The cut is
+    between two words, or a "nothing" could end as a "no", if there is a space close by."""
+    text = _clean(text) or ""
+    if len(text) <= MAX_MESSAGE:
+        return text
+    head = text[:MAX_MESSAGE]
+    end = max(head.rfind(" "), head.rfind("\n"))
+    return (head[:end] if end > MAX_MESSAGE - 200 else head).strip()
 
 
 def _clean_talk(talk: Talk) -> Talk:
@@ -314,10 +317,13 @@ async def _save(
     }
     names = ", ".join(row)
     await conn.execute(
-        f"INSERT INTO codaf.validation_interviews (validation_id, team_id, launched_by,"  # noqa: S608 - names from this file
+        f"INSERT INTO codaf.validation_interviews AS i (validation_id, team_id, launched_by,"  # noqa: S608 - names from this file
         f" factory_id, {names}) VALUES (%s, %s, %s, %s{', %s' * len(row)})"
         f" ON CONFLICT (validation_id) DO UPDATE SET"
-        f" {', '.join(f'{name} = EXCLUDED.{name}' for name in row)}, updated_at = NOW()",
+        f" {', '.join(f'{name} = EXCLUDED.{name}' for name in row)}, updated_at = NOW()"
+        # Something was changed elsewhere, so the card that was accepted is not what is stored
+        + ("" if "confirmed_digest" in row else ", confirmed_digest = CASE WHEN i.base"
+           " = EXCLUDED.base THEN i.confirmed_digest END"),
         (*(now.validation[k] for k in ("validation_id", "team_id", "launched_by", "factory_id")),
          *row.values()),
     )
@@ -367,13 +373,17 @@ async def edit(
     db: DbTarget, validation_id: str, digest: str, card: Card, *, owner: str
 ) -> Interview:
     """The partner changed the card. Nothing is stored: they see the card again and press then.
-    ``card_changed`` if it is another card than the one they changed."""
+    ``card_changed`` if it is another card than the one they changed, unless it has all of this
+    already: they pressed twice, or the reply was lost."""
     async with record._tx(db) as conn:
         found = await _open(conn, validation_id, owner)
         before = found.interview
+        edited = _edited(before, card)
         if digest != before.digest:
+            if edited == before.talk:
+                return before
             raise RecordError("card_changed")
-        await _save(conn, found.now, _edited(before, card), state="ready")
+        await _save(conn, found.now, edited, state="ready")
         return (await _open(conn, validation_id, owner)).interview
 
 
@@ -411,7 +421,9 @@ def _edited(before: Interview, card: Card) -> Talk:
     for fact, other in FOLLOWS_YES.items():
         # Who loads data touches data, though only the first was ticked
         if fact in answers and answers[fact].value == "yes" and card.choices.get(other) == "no":
-            answers[other] = Answer("yes", "card", None, None, None, at)
+            kept = draft.answers.get(other)
+            answers[other] = kept if kept is not None and kept.value == "yes" else Answer(
+                "yes", "card", None, None, None, at)
     return replace(
         talk, draft=replace(draft, **fields, answers=answers, hints=hints),
         described=fields.get("description", talk.described))
@@ -432,8 +444,11 @@ async def confirm(
     async with record._tx(db) as conn:
         found = await _open(conn, validation_id, owner)
         now, interview, row = found.now, found.interview, found.row
-        if row is not None and digest == row["confirmed_digest"] and (
-            digest != interview.digest or not interview.changes
+        # After "start" or an edit the same card is a new press, which ends the talk
+        if (
+            row is not None and row["state"] == "confirmed" and row["base"] == _base(now)
+            and digest == row["confirmed_digest"]
+            and (digest != interview.digest or not interview.changes)
         ):
             return False  # it is stored. The card can look different since, as it says where from
         if digest != interview.digest:
@@ -441,16 +456,20 @@ async def confirm(
         draft, said = interview.talk.draft, now.validation
         if interview.summary.missing or draft.description is None or draft.track is None:
             raise RecordError("draft_incomplete")
+        if TAKEN_OUT in f"{draft.partner_name} {draft.product_name}":
+            raise RecordError("secret_found")  # the words that stand for a token are no name
         if not now.is_open and new_check:
             await record.open_resubmit(conn, validation_id, owner=owner)
         names = draft.partner_name or "", draft.product_name or ""
-        if names != (said["partner_name"], said["product_name"]):
+        renamed = names != (said["partner_name"], said["product_name"])
+        if renamed and draft.track == said["track"]:
             await record.set_names(conn, validation_id, *names, owner=owner)
         # Before the type, which ends the look for a proposal of one that this starts
         if draft.description != said["expectations"]:
             await record.confirm_expectations(
                 conn, validation_id, draft.description, owner=owner)
-        await record.confirm_track(conn, validation_id, draft.track, owner=owner)
+        await record.confirm_track(
+            conn, validation_id, draft.track, names=names if renamed else None, owner=owner)
         await _store_answers(conn, validation_id, interview, now, owner)
         if draft.user_agent and draft.user_agent != said["user_agent_product"]:
             await record.set_user_agent(conn, validation_id, draft.user_agent, owner=owner)

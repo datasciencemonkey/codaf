@@ -24,7 +24,7 @@ Code: `no_longer_counts` in `backend/codaf/validation/compared.py`, `_earlier_co
   answers of an earlier upload to the new file (`compared.from_same_bytes`). `from_file` in the evidence says so. After
   that the file is like any other: only other words, another reader or "Check everything again" ask once more. With
   another description or reader since, only what spoke against an item comes back, until it is asked again.
-  - A code bundle goes by its commit: `_bring_back_code` does it, and does not ask again what it brings back for one.
+  - A code bundle goes by its bytes (`_CODE_OF`), and what a check before said about it is not asked again.
   - A demo gets its moments back too, with what the partner said to each. An answer stays about the moments it was given
     with (`_taken_over`): the same set confirmed again asks nobody, another set is compared again. If they have to be read again,
     `moments_to_come` holds the answer until they are confirmed: the first moments are no new question, a later change is.
@@ -36,18 +36,28 @@ Code: `no_longer_counts` in `backend/codaf/validation/compared.py`, `_earlier_co
   - To test it, use a reader that says no once and then yes (`Fickle`). One that always says the same cannot show the fault.
 - **A type changed and changed back can leave no check of the other type.** `confirm_track` uses a check without
   answers again. So the reason comes from `track_confirmed_at`, not from the checklists of the checks.
-- **Going back to earlier code brings back what a check before found against an item at that commit** (`_bring_back_code` in
-  `record.py`, #513). A new check copies only the answers that count as it opens, and those about code that was changed in
-  between do not. They come back once the commit is known, and are asked again (`ask_again`). What spoke for an item does
-  not come back: in a yearly check that failed to look, last year's yes would prove the item.
-- **The newest commit may never be known (#552).** A repository that is gone fails its look-up for good, and then the check
-  has no commit. The last commit of that code that was read stands for it (`_commit_in_use`), found by the code's name:
-  the repository in small letters, or the bundle's bytes. Only what spoke against an item counts then, also what this same
-  check had found. `Basis.commit_is_known` says which of the two it is. A new way to reach a check without a commit has to
-  call `_bring_back_code`. The yearly check does too: last year's package can have gone out with a no to an item's
-  question, and this year the answer is yes.
-- **More proof does not clear such an item.** Its code has to be read again, from a public repository. Since #567 no step
-  asks for that and it stops no send.
+- **One rule for the code (#560):** what the last code that was read said against an item counts until the code named now
+  was read for that item. The name of that code, and why nobody could read it, do not matter. `status._of_the_code` is
+  the only place that decides it. An answer of this check about the commit named now decides alone. Without one, the last
+  answer about the same code and the last one about any code both count, if they speak against the item.
+  - **Never copy or "bring back" such a finding where code is named, a check starts or a type changes.** Three faults of this
+    kind (#551, #552, #560) were each a place that forgot to. `record._with_the_code_before` reads the answers of all
+    checks each time. A copy counts only for the same commit.
+  - **An item, not a check, is read.** A review that stopped half way counts for the items that it answered. An answer that
+    cannot be used is no reading.
+  - **"The last code" is the one that was named last, not the one with the newest answer** (`_NAMED_AT`). Going back to code
+    may ask no model again. The look-up row says when. Where naming code leaves nothing to look at, `_note_named` keeps a
+    cancelled row for it. A yes is only about the check that has it.
+  - **Which code** is the repository in small letters, or the bytes of a bundle. A removed bundle says nothing any more, so
+    what a repository said before it counts again.
+  - **A yes proves nothing about code that was not read.** One exception: this check brought it along for the same code, and
+    the look-up of the newest commit has not worked (yet).
+  - **A mistake in the name is put right by correcting it.** Naming the same repository again gives up a commit that does
+    not exist (`set_source`).
+  - `compared.of_older_code` says which answers are about other code than the one named now. The package gives those a
+    `commit_sha` of their own. They hold no yearly date if no code is named (`never_looked_at`).
+- **None of it holds a send, and no step asks for code (#567).** The item, the score and the first row of the page for
+  Databricks show it. The place of a finding names its commit if that is not the code named now.
 - **To repeat a rare failure of the random-order test:** keep the seed and the list of changes. A seed alone is not the same
   twice, because readers run at once. Force that order, and vary the seed for the details.
 - **Then ask: could the partner send in that state?** One such failure looked like a detail of the words, and was a known
