@@ -40,6 +40,7 @@ from codaf.validation import (
     record,
     repo_source,
     review,
+    runner,
 )
 from codaf.validation.file_checks import CheckedFile
 from codaf.validation.gateway import PermanentFailure, TemporaryFailure
@@ -163,6 +164,12 @@ class World:
         assert now.checklist is not None
         await self.told(now)
         await self.known(now)
+        # The runner's SQL guard and the rule over the snapshot say the same (#513)
+        live = await self.case.sql(
+            "SELECT w.work_id FROM codaf.validation_work w JOIN codaf.validation_cycles c"  # noqa: S608
+            f" USING (cycle_id) WHERE c.cycle_id = %s AND {runner._LIVE}", now.cycle["cycle_id"])
+        assert {i for i, in live} == {
+            w["work_id"] for w in now.work if now.is_open and compared.goes_on(now, w["input"])}
         read: list[tuple[str, str, str, str | None]] = []  # source, subject, what is read, agent
         for f in now.files:
             if f["state"] == "checked":

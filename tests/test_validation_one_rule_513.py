@@ -370,6 +370,8 @@ async def test_what_no_longer_counts_holds_nobody_up(
     asked for a sign-in, for something that nobody needs any more."""
     vid = await _ready(db_conn)
     await db_conn.execute("DELETE FROM codaf.validation_work")
+    if state == "waiting":  # a sign-in is asked for while something is still to be shown
+        await db_conn.execute("DELETE FROM codaf.validation_observations")
 
     async def step() -> str:
         now = await record.get_validation(db_conn, vid, owner=OWNER)
@@ -386,7 +388,7 @@ async def test_what_no_longer_counts_holds_nobody_up(
             await db_conn.execute("UPDATE codaf.validation_work SET state = 'waiting',"
                                   " waiting_for = 'owner', leader_epoch = NULL")
         assert await step() == free, kind
-    await _row(db_conn, vid, "w", "log_check", "running", user_agent=AGENT, item_ids=[FORMAT])
+    await _row(db_conn, vid, "w", "log_check", state, user_agent=AGENT, item_ids=[FORMAT])
     assert await step() != free
 
 
