@@ -1,4 +1,4 @@
-import { act, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi } from "../api/fake";
@@ -6,7 +6,6 @@ import { noEvidence, type FakeValidation } from "../api/fake/validations.fake";
 import { FloorShell } from "../floor/FloorShell";
 
 // An item that applies only because nobody answered its question (#455)
-configure({ asyncUtilTimeout: 3000 });
 
 const TABLES = "connected.uc.managed_tables";
 const QUESTION = "Does the product load data into Databricks?";
