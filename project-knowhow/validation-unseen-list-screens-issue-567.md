@@ -14,8 +14,8 @@ Tests: `unseenList.test.tsx` and the validation journey. The server's half: `uns
 - **A press sends the digest of the lines that are drawn.** Lines and digest are of one view. A list that changes under the
   reader says so, and a refused press reads the page again and keeps what was taken out.
 - **A press names every line,** also those that were left out before and are not drawn.
-- **Approve on a phone:** all but the list stays within two screens (1688 px). A line is about 50 px. With the words of
-  2026-12-29, Approve ended at 1345 px with 4 lines, 1881 with 12, 2513 with 28 and 3195 with 42.
+- **Approve on a phone:** all but the list stays within two screens (1688 px). A line is about 70 px. With the words of
+  2026-12-29, Approve ends at 1385 px with 4 lines, 1575 with 7, 2001 with 12, 3033 with 28 and 3935 with 42.
 - **No list does not mean that everything was seen.** With a file that was not compared, "Your checks" stands under the step
   with the reason, also after the approval.
 - **On the real server the list is empty in a test whose readers give no usable answer,** because nobody looked. The journey

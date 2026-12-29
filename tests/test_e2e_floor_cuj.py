@@ -2507,7 +2507,8 @@ def _the_fullest_review_fits(page: Any, pg_dsn: str, shot: Any) -> None:
         page.get_by_text("1 copied question has no answer yet.").wait_for()
         # Every line of the list is in sight (#567): nobody can say yes to one that is folded away.
         # So it is as long as its lines are, and all the rest stays within the two screens. A usual
-        # list has 7 to 15 lines of about 60 px: with 13 of them Approve ends in the third screen.
+        # list has 7 to 15 lines of about 70 px: with 13 of them Approve ends near the end of
+        # the third screen here, where all else is as full as it can be.
         asked = page.get_by_role("region", name=_UNSEEN)
         before = page.viewport_size
         page.set_viewport_size({"width": 390, "height": 844})
