@@ -35,7 +35,7 @@ function FileRow({ file }: { file: ValidationFile }) {
         </p>
         {seen.length > 0 && (
           <p className="fp-val-note">
-            <strong>This file seems to show {seen[0].looks_like}{placeIn(seen[0]).replace(/,$/, "")}{seen.length > 1 && `, and ${seen.length - 1} more like it`}.</strong> {IF_REAL} If it is not a real one, you can say so where you approve the package.
+            <strong>This file seems to show {seen[0].looks_like}{placeIn(seen[0]).replace(/,$/, "")}{seen.length > 1 && `, and a password or a token in ${seen.length - 1} more ${seen.length === 2 ? "place" : "places"}`}.</strong> {IF_REAL} If it is not a real one, you can say so where you approve the package.
           </p>
         )}
         <Outcome error={error} />
