@@ -13,8 +13,8 @@ Tests: `unseenList.test.tsx` and the validation journey. The server's half: `uns
 - **The page notes what is said yes to before it saves,** because the stream can bring the new package before the answer does.
 - **A press sends the list that the partner began to read,** its lines and its digest (`begun`), and not the one on screen. The
   lines follow the page, so one can come in the moment before the press. The server then refuses it, the page shows the new
-  list with "New" at the new lines, and the next press counts. Only after 0.4 s (`ON_ITS_WAY_MS`): React runs an effect in the
-  same task as the commit, so without the wait a press that was on its way still counted in Chrome.
+  list with "New" at the new lines, and the next press counts. Only after 0.4 s (`ON_ITS_WAY_MS`), so that a
+  press on its way when the refusal brings the new list is refused too.
 - **A list in a newly drawn step is read anew.** When files are compared again the page leaves the review step and comes back.
 - **A lost reply is not a "no".** With no answer (status 0 or 5xx) and the lines gone, the page says that it may have been saved.
 - **`changedBesides` knows what a yes does to a status:** open and unclear become claimed, and nothing else moves (`status.py`).
