@@ -20,6 +20,12 @@
   margin: var(--space-4) 0 0;
 }
 
+/* Beside words of more than one line the button keeps to one */
+.fp-val-toast > .fp-text-btn {
+  flex: none;
+  white-space: nowrap;
+}
+
 .fp-val-head {
   display: grid;
   grid-template-columns: 120px minmax(0, 1fr);

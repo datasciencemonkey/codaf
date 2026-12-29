@@ -14,6 +14,7 @@ import dataclasses
 import hashlib
 import json
 import random
+import re
 import secrets
 import zlib
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -40,6 +41,7 @@ from codaf.validation import (
     record,
     repo_source,
     review,
+    rewording,
     runner,
 )
 from codaf.validation.file_checks import CheckedFile
@@ -226,6 +228,44 @@ class World:
         return now
 
 
+    async def offered(self) -> None:
+        """Whatever the step asks for, the page has it, and it does something (#531). What the
+        page draws from these fields is held by ``frontend/src/validation/offers.test.tsx``."""
+        now = await self.case.now()
+        view = validation_view(now)
+        step, state = view.next_step, {w["state"] for w in now.work}
+        item = next((i for i in view.items if i.item_id == step.item_id), None)
+        said = f"{view.stage}, {step.code}: {step.text} (note: {view.check_note})"
+        # A press on "Check again" or "Check my logs". None: something goes on or waits to
+        would = record.check_would(now)
+        if re.search("check again", step.text, re.IGNORECASE):  # the note takes the button's place
+            assert view.check_note is None and now.is_open, said
+            assert would is None and state & {"waiting", "ready", "running"} or would, said
+        if "check your logs" in step.text:
+            assert item is not None and any("log" in g for g in item.unmet) or (
+                item is not None and any(e.source == "log" for e in item.evidence)), said
+            assert would is None or "log_check" in would, said
+        if "check your latest code" in step.text:
+            assert item is not None and view.cycle.repo and any(
+                e.source == "repo" for e in item.evidence), said
+        there = {
+            # The page asks about these only (#532)
+            "confirm_points": any(p.state == "proposed" and p.source == "demo"
+                                  and not p.clip_withdrawn for p in view.points),
+            "answer_question": item and any(f.fact_id == step.fact_id for f in view.facts),
+            "answer_databricks": any(
+                q.question_id == step.question_id for q in view.questions or []),
+            "prove_item": item and item.status in (
+                "open", "unclear", "shown", "partly", "claimed"),
+            "fix_item": item and any(e.answer == "contradicts" for e in item.evidence),
+            "review_facts": bool(view.facts), "review_package": view.can_send,
+            "send_package": view.can_send,
+        }
+        assert there.get(step.code, True), said
+        assert "logs was" not in step.text, said
+        if step.code.startswith("wait_for_") and now.is_open:
+            assert state & {"ready", "running", "waiting"}, said
+
     def four_states(self, now: record.Snapshot) -> None:
         """Yes, no, not answered, removed (#532): one of a removed clip is not asked about."""
         for p in now.points:
@@ -320,6 +360,10 @@ def _commit(source: str) -> str:
 def _hashed(item: str, what: str) -> str:
     said = zlib.crc32(f"{item}|{what}".encode()) % 7
     return "contradicts" if said == 0 else "supports" if said < 5 else "not_found"
+
+
+async def _small(before: str, after: str) -> Any:
+    return "small"
 
 
 def _status(now: record.Snapshot, item: str) -> str:
@@ -905,10 +949,11 @@ async def test_any_order_ends_like_comparing_everything_at_once(
         case.vid = await record.create_validation(
             case.db, partner_name="Acme", product_name=f"P{seed}", launched_by=OWNER)
         did: list[str] = []
+        small = roll.random() < 0.5
 
         async def change(
             when: str = "between", what: str | None = None, roll: random.Random = roll,
-            did: list[str] = did,
+            did: list[str] = did, small: bool = small,
         ) -> None:
             now = await case.now()
             what = what or roll.choice(
@@ -948,6 +993,9 @@ async def test_any_order_ends_like_comparing_everything_at_once(
                 elif what == "words":
                     await record.confirm_expectations(
                         case.db, case.vid, roll.choice(("It syncs", "It shares")), owner=OWNER)
+                    if small:  # the same verdict for a whole validation (#514)
+                        await rewording.judge_saved(
+                            case.db.connection, case.vid, owner=OWNER, ask=_small)
                 elif what == "yearly":
                     await case.sql("UPDATE codaf.validations SET next_check_at = NOW()"
                                    " WHERE validation_id = %s", case.vid)
@@ -987,14 +1035,20 @@ async def test_any_order_ends_like_comparing_everything_at_once(
             for _ in range(6):
                 await change()
                 await world.known(await case.now())  # also before anything was looked at again
+                await world.offered()
                 if roll.random() < 0.6:
                     await world.settle()
                     await world.known(await case.now())
+                    await world.offered()
             # Seldom one after the other above, and each order can leave a point without a state
             await world.settle()
-            for what in roll.sample(("points at once", "remove", "taken back"), 3):
+            steps = ("points at once", "remove", "taken back", *(("words",) if small else ()))
+            for what in roll.sample(steps, len(steps)):
                 await change(what=what)
                 world.four_states(await case.now())
+                await world.offered()
+                await world.settle()
+                await world.offered()
         except AssertionError as error:
             raise AssertionError(f"seed {seed}: {did}\n{error}") from error
         await world.settle()
@@ -1007,6 +1061,13 @@ async def test_any_order_ends_like_comparing_everything_at_once(
             done["missed at the end"] += bool(missed)
             # It asks for one more try of what failed once, and no more after that
             assert (_never_compared(now) is None) == all(m["tries"] >= 2 for m in missed)
+            if small and now.is_open:
+                said = now.validation["expectations"]
+                await record.confirm_expectations(
+                    case.db, case.vid, "It shares" if said == "It syncs" else "It syncs",
+                    owner=OWNER)
+                await rewording.judge_saved(
+                    case.db.connection, case.vid, owner=OWNER, ask=_small)
             for _ in range(2):  # a demo that could not be read is read first
                 await record.request_check(case.db, case.vid, owner=OWNER)
                 await world.settle()
@@ -1020,7 +1081,14 @@ async def test_any_order_ends_like_comparing_everything_at_once(
                       for o in now.observations if o["source"] in (*FILE_SOURCES, "repo")
                       and o["item_id"] in due and o["subject"] in (
                           *now.basis.checked_files, now.basis.commit_sha)}
-            assert set(newest.values()) <= {now.validation["expectations"] or ""}
+            old = {key for key, words in newest.items()
+                   if words != (now.validation["expectations"] or "")}
+            assert small or not old
+            done["kept after a small change"] += bool(old)
+            # Only what is settled was kept: nothing that speaks against an item, or is still open
+            assert {_status(now, item) for item, _ in old} <= {"verified", "partly"}
+            assert not {(o["item_id"], o["subject"]) for o in compared.counting(now)
+                        if o["observation"] == "contradicts"} & old
             assert (record.check_would(now) or set()) <= {"log_check"}
             await record.request_check(case.db, case.vid, owner=OWNER)
             await world.settle()
@@ -1028,7 +1096,7 @@ async def test_any_order_ends_like_comparing_everything_at_once(
             assert world.calls == before
         except AssertionError as error:
             raise AssertionError(f"seed {seed}: {did}\n{error}") from error
-    assert len(done) == 30 and min(done.values()) >= 1, done  # each change, at both times
+    assert len(done) == 31 and min(done.values()) >= 1, done  # each change, at both times
 
 
 SEEDS = 40

@@ -101,7 +101,7 @@ from codaf.api.views import (
 from codaf.db.pool import DbTarget, request_db_connection
 from codaf.observability import emit_security_audit
 from codaf.tasks import stop_tasks
-from codaf.validation import compared, log_checks, package, record, volumes
+from codaf.validation import compared, log_checks, package, record, rewording, volumes
 from codaf.validation.file_checks import MAX_BYTES, MAX_DEMO_SECONDS, secret_in
 from codaf.validation.gateway import AuthExpired, GatewayError, TemporaryFailure
 from codaf.validation.log_checks import USER_AGENT_HELP
@@ -517,6 +517,12 @@ def _check_note(now: Snapshot) -> str | None:
     ) + " Upload another file, correct a moment or change an answer first."
 
 
+def asks_for_check(step: NextStepView) -> bool:
+    """Whether the step's own words ask for "Check again". Then the page has to offer it, whatever
+    step it is (#531): a note in its place would leave the partner with nothing to press."""
+    return re.search(r"\bcheck again\b", step.text, re.IGNORECASE) is not None
+
+
 _KIND_WORDS = {
     "demo": "a recording", "diagram": "a diagram", "document": "a file", "repo": "your code",
     "log": "your logs",
@@ -552,9 +558,10 @@ def _never_compared(now: Snapshot) -> NextStepView | None:
         return _check_again(failed, _SENDS_WITHOUT)
     what = [words for source, words in _KIND_WORDS.items()
             if any(m["source"] == source for m in again)]
+    one = len(what) == 1 and what != [_KIND_WORDS["log"]]
     items = len({m["item_id"] for m in again})
     return _step("check_again", words=("you", (
-        f"{' and '.join(what).capitalize()} {'was' if len(what) == 1 else 'were'} not compared"
+        f"{' and '.join(what).capitalize()} {'was' if one else 'were'} not compared"
         f" with {items} checklist item{'s' if items != 1 else ''}. Check again. If that does not"
         " help, you can still send, and the package says what was not compared."
     )))
@@ -871,12 +878,13 @@ def _stops(now: Snapshot) -> list[Any]:
     return [*now.stops, *([] if now.is_open else ["already_sent"])]
 
 
-# The record's words that would tell the partner of our dates, as the API says them
+# The record's own words for the yearly check, as the API says them. The page calls it that (#531),
+# and never a renewal
 _ALERT_KINDS = {"renewal_started": "new_check_started", "lapsed": "time_to_check_again"}
 
 
 def _origin(origin: str) -> Literal["first", "repeated"]:
-    """The partner never learns what started a repeated check, so not that we renew on a date."""
+    """What started a repeated check is no part of it: the alert says that it is the yearly one."""
     return "first" if origin == "first" else "repeated"
 
 
@@ -886,9 +894,10 @@ def validation_view(
     said, cycle, checklist = now.validation, now.cycle, now.checklist
     evidence = _evidence(now)
     unanswered: Row = {"value": None, "reason": None, "answered_at": None}
+    progress = _progress(now, package_approved=package_approved)
     own_look = record.need_own_look(now.points)
     return ValidationView(
-        **_progress(now, package_approved=package_approved),
+        **progress,
         track_confirmed_at=_at(said["track_confirmed_at"]),
         proposed_track=said["proposed_track"],
         proposed_track_reason=said["proposed_track_reason"],
@@ -902,7 +911,7 @@ def validation_view(
         not_compared=[
             NotComparedView(**n) for n in compared.by_evidence(compared.not_compared(now))
         ],
-        check_note=_check_note(now),
+        check_note=None if asks_for_check(progress["next_step"]) else _check_note(now),
         demo_limit_s=MAX_DEMO_SECONDS,
         demo_left_s=now.demo_seconds_left,
         package_path=sent_path(now),
@@ -1053,6 +1062,7 @@ def _manifest_view(manifest: dict[str, Any]) -> PackageManifestView:
                     PackageEvidenceView(
                         source=e["source"], answer=e["observation"], file_id=e.get("file_id"),
                         moments=e.get("moments", []), from_check=e.get("from_check"),
+                        found_before_rewording=e.get("found_before_rewording"),
                     )
                     for e in i["evidence"]
                 ],
@@ -1766,7 +1776,21 @@ async def mark_alert_seen(
 async def confirm_expectations(
     validation_id: Id, body: ExpectationsBody, request: Request
 ) -> ValidationView:
-    return await _write(request, record.confirm_expectations, validation_id, body.text)
+    """A small change keeps the answers that are settled (#514). The judge can take some seconds, so
+    the text is saved and told before that, and told again if there is a verdict."""
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        await record.confirm_expectations(conn, validation_id, body.text, owner=_owner(request))
+    _wake_runner(request, "the owner changed something")
+    await _changed(request, validation_id)
+    if await rewording.judge_saved(
+        partial(request_db_connection, request), validation_id, owner=_owner(request),
+        ask=partial(rewording.judge, **_access(request)),
+    ):
+        await _changed(request, validation_id)
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        return await _view(conn, validation_id, request)
 
 
 @router.put("/{validation_id}/track", response_model=ValidationView)

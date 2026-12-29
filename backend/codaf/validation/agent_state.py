@@ -110,10 +110,12 @@ _STATUS: Final[dict[str, str]] = {
 _MAY_NOT_APPLY = "may not apply, so nothing counts against it yet"
 _ANSWERS = {"supports": "shown", "contradicts": "spoken_against", "not_found": "not_found"}
 _ALERTS: Final[dict[str, str]] = {
-    "renewal_started": "It is time to check this again.",
+    "renewal_started": (
+        "The yearly check has started. It needs the recording and the diagram again."
+    ),
     "no_longer_compliant": "Something shown before no longer holds.",
     "needs_new_evidence": "This needs newer evidence.",
-    "lapsed": "It is time to check this again.",
+    "lapsed": "It is time for the yearly check.",
 }
 
 
@@ -330,7 +332,12 @@ def _in_full(
 
 def _package(now: Snapshot) -> str:
     if now.is_open:
-        return "Not sent yet."
+        before = now.cycle["last_sent"]
+        return "Not sent yet." if before is None else (
+            f"The package of this check is not sent yet. The one of check {before} went to the"
+            " owner's own outbox volume. The screen downloads only a package of the newest check,"
+            " so there is nothing to download until this one is sent."
+        )
     path = sent_path(now)
     told = now.cycle["told_at"]
     return (

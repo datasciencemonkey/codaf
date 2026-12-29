@@ -221,6 +221,8 @@ def _evidence(snapshot: Snapshot) -> tuple[dict[str, list[Row]], list[Row]]:
         entry = {"source": source, "observation": row["observation"]}
         if first:  # not looked at in this check, because it is the same as then (#451)
             entry["from_check"] = first
+        if compared.found_before_rewording(snapshot, row):  # the words of now are others (#514)
+            entry["found_before_rewording"] = True
         if source in FILE_SOURCES:
             entry["file_id"] = subject
         if source == "demo":
@@ -601,7 +603,8 @@ def as_approved(now: Snapshot, approved: dict[str, Any]) -> tuple[dict[str, Any]
 
 
 # Fields that are only there when they say something. One that comes or goes is another value
-_SOMETIMES: Final = {"questions_copied_by_partner", "from_check", "partner_says_not_real"}
+_SOMETIMES: Final = {
+    "questions_copied_by_partner", "from_check", "partner_says_not_real", "found_before_rewording"}
 
 
 def _in_both(value: Any, other: Any) -> Any:
@@ -612,6 +615,16 @@ def _in_both(value: Any, other: Any) -> Any:
     if isinstance(value, list) and isinstance(other, list) and len(value) == len(other):
         return [_in_both(a, b) for a, b in zip(value, other, strict=True)]
     return value
+
+
+def _only_reworded(items: Any, other: Any) -> bool:
+    """Whether the items differ only in which answers are from before the description changed."""
+    def plain(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {k: plain(v) for k, v in value.items() if k != "found_before_rewording"}
+        return [plain(v) for v in value] if isinstance(value, list) else value
+
+    return plain(items) == plain(other)
 
 
 def _hides(value: Any) -> Any:
@@ -629,7 +642,8 @@ def changes(approved: dict[str, Any], manifest: dict[str, Any]) -> list[Row]:
     ``by_update``: all that is different is that a field was added or is gone, which only another
     version of the app can do. If it is false, a value is different: the partner or a check changed
     it, or an update did, which cannot be told apart. The pages are made from the other fields, so
-    they are named only if they are new, or if nothing else is different.
+    they are named only if they are new, or if nothing else is different. Nor are the items named if
+    the description changed and all that is new in them is which answers are from before that.
     ``hides_secret``: all that is different is that the reader's words for a point no longer show
     what looks like a token. The app knows more of them since, so an update did that (#510).
     """
@@ -645,6 +659,8 @@ def changes(approved: dict[str, Any], manifest: dict[str, Any]) -> list[Row]:
             == _in_both(manifest[field], approved[field]))}
         for field in sorted((approved.keys() | manifest.keys()) - {"app_version", "pages"})
         if field not in approved or field not in manifest or approved[field] != manifest[field]
+        if not (field == "items" and approved.get("expectations") != manifest.get("expectations")
+                and _only_reworded(approved["items"], manifest["items"]))
     ]
     if "pages" not in approved or (not found and approved["pages"] != manifest.get("pages")):
         found.append({"field": "pages", "by_update": True})
