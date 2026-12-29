@@ -112,7 +112,7 @@ describe("from nothing to a demo", () => {
     ]);
     // A reworded one is the partner's, over what we had written (#442)
     await press(/^Show/);
-    const reworded = screen.getByText("Lists only the tables it was given").closest("li")!;
+    const reworded = within(screen.getByRole("region", { name: "Your demo" })).getByText("Lists only the tables it was given").closest("li")!;
     expect(reworded.textContent).toMatch(/givenYour wordsLists the catalogs.*Agent-written text/);
     await press(/^Review/);
     await waitFor(() => expect(lava().length).toBe(1));
