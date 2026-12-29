@@ -2,7 +2,9 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi, type FakeApi } from "../api/fake";
+import { noEvidence } from "../api/fake/validations.fake";
 import { FloorShell } from "../floor/FloorShell";
+import { ONLY_READ } from "./Item";
 
 // The validation screens (#379) on the fake backend, through the real client.
 
@@ -54,7 +56,7 @@ describe("from nothing to a demo", () => {
     expect(window.location.hash).toMatch(/^#validations\/val_/);
     const id = window.location.hash.split("/")[1];
     type("What it does with Databricks", "A person signs in and queries tables.");
-    type("The User-Agent your product sends", "SomeDriver/3 (Acme_Sync/1.2)");
+    type("The User-Agent your product sends (optional)", "SomeDriver/3 (Acme_Sync/1.2)");
     expect(screen.getByText(/We will look for Acme_Sync/)).toBeTruthy();
     await press("Save the description");
     const title = await next(/^Upload a recording/);
@@ -108,13 +110,15 @@ describe("from nothing to a demo", () => {
     expect(reworded.textContent).toMatch(/givenYour wordsLists the catalogs.*Agent-written text/);
     fireEvent.click(screen.getByRole("radio", { name: /^Connected product/ }));
     await press("Confirm Connected product");
-    await next(/^Show more for this item/);
-    expect(lava().length).toBe(1);
+    // Three things are enough: what comes next is the package
+    await next(/^Read exactly what will be sent/);
+    await waitFor(() => expect(lava().length).toBe(1));
+    expect(((await screen.findByRole("button", { name: "Approve this package" })) as HTMLButtonElement).disabled).toBe(false);
   });
 });
 
 describe("one validation", () => {
-  const STEPS = ["describe", "upload", "record", "diagram", "points", "type", "prove", "fix", "sent"];
+  const STEPS = ["describe", "upload", "record", "diagram", "points", "type", "prove", "fix", "review", "sent"];
   it("shows the server's next step on every stage, with one action, and never a verdict", async () => {
     const api = createFakeApi("validations");
     for (const { id } of api.fake.world.validations.list) {
@@ -130,7 +134,7 @@ describe("one validation", () => {
   it("asks three questions at a time, shows three items a group, and says what a no took off", async () => {
     const api = createFakeApi("validations");
     app(api, "/prove");
-    await next(/^Show more for this item/);
+    await press("See the full checklist");
     const questions = () => within(screen.getByRole("region", { name: "Make your list shorter" }));
     const asked = () => questions().getAllByRole("radiogroup").filter((g) => !g.closest("details"));
     expect(asked().length).toBe(3);
@@ -165,7 +169,7 @@ describe("one validation", () => {
   it("lets nothing change while answers are being saved, so no answer is lost", async () => {
     const api = createFakeApi("validations");
     app(api, "/prove");
-    await next(/^Show more for this item/);
+    await press("See the full checklist");
     const letGo = heldAnswers(api);
     answer(0, "Yes");
     answer(1, "No");
@@ -184,14 +188,14 @@ describe("one validation", () => {
   it("keeps a group of answers through a refused write: says what was saved, and tries the rest again", async () => {
     const api = createFakeApi("validations");
     app(api, "/prove");
-    await next(/^Show more for this item/);
+    await press("See the full checklist");
     const asked = [0, 1, 2].map((n) => groupOf(n).querySelector("p")!.textContent!);
     [0, 1, 2].forEach((n) => answer(n, "No"));
     await press(/^Use “Our product/);
     const second = `PUT /api/validations/prove/facts/${(await api.validations.get("prove")).facts.find((f) => f.question === asked[1])!.fact_id}`;
     api.fake.world.failures[second] = { status: 503, body: { detail: { code: "database_unavailable", message: "The database cannot be reached. Try again in a minute." } } };
     await press("Save answers");
-    expect((await screen.findByRole("alert")).textContent).toBe("The database cannot be reached. Try again in a minute.");
+    await within(screen.getByRole("region", { name: "Make your list shorter" })).findByText("The database cannot be reached. Try again in a minute.");
     expect(screen.getByText(/^1 of 3 answers saved/)).toBeTruthy();
     expect(within(groupOf(0)).getByText("Saved.")).toBeTruthy();
     expect(screen.getAllByText("Saved.").length).toBe(1);
@@ -209,7 +213,7 @@ describe("one validation", () => {
   it("keeps a half-made selection when the page changes under it", async () => {
     const api = createFakeApi("validations");
     app(api, "/prove");
-    await next(/^Show more for this item/);
+    await press("See the full checklist");
     const [first, last] = [groupOf(0).querySelector("p")!.textContent, (await api.validations.get("prove")).facts.find((f) => f.question === groupOf(2).querySelector("p")!.textContent)!];
     answer(0, "Yes");
     await act(async () => void (await api.validations.setFact("prove", last.fact_id, true)));
@@ -219,6 +223,7 @@ describe("one validation", () => {
 
   it("shows what it took as a yes as chosen, and marked as assumed", async () => {
     app(createFakeApi("validations"), "/prove");
+    await press("See the full checklist");
     const fold = (await screen.findByText(/taken as yes from what you showed us$/)).closest("details")!;
     const boxes = within(fold).getAllByRole("radio", { name: "Yes, assumed", hidden: true }) as HTMLInputElement[];
     expect(boxes.length).toBeGreaterThan(0);
@@ -245,15 +250,44 @@ describe("one validation", () => {
     expect(await screen.findByRole("button", { name: "Choose a recording" })).toBeTruthy();
   });
 
-  it("says when the next step is a must-have", async () => {
-    app(createFakeApi("validations"), "/prove");
-    const title = await next(/^Show more for this item/);
-    expect(within(title.closest("section")!).getByText("Must have.")).toBeTruthy();
+  it("gives the score in two parts, with the mark as a goal and not a gate", async () => {
+    const api = createFakeApi("validations");
+    world(api, "prove").evidence["connected.telemetry.sql"] = [noEvidence({ source: "partner", words: "The driver sets it." })];
+    app(api, "/prove");
+    const { score, score_shown, score_by_word } = await api.validations.get("prove");
+    expect([score_by_word! > 0, score_shown! + score_by_word!]).toEqual([true, score]);
+    expect((await screen.findByRole("button", { name: "See the full checklist" })).parentElement!.textContent).toContain(`Score ${score} of 100`);
+    await press("See the full checklist");
+    const box = screen.getByRole("region", { name: "Your checklist" }).querySelector(".fp-val-score")!;
+    expect([...box.querySelectorAll("p")].map((p) => p.textContent!.trim())).toEqual([
+      `Score ${score} of 100`, `${score_shown} shown ${score_by_word} by your word`, "60 is a good goal. You can send with less. A Databricks partner engineer decides.",
+    ]);
+  });
+
+  it("offers code and logs in one quiet line, says before the code is given that it is only read, and asks for neither", async () => {
+    const api = createFakeApi("validations");
+    app(api, "/prove");
+    expect(screen.queryByText(/your code or logs/)).toBeNull();
+    await press("See the full checklist");
+    const share = () => within(screen.getByRole("region", { name: "Your code and logs" }));
+    expect(share().getByText("Share your code or logs, and what they show earns full points. You do not need to.")).toBeTruthy();
+    expect(share().queryByRole("textbox")).toBeNull();
+    await press("Share your code");
+    expect(share().getByText(ONLY_READ)).toBeTruthy();
+    type("A public GitHub repository", "acme/pipeline");
+    await press("Save the repository");
+    await waitFor(() => expect(world(api, "prove").repo).toBe("acme/pipeline"));
+    // It has a panel of its own now, and only the logs are left to offer
+    expect(await screen.findByRole("region", { name: "Your logs" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Share your code" })).toBeNull();
+    await press("Share your logs");
+    expect(button("Check my logs")).toBeTruthy();
   });
 
   it("locks the same way in the taken-as-yes fold", async () => {
     const api = createFakeApi("validations");
     app(api, "/prove");
+    await press("See the full checklist");
     const fold = (await screen.findByText(/taken as yes from what you showed us$/)).closest("details")!;
     const inputs = () => [...fold.querySelectorAll("input")];
     const count = inputs().length / 2;
@@ -273,7 +307,7 @@ describe("one validation", () => {
     const api = createFakeApi("validations");
     world(api, "prove").facts.uses_genie = { value: false, reason: "No Genie.", at: "2026-12-27T15:00:00Z" };
     app(api, "/prove");
-    await next(/^Show more for this item/);
+    await press("See the full checklist");
     const row = [...document.querySelectorAll<HTMLElement>("div.fp-val-answer")].find((r) => r.textContent!.includes("Genie"))!;
     const change = row.querySelector("button")!;
     fireEvent.click(change);
@@ -292,7 +326,7 @@ describe("one validation", () => {
   it("gives focus back to the reason when a save started with Enter is refused", async () => {
     const api = createFakeApi("validations");
     app(api, "/prove");
-    await next(/^Show more for this item/);
+    await press("See the full checklist");
     answer(0, "No");
     const reason = screen.getByLabelText(/^Why not/) as HTMLInputElement;
     fireEvent.change(reason, { target: { value: "Not in this product." } });
@@ -312,6 +346,8 @@ describe("one validation", () => {
     const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
     const api = createFakeApi("validations");
     app(api, "/fix");
+    await press("See the full checklist");
+    await press(/^Writes to managed tables by default/);
     await press(/^Play the demo at 1:13: The save screen/);
     const video = screen.getByLabelText("Your demo, acme-sync-demo.mp4") as HTMLVideoElement;
     expect(video.getAttribute("src")).toBe("/api/validations/fix/files/demo1/content");
@@ -326,13 +362,57 @@ describe("one validation", () => {
     play.mockRestore();
   });
 
+  it("leads back to the package after a save far below it, for as long as that is an older one", async () => {
+    app(createFakeApi("validations"), "/prove");
+    await screen.findByRole("button", { name: "Approve this package" });
+    await press("See the full checklist");
+    const list = within(screen.getByRole("region", { name: /^(Make your list shorter|Your answers)$/ }));
+    expect(screen.queryByText(/Your package above changed/)).toBeNull();
+    fireEvent.click(list.getAllByRole("radio", { name: "Yes" })[0]);
+    await press("Save answers");
+    expect((await list.findByText(/^Your package above changed\./)).closest(".fp-val-took")!.textContent).toBe("Saved. Your package above changed. Go to it");
+    await press("Go to it");
+    await waitFor(() => expect(document.activeElement).toBe(document.getElementById("val-next")));
+    await press("Show what changed");
+    expect(screen.queryByText(/Your package above changed/)).toBeNull();
+    // The item goes to another group, so its first group says it
+    await press(/^SQL connections carry your User-Agent/);
+    await press("Tell us instead");
+    type("In your own words", "Our driver sets it.");
+    await press("Save what you said");
+    expect((await screen.findByText(/^Your package above changed\./)).closest("[data-group]")!.getAttribute("data-group")).toBe("todo");
+  });
+
+  it("promises nothing for a word about an item that is half shown", async () => {
+    const api = createFakeApi("validations");
+    const get = api.validations.get;
+    api.validations.get = async (id) => {
+      const v = await get.call(api.validations, id);
+      return { ...v, items: v.items.map((i) => (i.title.startsWith("SQL connections carry") ? { ...i, status: "partly" as const } : i)) };
+    };
+    app(api, "/prove");
+    await press("See the full checklist");
+    await press(/^Show \d+ more: Show next$/);
+    await press(/^SQL connections carry your User-Agent/);
+    await press("Tell us instead");
+    expect(screen.getByText("Both go into the package.")).toBeTruthy();
+    expect(screen.queryByText(/earns half/)).toBeNull();
+  });
+
   it("keeps a claim in the partner's words, and says who checks it", async () => {
     const api = createFakeApi("validations");
     app(api, "/prove");
+    await press("See the full checklist");
+    await press(/^Show \d+ more: Show next$/);
+    await press(/^SQL connections carry your User-Agent/);
     await press("Tell us instead");
+    expect(screen.getByText(/Your word earns half the points\. A clip or a file that shows it earns all\.$/)).toBeTruthy();
     type("In your own words", "Our driver sets it <b>itself</b>");
     await press("Save what you said");
-    await waitFor(() => expect(screen.getAllByText("You told us this. Databricks will check it.").length).toBeGreaterThan(0));
+    await press("Show: You told us");
+    expect(screen.getByText("They earn half the points. Something that shows them earns all.")).toBeTruthy();
+    await press(/^SQL connections carry your User-Agent/);
+    await screen.findByText("You told us this.");
     // Text, never markup
     expect(screen.getByText("Our driver sets it <b>itself</b>")).toBeTruthy();
   });
@@ -417,7 +497,7 @@ describe("one validation", () => {
   it("is read-only once sent", async () => {
     app(createFakeApi("validations"), "/sent");
     await next(/^Your package was put in your outbox/);
-    for (const stage of ["Describe", "Show", "Prove"]) {
+    for (const stage of ["Describe", "Show", "Review"]) {
       fireEvent.click(button(new RegExp(`^${stage} ?done$`)));
       expect(screen.queryByText("Show next")).toBeNull();
       expect(within(screen.getByRole("main")).queryAllByRole("button", { name: /^(Change|Add|Remove|Leave|Save|Upload|Skip|Tell|Ask)/ })).toEqual([]);
@@ -431,7 +511,7 @@ describe("one validation", () => {
     v.evidence = {};
     app(api, "/sent");
     await next(/^Your package was put in your outbox/);
-    await press(/^Prove ?done$/);
+    await press("See the full checklist");
     const asks = (await api.validations.get("sent")).items.map((i) => i.ask);
     const rows = document.querySelectorAll<HTMLElement>('[data-group="todo"] .fp-val-check');
     expect(rows.length).toBe(3);

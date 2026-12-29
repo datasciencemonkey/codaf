@@ -8,7 +8,8 @@ Source code never leaves.
   and no background handler may import it; ``tests/test_validation_package_w7.py`` asserts that.
 * ``read_sent`` gives the partner their own copy of what was sent, and only if it is still that.
 * Nothing the caller says about the contents is believed. ``approve`` and ``send`` each work out
-  the files, ``can_send`` and the manifest again from the record.
+  the files, ``can_send`` and the manifest again from the record. No item, answer or score holds
+  them (#567): only what the partner has to give, a check that runs, and a seen token.
 
 **A crash can neither lose a package nor send it twice.** Each approval has its own path in the
 outbox and always gives the same bytes. The path is committed before the write; "written" and
@@ -442,7 +443,10 @@ def build_manifest(
         # The hash of the file the statuses below were worked out with
         "checklist": {"id": checklist.ref, "sha256": snapshot.checklist_sha256}
         if checklist else None,
-        "score": snapshot.score,
+        # Before the partner's word earned points, the score was what is shown (#567). A package
+        # that was approved then keeps that number, and so its hash
+        "score": snapshot.score.shown if layout in readable.LAYOUTS
+        and layout < readable.FIRST_WITH_WORD else snapshot.score.total,
         # Of what the code says below: an earlier check's, if the newest could not be looked up
         "commit_sha": snapshot.basis.commit_sha,
         "expectations": validation["expectations"],
@@ -532,6 +536,7 @@ def _terms(manifest: dict[str, Any]) -> readable.Terms:
             applies_when={i.id: i.applies_when for i in checklist.items},
             proof={i.id: i.proof for i in checklist.items},
             is_draft=checklist.status == "draft",
+            not_scored={i.id for i in checklist.items if i.who == "partner_confirms"},
         )
     return readable.Terms()
 
@@ -677,10 +682,10 @@ def _where(path: tuple[Any, ...], manifest: dict[str, Any], now: Snapshot) -> tu
         return f"What you told us about \u201c{title}\u201d", "Tell us again without it."
     if part == "questions_copied_by_partner":
         if path[2] == "answer":
-            return "Your answer to a question from Databricks", "Change your answer under Prove."
+            return "Your answer to a question from Databricks", "Change your answer to it."
         return (
             "A question you copied in from Databricks",
-            "Under Prove, remove the question and add it again without it.",
+            "Remove the question and add it again without it.",
         )
     if part == "files":
         return (

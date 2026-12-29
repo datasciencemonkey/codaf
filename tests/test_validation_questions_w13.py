@@ -90,23 +90,24 @@ async def test_a_question_opens_a_check_with_everything_and_the_package_names_it
     assert [(q.words, q.title, q.answer) for q in view.questions] == [
         ("How do people sign in?", title, None), ("Which regions?", None, None)]
 
+    # An open question is a sentence at the review and no step: the page hides the one it names
     first, second = now.questions
+    await _looked_at(db_conn)
+    now = await _snap(db_conn, vid)
     stage, step = stage_and_next_step(now)
-    assert (stage, step.code, step.item_id, step.question_id) == (
-        "prove", "answer_databricks", DOCS, first["question_id"])
-    assert title in step.text and "sign in" not in step.text
+    assert (stage, step.code, step.question_id, now.can_send) == (
+        "review", "review_package", None, True)
+    assert "has no answer yet" in step.text and "sign in" not in step.text
     await record.answer_question(
         db_conn, vid, first["question_id"], "With OAuth, at 1:20", owner=OWNER)
-    _, step = stage_and_next_step(await _snap(db_conn, vid))
-    assert (step.item_id, step.question_id) == (None, second["question_id"])
-    assert step.text == "Answer the question you copied in from Databricks."
+    assert "has no answer yet" in stage_and_next_step(await _snap(db_conn, vid))[1].text
     # One more while the check is open is added to it, and the same one twice is one
     now = await _ask(db_conn, vid, ("Which regions?", None), ("And the diagram?", None))
     assert now.cycle["number"] == 2 and len(now.questions) == 3
     await record.remove_question(db_conn, vid, now.questions[2]["question_id"], owner=OWNER)
     await record.answer_question(db_conn, vid, second["question_id"], "All", owner=OWNER)
     now = await _snap(db_conn, vid)
-    assert stage_and_next_step(now)[1].code != "answer_databricks"
+    assert "has no answer yet" not in stage_and_next_step(now)[1].text
     answered = [("How do people sign in?", DOCS, "With OAuth, at 1:20", 1),
                 ("Which regions?", None, "All", 1)]
     assert _asked(now) == answered
@@ -239,7 +240,7 @@ async def test_the_yearly_check_starts_fresh_and_takes_a_question(
     await _add_file(db_conn, vid, "diagram9", "diagram")
     await db_conn.execute("UPDATE codaf.validation_work SET state = 'done', waiting_for = NULL")
     now = await _snap(db_conn, vid)
-    assert stage_and_next_step(now)[1].code == "answer_databricks"
+    assert "has no answer yet" in stage_and_next_step(now)[1].text
     assert "renewal" not in json.dumps([build_manifest(now)[0], validation_view(now).model_dump()])
 
 
@@ -281,6 +282,7 @@ async def test_the_agent_knows_a_question_is_open_and_gets_its_text_as_untrusted
     now = await _ask(db_conn, vid, *[(f"{n} {EVIL} " + "x" * 3000, DOCS) for n in range(20)])
     await record.answer_question(
         db_conn, vid, now.questions[0]["question_id"], EVIL, owner=OWNER)
+    await _looked_at(db_conn)
     told = await _state(db_conn)
     assert len(json.dumps(told)) <= MAX_STATE_BYTES
     listed = told["questions_copied_from_databricks"]
@@ -320,6 +322,10 @@ async def test_a_file_that_spoke_against_an_item_still_does_in_the_new_check(
     assert manifest["earlier_contradictions"] == []
 
 
+def _is(now: record.Snapshot, item_id: str) -> str:
+    return next(r.status for r in now.results if r.item.id == item_id)
+
+
 async def _row(db: Any, kind: str, state: str, error: str | None = None, waits: Any = None) -> None:
     """The newest row of this kind is now so. A failed one was tried until it gave up."""
     await db.execute(
@@ -333,8 +339,8 @@ async def _row(db: Any, kind: str, state: str, error: str | None = None, waits: 
 async def test_what_the_logs_or_the_code_said_stands_until_they_are_looked_at_again(
     db_conn: psycopg.AsyncConnection, source: str
 ) -> None:
-    """A must-have that they speak against stops a new check too, and nothing can be approved
-    before the new look. One that cannot be made holds up nothing, after it failed once."""
+    """Nothing can be approved before the new look. One that cannot be made holds up nothing, after
+    it failed once."""
     vid = await _ready(db_conn)
     await record.set_fact(db_conn, vid, "writes_data", True, owner=OWNER)
     kind, item = ("log_check", BULK_ITEM) if source == "log" else ("repo_review", CODE_ITEM)
@@ -344,11 +350,10 @@ async def test_what_the_logs_or_the_code_said_stands_until_they_are_looked_at_ag
                    "contradicts", user_agent=AGENT)
     await record.open_resubmit(db_conn, vid, owner=OWNER)
     now = await _snap(db_conn, vid)
-    assert now.stops == ["must_pass_conflict", "still_checking"]
+    assert (now.stops, _is(now, item)) == (["still_checking"], "conflict")
     manifest, sha256 = build_manifest(now)
     assert manifest["earlier_contradictions"] == []
     assert manifest["commit_sha"] == (COMMIT if source == "repo" else None)
-    # It may be fixed already, so nobody is asked to fix it before the new look
     assert stage_and_next_step(now)[1].code == "wait_for_checks"
     await _row(db_conn, kind, "waiting", "http_503", "time")
     now = await _snap(db_conn, vid)
@@ -374,6 +379,7 @@ async def test_what_the_logs_or_the_code_said_stands_until_they_are_looked_at_ag
     await package.approve(db_conn, vid, build_manifest(now)[1], owner=OWNER)
     # It holds the partner up once: another look later does not
     await record.request_check(db_conn, vid, owner=OWNER)
+    await _looked_at(db_conn)
     await _row(db_conn, kind, "ready")
     assert (await _snap(db_conn, vid)).can_send
 
@@ -384,6 +390,7 @@ async def test_a_look_that_cannot_be_made_locks_nobody_out(
     vid = await _ready(db_conn)
     await record.set_fact(db_conn, vid, "writes_data", True, owner=OWNER)
     await record.open_resubmit(db_conn, vid, owner=OWNER)
+    await _looked_at(db_conn)
     for state, error, waits, held in (
         ("ready", None, None, True), ("waiting", "http_503", "time", True),
         ("waiting", "no_running_warehouse", "time", False),
@@ -400,14 +407,11 @@ async def test_a_look_that_cannot_be_made_locks_nobody_out(
     assert any(n["source"] == "log" for n in manifest["not_compared"])
     pages = package.pages_of(manifest)
     assert pages and all("nothing was compared again" in page for page in pages.values())
-    # A contradiction from before that could not be looked at again: once more, and then the way out
+    # Nor does a contradiction from before that could not be looked at again: the package has it
     await _observe(db_conn, vid, BULK_ITEM, "log", "1/2", "contradicts", user_agent=AGENT,
                    from_check=1)
-    assert stage_and_next_step(await _snap(db_conn, vid))[1].code == "check_again"
-    await record.request_check(db_conn, vid, owner=OWNER)
-    await _row(db_conn, "log_check", "failed", "needs_grant")
-    await db_conn.execute("UPDATE codaf.validation_work SET state = 'done' WHERE state = 'ready'")
-    assert stage_and_next_step(await _snap(db_conn, vid))[1].code == "fix_item"
+    now = await _snap(db_conn, vid)
+    assert (now.can_send, _is(now, BULK_ITEM)) == (True, "conflict")
 
 
 async def _dates(db: Any) -> Any:
@@ -531,7 +535,7 @@ async def test_an_approval_before_the_new_look_is_refused_with_what_to_wait_for(
             f"{ROOT}/{vid}/package/approve", json={"manifest_sha256": named})
         said = reply.json()["detail"]
         assert (reply.status_code, said["stops"]) == (409, ["still_checking"])
-        assert "looked at right now" in said["message"] and "ends by itself" in said["message"]
+        assert "still being looked at" in said["message"] and "ends by itself" in said["message"]
 
 
 @pytest.mark.parametrize(("source", "state", "error", "waits"), [
@@ -554,7 +558,7 @@ async def test_checking_everything_again_clears_nothing_if_the_new_look_cannot_b
     await record.open_resubmit(db_conn, vid, everything=True, owner=OWNER)
     await _row(db_conn, kind, state, error, waits)
     now = await _snap(db_conn, vid)
-    assert "must_pass_conflict" in now.stops
+    assert _is(now, item) == "conflict"
     # And it is owed a new look, also if the commit turns out to be the same
     (row,) = [w for w in now.work if w["kind"] == kind]
     if source == "repo":
@@ -623,18 +627,19 @@ async def test_the_yearly_check_waits_for_a_new_look_at_the_same_code(
     error = None if logs == "done" else "no_running_warehouse"
     await _row(db_conn, "log_check", logs, error, "time" if logs == "waiting" else None)
     before = await _snap(db_conn, vid)
-    assert before.stops == ["must_pass_conflict"]
+    assert (before.stops, _is(before, BULK_ITEM)) == ([], "conflict")
     await db_conn.execute("UPDATE codaf.validations SET next_check_at = NOW()")
     await record.open_renewal(db_conn, vid)
     now = await _snap(db_conn, vid)
     assert {w["kind"] for w in compared.unfinished(now)} == {"log_check", "repo_review"}
-    assert now.stops == ["must_pass_conflict", "still_checking"]
+    assert now.stops == ["still_checking"]
     # The code is asked about again although it is the same commit
     (review,) = [w for w in now.work if w["kind"] == "repo_review" and w["state"] == "ready"]
     assert CODE_ITEM in compared.owed(now, "repo_review", review["input"], review["work_id"])
     await _looked_at(db_conn)
     await _row(db_conn, "log_check", "failed", "no_running_warehouse")
-    assert (await _snap(db_conn, vid)).stops == ["must_pass_conflict"]
+    now = await _snap(db_conn, vid)
+    assert (now.stops, _is(now, BULK_ITEM)) == ([], "conflict")
 
 
 async def test_a_type_changed_there_and_back_clears_nothing(
@@ -655,7 +660,7 @@ async def test_a_type_changed_there_and_back_clears_nothing(
         now = await _snap(db_conn, vid)
         assert [(r.item.id, r.status) for r in now.results] == [
             (r.item.id, r.status) for r in before.results]
-        assert "must_pass_failed" in now.stops
+        assert _is(now, CODE_ITEM) == "failed"
     assert {o["evidence"]["from_check"] for o in now.observations} == {1}
 
 

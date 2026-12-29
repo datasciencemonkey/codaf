@@ -338,28 +338,27 @@ async def test_the_newest_change_picks_the_validation_and_the_others_get_one_lin
             await _state(db_conn, validation_id=wrong)
 
 
-async def test_it_asks_the_open_question_and_holds_nothing_against_an_assumed_item(
+async def test_the_open_question_is_named_and_nothing_is_held_against_an_assumed_item(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
-    """#455. The words of the step and of the item are the same story, before and after a yes."""
+    """#455. Before and after a yes. Neither is a step (#567)."""
     vid, item = await _ready(db_conn), "connected.oauth.u2m"
     await _observe(db_conn, vid, item, "demo", "demo1", "contradicts")
     await db_conn.execute("UPDATE codaf.validation_work SET state = 'done'")
     question = "Do people sign in to Databricks through the product?"
 
     told = await _state(db_conn)
-    assert told["next_step"]["what"].startswith(f"Answer this first: {question} ")
+    assert told["next_step"]["what"].startswith("Read exactly what will be sent")
     (first,) = [i for i in told["items_to_work_on"] if i["item_id"] == item]
     assert first["now"] == "may not apply, so nothing counts against it yet"
     assert first["applies_only_if_the_owner_says_yes_to"] == question
-    assert "against" not in told["next_step"]["what"]
 
     await record.set_fact(db_conn, vid, "has_users", True, owner=OWNER)
     told = await _state(db_conn)
     (first,) = [i for i in told["items_to_work_on"] if i["item_id"] == item]
     assert first["now"] == "the evidence speaks against it"
     assert "applies_only_if_the_owner_says_yes_to" not in first
-    assert told["next_step"]["what"].startswith("A file you uploaded speaks against this item")
+    assert told["next_step"]["what"].startswith("Read exactly what will be sent")
 
 
 async def test_an_item_names_what_speaks_against_it_until_that_is_gone(
@@ -593,7 +592,7 @@ async def test_nothing_the_app_tells_the_agent_reads_as_a_verdict(
     unproven = next(r.item.id for r in results if r.status == "open")
     await record.add_claim(db_conn, vid, unproven, "We do", owner=OWNER)
     told = await _state(db_conn)
-    assert told["items_only_claimed"].startswith("1. A claim earns nothing until Databricks")
+    assert told["items_only_claimed"].startswith("1. They earn half the points.")
     assert not VERDICT.search(json.dumps(told))
     source = Path(inspect.getfile(agent_state)).read_text(encoding="utf-8")
     words = [n.value for n in ast.walk(ast.parse(source))

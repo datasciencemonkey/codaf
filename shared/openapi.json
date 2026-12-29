@@ -7295,7 +7295,20 @@
               "unclear",
               "open"
             ],
-            "title": "Status"
+            "title": "Status",
+            "description": "What the app saw, whatever the partner says"
+          },
+          "by_word": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By Word",
+            "description": "The partner says that the product does this. It earns half the points, also with something against it. False where the item does not count. Never null"
           },
           "applies_when": {
             "items": {
@@ -7342,6 +7355,7 @@
           "must_pass",
           "who",
           "status",
+          "by_word",
           "applies_when",
           "unmet",
           "evidence"
@@ -9115,7 +9129,7 @@
               "answer_databricks"
             ],
             "title": "Code",
-            "description": "check_again: a check failed or never ran, and only the owner's Check starts it"
+            "description": "check_again: a file could not be checked, and only the owner's Check starts it again. No step asks for an item, an answer, code or logs, so fix_item, prove_item, answer_question, answer_databricks and review_facts are not used any more"
           },
           "text": {
             "type": "string",
@@ -13862,7 +13876,7 @@
             },
             "type": "array",
             "title": "Stops",
-            "description": "Only with cannot_send: everything that keeps can_send false",
+            "description": "Only with cannot_send: everything that keeps can_send false. No checklist item, answer or score ever does",
             "default": []
           }
         },
@@ -14040,7 +14054,31 @@
           "score": {
             "type": "integer",
             "title": "Score",
-            "description": "0 to 100: how complete the evidence is, not a verdict"
+            "description": "0 to 100: how complete the evidence is, not a verdict and no gate. It is score_shown and score_by_word together"
+          },
+          "score_shown": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score Shown",
+            "description": "The part that is shown. Never null"
+          },
+          "score_by_word": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score By Word",
+            "description": "What the partner's word adds to it, half for each item. Never null"
           },
           "can_send": {
             "type": "boolean",
@@ -14088,6 +14126,8 @@
           "stage",
           "next_step",
           "score",
+          "score_shown",
+          "score_by_word",
           "can_send",
           "items_verified",
           "items_total",
@@ -14151,7 +14191,31 @@
           "score": {
             "type": "integer",
             "title": "Score",
-            "description": "0 to 100: how complete the evidence is, not a verdict"
+            "description": "0 to 100: how complete the evidence is, not a verdict and no gate. It is score_shown and score_by_word together"
+          },
+          "score_shown": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score Shown",
+            "description": "The part that is shown. Never null"
+          },
+          "score_by_word": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score By Word",
+            "description": "What the partner's word adds to it, half for each item. Never null"
           },
           "can_send": {
             "type": "boolean",
@@ -14278,7 +14342,7 @@
             },
             "type": "array",
             "title": "Stops",
-            "description": "Everything that keeps can_send false"
+            "description": "Everything that keeps can_send false: what is missing of the description, the type, the demo and the diagram, or still_checking while something is read"
           },
           "comparison": {
             "anyOf": [
@@ -14476,6 +14540,8 @@
           "stage",
           "next_step",
           "score",
+          "score_shown",
+          "score_by_word",
           "can_send",
           "items_verified",
           "items_total",

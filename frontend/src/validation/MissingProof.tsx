@@ -1,4 +1,5 @@
 import type { Manifest } from "../api/validations";
+import type { ListPart } from "./FullChecklist";
 import { many } from "./PackageContents";
 import { nameText } from "./words";
 
@@ -12,37 +13,34 @@ export function missingProof(items: Manifest["items"]) {
 }
 
 /**
- * Said right above Approve (#443), about the package on screen: the checklist's own part is closed,
- * and this is the last moment to add something. It stops nothing.
+ * Said once, right above Approve (#443), about the package on screen: what is not shown yet, in one line, and the rest a press
+ * away. It stops nothing. `ready`: nothing else stops it either. `assumed`: the questions nobody answered, which the package does not say were only assumed (#455).
  */
-export function MissingProof({ manifest, onShowMore }: { manifest: Manifest; onShowMore(): void }) {
+export function MissingProof({ manifest, assumed, ready, onShowMore }: { manifest: Manifest; assumed: number; ready: boolean; onShowMore(at: ListPart): void }) {
   const { none, claimed } = missingProof(manifest.items);
   const asked = unanswered(manifest);
-  if (none.length + claimed.length + asked.length === 0) return null;
+  const more = none.length + claimed.length;
+  if (more + asked.length + assumed === 0) return null;
+  const guess = `${many(assumed, "question has", "questions have")} no answer and ${assumed === 1 ? "counts" : "count"} as a yes.`;
   return (
-    <section className="fp-val-confirm" aria-label={none.length + claimed.length > 0 ? "Must-haves without evidence" : "Questions without an answer"}>
+    <section className="fp-val-confirm" aria-label="What would help most">
       {asked.length > 0 && (
         <details className="fp-val-fold">
-          <summary>{many(asked.length, "question that you copied in has", "questions that you copied in have")} no answer yet. You can answer under Prove.</summary>
+          <summary>{many(asked.length, "copied question has", "copied questions have")} no answer yet.</summary>
           <ul className="fp-val-titles">{asked.map((t) => <li key={t}>{t}</li>)}</ul>
+          <button type="button" className="fp-val-quiet" onClick={() => onShowMore("copied")}>{asked.length === 1 ? "Answer it" : "Answer them"}</button>
         </details>
       )}
-      {none.length > 0 && (
+      {more + assumed > 0 && (
         <details className="fp-val-fold">
-          <summary>{many(none.length, "must-have has", "must-haves have")} no evidence. Databricks sees this too.</summary>
-          <ul className="fp-val-titles">{none.map((t) => <li key={t}>{t}</li>)}</ul>
+          <summary>{ready && "You can send this as it is. "}{more > 0 ? `${many(more, "must-have is", "must-haves are")} not shown yet.` : guess}</summary>
+          {none.length > 0 && <ul className="fp-val-titles">{none.map((t) => <li key={t}>{t}</li>)}</ul>}
+          {claimed.length > 0 && <p className="fp-val-note">Only your word so far:</p>}
+          {claimed.length > 0 && <ul className="fp-val-titles">{claimed.map((t) => <li key={t}>{t}</li>)}</ul>}
+          {assumed > 0 && <p className="fp-val-note">{more > 0 && `${guess} `}A no takes its items off your list.</p>}
+          <button type="button" className="fp-val-quiet" onClick={() => onShowMore("items")}>Show more first</button>
         </details>
       )}
-      {claimed.length > 0 && (
-        <details className="fp-val-fold">
-          <summary>{many(claimed.length, "must-have has", "must-haves have")} only your word. Databricks will check {claimed.length === 1 ? "it" : "them"}.</summary>
-          <ul className="fp-val-titles">{claimed.map((t) => <li key={t}>{t}</li>)}</ul>
-        </details>
-      )}
-      <div className="fp-val-row">
-        <button type="button" className="fp-val-quiet" onClick={onShowMore}>Show more first</button>
-        <p className="fp-val-note">This stops nothing.</p>
-      </div>
     </section>
   );
 }

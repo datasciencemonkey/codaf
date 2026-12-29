@@ -377,7 +377,7 @@ async def test_the_same_file_uploaded_as_another_kind_is_the_same_file(
 
     shown = await owner.ok("GET", "/package")
     assert shown["manifest"]["removed_files"] == []
-    (row,) = [r for r in shown["summary"] if r["title"] == "What speaks against an item"]
+    (row,) = [r for r in shown["summary"] if r["title"] == "What spoke against an item before"]
     said = "".join(part["text"] for part in row["lines"][0]["under"][0])
     title = next(i["title"] for i in shown["manifest"]["items"]
                  if i["item_id"] == "built_on.core_platform")
@@ -461,12 +461,9 @@ async def test_the_package_shown_is_the_one_that_is_sent(owner: Owner) -> None:
         p for p in (await owner.ok("GET", ""))["points"] if p["state"] == "proposed"
     ]
     assert (first["edited"], first["read_as"]) == (False, None)
-    now = await owner.ok("GET", "/package")
-    assert not now["can_send"] and "points_not_confirmed" in now["stops"]
-    reply = await owner.client.post(
-        f"{ROOT}/{owner.vid}/package/approve", json={"manifest_sha256": now["manifest_sha256"]})
-    assert reply.status_code == 409
-    assert "Confirm what the demo shows, or correct it" in reply.json()["detail"]["message"]
+    # Moments that nobody confirmed hold no send (#567)
+    await owner.pool_run("UPDATE codaf.validation_work SET state = 'done', waiting_for = NULL")
+    assert (await owner.ok("GET", "/package"))["can_send"]
     await owner.ok(
         "PUT", f"/points/{first['point_id']}", {"state": "confirmed", "title": "Uses OAuth"}
     )

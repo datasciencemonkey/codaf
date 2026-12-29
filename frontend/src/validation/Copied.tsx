@@ -1,11 +1,10 @@
-import { useId, useRef, useState } from "react";
+import { useId, useRef, useState, type Ref } from "react";
 import type { CopiedQuestion } from "../api/validations";
 import { ConfirmButton } from "../floor/ConfirmButton";
-import { EvidenceList, ItemStatusLine } from "./Item";
+import { OlderPackage } from "./OlderPackage";
 import { usePage } from "./page";
 import { Go, Outcome, Panel, Said } from "./parts";
 import { goToStep } from "./StepCard";
-import { UploadBox } from "./UploadBox";
 import { focusField, useArrive } from "./unsaved";
 import { useDoing, useDraft } from "./useValidation";
 import { nameText } from "./words";
@@ -37,8 +36,8 @@ function entriesOf(draft: string): Entry[] {
   return [EMPTY];
 }
 
-/** Paste a question, or several, and say what each is about. `opens`: this opens the next check. */
-function CopyIn({ opens, onDone }: { opens: boolean; onDone?(): void }) {
+/** Paste a question, or several, and say what each is about. `onOpened`: this opens the next check, and the question is there to answer. */
+function CopyIn({ onOpened, onDone }: { onOpened?(): void; onDone?(): void }) {
   const { id: validation, view, write } = usePage();
   const [draft, setDraft, saved] = useDraft(`${validation}:copied`, "", { kind: "pasted" });
   const entries = entriesOf(draft);
@@ -64,7 +63,8 @@ function CopyIn({ opens, onDone }: { opens: boolean; onDone?(): void }) {
           setDraft("");
           saved();
           onDone?.();
-          goToStep(); // the form is gone, and what it opened is far above it
+          if (onOpened) onOpened();
+          else goToStep(); // the form is gone, and the step is far above it
         });
       }}
     >
@@ -86,7 +86,7 @@ function CopyIn({ opens, onDone }: { opens: boolean; onDone?(): void }) {
         </div>
       ))}
       <div className="fp-val-row fp-val-actions">
-        <Go primary={false} busy={busy} busyLabel="Saving" disabled={!ready}>{opens ? "Open a new check on it" : many ? "Add these questions" : "Add this question"}</Go>
+        <Go primary={false} busy={busy} busyLabel="Saving" disabled={!ready}>{onOpened ? "Open a new check on it" : many ? "Add these questions" : "Add this question"}</Go>
         {entries.length < AT_ONCE && <button type="button" className="fp-val-quiet" disabled={busy} onClick={() => setDraft(JSON.stringify([...entries, EMPTY]))}>{many ? "Add another question" : "They asked more than one"}</button>}
         {onDone && <button type="button" className="fp-text-btn" disabled={busy} onClick={() => { saved(); onDone(); }}>Cancel</button>}
         {!ready && <p className="fp-val-note">Paste the text and choose what it is about first.</p>}
@@ -97,22 +97,20 @@ function CopyIn({ opens, onDone }: { opens: boolean; onDone?(): void }) {
 }
 
 /** After a send: the way back in when Databricks asks for something. */
-export function AskedPanel() {
+export function AskedPanel({ onOpened }: { onOpened(): void }) {
   const { view } = usePage();
   return (
     <Panel
       title="Databricks asked for something"
       note="Copy their question in here. A new check opens for you to answer it, with all that is here already. What you sent stays as it is, and your next package has the question and your answer."
     >
-      <CopyIn opens />
+      <CopyIn onOpened={onOpened} />
       {view.cycle.repo && <p className="fp-val-note">If you changed {view.cycle.repo} for this, push that first.</p>}
     </Panel>
   );
 }
 
-const MORE = [["demo", "Add a clip"], ["other", "Add a document"], ["diagram", "Add a diagram"]] as const;
-
-function AnswerForm({ question, primary, onDone }: { question: CopiedQuestion; primary: boolean; onDone?(): void }) {
+function AnswerForm({ question, onDone }: { question: CopiedQuestion; onDone(saved: boolean): void }) {
   const { id: validation, write } = usePage();
   const [answer, setAnswer, saved] = useDraft(`${validation}:copied:${question.question_id}`, question.answer ?? "", { kind: "answer", question: question.question_id });
   const { busy, error, run } = useDoing();
@@ -126,7 +124,7 @@ function AnswerForm({ question, primary, onDone }: { question: CopiedQuestion; p
         void run(() => write((api, v) => api.answerQuestion(v, question.question_id, answer))).then((ok) => {
           if (!ok) return;
           saved();
-          onDone?.();
+          onDone(true);
         });
       }}
     >
@@ -136,8 +134,8 @@ function AnswerForm({ question, primary, onDone }: { question: CopiedQuestion; p
         <p className="fp-val-note" id={`${id}-note`}>It goes into your package under the question. If a file shows it, add that first and say here where to look.</p>
       </div>
       <div className="fp-val-row fp-val-actions">
-        <Go primary={primary} busy={busy} busyLabel="Saving" disabled={!answer.trim()}>Save the answer</Go>
-        {onDone && <button type="button" className="fp-text-btn" disabled={busy} onClick={() => { saved(); onDone(); }}>Cancel</button>}
+        <Go primary={false} busy={busy} busyLabel="Saving" disabled={!answer.trim()}>Save the answer</Go>
+        <button type="button" className="fp-text-btn" disabled={busy} onClick={() => { saved(); onDone(false); }}>Cancel</button>
         {!answer.trim() && <p className="fp-val-note">Write a sentence or two first.</p>}
       </div>
       <Outcome error={error} />
@@ -158,32 +156,10 @@ function TakeOut({ question }: { question: CopiedQuestion }) {
   );
 }
 
-/** The step for a copied question: what it says, what is there for its item, and the answer. */
-export function AnswerCopied({ question }: { question: CopiedQuestion }) {
-  const { view } = usePage();
-  const [more, setMore] = useState<(typeof MORE)[number][0] | null>(null);
-  const item = view.items.find((i) => i.item_id === question.item_id);
-  const at = view.questions?.findIndex((q) => q.question_id === question.question_id) ?? 0;
-  const count = view.questions?.length ?? 1;
-  return (
-    <>
-      {count > 1 && <p className="fp-val-note">Question {at + 1} of {count}</p>}
-      <Said by="copied">{nameText(question.words)}</Said>
-      {item && <ItemStatusLine item={item} />}
-      {item && <EvidenceList item={item} />}
-      <AnswerForm question={question} primary />
-      {more && <UploadBox key={more} kind={more} primary={false} />}
-      <div className="fp-val-row" role="group" aria-label="Show it with a file">
-        {MORE.filter(([kind]) => kind !== more).map(([kind, words]) => <button type="button" className="fp-val-quiet" key={kind} onClick={() => setMore(kind)}>{words}</button>)}
-      </div>
-      <TakeOut question={question} />
-    </>
-  );
-}
-
 function Row({ question }: { question: CopiedQuestion }) {
   const { editable } = usePage();
   const [changing, setChanging] = useState(false);
+  const [saved, setSaved] = useState(false);
   const row = useRef<HTMLLIElement>(null);
   useArrive((l) => l.place?.kind === "answer" && l.place.question === question.question_id, (going) => {
     setChanging(true);
@@ -196,7 +172,8 @@ function Row({ question }: { question: CopiedQuestion }) {
       <Said by="copied">{nameText(question.words)}</Said>
       {question.answer !== null && !changing && <Said by="partner">{question.answer}</Said>}
       {question.answer === null && <p className="fp-val-note">Not answered yet.</p>}
-      {changing && <AnswerForm question={question} primary={false} onDone={() => setChanging(false)} />}
+      {changing && <AnswerForm question={question} onDone={(ok) => { setChanging(false); setSaved(ok); }} />}
+      {saved && !changing && <p className="fp-val-took" role="status">Saved. <OlderPackage /></p>}
       {editable && !changing && (
         <div className="fp-val-row">
           <button type="button" className="fp-val-quiet" onClick={() => setChanging(true)}>{question.answer === null ? "Answer it" : "Change the answer"}</button>
@@ -208,11 +185,10 @@ function Row({ question }: { question: CopiedQuestion }) {
 }
 
 /** All of them, once a package was sent, with a way to add the next one while a check is open. */
-export function CopiedPanel() {
+export function CopiedPanel({ ref }: { ref?: Ref<HTMLElement> }) {
   const { view, editable } = usePage();
   const [adding, setAdding] = useState(false);
-  // The step above has the one to answer now: not twice on one page
-  const questions = (view.questions ?? []).filter((q) => q.question_id !== view.next_step.question_id);
+  const questions = view.questions ?? [];
   const form = useRef<HTMLDivElement>(null);
   useArrive((l) => l.place?.kind === "pasted", (going) => {
     setAdding(true);
@@ -222,11 +198,12 @@ export function CopiedPanel() {
   if (view.last_sent_check === null || (questions.length === 0 && !editable)) return null;
   return (
     <Panel
+      ref={ref}
       title="Questions you copied in"
       note={questions.length === 0 ? "If Databricks asks for something, copy it in here. PartyFact cannot see what they ask." : "From Databricks, as you got them. Your next package has each with your answer."}
       action={editable && !adding && <button type="button" className="fp-val-quiet" onClick={() => setAdding(true)}>Copy in a question</button>}
     >
-      {adding && <div ref={form}><CopyIn opens={false} onDone={() => { setAdding(false); }} /></div>}
+      {adding && <div ref={form}><CopyIn onDone={() => setAdding(false)} /></div>}
       {questions.length > 0 && <ul className="fp-val-plain fp-val-copies">{questions.map((q) => <Row key={q.question_id} question={q} />)}</ul>}
     </Panel>
   );
