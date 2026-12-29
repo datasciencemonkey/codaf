@@ -144,11 +144,11 @@ async def test_fill_it_in_myself_from_a_new_validation_to_what_is_stored(
     after = await page.card()
     assert (after["state"], after["changes"]) == ("confirmed", []) and after["confirmed_at"]
 
-    # The reply was lost, so they press again: a success, and nothing happens
+    # The reply was lost, so they press again: a success, and nothing changes
     before, told = await _dump(db_conn), len(page.told)
     again = await page.press(digest=card["digest"])
     assert again == view and await _dump(db_conn) == before
-    assert (len(page.runner.found), len(page.told)) == (1, told)
+    assert len(page.told) == told
 
 
 async def test_a_choice_on_the_card_comes_back_in_the_list(page: Page) -> None:
@@ -230,6 +230,17 @@ async def test_a_refused_confirm_stores_nothing_and_wakes_nobody(
     assert page.runner.found == [1]
 
 
+async def test_confirm_wakes_the_runner_once(page: Page, db_conn: Conn) -> None:
+    """One piece of work, however often it is pressed. The wake of the first press can get lost
+    with its reply, so the second press wakes too: many wakes are one look."""
+    card = await page.filled()  # it names a User-Agent, so the logs are searched
+    for n in range(1, 3):
+        await page.press(digest=card["digest"])
+        work = await (await db_conn.execute(
+            "SELECT kind, state FROM codaf.validation_work")).fetchall()
+        assert work == [("log_check", "ready")] and page.runner.found == [1] * n
+
+
 async def test_after_a_send_the_card_opens_a_new_check_only_when_that_was_asked(
     page: Page, db_conn: Conn
 ) -> None:
@@ -252,11 +263,12 @@ async def test_after_a_send_the_card_opens_a_new_check_only_when_that_was_asked(
     await db_conn.execute("UPDATE codaf.validation_cycles SET closed_at = NULL")
     assert await record.mark_sent(db_conn, cycle, owner=OWNER)
     card = await closed_is_refused()
-    for _ in range(2):  # and again after a lost reply
+    kicks = len(page.runner.found)
+    for n in range(2):  # and again after a lost reply
         view = await page.press(digest=card["digest"], new_check=True)
         assert (view["cycle"]["number"], view["cycle"]["is_open"]) == (2, True)
         assert next(f for f in view["facts"] if f["fact_id"] == "uses_genie")["value"] is True
-        assert len(page.runner.found) == 2
+        assert len(page.runner.found) == kicks + n + 1
 
 
 async def test_a_new_description_goes_to_the_judge_as_in_its_own_route(
@@ -333,7 +345,7 @@ async def test_a_hostile_or_huge_body_gets_a_clean_refusal_and_saves_nothing(
         ({"state": "confirmed"}, invalid),
         ({"digest": None}, invalid),
         ({"digest": "x" * 65}, invalid),
-        ({"digest": "\x00é"}, (409, "card_changed")),
+        ({"digest": "\x00é", "description": "Other words"}, (409, "card_changed")),
     ):
         assert await page.refused("PUT", {"digest": digest, **change}) == expected, str(change)[:80]
     for body, expected in (
@@ -353,6 +365,27 @@ async def test_a_hostile_or_huge_body_gets_a_clean_refusal_and_saves_nothing(
     # An empty User-Agent and a field that is null stay as they are
     card = await page.save(user_agent="", product_name=None)
     assert (card["user_agent"], card["product_name"]) == (None, "Sync")
+
+
+async def test_a_text_that_is_too_long_is_never_searched_for_tokens(
+    page: Page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    searched: list[int] = []
+    search = store.without_secrets
+
+    def spy(text: str | None) -> str | None:
+        searched.append(len(text or ""))
+        return search(text)
+
+    monkeypatch.setattr(store, "without_secrets", spy)
+    digest = (await page.card())["digest"]
+    for name, _, limit in validation_interview._TEXTS:
+        searched.clear()
+        status, code = await page.refused("PUT", {"digest": digest, name: "x" * (limit + 1)})
+        assert (status, code.endswith("_too_long")) == (422, True)
+        assert limit + 1 not in searched, name
+    await page.save(description="x" * 8000)
+    assert 8000 in searched  # the spy sees what is searched
 
 
 async def test_the_largest_card_is_taken_and_a_token_never_comes_back(page: Page) -> None:

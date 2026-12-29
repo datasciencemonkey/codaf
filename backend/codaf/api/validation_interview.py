@@ -7,7 +7,7 @@
 
 A save and a press name the card that was on the screen, by its ``digest``. The rules are in
 ``validation/interview_store.py``; refusals and the owner are as in ``api/validations.py``. Each
-change of the draft tells the open pages. Only a press that stored something wakes the runner.
+change of the draft tells the open pages. Only a press wakes the runner.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from codaf.api.validations import (
     _owner,
     _Route,
     _view,
+    _wake_runner,
 )
 from codaf.api.views import (
     InterviewLineView,
@@ -158,5 +159,7 @@ async def confirm_card(
         if not await interview_store.confirm(
             conn, validation_id, body.digest, new_check=body.new_check, owner=_owner(request)
         ):
+            # The wake of the first press can be lost with its reply, and then the work would wait
+            _wake_runner(request, "the owner pressed again")
             return await _view(conn, validation_id, request)
     return await _after_the_description(request, validation_id)
