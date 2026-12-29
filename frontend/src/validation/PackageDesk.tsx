@@ -271,6 +271,7 @@ export function SentPanel() {
   const { view: sent, error } = usePackage();
   return (
     <Panel title="What is in your package" note={view.sent_at ? `Written to your outbox ${new Date(view.sent_at).toLocaleString(undefined, { dateStyle: "long", timeStyle: "short" })}.` : undefined}>
+      {view.package_path && <p className="fp-val-note fp-val-mono">{view.package_path}</p>}
       {sent?.state === "written" && <Folded line="Show it" pkg={sent} facts={view.facts} />}
       <Outcome error={error} />
       <NewCheck />

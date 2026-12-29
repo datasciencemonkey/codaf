@@ -104,8 +104,11 @@ def load_checklist(track: str, version: int) -> tuple[Checklist, str]:
 
 
 def load_ref(ref: str) -> tuple[Checklist, str]:
-    """``load_checklist`` for a cycle's stored ``connected_isv@1``."""
+    """``load_checklist`` for a cycle's stored ``connected_isv@1``; ``LookupError`` also for a name
+    that has no version number."""
     track, _, version = ref.partition("@")
+    if re.fullmatch(r"[0-9]{1,9}", version) is None:
+        raise LookupError("a checklist's name ends with @ and its version number")
     return load_checklist(track, int(version))
 
 

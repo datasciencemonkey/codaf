@@ -207,11 +207,11 @@ function Task({ step, onShowAnswers, onShowMore, sent, onSent, onLate }: TaskPro
     case "send_package":
       return (
         <>
-          {sent && <HandOver path={sent.package_path} />}
+          {sent && <HandOver sha256={sent.package_sha256} />}
           <PackageDesk sent={sent} onShowMore={onShowMore} onSent={onSent} onLate={onLate} />
         </>
       );
     case "wait_for_databricks":
-      return <HandOver path={view.package_path} />;
+      return <HandOver sha256={view.package_sha256} />;
   }
 }

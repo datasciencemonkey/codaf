@@ -427,6 +427,11 @@ async def test_a_sent_package_is_in_the_outbox_and_not_with_databricks(
     assert told["next_step"]["who"] == "nobody"
     assert re.search(r"The owner said on [-0-9]{10} that they told", told["package"])
     assert "cannot see if Databricks has it" in told["package"]
+    # In the next check, such as the yearly one (#531), the screen has no download for it
+    await db_conn.execute("UPDATE codaf.validations SET next_check_at = NOW()")
+    assert await record.open_renewal(db_conn, vid)
+    said = (await _state(db_conn))["package"]
+    assert "of check 1 went to" in said and "nothing to download until this one is sent" in said
 
 
 async def test_hostile_text_is_marked_and_the_largest_state_still_fits(

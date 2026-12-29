@@ -55,6 +55,8 @@ export interface ValidationsApi {
   setFact(id: string, factId: string, value: boolean, reason?: string): Promise<ValidationView>;
   addPoint(id: string, body: Schemas["PointBody"]): Promise<ValidationView>;
   answerPoint(id: string, pointId: string, body: Schemas["PointAnswerBody"]): Promise<ValidationView>;
+  /** All of them or none. `proposed` takes a confirmation back. */
+  answerPoints(id: string, body: Schemas["PointAnswersBody"]): Promise<ValidationView>;
   setRepo(id: string, repo: string): Promise<ValidationView>;
   claim(id: string, itemId: string, words: string): Promise<ValidationView>;
   check(id: string): Promise<ValidationView>;
@@ -78,6 +80,11 @@ export interface ValidationsApi {
    * Can take minutes. Sending the same package again changes nothing.
    */
   sendPackage(id: string, manifestSha256: string): Promise<PackageView>;
+  /**
+   * The file that was sent, checked by the server before its first byte. `sha256` is the fingerprint on the screen: it is
+   * refused if another package was sent since. Can take minutes.
+   */
+  downloadPackage(id: string, sha256: string): Promise<Blob>;
   /** `onProgress` hears 0 to 1. Aborting `signal` stops the upload. */
   upload(
     id: string,
@@ -92,6 +99,9 @@ export interface ValidationsApi {
   openStream(id: string): EventSource | null;
 }
 
+/** The server takes up to 5 minutes to check the largest package, and up to 30 to send it. */
+const DOWNLOAD_MS = 36 * 60_000;
+const NOT_THROUGH = "The download did not get through. A large package takes a while to check, so try again in a few minutes.";
 const UNREACHABLE = "Couldn't reach PartyFact. Try again.";
 
 /** The server's refusal, `{"detail": {code, message}}`, or a plain `detail` from the middleware. */
@@ -106,7 +116,7 @@ async function refusal(resp: Response): Promise<ApiError> {
   return new ApiError(resp.status, words);
 }
 
-async function answer<T>(asked: Promise<Response>): Promise<T> {
+async function accepted(asked: Promise<Response>): Promise<Response> {
   let resp: Response;
   try {
     resp = await asked;
@@ -115,9 +125,28 @@ async function answer<T>(asked: Promise<Response>): Promise<T> {
     throw new ApiError(0, UNREACHABLE, "network");
   }
   if (!resp.ok) throw await refusal(resp);
+  return resp;
+}
+
+async function answer<T>(asked: Promise<Response>): Promise<T> {
+  const resp = await accepted(asked);
   const body: unknown = await resp.json().catch(() => null);
   if (record(body) === null) throw new ApiError(resp.status, UNREACHABLE, "bad_body");
   return body as T;
+}
+
+/** A whole zip, or an error: a sign-in page or half a file must never be saved as the package. */
+async function zip(asked: Promise<Response>): Promise<Blob> {
+  const resp = await accepted(asked).catch((err: unknown) => {
+    // Not the server's own words: the line broke, or a proxy gave up while the server may still be reading
+    if (err instanceof ApiError && (err.status === 0 || (err.status >= 500 && !err.code))) throw new ApiError(err.status, NOT_THROUGH, "network");
+    throw err;
+  });
+  if (resp.headers.get("Content-Type") !== "application/zip") throw new ApiError(resp.status, UNREACHABLE, "bad_body");
+  const size = resp.headers.get("Content-Length");
+  const file = await resp.blob().catch(() => null);
+  if (!file || (size !== null && Number(size) !== file.size)) throw new ApiError(0, "The download stopped before its end. Try again.", "network");
+  return file;
 }
 
 export function createValidationsApi(http: Http, session: SessionApi): ValidationsApi {
@@ -144,6 +173,7 @@ export function createValidationsApi(http: Http, session: SessionApi): Validatio
     setFact: (id, factId, value, reason) => write("PUT", at(id, `/facts/${enc(factId)}`), { value, reason: reason ?? null }),
     addPoint: (id, body) => write("POST", at(id, "/points"), body),
     answerPoint: (id, pointId, body) => write("PUT", at(id, `/points/${enc(pointId)}`), body),
+    answerPoints: (id, body) => write("PUT", at(id, "/points"), body),
     setRepo: (id, repo) => write("PUT", at(id, "/source"), { repo }),
     claim: (id, itemId, words) => write("POST", at(id, `/items/${enc(itemId)}/claim`), { words }),
     check: (id) => write("POST", at(id, "/check")),
@@ -157,6 +187,7 @@ export function createValidationsApi(http: Http, session: SessionApi): Validatio
     answerSeenSecret: (id, { file_id, start_s, page, kinds }, notReal) => write("PUT", at(id, "/package/seen-secret"), { file_id, start_s, page, kinds, not_real: notReal }),
     approvePackage: (id, manifestSha256) => write("POST", at(id, "/package/approve"), { manifest_sha256: manifestSha256 }),
     sendPackage: (id, manifestSha256) => write("POST", at(id, "/package/send"), { manifest_sha256: manifestSha256 }),
+    downloadPackage: (id, sha256) => zip(http.get(at(id, `/package/content?sha256=${enc(sha256)}`), DOWNLOAD_MS)),
     upload: (id, kind, file, { onProgress, signal } = {}) =>
       answer(
         csrf().then((t) =>

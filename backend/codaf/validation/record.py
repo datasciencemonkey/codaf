@@ -34,7 +34,7 @@ from codaf.github.public_repo import repo_slug
 from codaf.validation import compared
 from codaf.validation.checklist import Checklist, Item, current_version, load_checklist, load_ref
 from codaf.validation.compared import FILE_SOURCE as FILE_SOURCE
-from codaf.validation.file_checks import CLIP_ENDINGS, MAX_DEMO_SECONDS
+from codaf.validation.file_checks import CLIP_ENDINGS, MAX_DEMO_SECONDS, kinds_in
 from codaf.validation.status import Basis, ItemResult, Observation, can_send, evaluate, score
 
 Row = dict[str, Any]
@@ -321,6 +321,19 @@ async def is_outbox(db: DbTarget, volume: str) -> bool:
         return await _one(
             conn, "SELECT 1 AS yes FROM codaf.validation_volume_roles"
             " WHERE volume = %s AND role = 'outbox'", parse_volume(volume),
+        ) is not None
+
+
+async def is_private(db: DbTarget, volume: str) -> bool:
+    """An upload went there, or was about to, or the settings already name it for uploads. Until
+    then ``volumes.check_private`` looks at what the volume holds (#484)."""
+    path = parse_volume(volume)
+    async with acquire_connection(db) as conn:
+        return await _one(
+            conn, "SELECT 1 AS yes FROM codaf.validation_volume_roles"
+            " WHERE volume = %s AND role = 'private' UNION ALL"
+            " SELECT 1 FROM codaf.validation_settings WHERE id = 1 AND private_volume = %s",
+            path, path,
         ) is not None
 
 
@@ -790,6 +803,12 @@ async def mark_sent(db: DbTarget, cycle_id: str, *, owner: str) -> bool:
             " WHERE validation_id = %s",
             (*[looked_at or sent["sent_at"]] * 2, validation["validation_id"]),
         )
+        # What the date asked for is done. If it is still out of date, the runner says so again
+        await conn.execute(
+            "UPDATE codaf.validation_alerts SET seen_at = NOW()"
+            " WHERE validation_id = %s AND kind = ANY(%s) AND seen_at IS NULL",
+            (validation["validation_id"], list(_DATES)),
+        )
         await create_work_for(conn, "cycle_ended", cycle_id=cycle_id)
         return True
 
@@ -879,7 +898,8 @@ async def confirm_expectations(
                 "INSERT INTO codaf.validation_wordings (validation_id, team_id, launched_by,"
                 " factory_id, sha256, words) SELECT validation_id, team_id, launched_by,"
                 " factory_id, %s, expectations FROM codaf.validations WHERE validation_id = %s"
-                " ON CONFLICT DO NOTHING", (compared.text_key(before), validation_id),
+                " ON CONFLICT (validation_id, sha256) DO UPDATE SET words = EXCLUDED.words",
+                (compared.text_key(before), validation_id),
             )
         await conn.execute(
             "UPDATE codaf.validations SET expectations = %s, expectations_confirmed_at = NOW()"
@@ -898,7 +918,7 @@ async def replaced_descriptions(
         await _lock(conn, validation_id, owner)
         found = await _all(
             conn, "SELECT sha256, words FROM codaf.validation_wordings WHERE validation_id = %s"
-            " AND sha256 = ANY(%s)", validation_id, list(keys))
+            " AND sha256 = ANY(%s) AND words <> ''", validation_id, list(keys))
     return {w["sha256"]: w["words"] for w in found}
 
 
@@ -924,20 +944,25 @@ async def keep_verdict(
 
 async def _forget_wordings(conn: psycopg.AsyncConnection, validation_id: str) -> None:
     """Delete the earlier descriptions that no answer that counts was given with. The partner may
-    have had a reason to take one out. Call it last wherever an answer can stop counting; if such
-    an answer counts again one day, it is compared again."""
+    have had a reason to take one out. The verdicts on it stay, with hashes only, or the same text
+    would get new tries. Call it last wherever an answer can stop counting; if such an answer
+    counts again one day and has no verdict, it is compared again."""
     if await _one(
-        conn, "SELECT 1 FROM codaf.validation_wordings WHERE validation_id = %s LIMIT 1",
-        validation_id,
+        conn, "SELECT 1 FROM codaf.validation_wordings WHERE validation_id = %s AND words <> ''"
+        " LIMIT 1", validation_id,
     ) is None:
         return
     validation = await _one(
         conn, "SELECT * FROM codaf.validations WHERE validation_id = %s", validation_id)
     assert validation is not None
     now = (await _snapshots(conn, [validation], evidence=False))[0]
+    unused = (validation_id, sorted(compared.texts_in_use(now)))
     await conn.execute(
         "DELETE FROM codaf.validation_wordings WHERE validation_id = %s"
-        " AND NOT sha256 = ANY(%s)", (validation_id, sorted(compared.texts_in_use(now))))
+        " AND NOT sha256 = ANY(%s) AND verdicts = '{}'", unused)
+    await conn.execute(
+        "UPDATE codaf.validation_wordings SET words = '' WHERE validation_id = %s"
+        " AND NOT sha256 = ANY(%s)", unused)
 
 
 async def set_user_agent(db: DbTarget, validation_id: str, product: str, *, owner: str) -> None:
@@ -1258,6 +1283,84 @@ def was_answered(point: Row) -> bool | None:
     return True
 
 
+def clip_withdrawn(point: Row, files: Sequence[Row]) -> bool | None:
+    """The clip of a point was withdrawn. A point of the reader's always had one. None: a time
+    without a clip, which can be from before the withdrawn clips of earlier checks were kept."""
+    if point["file_id"] is not None:
+        return any(f["file_id"] == point["file_id"] and f["state"] == "removed" for f in files)
+    if point["withdrawn_file_id"] is not None or point["source"] == "demo":
+        return True
+    return None if point["start_s"] is not None else False
+
+
+def need_own_look(points: Sequence[Row]) -> set[str]:
+    """Those still to be answered where the reader wrote down what looks like a password or a token
+    (#510), there or at the same second of the clip. They are never confirmed with others."""
+    waiting = [p for p in points if p["state"] == "proposed"]
+
+    def place(point: Row) -> tuple[str | None, int | None]:
+        return point["file_id"], None if point["start_s"] is None else int(point["start_s"])
+
+    clips = {p["file_id"] for p in waiting}
+    seen = [
+        p for p in points if p["file_id"] in clips and any(
+            kinds_in(p[k] or "")
+            for k in ("title", "detail", "evidence_text", "reader_title", "reader_detail"))
+    ]
+    ids = {p["point_id"] for p in seen}
+    places = {place(p) for p in seen if p["start_s"] is not None}
+    return {p["point_id"] for p in waiting if p["point_id"] in ids or place(p) in places}
+
+
+async def answer_points(
+    db: DbTarget,
+    validation_id: str,
+    *,
+    point_ids: Sequence[str],
+    state: Literal["confirmed", "proposed"],
+    owner: str,
+) -> None:
+    """Confirm the points that were on the owner's screen as they stand, all of them or none; or
+    take that back (``proposed``), for those of them that nobody has answered otherwise since.
+
+    One that was answered meanwhile, or is gone, refuses the whole change: a "no" from another tab
+    stays, and the owner looks at what there is now.
+    """
+    async with _tx(db) as conn:
+        _, cycle = await _lock_open(conn, validation_id, owner)
+        points = await _all(
+            conn, "SELECT * FROM codaf.validation_points WHERE cycle_id = %s", cycle["cycle_id"])
+        files = await _all(
+            conn, "SELECT file_id, state FROM codaf.validation_files WHERE cycle_id = %s",
+            cycle["cycle_id"])
+        # Never of a removed clip: nobody is asked about those
+        named = [p for p in points if p["point_id"] in set(point_ids)
+                 and clip_withdrawn(p, files) is False]
+        if state == "confirmed":
+            if len(named) != len(set(point_ids)) or any(p["state"] != "proposed" for p in named):
+                raise RecordError("points_changed")
+            if need_own_look(points) & set(point_ids):
+                raise RecordError("point_needs_look")
+            change = "reader_title = title, reader_detail = detail"
+        else:
+            named = [p for p in named if p["source"] == "demo" and p["state"] == "confirmed"
+                     and was_edited(p) is False]
+            if not named:
+                raise RecordError("points_changed")
+            change = "reader_title = NULL, reader_detail = NULL"
+        await conn.execute(
+            f"UPDATE codaf.validation_points SET state = %s, {change}, never_answered = FALSE"  # noqa: S608
+            " WHERE point_id = ANY(%s)",
+            (state, [p["point_id"] for p in named]),
+        )
+        for file_id in dict.fromkeys(p["file_id"] for p in named):
+            if state == "confirmed":
+                await create_work_for(
+                    conn, "points_confirmed", cycle_id=cycle["cycle_id"], file_id=file_id)
+            else:  # it is compared once all of the clip is answered
+                await _cancel(conn, cycle["cycle_id"], kinds=["match_evidence"], file_id=file_id)
+
+
 async def update_point(
     db: DbTarget,
     validation_id: str,
@@ -1568,7 +1671,13 @@ def _snapshot(
 async def request_check(db: DbTarget, validation_id: str, *, owner: str) -> list[str]:
     """The owner pressed Check: create work for everything that is not settled yet."""
     async with _tx(db) as conn:
-        _, cycle = await _lock_open(conn, validation_id, owner)
+        validation, cycle = await _lock_open(conn, validation_id, owner)
+        now = (await _snapshots(conn, [validation], evidence=False))[0]
+        await conn.execute(
+            "UPDATE codaf.validation_work SET state = 'cancelled', waiting_for = NULL,"
+            " due_at = NULL, updated_at = NOW() WHERE work_id = ANY(%s)",
+            ([w["work_id"] for w in compared.answered_against(now)],),
+        )
         # Do not leave the owner waiting out a pause after an error, of the row or of one item in
         # it. Logs that only have no rows yet keep their hour. A look more by the owner takes
         # none of the row's own (``polls``), or pressing Check often would end its day early.
@@ -1591,8 +1700,9 @@ def check_would(now: Snapshot) -> set[str] | None:
     ):
         return None
     # Logs that only have no rows yet keep their hour
+    over = {w["work_id"] for w in compared.answered_against(now)}
     asleep = {(w["kind"], w["input"].get("target")) for w in waiting
-              if not w["input"].get("failed_items")}
+              if not w["input"].get("failed_items") and w.get("work_id") not in over}
     return {
         kind for kind, given in _plan("check", now, None, None)
         if (kind, given["target"]) not in asleep
@@ -1922,6 +2032,19 @@ def _plan(
                  "asked_with": compared.asked_with(now, "repo", cycle["commit_sha"])}
         return [("repo_review", given)] if items else []
 
+    def first_review() -> list[tuple[str, dict[str, Any]]]:
+        """With the partner's first file in a yearly check. The date alone starts no review: it
+        costs a model call for most items, and the partner may never come back (#531). What a
+        press on Check had looked at before is not looked at again."""
+        if cycle["origin"] != "renewal":
+            return []
+        had = {i for w in now.work if w["kind"] == "repo_review"
+               for i in w["input"].get("item_ids") or ()}
+        return [
+            (kind, {**given, "item_ids": items}) for kind, given in review(False)
+            if (items := [i for i in given["item_ids"] if i not in had])
+        ]
+
     def search_logs(everything: bool) -> list[tuple[str, dict[str, Any]]]:
         product = now.validation["user_agent_product"]
         # Only what a query can decide; without a User-Agent, only what is not found by it
@@ -1943,7 +2066,7 @@ def _plan(
         return [("propose_track", {"target": ""})] if ref is None and said and settled else []
 
     if event == "file_received" and file_id is not None:
-        return [one_file("check_file", file_id)]
+        return [one_file("check_file", file_id), *(first_review() if len(now.files) == 1 else [])]
     if event == "file_checked" and file_id in checked:
         kind = checked[file_id]["kind"]
         if kind == "demo":
@@ -1969,7 +2092,10 @@ def _plan(
     waiting = {p["file_id"] for p in now.points if p["state"] == "proposed"} \
         if event == "cycle_copied" else set()
     plan = [row for fid in checked if fid not in waiting for row in read_file(fid, False)]
-    plan += review(False) + search_logs(False)
+    # Before the first file of a yearly check, only a press on Check starts it (``first_review``)
+    if event == "check" or cycle["origin"] != "renewal" or now.files:
+        plan += review(False)
+    plan += search_logs(False)
     if event == "check":
         plan += [one_file("check_file", f["file_id"])
                  for f in now.files if f["state"] == "received"]
@@ -1992,7 +2118,9 @@ async def open_renewal(db: DbTarget, validation_id: str) -> str | None:
 
     With a cycle already open, that one becomes the fresh check, and the date is cleared. What it
     brought along from an earlier one is asked again; its files and questions stay. A new cycle
-    gets no work: it waits for the partner's new demo.
+    waits for the partner's new demo, but the logs are searched by themselves, as in every check:
+    nothing else would ever start that, because the partner type and the User-Agent are there
+    already (#531). The newest commit is reviewed with the partner's first upload, or Check.
     """
     async with _tx(db) as conn:
         validation = await _lock(conn, validation_id, _RUNNER)
@@ -2020,6 +2148,7 @@ async def open_renewal(db: DbTarget, validation_id: str) -> str | None:
         )
         await _forget_wordings(conn, validation_id)
         await raise_alert(conn, cycle_id, "renewal_started")
+        await create_work_for(conn, "cycle_copied", cycle_id=cycle_id)
         return cycle_id
 
 
@@ -2247,17 +2376,35 @@ async def resolve_commit(db: DbTarget, work_id: str, commit_sha: str) -> str | N
         return commit_sha
 
 
+_DATES: Final = ("renewal_started", "lapsed")
+
+
 async def raise_alert(
     db: DbTarget, cycle_id: str, kind: AlertKind, item_id: str | None = None
 ) -> bool:
-    """Raise an alert once per cycle and item. False when it was raised before."""
+    """Raise an alert once per cycle and item. False when it was raised before.
+
+    The two about a date say the same to the partner, so they are told once for each package that
+    was sent (#531): a second one is stored as seen. ``mark_sent`` closes what is still open.
+    """
     async with _tx(db) as conn:
+        told = kind in _DATES and await _one(
+            conn,
+            "SELECT 1 FROM codaf.validation_alerts a JOIN codaf.validation_cycles c"
+            " USING (cycle_id) WHERE a.kind = ANY(%s) AND c.validation_id ="
+            " (SELECT validation_id FROM codaf.validation_cycles WHERE cycle_id = %s)"
+            " AND c.number > (SELECT COALESCE(MAX(s.number), 0)"
+            " FROM codaf.validation_cycles s WHERE s.validation_id = c.validation_id"
+            " AND s.sent_at IS NOT NULL) LIMIT 1",
+            list(_DATES), cycle_id,
+        ) is not None
         done = await conn.execute(
             "INSERT INTO codaf.validation_alerts (alert_key, validation_id, cycle_id, team_id,"
-            " launched_by, factory_id, kind, item_id)"
-            " SELECT %s, validation_id, cycle_id, team_id, launched_by, factory_id, %s, %s"
+            " launched_by, factory_id, kind, item_id, seen_at)"
+            " SELECT %s, validation_id, cycle_id, team_id, launched_by, factory_id, %s, %s,"
+            " CASE WHEN %s THEN NOW() END"
             " FROM codaf.validation_cycles WHERE cycle_id = %s ON CONFLICT (alert_key) DO NOTHING",
-            (f"{cycle_id}:{kind}:{item_id or ''}", kind, item_id, cycle_id),
+            (f"{cycle_id}:{kind}:{item_id or ''}", kind, item_id, told, cycle_id),
         )
         return done.rowcount == 1
 

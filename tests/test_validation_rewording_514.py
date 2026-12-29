@@ -10,6 +10,7 @@ import json
 import re
 from collections.abc import Awaitable, Callable
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -22,6 +23,7 @@ from test_validation_api_w6 import _app, _client, _ok, empty_volumes  # noqa: F4
 from test_validation_handlers_w9 import OWNER, Case, case, rig  # noqa: F401 - fixtures
 from test_validation_order_w9 import PATTERNS, SETUP, World
 from test_validation_package_w7 import _approve, _manifest, _ready, _stands, pool  # noqa: F401
+from test_validation_yearly_531 import _send, _show, _year_passes
 
 HOST = "https://workspace.example.com"
 BEFORE, AFTER = "It copies orders with OAuth.", "It copies the orders with OAuth."
@@ -368,8 +370,144 @@ async def test_the_rules_have_a_new_version_when_they_change() -> None:
     assert (compared.JUDGE_VERSION, digest) == (1, "4eff343b65a0b524")
 
 
+async def test_the_date_of_a_yearly_check_asks_no_judge_and_a_small_edit_keeps_what_follows(
+    edits: Edits, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def never(*_: Any, **__: Any) -> Any:
+        raise AssertionError("a model was asked to judge")
+
+    monkeypatch.setattr(rewording, "ask", never)
+    monkeypatch.setattr(rewording, "judge_saved", judge_saved := AsyncMock(
+        wraps=rewording.judge_saved))
+    db = edits.case.db
+    await edits.start(track="connected_isv")
+    vid = edits.case.vid
+    await record.set_source(db, vid, repo="acme/a", owner=OWNER)
+    await record.set_user_agent(db, vid, "Acme", owner=OWNER)
+    await _show(edits)
+    await _send(edits.case)
+    calls = edits.calls
+    await _year_passes(edits.case, edits)
+    now = await edits.case.now()
+    assert (now.cycle["origin"], edits.calls, judge_saved.await_count) == ("renewal", calls, 0)
+    # An edit before the first upload has no answers to judge, and it starts no review either
+    await edits.reword("It shares the tables with OAuth")
+    await edits.settle()
+    now = await edits.case.now()
+    assert (edits.calls, edits.asked) == (calls, [])
+    assert [w for w in now.work if w["kind"] == "repo_review"] == []
+    # The first upload does, once, with the text of now. After that a small edit keeps all of it
+    await _show(edits)
+    calls = edits.calls
+    now = await edits.reword("It shares all the tables with OAuth")
+    assert [b for b, _ in edits.asked] == ["It shares the tables with OAuth"]
+    assert _asked_otherwise(now) is None and await edits.press_check() == 0
+    await edits.upload("diagram", "another")
+    await edits.settle()
+    now = await edits.case.now()
+    assert len([w for w in now.work if w["kind"] == "repo_review"]) == 1
+
+
+@pytest.mark.parametrize("verdict", ["small", "significant"])
+@pytest.mark.parametrize("order", ["edit", "taken back, edit", "edit, taken back"])
+async def test_points_confirmed_at_once_and_a_small_edit(
+    edits: Edits, order: str, verdict: str
+) -> None:
+    """The answers count again once the same points are confirmed again, whatever came between, and
+    only if the edit was small."""
+    edits.points, edits.verdict = 2, verdict
+    db = edits.case.db
+    await edits.start()
+    vid = edits.case.vid
+    await edits.upload("demo", "the demo")
+    await edits.settle()
+
+    async def answer(state: Any) -> None:
+        was = "proposed" if state == "confirmed" else "confirmed"
+        await record.answer_points(
+            db, vid, state=state, owner=OWNER,
+            point_ids=[p["point_id"] for p in (await edits.case.now()).points
+                       if p["state"] == was])
+
+    await answer("confirmed")
+    await edits.settle()
+    calls = edits.calls
+    for step in order.split(", "):
+        if step == "edit":
+            await edits.reword("It shares the tables with OAuth")
+        else:
+            await answer("proposed")
+    if "taken back" in order:
+        await answer("confirmed")
+        # Judged with the points open, or not: at the latest the next save of the text asks
+        await edits.reword("It shares the tables with OAuth")
+    await edits.settle()
+    assert len(edits.asked) == 1  # one pair of texts, one verdict
+    now = await edits.case.now()
+    if verdict == "small":
+        assert _asked_otherwise(now) is None and edits.calls == calls
+        assert await edits.press_check() == 0
+    else:
+        await edits.press_check()
+        assert edits.calls > calls and _asked_otherwise(await edits.case.now()) is None
+    await edits.check()
+
+
+async def test_a_small_edit_keeps_no_answer_of_another_reader_when_all_is_asked(
+    edits: Edits, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Such as when points are confirmed. Without the edit a new reader is asked then too."""
+    now = await edits.start()
+    (file,) = now.files
+    now = await edits.reword("It shares the tables with OAuth")
+    items = {o["item_id"] for o in compared.counting(now) if o["source"] == "demo"}
+    assert items and compared.answered(now, "demo", file["file_id"]) >= items
+    monkeypatch.setattr(compared, "READER_VERSION", 99)
+    now = await edits.case.now()
+    assert not compared.answered(now, "demo", file["file_id"]) & items
+    assert _asked_otherwise(now) is None
+
+
+async def test_an_answer_that_counts_again_keeps_its_verdict(edits: Edits) -> None:
+    now = await edits.start()
+    db, vid = edits.case.db, edits.case.vid
+    now = await edits.reword("It shares the tables with OAuth")
+    await record.confirm_track(db, vid, "built_on", owner=OWNER)
+    await edits.settle()
+    assert await _kept(edits) == set()
+    calls = edits.calls
+    await record.confirm_track(db, vid, "delta_sharing", owner=OWNER)
+    await edits.settle()
+    now = await edits.case.now()
+    assert _asked_otherwise(now) is None and edits.calls == calls and now.score
+
+
+async def test_the_verdicts_on_a_text_stay_when_the_text_goes(edits: Edits) -> None:
+    """Or taking the clip out and in again would give five new tries."""
+    edits.verdict = "significant"
+    await edits.start()
+    db, vid = edits.case.db, edits.case.vid
+    for n in range(5):
+        await edits.reword(f"It shares files, try {n}")
+    (file,) = (await edits.case.now()).files
+    await record.remove_file(db, vid, file["file_id"], owner=OWNER)
+    assert await _kept(edits) == set()
+    await edits.reword(FIRST)
+    await edits.upload("clip", "good")
+    await edits.settle()
+    edits.verdict = "small"
+    now = await edits.reword("It shares files, try 6")
+    assert await _kept(edits) == {FIRST}  # needed again, so it is back
+    assert len(edits.asked) == 5 and _asked_otherwise(now) is not None
+    # A text without a verdict leaves nothing at all
+    await edits.press_check()
+    rows = await edits.case.sql("SELECT sha256, words FROM codaf.validation_wordings")
+    assert rows == [(compared.text_key(FIRST), "")]
+
+
 async def _kept(edits: Edits) -> set[str]:
-    return {w for w, in await edits.case.sql("SELECT words FROM codaf.validation_wordings")}
+    return {w for w, in await edits.case.sql(
+        "SELECT words FROM codaf.validation_wordings WHERE words <> ''")}
 
 
 @pytest.mark.parametrize("end", ["compared again", "removed", "another type", "yearly"])

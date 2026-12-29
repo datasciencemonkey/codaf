@@ -14,6 +14,7 @@ import dataclasses
 import hashlib
 import json
 import random
+import re
 import secrets
 import zlib
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -227,10 +228,55 @@ class World:
         return now
 
 
+    async def offered(self) -> None:
+        """Whatever the step asks for, the page has it, and it does something (#531). What the
+        page draws from these fields is held by ``frontend/src/validation/offers.test.tsx``."""
+        now = await self.case.now()
+        view = validation_view(now)
+        step, state = view.next_step, {w["state"] for w in now.work}
+        item = next((i for i in view.items if i.item_id == step.item_id), None)
+        said = f"{view.stage}, {step.code}: {step.text} (note: {view.check_note})"
+        # A press on "Check again" or "Check my logs". None: something goes on or waits to
+        would = record.check_would(now)
+        if re.search("check again", step.text, re.IGNORECASE):  # the note takes the button's place
+            assert view.check_note is None and now.is_open, said
+            assert would is None and state & {"waiting", "ready", "running"} or would, said
+        if "check your logs" in step.text:
+            assert item is not None and any("log" in g for g in item.unmet) or (
+                item is not None and any(e.source == "log" for e in item.evidence)), said
+            assert would is None or "log_check" in would, said
+        if "check your latest code" in step.text:
+            assert item is not None and view.cycle.repo and any(
+                e.source == "repo" for e in item.evidence), said
+        there = {
+            # The page asks about these only (#532)
+            "confirm_points": any(p.state == "proposed" and p.source == "demo"
+                                  and not p.clip_withdrawn for p in view.points),
+            "answer_question": item and any(f.fact_id == step.fact_id for f in view.facts),
+            "answer_databricks": any(
+                q.question_id == step.question_id for q in view.questions or []),
+            "prove_item": item and item.status in (
+                "open", "unclear", "shown", "partly", "claimed"),
+            "fix_item": item and any(e.answer == "contradicts" for e in item.evidence),
+            "review_facts": bool(view.facts), "review_package": view.can_send,
+            "send_package": view.can_send,
+        }
+        assert there.get(step.code, True), said
+        assert "logs was" not in step.text, said
+        if step.code.startswith("wait_for_") and now.is_open:
+            assert state & {"ready", "running", "waiting"}, said
+
+    def four_states(self, now: record.Snapshot) -> None:
+        """Yes, no, not answered, removed (#532): one of a removed clip is not asked about."""
+        for p in now.points:
+            gone = record.clip_withdrawn(p, now.files)
+            assert not (p["state"] == "proposed" and gone is not False), p
+
     async def known(self, now: record.Snapshot) -> None:
         """What is known to speak against an item of this checklist counts until there is a reason
         for the opposite: a look that was made after it (a copy of an answer is none), or a source
         that is gone. So a known failure never turns into "can send" by itself."""
+        self.four_states(now)
         if now.checklist is None:
             return
         manifest, _ = build_manifest(now)
@@ -906,14 +952,14 @@ async def test_any_order_ends_like_comparing_everything_at_once(
         small = roll.random() < 0.5
 
         async def change(
-            when: str = "between", roll: random.Random = roll, did: list[str] = did,
-            small: bool = small,
+            when: str = "between", what: str | None = None, roll: random.Random = roll,
+            did: list[str] = did, small: bool = small,
         ) -> None:
             now = await case.now()
-            what = roll.choice(
+            what = what or roll.choice(
                 ("answer",) * 6 + ("upload",) * 3 + ("moment",) * 2
                 + ("type",) * 3 + ("remove", "code", "logs", "points", "check", "words",
-                                      "new check", "yearly"))
+                                      "new check", "yearly", "points at once", "taken back"))
             did.append(what)
             with contextlib.suppress(record.RecordError):  # such as an answer before a type
                 if what == "answer" and now.checklist and now.checklist.facts:
@@ -938,6 +984,12 @@ async def test_any_order_ends_like_comparing_everything_at_once(
                         case.db, case.vid, roll.choice(("Acme", "Acme2")), owner=OWNER)
                 elif what == "points":
                     await world.confirm_points()
+                elif what in ("points at once", "taken back"):
+                    was, then = ("proposed", "confirmed") if what == "points at once" else (
+                        "confirmed", "proposed")
+                    await record.answer_points(
+                        case.db, case.vid, state=then, owner=OWNER,
+                        point_ids=[p["point_id"] for p in now.points if p["state"] == was])
                 elif what == "words":
                     await record.confirm_expectations(
                         case.db, case.vid, roll.choice(("It syncs", "It shares")), owner=OWNER)
@@ -983,9 +1035,20 @@ async def test_any_order_ends_like_comparing_everything_at_once(
             for _ in range(6):
                 await change()
                 await world.known(await case.now())  # also before anything was looked at again
+                await world.offered()
                 if roll.random() < 0.6:
                     await world.settle()
                     await world.known(await case.now())
+                    await world.offered()
+            # Seldom one after the other above, and each order can leave a point without a state
+            await world.settle()
+            steps = ("points at once", "remove", "taken back", *(("words",) if small else ()))
+            for what in roll.sample(steps, len(steps)):
+                await change(what=what)
+                world.four_states(await case.now())
+                await world.offered()
+                await world.settle()
+                await world.offered()
         except AssertionError as error:
             raise AssertionError(f"seed {seed}: {did}\n{error}") from error
         await world.settle()
@@ -1033,7 +1096,7 @@ async def test_any_order_ends_like_comparing_everything_at_once(
             assert world.calls == before
         except AssertionError as error:
             raise AssertionError(f"seed {seed}: {did}\n{error}") from error
-    assert len(done) == 27 and min(done.values()) >= 1, done  # each change, at both times
+    assert len(done) == 31 and min(done.values()) >= 1, done  # each change, at both times
 
 
 SEEDS = 40
