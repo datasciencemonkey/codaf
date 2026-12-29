@@ -12,7 +12,8 @@ Tests: `tests/test_validation_log_search_502.py`, `tests/test_validation_yearly_
   warehouse holds nothing, or the page would flicker with each try.
 - **It cannot lock anybody out.** A query has 120 seconds, a row has `HANDLER_SECONDS` and five tries.
 - **"No SQL warehouse was running." means that the logs were not checked.** The app cannot know if there never was one.
-  The words are in approved packages, so they stay (`compared.LOGS_NOT_SEARCHED`); the page for Databricks explains them.
+  The words are in approved packages, so they stay (`compared.LOGS_NOT_SEARCHED`). The
+  page for Databricks does not explain them yet: that needs its next layout (#465).
 - **The yearly date stays if no look at all succeeded** (`Snapshot.never_looked_at`, #507). It counts from the oldest
   answer that was brought along, so the next yearly check opens at once. One answer of this check is enough to move it.
 - **A token is told as soon as its file was read** (#525): beside the file (`FileView.seen_secrets`) and before the words
