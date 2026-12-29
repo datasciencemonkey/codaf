@@ -5532,6 +5532,97 @@
         }
       }
     },
+    "/api/validations/{validation_id}/package/seen-secret": {
+      "put": {
+        "tags": [
+          "validations"
+        ],
+        "parameters": [
+          {
+            "name": "validation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,128}$",
+              "title": "Validation Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SeenSecretBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PackageView"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
     "/api/validations/{validation_id}/package/approve": {
       "post": {
         "tags": [
@@ -8960,14 +9051,27 @@
           "by_update": {
             "type": "boolean",
             "title": "By Update",
-            "description": "An update of the app added or dropped something in it, and no value is different. False: a value is different, whoever changed it"
+            "description": "An update of the app added or dropped something in it, and no value is different, or only what hides_secret says. False: a value is different, whoever changed it"
+          },
+          "hides_secret": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hides Secret",
+            "description": "All that is different: the app now hides what looks like a token in its reader's words"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "field",
-          "by_update"
+          "by_update",
+          "hides_secret"
         ],
         "title": "PackageChangeView"
       },
@@ -9636,6 +9740,21 @@
             "title": "Questions",
             "description": "Questions from Databricks, as the partner copied them in. Null: there are none"
           },
+          "not_real": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PackageNotRealView"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Not Real",
+            "description": "partner_says_not_real in the manifest. Null: the partner said it of nothing"
+          },
           "facts": {
             "items": {
               "$ref": "#/components/schemas/PackageFactView"
@@ -9700,6 +9819,7 @@
           "points",
           "left_out_points",
           "questions",
+          "not_real",
           "facts",
           "items",
           "pages",
@@ -9734,6 +9854,56 @@
           "end_s"
         ],
         "title": "PackageMomentView"
+      },
+      "PackageNotRealView": {
+        "properties": {
+          "file_id": {
+            "type": "string",
+            "title": "File Id"
+          },
+          "start_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start S",
+            "description": "The second of a clip"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page",
+            "description": "On or near this page of a pdf"
+          },
+          "kinds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Kinds",
+            "description": "What it looks like, by the app's names for it"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "file_id",
+          "start_s",
+          "page",
+          "kinds"
+        ],
+        "title": "PackageNotRealView",
+        "description": "Where a reader saw what looks like a password or a token, and the partner says that it is\nnot a real one. Never what it was."
       },
       "PackagePageHashView": {
         "properties": {
@@ -10112,6 +10282,21 @@
             ],
             "description": "Only for a draft that the owner approved before it changed"
           },
+          "seen_secrets": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SeenSecretView"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seen Secrets",
+            "description": "Places in the files that look like a password or a token. Null once sent"
+          },
           "pages": {
             "anyOf": [
               {
@@ -10186,6 +10371,7 @@
           "can_send",
           "stops",
           "approval_ended",
+          "seen_secrets",
           "pages",
           "summary",
           "approved_at",
@@ -12039,6 +12225,135 @@
           "confirmation_code"
         ],
         "title": "SecureCodeConfirmRequest"
+      },
+      "SeenSecretBody": {
+        "properties": {
+          "file_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._-]{1,128}$",
+            "title": "File Id"
+          },
+          "start_s": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start S"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page"
+          },
+          "kinds": {
+            "items": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "type": "array",
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Kinds"
+          },
+          "not_real": {
+            "type": "boolean",
+            "title": "Not Real",
+            "description": "False takes it back"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "file_id",
+          "start_s",
+          "page",
+          "kinds",
+          "not_real"
+        ],
+        "title": "SeenSecretBody",
+        "description": "One row of ``seen_secrets``, as it was shown, and what the partner says about it."
+      },
+      "SeenSecretView": {
+        "properties": {
+          "file_id": {
+            "type": "string",
+            "title": "File Id"
+          },
+          "start_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start S",
+            "description": "The second of a clip"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page",
+            "description": "On or near this page of a pdf"
+          },
+          "kinds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Kinds",
+            "description": "What it looks like, by the app's names for it"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "Untrusted: the file's name"
+          },
+          "looks_like": {
+            "type": "string",
+            "title": "Looks Like",
+            "description": "The kinds in plain words, such as: a Databricks token"
+          },
+          "not_real": {
+            "type": "boolean",
+            "title": "Not Real",
+            "description": "The partner looked, and says that it is not a real one"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "file_id",
+          "start_s",
+          "page",
+          "kinds",
+          "name",
+          "looks_like",
+          "not_real"
+        ],
+        "title": "SeenSecretView",
+        "description": "The same for each place that a reader wrote down, also one the partner did not answer yet.\nWithout the partner's word it stops the approval and the send."
       },
       "SendPackageBody": {
         "properties": {

@@ -25,9 +25,9 @@ Code: `update_point`, `read_as` and `was_edited` in `backend/codaf/validation/re
 - **A point still to be answered stops the approval** (`points_not_confirmed`). The way on is to answer it or to
   withdraw its clip.
 - **A token in the reader's text is replaced when the package is built** (`without_secrets`, with the patterns of #444),
-  in `read_as` and in all of `left_out_points`. The partner can change none of those, so refusing them, as
-  `refuse_secrets` does for the rest, would leave no way out. A point that stands is refused until it is reworded or
-  left out. A new field with text that the partner cannot change needs the same. The record keeps the text as it was.
+  in all words of the reader's. The partner can change none of those, so `refuse_secrets` would leave no way out.
+  But the token is still in the file, so the file is refused (#510), whatever the partner makes of the point. A new
+  field with text that the partner cannot change needs the same. The record keeps the text as it was.
 - **On the page, null is "either".** `authorOf` in `PackageContents.tsx` gives an unknown point the tag "Written by
   the agent or by you", never "Agent-written text". The fake's `review` has a reworded and a left-out point.
 - **The reader's text of a left-out point is sent.** The page says so where the partner decides. Who does not want

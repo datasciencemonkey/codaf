@@ -26,6 +26,8 @@ export type PartnerType = NonNullable<ValidationView["track"]>;
 export type CopiedQuestion = Schemas["CopiedQuestionView"];
 export type Manifest = Schemas["PackageManifestView"];
 export type PackageView = Schemas["PackageView"];
+/** A place in a file that a reader wrote down and that reads like a password or a token (#510). */
+export type SeenSecret = Schemas["SeenSecretView"];
 export type NotCompared = NonNullable<ValidationView["not_compared"]>[number];
 export type Work = ValidationView["work"][number];
 export type Stop = ValidationView["stops"][number];
@@ -65,6 +67,8 @@ export interface ValidationsApi {
   removeQuestion(id: string, questionId: string): Promise<ValidationView>;
   /** The package as it would be sent now; after sending, the one that was sent. */
   getPackage(id: string): Promise<PackageView>;
+  /** The partner looked at one place, and says that it is not a real one, or takes that back. */
+  answerSeenSecret(id: string, seen: SeenSecret, notReal: boolean): Promise<PackageView>;
   /** Approves the package with this hash, and is refused if it is no longer the same. */
   approvePackage(id: string, manifestSha256: string): Promise<PackageView>;
   /**
@@ -147,6 +151,7 @@ export function createValidationsApi(http: Http, session: SessionApi): Validatio
     answerQuestion: (id, questionId, answer) => write("PUT", at(id, `/questions/${enc(questionId)}`), { answer }),
     removeQuestion: (id, questionId) => write("DELETE", at(id, `/questions/${enc(questionId)}`)),
     getPackage: (id) => read(at(id, "/package")),
+    answerSeenSecret: (id, { file_id, start_s, page, kinds }, notReal) => write("PUT", at(id, "/package/seen-secret"), { file_id, start_s, page, kinds, not_real: notReal }),
     approvePackage: (id, manifestSha256) => write("POST", at(id, "/package/approve"), { manifest_sha256: manifestSha256 }),
     sendPackage: (id, manifestSha256) => write("POST", at(id, "/package/send"), { manifest_sha256: manifestSha256 }),
     upload: (id, kind, file, { onProgress, signal } = {}) =>
