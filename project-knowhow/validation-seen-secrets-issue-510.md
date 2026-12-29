@@ -3,7 +3,7 @@ description: A token that a reader saw in a clip, picture or pdf (#510) - what i
 ---
 # A token seen in a file (#510)
 
-Code: `seen_secrets`, `refuse_seen` and `answer_seen` in `backend/codaf/validation/package.py`, `texts_read` and
+Code: `seen_secrets`, `refuse_seen` and `answer_seen` in `backend/codaf/validation/package.py`, `_texts_read` and
 `keep_not_real` in `record.py`, table `validation_not_real` (migration 215). Tests:
 `tests/test_validation_seen_secrets_w13.py`.
 
@@ -16,7 +16,11 @@ Code: `seen_secrets`, `refuse_seen` and `answer_seen` in `backend/codaf/validati
 - **The partner's word** covers one file, one second or page, and the kinds they were shown. Another kind at that
   place asks again. It is stored without the text, stays with the file in the next check, and can be taken back.
 - **`partner_says_not_real` is in `manifest.json` only if there is one**, so a package that was approved before keeps
-  its hash. The two pages of `readable.py` do not show it yet.
+  its hash. The summary of `readable.py` (layout 2) says it, with words of its own for the kinds (`_LOOKS`).
+- **The texts are on the snapshot, and only once it can be sent** (`read_in_files`). So the page, the list and the chat
+  agent all ask `has_open_place`, and none says "send it" while a place is open. The approval itself stays.
+- **An approval can end because the app knows a new kind of token** and now hides it in the reader's words. Then
+  `changes` has `hides_secret`, and the page says so.
 - **The app cannot see for itself.** A token that no reader wrote down is not found: a clip that could not be read, a
   text cut at 500 characters, a page number that is only that of the first label. So the page still asks the partner
   to look.

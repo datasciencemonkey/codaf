@@ -76,6 +76,10 @@ MANIFEST: dict[str, Any] = {
         {"after_check": 1, "item_id": None, "title": None, "words": "Which regions?",
          "answer": None},
     ],
+    "partner_says_not_real": [
+        {"file_id": "f1", "start_s": 72, "page": None, "kinds": ["databricks_pat", "new_kind"]},
+        {"file_id": "f2", "start_s": None, "page": 3, "kinds": ["github_token"]},
+    ],
     "files": [_file("f1", "demo.mp4", "demo", entry="files/f1-demo.mp4"),
               _file("f2", "notes.md", "other", entry="files/f2-notes.md")],
     "withdrawn_files": [_file("f3", "old.png", "diagram", contradicted=["i.seen"])],
@@ -195,6 +199,13 @@ NOT_SHOWN = {
 }
 
 
+# A place has a second or a page. The first layout is from before the partner could say this (#510)
+NOT_SHOWN_IN = {
+    2: {("partner_says_not_real", 0, "page")},
+    1: {p for p in _leaves(MANIFEST) if p[0] == "partner_says_not_real"},
+}
+
+
 @pytest.mark.parametrize("layout", readable.LAYOUTS)
 def test_every_value_of_the_manifest_is_on_a_page(layout: int) -> None:
     """If any single value were another one, the reader would see another page."""
@@ -202,7 +213,7 @@ def test_every_value_of_the_manifest_is_on_a_page(layout: int) -> None:
     assert {
         p for p in _leaves(MANIFEST)
         if _render(_with(p, lambda v, key=p[-1]: _another(v, key)), layout) == before
-    } == NOT_SHOWN
+    } == NOT_SHOWN | NOT_SHOWN_IN[layout]
 
 
 def test_nothing_that_is_not_named_gets_onto_a_page() -> None:
@@ -238,7 +249,8 @@ def test_hostile_text_stays_text_wherever_it_is() -> None:
     """The page has the same tags and attributes as with plain words, so nothing got out."""
     codes = {"source", "origin", "observation", "status", "kind", "track", "file_id"}
     texts = [p for p in _leaves(MANIFEST)
-             if isinstance(_at(p), str) and p[-1] not in codes and p not in NOT_SHOWN]
+             if isinstance(_at(p), str) and p[-1] not in codes and p not in NOT_SHOWN
+             and p[0] != "partner_says_not_real"]
     assert len(texts) > 40
     for path in texts:
         plain, hostile = (
@@ -453,12 +465,12 @@ def test_a_layout_that_was_approved_can_still_be_made() -> None:
     assert {n: hashlib.sha256(canonical_json(_render(MANIFEST, n))).hexdigest()
             for n in readable.LAYOUTS} == {
         1: "e04ec2f0f15bf8e6a3c923b40845d980cea6b3d69ee93f26b94109d90953a2e8",
-        2: "411b8f9dc1206f94a8974587e23b5f86ff315adc660edbe6448448fea8a8ec0d"}
+        2: "4a62716df7039eaaaaf59f637ff0cf01026d343d46f9261b21e51051d87d8134"}
 
 
 def test_a_summary_with_a_no_that_was_approved_can_still_be_made() -> None:
     assert hashlib.sha256(canonical_json(readable.render(*WITH_A_NO, 2))).hexdigest() == (
-        "a2d200995e199b6f23ab3e456e7fd2258955154f5ccbb1451dd1333a24742fb3")
+        "b938bf6738c21dbe7329e4e1f37ee276d3c63eb55525549a2c2880198cec3a12")
 
 
 def test_a_package_that_answers_no_question_looks_as_it_did() -> None:

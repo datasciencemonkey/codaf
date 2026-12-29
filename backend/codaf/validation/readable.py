@@ -586,6 +586,21 @@ def _frame(title: str, whose: str, style: str, *parts: str) -> str:
 
 # --- What matters, first (#508) ------------------------------------------------------------------
 
+# What the kinds of ``partner_says_not_real`` look like. The words are on approved pages, so they
+# are here and not taken from where the app looks for them
+_LOOKS: Final = {
+    "databricks_pat": "a Databricks token",
+    "databricks_oauth_secret": "a Databricks OAuth secret",
+    "github_token": "a GitHub token",
+    "github_fine_grained": "a GitHub token",
+    "aws_access_key": "an AWS access key",
+    "private_key_pem": "a private key",
+    "openai_or_anthropic_key": "an OpenAI or Anthropic key",
+    "signed_token": "a sign-in token",
+    "url_password": "a web or database address with a password in it",
+    "labelled_password": "a password or a secret key",
+    "labelled_token": "a token or a secret",
+}
 # How many entries of a list are shown before the rest is folded
 SHOWN: Final = 4
 # A reason or a name on the first screen. All of it is further down
@@ -900,6 +915,34 @@ class _Digest:
             *_joined(places), _t(". Listed below."),
         ])] if points else []
 
+    def not_real(self) -> list[Row]:
+        """The partner's word about what the app found, not a finding that there is nothing."""
+        said = self.manifest.get("partner_says_not_real") or []
+        places = []
+        for s in said:
+            at = (
+                f" at {_clock(s['start_s'])}" if s["start_s"] is not None
+                else f" on or near page {s['page']}" if s["page"] is not None else ""
+            )
+            kinds = [_t(_LOOKS[k]) if k in _LOOKS else _n(k) for k in s["kinds"]]
+            for n in range(len(kinds) - 1, 0, -1):
+                kinds.insert(n, _t(" and "))
+            places.append([
+                _p(self.files[s["file_id"]]) if s["file_id"] in self.files
+                else _t("a file that is not in this package"),
+                _t(f"{at}, like "), *kinds,
+            ])
+        if not said:
+            return []
+        rest = places[SHOWN:]
+        return [
+            _line([_t(
+                f"{len(said)}. The app saw {'this' if len(said) == 1 else 'these'} in the files."
+                " The partner says that it is not a real one: "
+            ), *_joined(places[:SHOWN]), _t(".")]),
+            *([_line([], rest, f"and {len(rest)} more")] if rest else []),
+        ]
+
     def draft(self) -> list[Row]:
         if not self.terms.is_draft:
             return []
@@ -921,6 +964,7 @@ def summary(manifest: Row, terms: Terms) -> list[Row]:
         ("What speaks against an item", digest.against()),
         ("Not compared by the app", digest.not_compared()),
         ("Only a document or a diagram from the partner", digest.on_paper()),
+        ("Looks like a password or a token", digest.not_real()),
         ("Other demo points", digest.left_out()),
         ("The checklist", digest.draft()),
         # The longest, so it is last: all that is above it has to be on the first screen
@@ -994,7 +1038,8 @@ def _other_answers(manifest: Row, terms: Terms, names: _Names) -> str:
     digest = _Digest(manifest, terms)
     told = {q for item in digest.off for q in digest.nos(item)}
     rows = [
-        [names.question(f["id"]), "Yes" if f["value"] else "No", _marked(f["reason"] or "")]
+        [names.question(f["id"]), "Yes" if f["value"] else "No",
+         _marked(f["reason"]) if f["reason"] else ""]
         for f in manifest["facts"] if f["id"] not in told
     ]
     return _fold(

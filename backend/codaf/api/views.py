@@ -1667,7 +1667,12 @@ class PackageChangeView(View):
     field: str = Field(description="A field at the top of manifest.json, by its name there")
     by_update: bool = Field(
         description="An update of the app added or dropped something in it, and no value is"
-        " different. False: a value is different, whoever changed it"
+        " different, or only what hides_secret says. False: a value is different, whoever"
+        " changed it"
+    )
+    hides_secret: bool | None = Field(
+        description="All that is different: the app now hides what looks like a token in its"
+        " reader's words"
     )
 
 

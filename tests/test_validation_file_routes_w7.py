@@ -566,12 +566,14 @@ async def test_an_update_keeps_the_approval_or_the_page_says_what_is_different(
     now = await owner.ok("GET", "/package")
     assert (now["state"], now["approval_ended"]) == ("draft", {
         "app_version": first["manifest"]["app_version"],
-        "outbox_changed": False, "changes": [{"field": "items", "by_update": True}],
+        "outbox_changed": False, "changes": [
+            {"field": "items", "by_update": True, "hides_secret": False}],
     })
     # The owner's own change is told apart from it
     await owner.ok("POST", "/items/connected.docs/claim", {"words": "One more thing"})
     now = await owner.ok("GET", "/package")
-    assert {"field": "claims", "by_update": False} in now["approval_ended"]["changes"]
+    assert {"field": "claims", "by_update": False, "hides_secret": False} in now[
+        "approval_ended"]["changes"]
     named = {"manifest_sha256": now["manifest_sha256"]}
     assert (await owner.ok("POST", "/package/approve", named))["approval_ended"] is None
     assert (await owner.ok("POST", "/package/send", named))["state"] == "written"

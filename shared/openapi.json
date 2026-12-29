@@ -9051,14 +9051,27 @@
           "by_update": {
             "type": "boolean",
             "title": "By Update",
-            "description": "An update of the app added or dropped something in it, and no value is different. False: a value is different, whoever changed it"
+            "description": "An update of the app added or dropped something in it, and no value is different, or only what hides_secret says. False: a value is different, whoever changed it"
+          },
+          "hides_secret": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hides Secret",
+            "description": "All that is different: the app now hides what looks like a token in its reader's words"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "field",
-          "by_update"
+          "by_update",
+          "hides_secret"
         ],
         "title": "PackageChangeView"
       },
