@@ -5550,6 +5550,97 @@
         }
       }
     },
+    "/api/validations/{validation_id}/claims": {
+      "post": {
+        "tags": [
+          "validations"
+        ],
+        "parameters": [
+          {
+            "name": "validation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,128}$",
+              "title": "Validation Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaimsBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationView"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
     "/api/validations/{validation_id}/check": {
       "post": {
         "tags": [
@@ -7295,7 +7386,20 @@
               "unclear",
               "open"
             ],
-            "title": "Status"
+            "title": "Status",
+            "description": "What the app saw, whatever the partner says"
+          },
+          "by_word": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By Word",
+            "description": "The partner says that the product does this. It earns half the points, also with something against it. False where the item does not count. Never null"
           },
           "applies_when": {
             "items": {
@@ -7342,6 +7446,7 @@
           "must_pass",
           "who",
           "status",
+          "by_word",
           "applies_when",
           "unmet",
           "evidence"
@@ -7387,6 +7492,45 @@
           "words"
         ],
         "title": "ClaimBody"
+      },
+      "ClaimsBody": {
+        "properties": {
+          "listed": {
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,128}$"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "title": "Listed",
+            "description": "item_id of each line that the partner says yes to"
+          },
+          "left_out": {
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,128}$"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "title": "Left Out",
+            "description": "item_id of each line that they took out. It stays open"
+          },
+          "digest": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Digest",
+            "description": "unseen_digest of the view that the list was drawn from"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "listed",
+          "left_out",
+          "digest"
+        ],
+        "title": "ClaimsBody",
+        "description": "The list ``unseen`` as it was on the screen: each of its lines is in one of the two."
       },
       "CloseRunReply": {
         "properties": {
@@ -9115,7 +9259,7 @@
               "answer_databricks"
             ],
             "title": "Code",
-            "description": "check_again: a check failed or never ran, and only the owner's Check starts it"
+            "description": "check_again: a file could not be checked, and only the owner's Check starts it again. No step asks for an item, an answer, code or logs, so fix_item, prove_item, answer_question, answer_databricks and review_facts are not used any more"
           },
           "text": {
             "type": "string",
@@ -13533,6 +13677,46 @@
         "title": "TurnView",
         "description": "One turn of the owner's conversation with the main agent (live frame ``turn``)."
       },
+      "UnseenItemView": {
+        "properties": {
+          "item_id": {
+            "type": "string",
+            "title": "Item Id"
+          },
+          "words": {
+            "type": "string",
+            "title": "Words",
+            "description": "What the partner says yes to, in plain words. It is quoted in their answer, so show it as it is"
+          },
+          "group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group",
+            "description": "The heading it stands under. The lines of one are together. Null: the list is short, so it has no headings"
+          },
+          "left_out": {
+            "type": "boolean",
+            "title": "Left Out",
+            "description": "The partner saw this line and took it out, so do not ask again. False again once there is a demo that was not there then"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "item_id",
+          "words",
+          "group",
+          "left_out"
+        ],
+        "title": "UnseenItemView",
+        "description": "One line of \"We did not see these in your demo\"."
+      },
       "UpdateMatter": {
         "properties": {
           "kind": {
@@ -13862,7 +14046,7 @@
             },
             "type": "array",
             "title": "Stops",
-            "description": "Only with cannot_send: everything that keeps can_send false",
+            "description": "Only with cannot_send: everything that keeps can_send false. No checklist item, answer or score ever does",
             "default": []
           }
         },
@@ -14040,7 +14224,31 @@
           "score": {
             "type": "integer",
             "title": "Score",
-            "description": "0 to 100: how complete the evidence is, not a verdict"
+            "description": "0 to 100: how complete the evidence is, not a verdict and no gate. It is score_shown and score_by_word together"
+          },
+          "score_shown": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score Shown",
+            "description": "The part that is shown. Never null"
+          },
+          "score_by_word": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score By Word",
+            "description": "What the partner's word adds to it, half for each item. Never null"
           },
           "can_send": {
             "type": "boolean",
@@ -14088,6 +14296,8 @@
           "stage",
           "next_step",
           "score",
+          "score_shown",
+          "score_by_word",
           "can_send",
           "items_verified",
           "items_total",
@@ -14151,7 +14361,31 @@
           "score": {
             "type": "integer",
             "title": "Score",
-            "description": "0 to 100: how complete the evidence is, not a verdict"
+            "description": "0 to 100: how complete the evidence is, not a verdict and no gate. It is score_shown and score_by_word together"
+          },
+          "score_shown": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score Shown",
+            "description": "The part that is shown. Never null"
+          },
+          "score_by_word": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score By Word",
+            "description": "What the partner's word adds to it, half for each item. Never null"
           },
           "can_send": {
             "type": "boolean",
@@ -14278,7 +14512,7 @@
             },
             "type": "array",
             "title": "Stops",
-            "description": "Everything that keeps can_send false"
+            "description": "Everything that keeps can_send false: what is missing of the description, the type, the demo and the diagram, or still_checking while something is read"
           },
           "comparison": {
             "anyOf": [
@@ -14328,6 +14562,33 @@
             "type": "array",
             "title": "Items",
             "description": "Empty until a track is confirmed"
+          },
+          "unseen": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/UnseenItemView"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unseen",
+            "description": "What the app did not see and the partner did not say yes to, in the order to show it, for one yes to all. POST .../claims takes every line, left_out or not. Nothing waits for it. Empty while a file is read and before a demo was compared. Never null"
+          },
+          "unseen_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unseen Digest",
+            "description": "What the lines of unseen say. POST .../claims sends it back, and is refused if a line or its words are others by then. Never null"
           },
           "facts": {
             "items": {
@@ -14476,6 +14737,8 @@
           "stage",
           "next_step",
           "score",
+          "score_shown",
+          "score_by_word",
           "can_send",
           "items_verified",
           "items_total",
@@ -14493,6 +14756,8 @@
           "check_note",
           "cycle",
           "items",
+          "unseen",
+          "unseen_digest",
           "facts",
           "points",
           "questions",

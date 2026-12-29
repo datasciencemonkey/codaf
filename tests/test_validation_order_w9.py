@@ -43,7 +43,7 @@ from codaf.validation import (
 from codaf.validation.file_checks import CheckedFile
 from codaf.validation.gateway import PermanentFailure, TemporaryFailure
 from codaf.validation.log_checks import CHECKS
-from codaf.validation.next_step import _asked_otherwise, _never_compared
+from codaf.validation.next_step import _asked_otherwise, _not_compared
 from codaf.validation.package import build_manifest
 from codaf.validation.status import FILE_SOURCES, Observation, _answers, evaluate, score
 from test_validation_handlers_w9 import OWNER, Case, case, rig  # noqa: F401 - fixtures
@@ -53,6 +53,13 @@ PATTERNS, SETUP, FACT = (
     "delta_sharing.patterns", "delta_sharing.guided_setup", "embeds_sharing")
 CLIPS = ("demo", "clip")
 Said = Callable[[str, str], str]
+
+
+STEPS = {
+    "describe_expectations", "upload_demo", "upload_diagram", "wait_for_files", "wait_for_demo",
+    "confirm_points", "confirm_track", "wait_for_checks", "check_again", "review_package",
+    "send_package", "wait_for_databricks",
+}
 
 
 class World:
@@ -286,7 +293,7 @@ class World:
         assert {i: got.get(i) for i in counts} == {i: want.get(i) for i in counts}
         assert [(r.item.id, r.status) for r in now.results] == [
             (r.item.id, r.status) for r in right]
-        assert now.score == score(right) and now.comparison is None
+        assert now.score.shown == score(right).shown and now.comparison is None
         return now
 
 
@@ -296,35 +303,27 @@ class World:
         now = await self.case.now()
         view = validation_view(now)
         step, state = view.next_step, {w["state"] for w in now.work}
-        item = next((i for i in view.items if i.item_id == step.item_id), None)
         said = f"{view.stage}, {step.code}: {step.text} (note: {view.check_note})"
-        # A press on "Check again" or "Check my logs". None: something goes on or waits to
+        # The three things, waits, confirming, the review and the send: never an item, an answer,
+        # code or logs (#567)
+        assert step.code in STEPS and (step.item_id, step.fact_id) == (None, None), said
+        assert not re.search(r"\b(code|repository|logs|warehouse|prove)\b", step.text, re.I), said
+        # One yes for all (#567): never to what something speaks against, or while a file is read
+        against = {i.item_id for i in view.items if i.status in ("failed", "conflict")}
+        listed = {line.item_id for line in view.unseen or ()}
+        assert not listed & against and not (listed and compared.being_read(now)), said
+        # A press on "Check again". None: something goes on or waits to
         would = record.check_would(now)
         if re.search("check again", step.text, re.IGNORECASE):  # the note takes the button's place
             assert view.check_note is None and now.is_open, said
             assert would is None and state & {"waiting", "ready", "running"} or would, said
-        if "check your logs" in step.text:
-            assert item is not None and any("log" in g for g in item.unmet) or (
-                item is not None and any(e.source == "log" for e in item.evidence)), said
-            assert would is None or "log_check" in would, said
-        if "check your latest code" in step.text:
-            assert item is not None and view.cycle.repo and any(
-                e.source == "repo" for e in item.evidence), said
         there = {
             # The page asks about these only (#532)
             "confirm_points": any(p.state == "proposed" and p.source == "demo"
                                   and not p.clip_withdrawn for p in view.points),
-            "answer_question": item and any(f.fact_id == step.fact_id for f in view.facts),
-            "answer_databricks": any(
-                q.question_id == step.question_id for q in view.questions or []),
-            "prove_item": item and item.status in (
-                "open", "unclear", "shown", "partly", "claimed"),
-            "fix_item": item and any(e.answer == "contradicts" for e in item.evidence),
-            "review_facts": bool(view.facts), "review_package": view.can_send,
-            "send_package": view.can_send,
+            "review_package": view.can_send, "send_package": view.can_send,
         }
         assert there.get(step.code, True), said
-        assert "logs was" not in step.text, said
         if step.code.startswith("wait_for_") and now.is_open:
             assert state & {"ready", "running", "waiting"}, said
 
@@ -480,7 +479,6 @@ async def test_a_contradiction_is_found_although_something_else_already_proved_t
     await world.settle()
     now = await world.check()
     assert _status(now, PATTERNS) == ("failed" if other == "removed demo" else "conflict")
-    assert {"must_pass_failed", "must_pass_conflict"} & set(now.stops)
 
 
 @pytest.mark.parametrize(
@@ -629,7 +627,7 @@ async def test_a_type_switched_back_before_the_old_row_ended_is_compared(
     monkeypatch.setattr(runner, "_move", moved)
     await runner.start()
     await world.settle()
-    assert (await world.check()).score > 0
+    assert (await world.check()).score.shown > 0
 
 
 @pytest.mark.parametrize("points", [0, 1])
@@ -787,13 +785,13 @@ async def test_a_file_that_was_never_compared_does_not_go_out_without_a_word(
     await world.settle()
     now = await world.check(some_failed=True)
     assert _status(now, PATTERNS) == "verified"
-    step = _never_compared(now)
-    assert step is not None and step.code == "check_again" and "a.mp4" not in step.text
+    said = _not_compared(now)
+    assert "You can check again" in said and "a.mp4" not in said
     world.during = None if again == "works" else fail
     await record.request_check(case.db, case.vid, owner=OWNER)
     await world.settle()
     now = await world.check(some_failed=True)
-    assert _never_compared(now) is None
+    assert not _not_compared(now)
     manifest, _ = build_manifest(now)
     listed = manifest["not_compared"]
     assert _manifest_view(manifest).not_compared == validation_view(now).not_compared
@@ -926,7 +924,7 @@ async def test_changed_words_ask_for_one_more_check(
     await world.upload("clip", "good")
     await world.settle()
     before, calls = await world.check(), world.calls
-    assert _asked_otherwise(before) is None
+    assert _asked_otherwise(before) == ""
 
     async def reword(text: str) -> None:
         if change == "expectations":
@@ -939,9 +937,7 @@ async def test_changed_words_ask_for_one_more_check(
     now = await world.check()  # the answers still count, and nothing was asked by itself
     assert world.calls == calls
     assert [r.status for r in now.results] == [r.status for r in before.results]
-    step = _asked_otherwise(now)
-    assert step is not None and step.code == "check_again"
-    assert f"{calls} checklist items could" in step.text
+    assert "You can check again" in _asked_otherwise(now)
 
     async def fail(item: str, what: str) -> None:
         raise PermanentFailure("http_400")
@@ -950,15 +946,15 @@ async def test_changed_words_ask_for_one_more_check(
     await record.request_check(case.db, case.vid, owner=OWNER)
     await world.settle()
     now = await case.now()
-    assert _asked_otherwise(now) is None  # once, whatever came of it
+    assert _asked_otherwise(now) == ""  # once, whatever came of it
     assert [r.status for r in now.results] == [r.status for r in before.results]
     assert world.calls == calls + (1 if again == "fails" else calls)
     # The owner is not asked for anything because the app has a new reader
     with monkeypatch.context() as patch:
         patch.setattr(compared, "READER_VERSION", 99)
-        assert _asked_otherwise(now) is None and record.check_would(now) is not None
+        assert _asked_otherwise(now) == "" and record.check_would(now) is not None
     await reword("Other words")
-    assert _asked_otherwise(await case.now()) is not None
+    assert _asked_otherwise(await case.now()) != ""
 
 
 async def test_changed_words_are_not_asked_for_while_a_paused_comparison_will_ask(
@@ -976,7 +972,7 @@ async def test_changed_words_are_not_asked_for_while_a_paused_comparison_will_as
     world.during = fail
     for words in ("New words", "Other words"):
         await record.confirm_expectations(case.db, case.vid, words, owner=OWNER)
-        assert (_asked_otherwise(await case.now()) is None) is (words == "Other words")
+        assert (_asked_otherwise(await case.now()) == "") is (words == "Other words")
         await record.request_check(case.db, case.vid, owner=OWNER)
         await world.settle()
     # The same row took on the newest words. It fails for good with those, so once was enough
@@ -985,7 +981,7 @@ async def test_changed_words_are_not_asked_for_while_a_paused_comparison_will_as
     await world.settle()
     now = await case.now()
     assert [w["state"] for w in now.work if w["kind"] == "match_evidence"] == ["done", "failed"]
-    assert _asked_otherwise(now) is None
+    assert _asked_otherwise(now) == ""
 
 
 async def test_the_package_stays_the_same_while_a_reader_pauses_and_tries_again(
@@ -1209,7 +1205,7 @@ async def test_any_order_ends_like_comparing_everything_at_once(
             missed = compared.not_compared(now)
             done["missed at the end"] += bool(missed)
             # It asks for one more try of what failed once, and no more after that
-            assert (_never_compared(now) is None) == all(m["tries"] >= 2 for m in missed)
+            assert (not _not_compared(now)) == all(m["tries"] >= 2 for m in missed)
             if small and now.is_open:
                 said = now.validation["expectations"]
                 await record.confirm_expectations(

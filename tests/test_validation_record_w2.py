@@ -396,7 +396,7 @@ async def test_from_a_demo_to_a_confirmed_track_each_event_creates_its_work(
     assert live["read_diagram", "dia1"] == ["connected.diagram"]
     snap = await record.get_validation(db_conn, vid, owner=OWNER)
     assert snap.cycle["checklist"] == "connected_isv@1"
-    assert (snap.score, snap.can_send, snap.stops) == (0, False, ["score_too_low"])
+    assert (snap.score.total, snap.can_send, snap.stops) == (0, False, ["still_checking"])
     assert (snap.checklist_changed, snap.validation["proposed_track"]) == (False, "connected_isv")
 
 
@@ -809,7 +809,7 @@ async def test_answers_are_stored_once_and_the_list_shows_progress(
 
         second, first = await record.list_validations(pool, owner=OWNER)
         assert (second.validation["product_name"], second.progress) == ("Second", (0, 0))
-        assert (first.progress, first.score) == ((1, 11), 10)
+        assert (first.progress, first.score.total) == ((1, 11), 10)
         assert first.score == (await record.get_validation(pool, vid, owner=OWNER)).score
 
         # Two requests at once take turns: one new cycle each, never two open ones
@@ -883,6 +883,7 @@ async def test_every_request_is_scoped_to_its_owner(db_conn: psycopg.AsyncConnec
         "volume_path": f"{PRIVATE}/x", "repo": "a/b", "package_id": "p1", "began": None,
         "questions": [{"words": "Why?"}], "question_id": "q1", "answer": "Because",
         "check": 1, "told": True, "keys": [SHA], "before": SHA, "after": SHA, "verdict": "small",
+        "listed": [], "left_out": [], "digest": "0",
     }
     ids = {"validation_id", "cycle_id", "file_id", "work_id", "package_id"}
     now = await record.get_validation(db_conn, vid, owner=OWNER)
@@ -907,7 +908,7 @@ async def test_every_request_is_scoped_to_its_owner(db_conn: psycopg.AsyncConnec
         # A caller that lost its owner is refused too, never let through unscoped
         for stranger in ("other@example.com", None):
             await _refused("not_found", function(db_conn, **given, owner=stranger))
-    assert len(scoped) == 27
+    assert len(scoped) == 28
     assert await record.get_manifest(db_conn, "p1", owner=OWNER) == {"score": 60}
     assert len(await record.request_check(db_conn, vid, owner=OWNER)) == 1
     assert set(await _live(db_conn, vid)) == {("read_demo", "demo1"), ("match_evidence", "demo1")}

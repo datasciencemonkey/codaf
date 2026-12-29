@@ -12,6 +12,7 @@
 * ``GET .../package`` is exactly what would be sent. ``approve`` and ``send`` go through
   ``validation/package.py``, the one door to the outbox; only this module may import it.
 * ``GET .../package/content`` is the package that was sent, for the partner to hand over (#515).
+* ``POST .../claims`` is one yes to all that the app did not see (``unseen``, #567).
 * ``POST .../questions`` takes what the partner copied in from Databricks after a send. It opens
   the next check, or adds to the open one. The app itself has no link to Databricks.
 * ``POST .../check`` creates work for everything that is not settled. A change that creates work,
@@ -83,6 +84,7 @@ from codaf.api.views import (
     PointView,
     SeenSecretView,
     Track,
+    UnseenItemView,
     ValidationChangedView,
     ValidationCycleView,
     ValidationErrorView,
@@ -135,9 +137,7 @@ def stage_and_next_step(
     """``validation/next_step.py`` with what only the package knows. The screens, the list and the
     agent's state check all call this, so they never disagree."""
     return next_step.stage_and_next_step(
-        now, package_approved=package_approved, has_open_place=has_open_place,
-        title_of=_question_title,
-    )
+        now, package_approved=package_approved, has_open_place=has_open_place)
 
 
 def sent_path(now: Snapshot) -> str | None:
@@ -246,7 +246,9 @@ def _progress(now: Snapshot, *, package_approved: bool = False) -> dict[str, Any
         "track": said["track"],
         "stage": stage,
         "next_step": next_step,
-        "score": now.score,
+        "score": now.score.total,
+        "score_shown": now.score.shown,
+        "score_by_word": now.score.by_word,
         "can_send": now.can_send and now.is_open,
         "items_verified": verified,
         "items_total": total,
@@ -283,6 +285,8 @@ def validation_view(
     unanswered: Row = {"value": None, "reason": None, "answered_at": None}
     progress = _progress(now, package_approved=package_approved)
     own_look = record.need_own_look(now.points)
+    unseen, left_out = record.unseen(now), record.left_out(now)
+    headings = record.headings(unseen)
     seen: dict[str, list[SeenSecretView]] = {}
     for place in package.seen_secrets(now):
         seen.setdefault(place["file_id"], []).append(SeenSecretView(**place))
@@ -326,12 +330,19 @@ def validation_view(
             ChecklistItemView(
                 item_id=r.item.id, title=r.item.title, why=r.item.why, ask=r.item.ask,
                 source_url=r.item.source_url, must_pass=r.item.must_pass, who=r.item.who,
-                status=r.status, applies_when=list(r.item.applies_when),
+                status=r.status, by_word=r.by_word, applies_when=list(r.item.applies_when),
                 unmet=[list(group) for group in r.unmet],
                 evidence=evidence.get(r.item.id, []),
             )
             for r in now.results
         ],
+        unseen=[
+            UnseenItemView(
+                item_id=i.id, words=record.plain_words(i), group=headings.get(i.id),
+                left_out=i.id in left_out,
+            ) for i in unseen
+        ],
+        unseen_digest=record.digest_of(unseen),
         facts=[
             FactView(
                 fact_id=f.id, question=f.question, value=answer["value"], reason=answer["reason"],
@@ -639,12 +650,18 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
         409, "Some of these moments changed or were answered since you saw them, so nothing was"
         " saved. Look at the list again."
     ),
+    "draft_changed": (
+        409, "This list changed since you saw it, so nothing was saved. Look at the list again."
+    ),
     "point_needs_look": (
         409, "One of these moments shows what looks like a password or a token, so nothing was"
         " saved. Answer that one by itself."
     ),
     "bad_start": (422, "Give the start time in seconds, zero or more."),
-    "cannot_send": (409, "This is not ready to send. Finish what the checklist still needs."),
+    "cannot_send": (
+        409, "This is not ready to send. It needs your description, your partner type, a recording"
+        " and a diagram."
+    ),
     # ``package.SecretFound`` has better words: which kind, and where
     "secret_found": (
         409, "Something in the package looks like a password or a token. Take it out, then approve"
@@ -720,16 +737,9 @@ def _storage_code(error: GatewayError) -> str:
             "too_large": "file_changed"}.get(error.code, "storage_refused")
 
 
-_POINTS_FIRST = (
-    "A moment of your demo still needs your answer. Confirm what the demo shows, or correct it,"
-    " then approve the package."
-)
-
-
 _LOOKING_AGAIN = (
-    "Your logs or your code are being looked at right now. What is known about them can change, so"
-    " approve the package once that is done. It ends by itself: if it cannot be done, you can go on"
-    " without it."
+    "Your files, your logs or your code are still being looked at. Approve the package once that is"
+    " done. It ends by itself: if it cannot be done, you can go on without it."
 )
 
 
@@ -759,10 +769,7 @@ class _Route(APIRoute):
             try:
                 return await handle(request)
             except package.CannotSend as exc:
-                words = (
-                    _POINTS_FIRST if "points_not_confirmed" in exc.stops
-                    else _LOOKING_AGAIN if exc.stops == ["still_checking"] else None
-                )
+                words = _LOOKING_AGAIN if exc.stops == ["still_checking"] else None
                 return _refusal(exc.code, words=words, stops=exc.stops)
             except package.SecretFound as exc:
                 return _refusal(exc.code, words=exc.words)
@@ -874,6 +881,17 @@ class ClaimBody(_Body):
     words: str = Field(description="At most 4000 characters")
 
 
+class ClaimsBody(_Body):
+    """The list ``unseen`` as it was on the screen: each of its lines is in one of the two."""
+
+    listed: list[Annotated[str, Field(pattern=_ID)]] = Field(
+        max_length=1000, description="item_id of each line that the partner says yes to")
+    left_out: list[Annotated[str, Field(pattern=_ID)]] = Field(
+        max_length=1000, description="item_id of each line that they took out. It stays open")
+    digest: str = Field(
+        max_length=64, description="unseen_digest of the view that the list was drawn from")
+
+
 class CopiedQuestionBody(_Body):
     words: str = Field(description="As the partner pasted it. At most 4000 characters")
     item_id: str | None = Field(default=None, description="Left out: not about one item")
@@ -972,7 +990,7 @@ async def _view(db: DbTarget, validation_id: str, request: Request) -> Validatio
 # Changes that neither create work nor set a date, so they give the runner no reason to look
 _NO_WORK = frozenset({
     record.mark_alert_seen, record.add_claim, record.answer_question, record.remove_question,
-    record.set_told,
+    record.set_told, record.claim_all,
 })
 
 
@@ -1407,8 +1425,15 @@ async def set_source(validation_id: Id, body: SourceBody, request: Request) -> V
 async def add_claim(
     validation_id: Id, item_id: Id, body: ClaimBody, request: Request
 ) -> ValidationView:
-    """What the partner says about an item. It earns no points; Databricks will check it."""
+    """What the partner says about an item. It earns half the points, marked as their word."""
     return await _write(request, record.add_claim, validation_id, item_id, body.words)
+
+
+@router.post("/{validation_id}/claims", response_model=ValidationView)
+async def claim_all(validation_id: Id, body: ClaimsBody, request: Request) -> ValidationView:
+    """The partner's yes to what the app did not see, in one press. ``draft_changed``: the list is
+    another one now, and nothing was saved."""
+    return await _write(request, record.claim_all, validation_id, **body.model_dump())
 
 
 @router.post(

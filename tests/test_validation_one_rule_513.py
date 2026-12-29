@@ -16,17 +16,9 @@ from typing import Any
 import psycopg
 import pytest
 
-from codaf.api.validations import _question_title, stage_and_next_step, validation_view
+from codaf.api.validations import stage_and_next_step, validation_view
 from codaf.validation import compared, log_checks, next_step, record, runner
-from codaf.validation.next_step import (
-    _also_paused,
-    _asked_otherwise,
-    _check_again,
-    _given_up,
-    _never_compared,
-    _readers,
-    _review,
-)
+from codaf.validation.next_step import _asked_otherwise, _not_compared, _readers, _review
 from codaf.validation.package import build_manifest
 from codaf.validation.status import Observation, _answers
 from test_validation_agent_w12 import _state
@@ -222,14 +214,12 @@ async def test_every_place_knows_both_codes_for_no_warehouse(
     assert {source for _, source, _ in compared.tried_in_vain(now)} == {"log"}
     assert {m["why"] for m in compared.not_compared(now) if m["source"] == "log"} == {
         "No SQL warehouse was running."}
-    row = next(w for w in now.work if w["kind"] == "log_check")
-    assert _given_up(now, row, FORMAT)
-    assert "no SQL warehouse is running" in _review(now).text
-    assert _never_compared(dataclasses.replace(now, results=[
+    # Nobody is asked to start one, or for another look at the logs (#567)
+    assert not _not_compared(dataclasses.replace(now, results=[
         r for r in now.results if any("log" in group for group in r.item.proof)
         and not {"demo", "diagram", "document"} & {s for group in r.item.proof for s in group}
-    ])) is None
-    assert "No SQL warehouse is running" in _check_again([row]).text
+    ]))
+    assert "warehouse" not in _review(now).text and "logs" not in _review(now).text
     told = await _state(db_conn, validation_id=vid)
     (said,) = told["waiting" if state == "waiting" else "did_not_finish"]
     assert "No SQL warehouse" in said["why"]
@@ -363,7 +353,7 @@ async def test_a_search_without_a_name_is_replaced_by_the_one_for_the_name(
     assert runner._unsettled_items(now) == set()
 
 
-async def test_the_step_counts_the_tries_as_the_package_does(
+async def test_a_search_without_a_name_is_a_try_too(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
     """A search without a name read the same as the one after it, so together they are two tries."""
@@ -375,7 +365,7 @@ async def test_the_step_counts_the_tries_as_the_package_does(
     await db_conn.execute("DELETE FROM codaf.validation_observations WHERE item_id = %s", (FORMAT,))
     now = await record.get_validation(db_conn, vid, owner=OWNER)
     (row,) = _readers(now, "failed")
-    assert row["work_id"] == "w2" and _given_up(now, row, FORMAT)
+    assert row["work_id"] == "w2"
     assert [m["tries"] for m in compared.not_compared(now) if m["item_id"] == FORMAT
             and m["source"] == "log"] == [2]
 
@@ -388,8 +378,6 @@ async def test_what_no_longer_counts_holds_nobody_up(
     asked for a sign-in, for something that nobody needs any more."""
     vid = await _ready(db_conn)
     await db_conn.execute("DELETE FROM codaf.validation_work")
-    if state == "waiting":  # a sign-in is asked for while something is still to be shown
-        await db_conn.execute("DELETE FROM codaf.validation_observations")
 
     async def step() -> str:
         now = await record.get_validation(db_conn, vid, owner=OWNER)
@@ -406,7 +394,8 @@ async def test_what_no_longer_counts_holds_nobody_up(
             await db_conn.execute("UPDATE codaf.validation_work SET state = 'waiting',"
                                   " waiting_for = 'owner', leader_epoch = NULL")
         assert await step() == free, kind
-    await _row(db_conn, vid, "w", "log_check", state, user_agent=AGENT, item_ids=[FORMAT])
+    await _row(db_conn, vid, "w", "match_evidence", state, file_id="demo1", checklist=REF,
+               item_ids=["connected.demo"])
     assert await step() != free
 
 
@@ -439,19 +428,6 @@ async def test_the_agent_leaves_out_work_that_no_longer_counts(
     now = await told()  # a later search took over, but that the first one ended is news
     assert len(now["running" if running else "not_started"]) == 1 and not now["did_not_finish"]
     assert len(now["finished_since_last_message"]) == 1
-
-
-async def test_a_paused_comparison_is_told_while_only_an_outdated_one_runs(
-    db_conn: psycopg.AsyncConnection,
-) -> None:
-    vid = await _ready(db_conn)
-    await db_conn.execute("DELETE FROM codaf.validation_work")
-    await _row(db_conn, vid, "w1", "log_check", "waiting", user_agent=AGENT, item_ids=[FORMAT])
-    await db_conn.execute("UPDATE codaf.validation_work SET error_code = 'http_401'")
-    await _row(db_conn, vid, "w2", "repo_review", "running", **CODE)
-    now = await record.get_validation(db_conn, vid, owner=OWNER)
-    step = stage_and_next_step(now)[1]
-    assert "sign-in" in _also_paused(now, step.model_copy(update={"text": "Wait."})).text
 
 
 async def test_a_cancelled_row_takes_nothing_over(db_conn: psycopg.AsyncConnection) -> None:
@@ -505,7 +481,7 @@ async def test_the_step_the_list_and_the_agent_say_the_same(owner: Owner) -> Non
             now = await record.get_validation(conn, owner.vid, owner=SIGNED_IN)
         stage, step = next_step.stage_and_next_step(
             now, package_approved=code == "send_package",
-            has_open_place=lambda _: code == "look", title_of=_question_title)
+            has_open_place=lambda _: code == "look")
         assert step.code == {"look": "review_package"}.get(code, code), step.text
         assert page["next_step"] == card["next_step"] == step.model_dump()
         assert page["stage"] == card["stage"] == stage
@@ -530,9 +506,6 @@ async def test_the_step_the_list_and_the_agent_say_the_same(owner: Owner) -> Non
     await agree("upload_demo")
     await owner.ready()
     await agree("review_package")
-    await demo_says("contradicts")
-    await agree("fix_item")
-    await demo_says("supports")
     logs = "UPDATE codaf.validation_work SET state = %s, leader_epoch = 1 WHERE kind = 'log_check'"
     await owner.pool_run(logs, "running")
     await agree("wait_for_checks")
@@ -549,5 +522,8 @@ async def test_the_step_the_list_and_the_agent_say_the_same(owner: Owner) -> Non
     await agree("wait_for_databricks")
     await owner.ok("POST", "/questions", {
         "questions": [{"words": "Which tables?", "item_id": "connected.demo"}]})
-    await agree("answer_databricks")
+    await agree("wait_for_checks")
+    await owner.pool_run("UPDATE codaf.validation_work SET state = 'done', waiting_for = NULL")
+    await agree("review_package")
+    assert "has no answer yet" in said[-1][1]
     assert len(set(said)) == len(said) == 9

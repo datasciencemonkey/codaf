@@ -1116,6 +1116,8 @@ ValidationStatus = Literal[
     "not_applicable", "databricks", "conflict", "failed", "verified", "partly", "shown",
     "claimed", "unclear", "open",
 ]
+# Only track_not_confirmed, expectations_not_confirmed, no_demo, no_diagram, still_checking and
+# already_sent are still used (#567). The others stay, because a name is never taken away
 ValidationStop = Literal[
     "track_not_confirmed", "expectations_not_confirmed", "no_demo", "no_diagram",
     "must_pass_failed", "must_pass_conflict", "score_too_low", "already_sent",
@@ -1130,7 +1132,8 @@ class ValidationErrorDetail(View):
     code: str = Field(description="Stable; switch on this")
     message: str = Field(description="What went wrong and what to do next, in plain words")
     stops: list[ValidationStop] = Field(
-        default=[], description="Only with cannot_send: everything that keeps can_send false"
+        default=[], description="Only with cannot_send: everything that keeps can_send false."
+        " No checklist item, answer or score ever does"
     )
 
 
@@ -1170,7 +1173,9 @@ class NextStepView(View):
         "wait_for_checks", "check_again", "review_facts", "review_package", "send_package",
         "wait_for_databricks", "answer_question", "answer_databricks",
     ] = Field(
-        description="check_again: a check failed or never ran, and only the owner's Check starts it"
+        description="check_again: a file could not be checked, and only the owner's Check starts it"
+        " again. No step asks for an item, an answer, code or logs, so fix_item, prove_item,"
+        " answer_question, answer_databricks and review_facts are not used any more"
     )
     text: str
     who: Literal["you", "app", "databricks"] = Field(
@@ -1203,7 +1208,14 @@ class ValidationProgress(View):
     track: Track | None = Field(description="null until the owner confirms it")
     stage: ValidationStage
     next_step: NextStepView
-    score: int = Field(description="0 to 100: how complete the evidence is, not a verdict")
+    score: int = Field(
+        description="0 to 100: how complete the evidence is, not a verdict and no gate. It is"
+        " score_shown and score_by_word together"
+    )
+    score_shown: int | None = Field(description="The part that is shown. Never null")
+    score_by_word: int | None = Field(
+        description="What the partner's word adds to it, half for each item. Never null"
+    )
     can_send: bool
     items_verified: int = Field(description="Of items_total")
     items_total: int = Field(description="Items that count toward the score")
@@ -1296,12 +1308,34 @@ class ChecklistItemView(View):
     who: Literal["app", "partner_proof", "partner_confirms", "databricks"] = Field(
         description="Who proves it"
     )
-    status: ValidationStatus
+    status: ValidationStatus = Field(description="What the app saw, whatever the partner says")
+    by_word: bool | None = Field(
+        description="The partner says that the product does this. It earns half the points, also"
+        " with something against it. False where the item does not count. Never null"
+    )
     applies_when: list[str] = Field(description="fact_id values that must all be true")
     unmet: list[list[Literal["repo", "log", "demo", "diagram", "document"]]] = Field(
         description="What is still missing: one source from each group"
     )
     evidence: list[EvidenceView]
+
+
+class UnseenItemView(View):
+    """One line of "We did not see these in your demo"."""
+
+    item_id: str
+    words: str = Field(
+        description="What the partner says yes to, in plain words. It is quoted in their answer, so"
+        " show it as it is"
+    )
+    group: str | None = Field(
+        description="The heading it stands under. The lines of one are together. Null: the list is"
+        " short, so it has no headings"
+    )
+    left_out: bool = Field(
+        description="The partner saw this line and took it out, so do not ask again. False again"
+        " once there is a demo that was not there then"
+    )
 
 
 class FactView(View):
@@ -1445,7 +1479,10 @@ class ValidationView(ValidationProgress):
     expectations: str | None = Field(description="The partner's own words")
     expectations_confirmed_at: str | None
     user_agent_product: str | None = Field(description="What the logs are searched for")
-    stops: list[ValidationStop] = Field(description="Everything that keeps can_send false")
+    stops: list[ValidationStop] = Field(
+        description="Everything that keeps can_send false: what is missing of the description, the"
+        " type, the demo and the diagram, or still_checking while something is read"
+    )
     comparison: ComparisonView | None = Field(
         description="Null when nothing is being compared. It changes with every answer"
     )
@@ -1457,6 +1494,15 @@ class ValidationView(ValidationProgress):
     )
     cycle: ValidationCycleView
     items: list[ChecklistItemView] = Field(description="Empty until a track is confirmed")
+    unseen: list[UnseenItemView] | None = Field(
+        description="What the app did not see and the partner did not say yes to, in the order to"
+        " show it, for one yes to all. POST .../claims takes every line, left_out or not. Nothing"
+        " waits for it. Empty while a file is read and before a demo was compared. Never null"
+    )
+    unseen_digest: str | None = Field(
+        description="What the lines of unseen say. POST .../claims sends it back, and is refused if"
+        " a line or its words are others by then. Never null"
+    )
     facts: list[FactView]
     points: list[PointView]
     questions: list[CopiedQuestionView] | None = Field(
