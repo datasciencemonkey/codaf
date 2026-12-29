@@ -158,6 +158,10 @@ describe("what the package shows", () => {
   });
 });
 
+/** The server's next words for it (#511). The screen takes them once the server has them. */
+const NEXT = "Your package is in your outbox. Tell your Databricks partner contact that it is ready, if you have not yet.";
+
 it("says after a send what the server says (#438)", () => {
-  expect(routes.replace(/"\n\s*"/g, "")).toContain(`"${SENT}"`);
+  const server = routes.replace(/"\n\s*"/g, "");
+  expect([SENT, NEXT].filter((words) => server.includes(`"${words}"`))).toHaveLength(1);
 });
