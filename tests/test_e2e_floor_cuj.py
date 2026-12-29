@@ -2015,6 +2015,18 @@ _CLIP = zlib.decompress(base64.b64decode(
 ))
 
 
+# The count of a comparison that goes on, in the bar and in the heading. Both are read in one step:
+# the logs are not held, so the count can move between two reads, and the first one never comes back
+_THE_BAR_AND_THE_HEADING_AGREE_JS = """() => {
+    const desk = document.querySelector('.fp-val-desk');
+    const bar = desk?.querySelector('[role=progressbar][aria-label="Comparing your evidence"]');
+    if (!bar) return false;
+    const [done, total] = ['now', 'max'].map((v) => Number(bar.getAttribute(`aria-value${v}`)));
+    return 0 <= done && done < total
+        && desk.querySelector('h3').textContent.includes(`${done} of ${total} items done`);
+}"""
+
+
 class _Readers:
     """The readers behind the real runner (#377), without a model. Each waits until it is let go,
     so that the page can be seen while it waits."""
@@ -2606,13 +2618,7 @@ def _check_validation_screens_379(
             page.get_by_role("button", name="Confirm Connected product").click()
             _step("Your evidence is being compared with the checklist.")
             _shot("waiting")
-            bar = page.locator(".fp-val-desk").get_by_role(
-                "progressbar", name="Comparing your evidence"
-            )
-            bar.wait_for()
-            done, total = (int(bar.get_attribute(f"aria-value{v}") or -1) for v in ("now", "max"))
-            assert 0 <= done < total
-            page.get_by_role("heading", name=f"{done} of {total} items done").wait_for()
+            page.wait_for_function(_THE_BAR_AND_THE_HEADING_AGREE_JS)
             readers.compare.set()
             page.get_by_role("heading", name=re.compile("^Show more for this item")).wait_for()
             asked = page.get_by_role("region", name="Make your list shorter")
@@ -2674,9 +2680,10 @@ def _check_validation_screens_379(
             # The readers gave no usable answer: one more try, and then the package says so
             again = re.compile("not compared with .* Check again")
             page.get_by_role("heading", name=again).wait_for()
-            stage = page.locator(".fp-val-station-btn[aria-pressed=true]")
-            now_at = page.locator(".fp-val-station-btn[aria-current=step]")
-            assert (now_at.inner_text()[:6], stage.inner_text()[:5]) == ("Review", "Prove")
+            now_at, shown = page.evaluate(
+                "['[aria-current=step]', '[aria-pressed=true]'].map("
+                "s => document.querySelector('.fp-val-station-btn' + s).innerText)")
+            assert (now_at[:6], shown[:5]) == ("Review", "Prove")
             assert why.input_value() == "It only reads."
             unsaved = page.get_by_text("You wrote something for “")
             unsaved.wait_for()
