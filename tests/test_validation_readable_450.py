@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from codaf.validation import readable
+from codaf.validation import compared, readable, status
 from codaf.validation.package import canonical_json
 from codaf.validation.readable import EVIDENCE_PAGE, RESULTS_PAGE, Terms
 
@@ -97,6 +97,8 @@ MANIFEST: dict[str, Any] = {
 }
 
 
+NO_LOGS = {"source": "log", "file_id": None, "why": compared.LOGS_NOT_SEARCHED,
+           "item_ids": ["i.part", "i.nice"]}
 # The words of two of its three questions
 ASKED = Terms({"uses_genie": "Does it use Genie?", "uses_sql": "Does it run SQL?"})
 
@@ -201,7 +203,7 @@ NOT_SHOWN = {
 
 # A place has a second or a page. The first layout is from before the partner could say this (#510)
 NOT_SHOWN_IN = {
-    2: {("partner_says_not_real", 0, "page")},
+    3: {("partner_says_not_real", 0, "page")}, 2: {("partner_says_not_real", 0, "page")},
     1: {p for p in _leaves(MANIFEST) if p[0] == "partner_says_not_real"},
 }
 
@@ -358,7 +360,7 @@ def test_the_first_page_keeps_the_apps_results_for_the_second() -> None:
     assert "77 of 100" in second and "score 77" not in first and "77 of 100" not in first
     for path, other in (
         (("score",), 12), (("items", 0, "status"), "failed"),
-        (("items", 3, "status"), "shown"), (("items", 5, "status"), "verified"),
+        (("items", 3, "status"), "shown"), (("items", 5, "status"), "shown"),
         (("items", 0, "evidence", 2, "observation"), "not_found"),
     ):
         assert _render(_with(path, lambda _, o=other: o))[EVIDENCE_PAGE] == pages[
@@ -462,10 +464,52 @@ def test_a_layout_that_was_approved_can_still_be_made() -> None:
     """#485: an approved page is made again when it is sent. If this fails, you changed a layout.
     Keep the old one in ``LAYOUTS``, add yours under the next number and pin it here. You may only
     replace the old one if every package gets a new field in the same version anyway."""
-    assert {n: hashlib.sha256(canonical_json(_render(MANIFEST, n))).hexdigest()
+    # Layout 3 has words of its own for logs (#502) and for an older description (#514)
+    of = {1: MANIFEST, 2: MANIFEST, 3: {**_reworded(MANIFEST), "not_compared": [
+        *MANIFEST["not_compared"], NO_LOGS]}}
+    assert {n: hashlib.sha256(canonical_json(_render(of[n], n))).hexdigest()
             for n in readable.LAYOUTS} == {
         1: "e04ec2f0f15bf8e6a3c923b40845d980cea6b3d69ee93f26b94109d90953a2e8",
-        2: "4a62716df7039eaaaaf59f637ff0cf01026d343d46f9261b21e51051d87d8134"}
+        2: "4a62716df7039eaaaaf59f637ff0cf01026d343d46f9261b21e51051d87d8134",
+        3: "9ee9a54a492d92353037687bf168ea7286922c0fe086f6cc3f01c0f06e1f082e"}
+
+
+def _reworded(manifest: dict[str, Any]) -> dict[str, Any]:
+    """Its first answer was found before the description was changed."""
+    return _with(("items", 0, "evidence", 0), lambda e: {**e, "found_before_rewording": 1},
+                 manifest)
+
+
+def test_that_nobody_searched_the_logs_is_explained_from_layout_3_on() -> None:
+    """#502: the reviewer should know that the logs say nothing here, and not guess why."""
+    means = (" This means that the logs were not checked. The app cannot tell whether there never"
+             " was a warehouse or it was stopped.")
+    assert readable.LOGS_NOT_SEARCHED == compared.LOGS_NOT_SEARCHED
+
+    def told(*entries: dict[str, Any], layout: int = 3) -> int:
+        manifest = {**MANIFEST, "not_compared": list(entries)}
+        return html.unescape(_render(manifest, layout)[EVIDENCE_PAGE]).count(means)
+
+    assert told(*MANIFEST["not_compared"], NO_LOGS) == 1
+    # Not for what went wrong otherwise, not for another source, and not on a page from before
+    assert told({**NO_LOGS, "why": "The check did not finish."}) == 0
+    assert told({**NO_LOGS, "source": "demo", "file_id": "f1"}) == 0
+    assert told(NO_LOGS, layout=1) == told(NO_LOGS, layout=2) == 0
+
+
+def test_an_answer_from_before_the_words_changed_is_marked_from_layout_3_on() -> None:
+    """#514: on both pages, wherever it is named. The manifest has it since then."""
+    mark = "(found before the description was changed)"
+    for layout, times in ((1, [0, 0]), (2, [0, 0]), (3, [2, 1])):
+        pages = _render(_reworded(MANIFEST), layout)
+        assert [pages[p].count(mark) for p in (EVIDENCE_PAGE, RESULTS_PAGE)] == times
+    assert mark not in str(_render(MANIFEST))
+
+
+def test_the_page_counts_as_the_app_does() -> None:
+    """The page may not import the app's own count."""
+    credits = {s: c for s, c in status._HALF_CREDITS.items() if c}
+    assert credits == readable._HALF_CREDITS
 
 
 def test_the_first_layout_is_as_it_was_deployed_also_for_a_yes_without_a_reason() -> None:

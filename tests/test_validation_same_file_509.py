@@ -18,11 +18,11 @@ from codaf.validation.package import build_manifest
 from test_validation_handlers_w9 import Case, case, rig  # noqa: F401 - fixtures
 from test_validation_order_w9 import World
 from test_validation_package_w7 import OWNER, _add_file, _items, _manifest, _observe, _ready
-from test_validation_summary_508 import AGAINST, _said
+from test_validation_summary_508 import BEFORE, TOGETHER, _said
 
 ITEM = "connected.oauth.u2m"
 AGAIN = "The file was removed, and the same file was uploaded again."
-SPOKE = ("Before, and it no longer counts: Document: <sign-in.pdf> spoke against People sign in"
+SPOKE = ("It no longer counts: Document: <sign-in.pdf> spoke against People sign in"
          f" with OAuth Must have, in check 1. {AGAIN} The same file is in this package")
 
 
@@ -55,12 +55,12 @@ async def test_the_page_links_both_names_and_both_answers(
     await _add_file(db_conn, vid, "same2", "other", name="oauth-guide.pdf")
     # Not compared yet: nothing is said for it
     manifest, _ = await _manifest(db_conn, vid)
-    assert _said(manifest)[AGAINST] == (
+    assert _said(manifest)[BEFORE] == (
         f"{SPOKE} as <oauth-guide.pdf>. Now it has no answer about People sign in with OAuth.")
     await _observe(db_conn, vid, ITEM, "document", "same2", "supports")
 
     manifest, _ = await _manifest(db_conn, vid)
-    assert _said(manifest)[AGAINST] == (
+    assert _said(manifest)[BEFORE] == (
         f"{SPOKE} as <oauth-guide.pdf>. Now it shows People sign in with OAuth.")
     assert manifest["withdrawn_files"] == []
     (earlier,) = manifest["earlier_contradictions"]
@@ -81,7 +81,7 @@ async def test_a_copy_that_was_removed_in_the_next_check_is_linked_too(
     await record.remove_file(db_conn, vid, copy, owner=OWNER)
     await _add_file(db_conn, vid, "same2", "other", name="oauth-guide.pdf")
     await _observe(db_conn, vid, ITEM, "document", "same2", "not_found")
-    assert _said((await _manifest(db_conn, vid))[0])[AGAINST] == (
+    assert _said((await _manifest(db_conn, vid))[0])[BEFORE] == (
         f"{SPOKE} as <oauth-guide.pdf>. Now it does not show People sign in with OAuth.")
 
 
@@ -93,8 +93,8 @@ async def test_other_bytes_keep_the_words_of_a_removed_file(
     await _add_file(db_conn, vid, "other2", "other", name="sign-in.pdf")
     await _observe(db_conn, vid, ITEM, "document", "other2", "supports")
     manifest, _ = await _manifest(db_conn, vid)
-    assert _said(manifest)[AGAINST] == (
-        "Before, and it no longer counts: Document: <sign-in.pdf> (not in this package) spoke"
+    assert _said(manifest)[BEFORE] == (
+        "It no longer counts: Document: <sign-in.pdf> (not in this package) spoke"
         " against People sign in with OAuth Must have, in check 1. The file was removed.")
     assert [f["file_id"] for f in manifest["withdrawn_files"]] == ["same1"]
 
@@ -109,8 +109,11 @@ async def test_a_file_removed_by_mistake_is_told_of_calmly(
     await _observe(db_conn, vid, ITEM, "document", "same2", "contradicts")
     manifest, _ = await _manifest(db_conn, vid)
     assert manifest["earlier_contradictions"] == manifest["withdrawn_files"] == []
-    assert _said(manifest)[AGAINST] == (
-        "Now: People sign in with OAuth Must have: Document: <sign-in.pdf>")
+    said = _said(manifest)
+    assert BEFORE not in said and said[TOGETHER].startswith(
+        "Something speaks against: People sign in with OAuth Must have. The partner said nothing"
+        " about it. The app saw: Demo: <demo1.bin>")
+    assert "Document: <sign-in.pdf>, which speaks against it" in said[TOGETHER]
 
 
 async def test_it_says_how_often_the_same_file_was_tried(db_conn: psycopg.AsyncConnection) -> None:

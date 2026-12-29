@@ -100,6 +100,7 @@ async def test_a_token_in_an_answer_about_a_file_stops_the_package(
     """Also one that no longer counts, and one with no usable place."""
     await owner.ready()
     paper = await owner.checked("other", "setup.pdf", pdf())
+    await owner.pool_run("UPDATE codaf.validation_work SET state = 'done', waiting_for = NULL")
     ids = await _ids(owner)
     moment = {"start_s": 75, "end_s": 80, "what": "Settings", "on_screen": f"Token {TOKEN}"}
     await _answers(owner, "demo", ids["demo"], moments=[moment, {"start_s": "x", "what": TOKEN}])
