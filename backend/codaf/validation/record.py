@@ -1618,23 +1618,29 @@ def _code_of(cycle: Row, files: Sequence[Row]) -> str | None:
         (f["sha256"] for f in files if f["file_id"] == cycle["source_file_id"]), None)
 
 
-def _found_before(cycle: Row, files: Sequence[Row], answers: Sequence[Row]) -> list[Row]:
-    """What the checks before this one last found against an item in the code named now, and in any
-    code (``answers``: oldest first). It is read each time and never stored again, so nothing that
-    starts a check or names other code can forget it. ``status.counting`` says what of it counts.
+def _with_the_code_before(
+    cycle: Row, files: Sequence[Row], own: Sequence[Row], before: Sequence[Row]
+) -> list[Row]:
+    """The answers of a check, ``own``, with what the checks before it last found against an item
+    in the code named now, and in any code (``before``: oldest first). That is read each time and
+    not taken from copies, so nothing that starts a check or names other code can forget it, and
+    ``status.counting`` says what of it counts. A copy is only for the same commit.
+
     It is asked again, but not of a bundle that was read since the last yearly check: another
     upload of the same bytes is no new try (#533)."""
     items = {i.id for i in load_ref(cycle["checklist"])[0].items} if cycle["checklist"] else set()
     code, last = _code_of(cycle, files), dict[tuple[str, bool], Row]()
-    for o in answers:
+    for o in before:
         about = o["evidence"]["code_of"]
         if about is not None and o["item_id"] in items:
             last |= {(o["item_id"], same): o for same in {False, about == code}}
     found = {o["observation_id"]: o for o in last.values() if o["observation"] == "contradicts"}
-    return [{**o, "evidence": {
+    return [*({**o, "evidence": {
         **o["evidence"], "from_check": o["evidence"].get("from_check") or o["number"],
         "ask_again": cycle["source_file_id"] is None or not o["this_year"],
-    }} for _, o in sorted(found.items())]
+    }} for _, o in sorted(found.items())), *(
+        o for o in own if o["source"] != "repo" or o["observation"] != "contradicts"
+        or not o["evidence"].get("from_check") or o["subject"] == cycle["commit_sha"])]
 
 
 async def _snapshots(
@@ -1720,9 +1726,9 @@ async def _snapshots(
     found = [
         _snapshot(
             v, c, facts.get(c["cycle_id"], []), files.get(c["cycle_id"], []),
-            points.get(c["cycle_id"], []), [
-                *_found_before(c, files.get(c["cycle_id"], []), code_before.get(c["cycle_id"], [])),
-                *observations.get(c["cycle_id"], [])],
+            points.get(c["cycle_id"], []), _with_the_code_before(
+                c, files.get(c["cycle_id"], []), observations.get(c["cycle_id"], []),
+                code_before.get(c["cycle_id"], [])),
             work.get(c["cycle_id"], []), alerts.get(v["validation_id"], []),
             next(iter(packages.get(c["cycle_id"], [])), None),
             earlier.get(v["validation_id"], []), questions.get(c["cycle_id"], []),

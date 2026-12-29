@@ -391,21 +391,23 @@ class World:
                     continue
                 kind = "file" if e["sha256"] else e["source"]
                 assert newest[item["id"], kind, about] > against, (item["id"], e["why"])
-        # The code (#560): the last answer about the commit named now decides. Without one, the
+        # The code (#560): this check's answer about the commit named now decides. Without one, the
         # last answer about this repository counts, and the last one about any code
-        read: dict[str, list[tuple[str, str, str]]] = {}
-        for item, repo, commit, said in await self.case.sql(
-            "SELECT o.item_id, lower(w.input ->> 'repo'), o.subject, o.observation"
+        read: dict[str, list[tuple[str, str]]] = {}
+        for item, repo, said in await self.case.sql(
+            "SELECT o.item_id, lower(w.input ->> 'repo'), o.observation"
             " FROM codaf.validation_observations o JOIN codaf.validation_work w USING (work_id)"
             " JOIN codaf.validation_cycles c ON c.cycle_id = o.cycle_id"
             " WHERE c.validation_id = %s AND o.source = 'repo' AND o.observation <> 'unusable'"
             " AND NOT o.evidence ? 'from_check' ORDER BY o.observation_id", self.case.vid):
-            read.setdefault(item, []).append((repo, commit, said))
+            read.setdefault(item, []).append((repo, said))
         against = set()
         for item, answers in read.items():
-            exact = [said for _, commit, said in answers if commit == now.cycle["commit_sha"]]
-            same = [said for repo, _, said in answers if repo == now.cycle["repo"]]
-            if "contradicts" in (exact[-1:] or same[-1:] + [answers[-1][2]]):
+            exact = [o["observation"] for o in now.observations if o["item_id"] == item
+                     and o["source"] == "repo" and o["subject"] == now.cycle["commit_sha"]
+                     and o["observation"] != "unusable"]
+            same = [said for repo, said in answers if repo == now.cycle["repo"]]
+            if "contradicts" in (exact[-1:] or same[-1:] + [answers[-1][1]]):
                 against.add(item)
         assert {o["item_id"] for o in compared.counting(now) if o["source"] == "repo"
                 and o["observation"] == "contradicts"} == against & mine
