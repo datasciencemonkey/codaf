@@ -32,7 +32,7 @@ it("asks the question in the step, and a no with its reason takes the item away"
   const answer = desk().getByRole("radiogroup", { name: QUESTION });
   // Nothing is chosen for them, and nothing on the page counts against them yet
   expect((within(answer).getAllByRole("radio") as HTMLInputElement[]).map((r) => r.checked)).toEqual([false, false]);
-  expect(desk().getByText(/^“Writes” is at 1:11 in your demo\. So the app took it as a yes\. You have not said so yourself\. .* counts only if you say yes\.$/)).toBeTruthy();
+  expect(desk().getByText(/^“Writes the finished table back to Unity Catalog” is at 1:11 in your demo\. So the app took it as a yes\. You have not said so yourself\. .* counts only if you say yes\.$/)).toBeTruthy();
   expect(desk().getByText(/^Your demo speaks against this/)).toBeTruthy();
   expect(screen.getByRole("main").textContent).not.toMatch(/Evidence speaks against it|Fix first/);
   expect(desk().queryByRole("button", { name: /^(Remove|Choose)/ })).toBeNull();

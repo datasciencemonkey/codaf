@@ -1,8 +1,9 @@
-import { useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Point, ValidationFile, ValidationView } from "../api/validations";
 import { DemoPlayer, type Cue, type RulerMark } from "./DemoPlayer";
 import { usePage } from "./page";
 import { Go, Outcome, Panel, Said } from "./parts";
+import { focusIsFree, goToStep } from "./StepCard";
 import { useUnsaved } from "./unsaved";
 import { useDoing, useDraft } from "./useValidation";
 import { clock, nameText, secondsOf } from "./words";
@@ -35,6 +36,118 @@ const marksOf = (points: readonly Point[], file: ValidationFile, now: string | n
     .filter((p) => p.file_id === file.file_id && p.start_s !== null && p.state !== "dismissed")
     .map((p) => ({ key: p.point_id, at: p.start_s!, label: p.title, state: p.point_id === now ? "now" : p.state === "confirmed" ? "seen" : "asked" }));
 
+/** What a person who confirms it has to see: the text, what else it says, and what was on screen. */
+function PointText({ point }: { point: Point }) {
+  return (
+    <Said by="agent">
+      <p>{fullText(point)}</p>
+      {besides(point) && <p className="fp-val-seen">{besides(point)}</p>}
+      {point.evidence_text && <p className="fp-val-seen">On screen: {point.evidence_text}</p>}
+    </Said>
+  );
+}
+
+const LOOK = "What looks like a password or a token was seen here, so answer this one by itself.";
+const many = (n: number) => `${n} ${n === 1 ? "point" : "points"}`;
+
+/**
+ * All others that have no answer, and after them the one button for the rest (#532). It names the points it covers to the server,
+ * so one that arrives later, or that another tab answered, is never among them. `changed`: the one with words that are not saved.
+ */
+function TheRest({ waiting, now, changed, onLook, onAnswered }: { waiting: readonly Point[]; now: Point; changed: string | null; onLook(point: Point): void; onAnswered(ids: readonly string[]): void }) {
+  const { write, read, setAtOnce } = usePage();
+  const { busy, error, run } = useDoing();
+  const others = waiting.filter((p) => p !== now);
+  if (others.length === 0) return null;
+  const covered = waiting.filter((p) => p.point_id !== changed && !p.own_look);
+  const ids = covered.map((p) => p.point_id);
+  const except = now.point_id === changed ? "Not the one at the top: its new words are not saved." : now.own_look ? "Not the one at the top: it needs its own look." : null;
+  const confirm = () =>
+    void run(() => write((api, id) => api.answerPoints(id, { state: "confirmed", point_ids: ids }))).then((ok) => {
+      if (!ok) return read(); // it can be that the list is not what it was
+      setAtOnce(ids);
+      onAnswered(ids);
+    });
+  return (
+    <section className="fp-val-rest" aria-label="Also without your answer">
+      <h4 className="fp-val-ask-title">Also without your answer<span className="fp-val-ask-n">{others.length}</span></h4>
+      <ul className="fp-val-points">
+        {others.map((p) => <RestRow key={p.point_id} point={p} busy={busy} note={p.point_id === changed ? "You changed the words of this one and did not save them." : p.own_look ? LOOK : null} onLook={() => onLook(p)} onAnswered={() => onAnswered([p.point_id])} />)}
+      </ul>
+      {ids.length > 0 && (
+        <>
+          <div className="fp-val-row fp-val-actions">
+            <Go type="button" primary={false} busy={busy} busyLabel="Saving" onClick={confirm}>Confirm the rest: {many(ids.length)}</Go>
+          </div>
+          <p className="fp-val-note">{except ?? "The one at the top is among them."} You can take it back.</p>
+        </>
+      )}
+      <Outcome error={error} />
+    </section>
+  );
+}
+
+function RestRow({ point, busy: saving, note, onLook, onAnswered }: { point: Point; busy: boolean; note: ReactNode; onLook(): void; onAnswered(): void }) {
+  const { write } = usePage();
+  const { busy, error, run } = useDoing();
+  const row = useRef<HTMLLIElement>(null);
+  const no = () => {
+    // For the keyboard: the same button of the row that comes into this place
+    const beside = row.current?.nextElementSibling ?? row.current?.previousElementSibling;
+    void run(() => write((api, id) => api.answerPoint(id, point.point_id, { state: "dismissed" }))).then((ok) => {
+      if (!ok) return;
+      onAnswered();
+      if (focusIsFree() || row.current?.contains(document.activeElement)) beside?.querySelector<HTMLElement>("button:last-child")?.focus();
+    });
+  };
+  return (
+    <li className="fp-val-point" ref={row}>
+      <button type="button" className="fp-val-time" aria-label={`Look at ${point.start_s === null ? "this" : clock(point.start_s)}: ${point.title}`} onClick={onLook}>
+        {point.start_s === null ? "Look" : clock(point.start_s)}
+      </button>
+      <div>
+        <PointText point={point} />
+        {note && <p className="fp-val-note">{note}</p>}
+        <Outcome error={error} />
+      </div>
+      <button type="button" className="fp-text-btn" disabled={busy || saving} aria-label={`No, leave it out: ${point.title}`} onClick={no}>No, leave it out</button>
+    </li>
+  );
+}
+
+/**
+ * The way back from "Confirm the rest", for as long as the page is open and one of those points still stands as it was confirmed
+ * (#532). It is no part of the step, because the step moves on. What was reworded or left out since then stays.
+ */
+export function TakeBack() {
+  const { view, write, editable, atOnce, setAtOnce } = usePage();
+  const { busy, error, run } = useDoing();
+  const line = useRef<HTMLDivElement>(null);
+  // The press was at the end of a long list, and the page goes up to the next step: this is above it
+  useEffect(() => {
+    if (atOnce.length === 0) return;
+    const later = window.setTimeout(() => line.current?.scrollIntoView?.({ block: "nearest" }), 0);
+    return () => window.clearTimeout(later);
+  }, [atOnce]);
+  const stands = view.points.filter((p) => atOnce.includes(p.point_id) && p.state === "confirmed" && !p.edited && !p.clip_withdrawn);
+  if (!editable || stands.length === 0) return null;
+  const back = () =>
+    void run(() => write((api, id) => api.answerPoints(id, { state: "proposed", point_ids: stands.map((p) => p.point_id) }))).then((ok) => {
+      if (!ok) return;
+      setAtOnce([]);
+      goToStep(); // which asks about them again
+    });
+  return (
+    <div className="fp-val-toast fp-val-took-all" ref={line}>
+      <p className="fp-toast">
+        <span role="status">{stands.length === atOnce.length ? `You confirmed ${many(atOnce.length)} at once.` : `${stands.length} of the ${many(atOnce.length)} you confirmed at once still ${stands.length === 1 ? "stands" : "stand"}.`}</span>
+        <button type="button" className="fp-text-btn" disabled={busy} onClick={back}>Take that back</button>
+      </p>
+      <Outcome error={error} />
+    </div>
+  );
+}
+
 /**
  * "Is this right?", one point at a time (#379): the demo at the moment it was seen, what the app
  * made of it, and yes, change the words, or no. The ruler fills in as they are answered.
@@ -42,7 +155,7 @@ const marksOf = (points: readonly Point[], file: ValidationFile, now: string | n
 export function PointReview() {
   const { id: validation, view, write } = usePage();
   const demos = demosOf(view);
-  const read = view.points.filter((p) => p.source === "demo").sort(inOrder);
+  const read = view.points.filter((p) => p.source === "demo" && !p.clip_withdrawn).sort(inOrder);
   const waiting = read.filter((p) => p.state === "proposed");
   const [picked, setPicked] = useState<string | null>(null);
   const point = waiting.find((p) => p.point_id === picked) ?? waiting[0];
@@ -57,27 +170,34 @@ export function PointReview() {
   const { busy, error, run } = useDoing();
   const field = useId();
   const heading = useRef<HTMLHeadingElement>(null);
+  const box = useRef<HTMLDivElement>(null);
   const at = point?.start_s ?? null;
   const still = useMemo<Cue | null>(() => (at === null ? null : { at, play: false }), [at, point?.point_id]);
   if (!point) return null;
   const file = demos.find((f) => f.file_id === point.file_id);
   const words = edited?.id === point.point_id ? edited.text : null;
+  const look = (key: string) => {
+    setReplay(null);
+    setPicked(key);
+  };
+  /** After an answer to these. New words for another one are kept. */
+  const done = (ids: readonly string[]) => {
+    if (edited && ids.includes(edited.id)) setEdited(null);
+    if (!ids.includes(point.point_id)) return;
+    setPicked(null);
+    setReplay(null);
+  };
   const answer = (state: "confirmed" | "dismissed", text?: string) =>
     void run(() => write((api, id) => api.answerPoint(id, point.point_id, text === undefined ? { state } : { state, ...pointWords(text, point) }))).then((ok) => {
       if (!ok) return;
-      setEdited(null);
-      setPicked(null);
-      setReplay(null);
+      done([point.point_id]);
       heading.current?.focus(); // the next question, for the keyboard and a screen reader
     });
   return (
-    <div className="fp-val-review">
+    <div className="fp-val-review" ref={box}>
       {file && (
         <DemoPlayer id={validation} file={file} cue={replay ?? still} marks={marksOf(view.points, file, point.point_id)}
-          onMark={(key) => {
-            setReplay(null);
-            setPicked(key);
-          }}
+          onMark={look}
         />
       )}
       <h4 className="fp-val-ask-title" tabIndex={-1} ref={heading}>
@@ -88,11 +208,10 @@ export function PointReview() {
         </span>
       </h4>
       {words === null ? (
-        <Said by="agent">
-          <p>{fullText(point)}</p>
-          {besides(point) && <p className="fp-val-seen">{besides(point)}</p>}
-          {point.evidence_text && <p className="fp-val-seen">On screen: {point.evidence_text}</p>}
-        </Said>
+        <>
+          <PointText point={point} />
+          {point.own_look && <p className="fp-val-note" data-tone="warn">What looks like a password or a token was seen here. Look at the clip before you answer.</p>}
+        </>
       ) : (
         <div className="fp-val-field">
           <label htmlFor={field}>What it really does here</label>
@@ -116,6 +235,16 @@ export function PointReview() {
       </div>
       <p className="fp-val-note">If you change this or leave it out, the package says so and shows what we wrote. It does not stop you from sending.</p>
       <Outcome error={error} />
+      <TheRest waiting={waiting} now={point} changed={edited?.id ?? null} onAnswered={(ids) => {
+          done(ids);
+          if (ids.includes(point.point_id)) heading.current?.focus();
+        }}
+        onLook={(p) => {
+          look(p.point_id);
+          box.current?.scrollIntoView?.({ block: "start" });
+          heading.current?.focus({ preventScroll: true });
+        }}
+      />
     </div>
   );
 }
@@ -178,6 +307,7 @@ function PointRow({ point, onPlay }: { point: Point; onPlay: (() => void) | null
       <div>
         <Said by={point.source === "partner" || point.edited ? "partner" : point.edited === null ? "either" : "agent"}><p>{fullText(point)}</p>{besides(point) && <p className="fp-val-seen">{besides(point)}</p>}</Said>
         {point.edited && point.read_as && <Said by="agent"><p className="fp-val-seen">{point.read_as}</p></Said>}
+        {point.clip_withdrawn && out && <p className="fp-val-note">{point.answered === false ? "You did not answer this one." : point.answered ? "You left this out." : "You left this out, or did not answer it."}</p>}
         {point.start_s === null && !out && <p className="fp-val-note">Not in a demo yet. Add a short clip that shows it.</p>}
         <Outcome error={error} />
       </div>
@@ -203,8 +333,10 @@ export function DemoPanel({ player = true }: { player?: boolean }) {
   const time = useRef(0);
   const box = useRef<HTMLDivElement>(null);
   if (!file) return null;
-  const confirmed = view.points.filter((p) => p.state === "confirmed").sort(inOrder);
-  const out = view.points.filter((p) => p.state === "dismissed").sort(inOrder);
+  const here = view.points.filter((p) => !p.clip_withdrawn).sort(inOrder);
+  const confirmed = here.filter((p) => p.state === "confirmed");
+  const out = here.filter((p) => p.state === "dismissed");
+  const gone = view.points.filter((p) => p.clip_withdrawn).sort(inOrder);
   const play = (p: Point) => {
     if (p.file_id) setFileId(p.file_id);
     setCue({ at: p.start_s ?? 0, play: true });
@@ -235,6 +367,13 @@ export function DemoPanel({ player = true }: { player?: boolean }) {
           <summary>{out.length} left out</summary>
           <p className="fp-val-note">The package lists what we saw in a clip and you left out, as long as it has the clip, or another point of it.</p>
           <ul className="fp-val-points">{out.map(row)}</ul>
+        </details>
+      )}
+      {gone.length > 0 && (
+        <details className="fp-val-fold">
+          <summary>{many(gone.length)} not listed, because you removed the clip</summary>
+          <p className="fp-val-note">The package still has the ones you confirmed, and says that their clip was removed. Leave out what should not be in it.</p>
+          <ul className="fp-val-points">{gone.map(row)}</ul>
         </details>
       )}
       {editable && (adding ? (

@@ -14,6 +14,9 @@ interface Answer {
 }
 type Body = Record<string, unknown>;
 
+/** The view says of each whether it was answered and whether its clip is gone (#532). */
+export type StoredPoint = Omit<Point, "answered" | "clip_withdrawn" | "own_look"> & { neverAnswered?: boolean; ownLook?: boolean };
+
 export interface FakeValidation {
   id: string;
   partner: string;
@@ -25,7 +28,7 @@ export interface FakeValidation {
   userAgent: string | null;
   repo: string | null;
   facts: Record<string, { value: boolean; reason: string | null; at: string }>;
-  points: Point[];
+  points: StoredPoint[];
   files: ValidationFile[];
   evidence: Record<string, Evidence[]>;
   /** What spoke against an item and no longer counts. */
@@ -102,7 +105,7 @@ const POINTS: readonly [number, string, string][] = [
   [44, "Runs a SQL query on a SQL warehouse and shows the result", "Warehouse: Serverless Starter"],
   [71, "Writes the finished table back to Unity Catalog", "Saved to main.sales.orders_clean"],
 ];
-const points = (state: Point["state"], from = 0): Point[] =>
+const points = (state: Point["state"], from = 0): StoredPoint[] =>
   POINTS.map(([start_s, title, seen], i) => ({
     point_id: `p${i + 1}`, title, detail: null, source: "demo", state: i < from ? "confirmed" : state,
     file_id: "demo1", start_s, evidence_text: seen, edited: false, read_as: null,
@@ -200,6 +203,18 @@ function everyWayOut(): FakeValidation[] {
   ];
 }
 
+/** A 15 minute clip with 40 moments, one of them with a token, and the points of a clip that was removed (#532). */
+function fortyPoints(): FakeValidation {
+  const seen = Array.from({ length: 40 }, (_, i): StoredPoint => {
+    const [, title, evidence_text] = POINTS[i % 4];
+    return { point_id: `m${i + 1}`, title: `${title}, part ${i + 1}`, detail: null, source: "demo", state: "proposed", file_id: "long", start_s: 8 + Math.round(i * 21.7 + (i % 5) * 3), evidence_text, edited: false, read_as: null, ownLook: i === 24 };
+  });
+  const old = points("confirmed").map((p, i): StoredPoint => ({ ...p, point_id: `old${i}`, file_id: "old", read_as: p.title, ...(i > 1 && { state: "dismissed" as const, neverAnswered: i === 3 }) }));
+  return blank("fortyPoints", "Acme Long", {
+    expectations: EXPECTATIONS, files: [file("old", "demo", "first-try.mp4", { state: "removed" }), file("long", "demo", "whole-tour.mp4", { duration_s: 900 }), file("diagram1", "diagram", "how-it-works.png")], points: [...old, ...seen],
+  });
+}
+
 /** One validation for every reason to wait (#377), and what went wrong behind the next step. */
 export function everyWait(now: number): FakeValidation[] {
   const at = (minutes: number) => new Date(now + minutes * 60_000).toISOString();
@@ -212,6 +227,7 @@ export function everyWait(now: number): FakeValidation[] {
   const failed = logs.map((item_id, i) => ({ item_id, error_code: ["permission_denied", "statement_timeout", "http_500"][i % 3] }));
   return [
     ...everyWayOut(),
+    fortyPoints(),
     // The first file was refused (#511)
     blank("refused", "Acme Clips", { expectations: EXPECTATIONS, track: "connected_isv", files: [file("bad", "demo", "acme-first-take.mov", { state: "rejected", reject_code: "no_duration", duration_s: null })] }),
     blank("refusedDiagram", "Acme Lines", { expectations: EXPECTATIONS, files: [base.files[0], file("bad", "diagram", "plan.pdf", { state: "rejected", reject_code: "pdf_locked" })], points: points("confirmed") }),
@@ -262,7 +278,7 @@ export function everyWait(now: number): FakeValidation[] {
 }
 
 /** The demo's four points, one with the partner's words, and a fifth that they left out (#442). */
-const answered = (): Point[] => {
+const answered = (): StoredPoint[] => {
   const [first, listed, ...rest] = points("confirmed").map((p) => ({ ...p, read_as: p.title }));
   return [first, { ...listed, title: "Lists only the tables the person picked", edited: true }, ...rest,
     { ...first, point_id: "p5", state: "dismissed", start_s: 83, title: "Shows a customer's name in the results", read_as: "Shows a customer's name in the results", evidence_text: null }];
@@ -310,6 +326,7 @@ function sentOne(): FakeValidation {
 const hex = (text: string) => [...sha256Bytes(new TextEncoder().encode(text))].map((b) => b.toString(16).padStart(2, "0")).join("");
 
 const REMOVED = "The file was removed.";
+const isGone = (v: FakeValidation, id: string | null) => v.files.some((f) => f.file_id === id && f.state === "removed");
 
 /** `compared.no_longer_counts`: the evidence that `gone` picks is taken away, and what it said against an item is kept. */
 function takeAway(v: FakeValidation, why: string, gone: (e: Evidence) => boolean) {
@@ -336,7 +353,7 @@ const refuseSeen = (v: FakeValidation) =>
 
 /** `package.build_manifest`, as the screen gets it. */
 function manifestOf(v: FakeValidation, view: ValidationView): Manifest {
-  const gone = (id: string | null) => v.files.some((f) => f.file_id === id && f.state === "removed");
+  const gone = (id: string | null) => isGone(v, id);
   const files = (state: ValidationFile["state"]) =>
     v.files.filter((f) => f.kind !== "repo_bundle" && f.state === state)
       .map((f) => ({ file_id: f.file_id, kind: f.kind, name: f.name, size_bytes: f.size_bytes, sha256: hex(f.file_id) }));
@@ -348,8 +365,8 @@ function manifestOf(v: FakeValidation, view: ValidationView): Manifest {
       title, detail, source, edited, read_as: edited ? read_as : null, file_id: gone(file_id) ? null : file_id, clip_withdrawn: gone(file_id), start_s,
     })),
     left_out_points: v.points.filter((p) => p.state === "dismissed" && p.source === "demo" && (!gone(p.file_id) || v.points.some((q) => q.state === "confirmed" && q.file_id === p.file_id)))
-      .map(({ title, read_as, file_id, start_s }) => ({
-        title: read_as === null ? title : null, read_as, answered: true, file_id: gone(file_id) ? null : file_id, clip_withdrawn: gone(file_id), start_s,
+      .map(({ title, read_as, file_id, start_s, neverAnswered }) => ({
+        title: read_as === null ? title : null, read_as, answered: !neverAnswered, file_id: gone(file_id) ? null : file_id, clip_withdrawn: gone(file_id), start_s,
       })),
     questions: v.questions.length ? v.questions.map(({ question_id: _, ...q }) => q) : null,
     not_real: seenIn(v).some((s) => s.not_real) ? seenIn(v).filter((s) => s.not_real).map(({ file_id, start_s, page, kinds }) => ({ file_id, start_s, page, kinds })) : null,
@@ -546,7 +563,10 @@ export function validationView(v: FakeValidation): ValidationView {
       cycle_id: `${v.id}-c${v.cycle}`, number: v.cycle, origin: v.cycle > 1 ? "repeated" : "first", is_open: !v.sentAt, started_at: AT, checklist: v.track ? `${v.track}@1` : null,
       checklist_status: v.track ? "draft" : null, checklist_changed: false, repo: v.repo, source_file_id: null, commit_sha: v.commit,
     },
-    items, facts, points: v.points, questions: v.questions, last_sent_check: v.lastSent, files: v.files, demo_limit_s: DEMO_LIMIT, demo_left_s: demoLeft(v), work: v.work, alerts: v.alerts, package_path: v.sent?.package_path ?? null, told_databricks_at: v.toldAt, outbox_leftover: v.leftover,
+    points: v.points.map(({ neverAnswered, ownLook, ...p }) => ({
+      ...p, answered: p.state !== "proposed" && !neverAnswered, clip_withdrawn: isGone(v, p.file_id), own_look: p.state === "proposed" && ownLook === true,
+    })),
+    items, facts, questions: v.questions, last_sent_check: v.lastSent, files: v.files, demo_limit_s: DEMO_LIMIT, demo_left_s: demoLeft(v), work: v.work, alerts: v.alerts, package_path: v.sent?.package_path ?? null, told_databricks_at: v.toldAt, outbox_leftover: v.leftover,
   };
 }
 
@@ -640,11 +660,23 @@ export function validationRoutes(world: ValidationsWorld, changed: (id: string) 
         file_id: (body.file_id as string) ?? null, start_s: (body.start_s as number) ?? null, evidence_text: null, edited: false, read_as: null,
       });
     }, 201)],
+    ["PUT", on("/points"), write((v, _m, body) => {
+      const ids = body.point_ids as string[];
+      const named = v.points.filter((p) => ids.includes(p.point_id));
+      const back = body.state === "proposed";
+      const stand = named.filter((p) => (back ? p.source === "demo" && p.state === "confirmed" && !p.edited && !isGone(v, p.file_id) : p.state === "proposed"));
+      if (back ? stand.length === 0 : stand.length !== ids.length)
+        return refuse(409, "points_changed", "Some of these moments changed or were answered since you saw them, so nothing was saved. Look at the list again.");
+      if (!back && stand.some((p) => p.ownLook))
+        return refuse(409, "point_needs_look", "One of these moments shows what looks like a password or a token, so nothing was saved. Answer that one by itself.");
+      for (const p of stand) Object.assign(p, back ? { state: "proposed", read_as: null } : { state: "confirmed", read_as: p.detail || p.title });
+    })],
     ["PUT", on("/points/([^/]+)"), write((v, m, body) => {
       const point = v.points.find((p) => p.point_id === m[2]);
       if (!point) return GONE;
       if (point.source === "demo" && point.state === "proposed") point.read_as = point.detail || point.title;
       point.state = body.state as Point["state"];
+      point.neverAnswered = false;
       if (typeof body.title === "string") {
         point.title = body.title.trim();
         point.detail = typeof body.detail === "string" ? body.detail.trim() : null;
@@ -757,6 +789,7 @@ export function validationRoutes(world: ValidationsWorld, changed: (id: string) 
       if (!found) return GONE;
       takeAway(v, REMOVED, (e) => e.file_id === found.file_id);
       v.files = v.files.map((f) => (f === found ? { ...f, state: "removed" } : f)); // the seeds share their files
+      for (const p of v.points) if (p.file_id === found.file_id && p.state === "proposed") Object.assign(p, { state: "dismissed", neverAnswered: true, read_as: p.detail || p.title });
     })],
   ];
 }

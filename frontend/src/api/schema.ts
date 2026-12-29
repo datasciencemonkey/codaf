@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:dfd210ec83429982192b70acd53fe595837d9ed1fd065698440a72a17273e60f
+// shared/openapi.json sha256:27f8b9e04fe98d682732f0e1d35c04834cebf37125a4f4a61641cf0b7ebe4c9c
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -5634,7 +5634,77 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        put?: never;
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["PointAnswersBody"];
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
         post: {
             parameters: {
                 query?: never;
@@ -8196,6 +8266,20 @@ export interface components {
              */
             detail?: string | null;
         };
+        /**
+         * PointAnswersBody
+         * @description The points that were on the screen and had no answer. All of them are saved, or none.
+         */
+        PointAnswersBody: {
+            /**
+             * State
+             * @description proposed: take it back, for those not answered otherwise since
+             * @enum {string}
+             */
+            state: "confirmed" | "proposed";
+            /** Point Ids */
+            point_ids: string[];
+        };
         /** PointBody */
         PointBody: {
             /**
@@ -8265,6 +8349,21 @@ export interface components {
              * @description Untrusted: all that the demo's reader wrote, once the point is answered. Null: there is none, or it was not kept
              */
             read_as: string | null;
+            /**
+             * Answered
+             * @description False while it is proposed, and for one whose clip was removed first. Null: it is not known which of the two
+             */
+            answered: boolean | null;
+            /**
+             * Clip Withdrawn
+             * @description Its clip was removed, in this check or an earlier one. Null: not known
+             */
+            clip_withdrawn: boolean | null;
+            /**
+             * Own Look
+             * @description Still to be answered, and what looks like a password or a token was seen there, so it is not confirmed together with others
+             */
+            own_look: boolean | null;
         };
         /**
          * PrUpdatedView

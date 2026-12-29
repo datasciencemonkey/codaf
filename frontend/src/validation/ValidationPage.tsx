@@ -11,7 +11,7 @@ import { CodePanel } from "./NewCheck";
 import { SentPanel } from "./PackageDesk";
 import { Stops } from "./PackageContents";
 import { PartnerTypePanel } from "./PartnerType";
-import { DemoPanel } from "./Points";
+import { DemoPanel, TakeBack } from "./Points";
 import { QuestionsPanel } from "./QuestionSet";
 import { ReviewedAgainst } from "./ReviewedAgainst";
 import { focusIsFree, goToStep, useStepCard } from "./StepCard";
@@ -27,9 +27,10 @@ export function ValidationPage({ id, href, listHref, onCard }: { id: string; hre
   const { view, error, read, write, live } = useValidation(id);
   useStepCard(view, href, onCard);
   const settings = useSettings();
+  const [atOnce, setAtOnce] = useState<readonly string[]>([]);
   const page = useMemo<Page | null>(
-    () => view && { id, view, write, read, editable: view.cycle.is_open, settings: settings.view, settingsError: settings.error, readSettings: settings.read, onSettings: settings.put },
-    [id, view, write, read, settings.view, settings.error, settings.read, settings.put]
+    () => view && { id, view, write, read, atOnce, setAtOnce, editable: view.cycle.is_open, settings: settings.view, settingsError: settings.error, readSettings: settings.read, onSettings: settings.put },
+    [id, view, write, read, atOnce, settings.view, settings.error, settings.read, settings.put]
   );
   const back = (
     <a className="fp-val-back" href={listHref}>
@@ -162,6 +163,8 @@ function Body() {
     checklist.current?.scrollIntoView?.({ block: "start" });
   }, [asked]);
   const step = view.next_step.code;
+  // Below a package, or it would push Approve down
+  const packing = step === "review_package" || step === "send_package";
   return (
     <GoingTo value={going}>
       <header className="fp-val-top">
@@ -172,7 +175,9 @@ function Body() {
       <Alerts />
       <StageTrack stage={view.stage} shown={shown} sent={view.sent_at !== null} onShow={show} />
       <UnsavedLine left={left} onGo={goTo} />
+      {!packing && <TakeBack />}
       <NextStepDesk onShowAnswers={() => { show("prove"); setAnswers(true); }} onShowMore={() => { show("prove"); setAsked((n) => n + 1); }} />
+      {packing && <TakeBack />}
       {shown === "describe" && step !== "describe_expectations" && <DescribePanel />}
       {shown === "show" && (
         <>
