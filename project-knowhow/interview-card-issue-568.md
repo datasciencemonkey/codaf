@@ -10,7 +10,10 @@ Code: `InterviewCard.tsx` and `useInterview.ts` in `frontend/src/validation/`; t
   "Show the summary". Neither save counts for anything: only the press on the summary does.
 - **A save goes on top of what another tab saved; a press never does.** `save` reads the card again after `card_changed` and
   repeats, because the partner reads the result before it counts. The press carries the digest of the card that was on screen
-  when it began. After a refusal the new card can be pressed only after `ON_ITS_WAY_MS`, as in the list of #567.
+  when it began. A card counts as read once it was in sight for `ON_ITS_WAY_MS` on a visible page, as in the list of #567. So a double
+  click on "Show the summary" accepts nothing.
+- **The answer to a save can be a card with more in it than the fields had.** `body` in `Fields` is worked out for both cards, and what
+  differs is marked "New" on the summary. The server cannot tell this: it only refuses or not.
 - **A line without a tick is a no only the first time**, and only because the summary shows it once more. In "Change something" each
   line has its answer, and what nobody answered says "Not sure". Every line is sent, or an old choice would stay in the draft.
 - **A line can have two fact ids** (Genie and Genie One). A no is sent for both, a yes for the first only: the other then comes

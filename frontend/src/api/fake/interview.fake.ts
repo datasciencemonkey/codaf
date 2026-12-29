@@ -142,17 +142,20 @@ export function interviewView(v: FakeValidation, hash: (text: string) => string)
 type Refusal = [status: number, code: string, message: string];
 const CHANGED: Refusal = [409, "card_changed", "This summary changed since you saw it, so nothing was saved. Look at it again."];
 
+/** `without_secrets`, for one kind of token. */
+const TOKEN = /\bdapi[0-9a-f]{32}\b/g;
+const TAKEN_OUT = "[a password or token was removed]";
+
 /** `PUT .../interview`. */
 export function saveCard(v: FakeValidation, body: Record<string, unknown>, hash: (text: string) => string): Refusal | null {
   const now = interviewView(v, hash);
   for (const [name, what] of [["partner_name", "partner name"], ["product_name", "product name"], ["description", "description"]])
     if (typeof body[name] === "string" && !(body[name] as string).trim()) return [422, `${name === "description" ? "expectations" : name}_empty`, `The ${what} is empty. Fill it in and try again.`];
-  if (body.digest !== now.digest) return CHANGED;
   const choices = (body.choices ?? {}) as Record<string, InterviewChoice>;
   if (Object.keys(choices).some((f) => !(f in LIST_WORDS))) return [404, "fact_not_found", "This question is not on the checklist any more. Reload the page."];
   const fields: FakeCard["fields"] = { partner_name: now.partner_name, product_name: now.product_name };
   for (const name of ["description", "track", "user_agent"] as const) if (now[name] !== null) fields[name] = now[name]!;
-  for (const name of ["partner_name", "product_name", "description", "track"] as const) if (body[name]) fields[name] = String(body[name]).trim();
+  for (const name of ["partner_name", "product_name", "description", "track"] as const) if (body[name]) fields[name] = String(body[name]).trim().replace(TOKEN, TAKEN_OUT);
   if (body.user_agent) {
     const product = /[\w.-]*_[\w.-]+/.exec(String(body.user_agent))?.[0];
     if (!product) return [422, "bad_user_agent", "Use up to 128 letters, digits, dots, dashes or underscores, without a version."];
@@ -164,6 +167,11 @@ export function saveCard(v: FakeValidation, body: Record<string, unknown>, hash:
     for (const l of lines) for (const f of l.fact_ids) if (l.source === "card") answers[f] = value;
   Object.assign(answers, choices);
   for (const [f, other] of Object.entries(FOLLOWS_YES)) if (answers[f] === "yes" && choices[other] === "no") answers[other] = "yes";
+  if (body.digest !== now.digest) {
+    // The same save again, as after a double click: the card has all of it
+    const same = (a: object, b: object) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
+    return v.card && same(fields, v.card.fields) && same(answers, v.card.answers) ? null : CHANGED;
+  }
   v.card = { fields, answers, state: "ready", base: baseOf(v), confirmedAt: v.card?.confirmedAt ?? null, confirmedDigest: v.card?.confirmedDigest ?? null };
   return null;
 }
@@ -174,6 +182,8 @@ export function confirmCard(v: FakeValidation, digest: unknown, hash: (text: str
   if (v.card && digest === v.card.confirmedDigest && now.changes.length === 0) return null; // the same press again
   if (digest !== now.digest) return CHANGED;
   if (now.missing.length > 0) return [409, "draft_incomplete", "The description or the type of your product is missing. Fill it in and try again."];
+  const named = [["partner", now.partner_name], ["product", now.product_name]].filter(([, name]) => name.includes(TAKEN_OUT)).map(([what]) => `the ${what} name`).join(" and ");
+  if (named) return [409, "secret_found", `T${named.slice(1)} ${named.includes(" and ") ? "have" : "has"} what looks like a password or a token, so nothing was saved. Take it out, then accept again.`];
   Object.assign(v, { partner: now.partner_name, product: now.product_name, expectations: now.description, track: now.track, userAgent: now.user_agent });
   for (const l of now.does) for (const f of l.fact_ids) v.facts[f] = v.facts[f]?.value ? v.facts[f] : { value: true, reason: null, at: AT };
   for (const l of now.does_not) for (const f of l.fact_ids) v.facts[f] = v.facts[f]?.value === false ? v.facts[f] : { value: false, reason: l.quote ?? IN_THE_LIST, at: AT };

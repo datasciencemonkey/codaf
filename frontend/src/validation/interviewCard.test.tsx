@@ -277,6 +277,22 @@ describe("the press is for the card that was read", () => {
     expect([v.facts.is_bi.value, v.facts.uses_jdbc.value]).toEqual([true, true]);
   });
 
+  it("says which name has what looks like a token, stores nothing, and goes on once it is out", async () => {
+    const { v } = await filledIn();
+    await press("Change something");
+    fireEvent.change(screen.getByLabelText("Your product"), { target: { value: `Acme ${"dapi" + "0a".repeat(16)}` } });
+    await press("Show the summary");
+    await accept();
+    await screen.findByText("The product name has what looks like a password or a token, so nothing was saved. Take it out, then accept again.");
+    expect(v.track).toBeNull();
+    await press("Change something");
+    fireEvent.change(screen.getByLabelText("Your product"), { target: { value: "Acme Two" } });
+    await press("Show the summary");
+    await accept();
+    await screen.findByRole("heading", { level: 3, name: /^Upload a recording/ });
+    expect(v.product).toBe("Acme Two");
+  });
+
   it("goes on after a press whose reply was lost", async () => {
     const { api, v } = open("prove", (v) => void (v.facts = {}));
     await press(/^Describe/);
