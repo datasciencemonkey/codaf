@@ -124,9 +124,12 @@ your partner type at the start, and the app lists what to record before you make
    it shows. You can play the recording at each of those moments before you confirm it.
 3. **Confirm your partner type.** The app then compares your files with the checklist, one item at a
    time. A short demo takes a minute or two; more items and longer clips take longer.
-4. **Prove what is missing**, with another file, your public code or your logs. **Check again**
+4. **Add more only if you want to.** The description, the demo and the diagram are enough. What
+   you say about an item earns half its points, and another clip or file that shows it earns all.
+   Your public code and your logs can raise the score too, and you do not need them. **Check again**
    looks at everything that is not settled.
-5. **Review and send.** You read exactly what the package holds and approve it. Only then does the
+5. **Review and send.** You read exactly what the package holds and approve it. No open item and no
+   score stops you: your partner engineer goes through them with you. Only then does the
    app write it to your outbox. If anything changes after that, it asks you to approve again.
 6. **Hand it to Databricks.** The package is in your own workspace, and the app does not tell
    Databricks. Press **Download the package**. You get the file that you approved: if the one in

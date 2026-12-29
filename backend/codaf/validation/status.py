@@ -16,7 +16,6 @@ Status = Literal[
     "not_applicable", "databricks", "conflict", "failed", "verified", "partly", "shown",
     "claimed", "unclear", "open",
 ]
-PASS_SCORE = 60
 FILE_SOURCES = frozenset({"demo", "diagram", "document"})
 _HALF_CREDITS: dict[Status, int] = {"verified": 2, "partly": 1}
 _WORD_HALF_CREDITS = 1
@@ -184,32 +183,16 @@ def score(results: Iterable[ItemResult]) -> Score:
 
 
 def can_send(
-    results: Sequence[ItemResult],
-    *,
-    checked_kinds: Collection[str],
-    track_confirmed: bool,
-    expectations_confirmed: bool,
-    points_answered: bool = True,
+    *, checked_kinds: Collection[str], track_confirmed: bool, expectations_confirmed: bool
 ) -> tuple[bool, list[str]]:
-    """Whether the package may be sent, and a code for everything that stops it.
-
-    Evidence against an item that applies only by assumption is no failure: the answer to its
-    question is what is missing.
-    """
-    must_pass = {r.status for r in results if r.item.must_pass and not r.unanswered}
+    """Whether the package may be sent, and a code for everything that stops it: only what the
+    partner has to give (#567). No item, answer or score stops it. ``record`` adds the checks that
+    run (``compared.being_read``)."""
     stops = {
         "track_not_confirmed": not track_confirmed,
         "expectations_not_confirmed": not expectations_confirmed,
         "no_demo": "demo" not in checked_kinds,
         "no_diagram": "diagram" not in checked_kinds,
-        "points_not_confirmed": not points_answered,
-        "must_pass_failed": "failed" in must_pass,
-        "must_pass_conflict": "conflict" in must_pass,
-        "question_unanswered": any(
-            r.item.must_pass and r.unanswered and r.status in ("failed", "conflict")
-            for r in results
-        ),
-        "score_too_low": score(results).shown < PASS_SCORE,
     }
     codes = [code for code, stopped in stops.items() if stopped]
     return not codes, codes

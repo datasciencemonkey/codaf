@@ -135,9 +135,7 @@ def stage_and_next_step(
     """``validation/next_step.py`` with what only the package knows. The screens, the list and the
     agent's state check all call this, so they never disagree."""
     return next_step.stage_and_next_step(
-        now, package_approved=package_approved, has_open_place=has_open_place,
-        title_of=_question_title,
-    )
+        now, package_approved=package_approved, has_open_place=has_open_place)
 
 
 def sent_path(now: Snapshot) -> str | None:
@@ -646,7 +644,10 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
         " saved. Answer that one by itself."
     ),
     "bad_start": (422, "Give the start time in seconds, zero or more."),
-    "cannot_send": (409, "This is not ready to send. Finish what the checklist still needs."),
+    "cannot_send": (
+        409, "This is not ready to send. It needs your description, your partner type, a recording"
+        " and a diagram."
+    ),
     # ``package.SecretFound`` has better words: which kind, and where
     "secret_found": (
         409, "Something in the package looks like a password or a token. Take it out, then approve"
@@ -722,16 +723,9 @@ def _storage_code(error: GatewayError) -> str:
             "too_large": "file_changed"}.get(error.code, "storage_refused")
 
 
-_POINTS_FIRST = (
-    "A moment of your demo still needs your answer. Confirm what the demo shows, or correct it,"
-    " then approve the package."
-)
-
-
 _LOOKING_AGAIN = (
-    "Your logs or your code are being looked at right now. What is known about them can change, so"
-    " approve the package once that is done. It ends by itself: if it cannot be done, you can go on"
-    " without it."
+    "Your files, your logs or your code are still being looked at. Approve the package once that is"
+    " done. It ends by itself: if it cannot be done, you can go on without it."
 )
 
 
@@ -761,10 +755,7 @@ class _Route(APIRoute):
             try:
                 return await handle(request)
             except package.CannotSend as exc:
-                words = (
-                    _POINTS_FIRST if "points_not_confirmed" in exc.stops
-                    else _LOOKING_AGAIN if exc.stops == ["still_checking"] else None
-                )
+                words = _LOOKING_AGAIN if exc.stops == ["still_checking"] else None
                 return _refusal(exc.code, words=words, stops=exc.stops)
             except package.SecretFound as exc:
                 return _refusal(exc.code, words=exc.words)

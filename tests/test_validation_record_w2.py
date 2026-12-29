@@ -396,7 +396,7 @@ async def test_from_a_demo_to_a_confirmed_track_each_event_creates_its_work(
     assert live["read_diagram", "dia1"] == ["connected.diagram"]
     snap = await record.get_validation(db_conn, vid, owner=OWNER)
     assert snap.cycle["checklist"] == "connected_isv@1"
-    assert (snap.score.total, snap.can_send, snap.stops) == (0, False, ["score_too_low"])
+    assert (snap.score.total, snap.can_send, snap.stops) == (0, False, ["still_checking"])
     assert (snap.checklist_changed, snap.validation["proposed_track"]) == (False, "connected_isv")
 
 

@@ -1835,11 +1835,9 @@ def _snapshot(
         basis,
     )
     sendable, stops = can_send(
-        results,
         checked_kinds={f["kind"] for f in checked},
         track_confirmed=validation["track_confirmed_at"] is not None,
         expectations_confirmed=validation["expectations_confirmed_at"] is not None,
-        points_answered=all(p["state"] != "proposed" for p in points),
     )
     now = Snapshot(
         validation=validation, cycle=cycle, checklist=checklist,
@@ -1851,7 +1849,7 @@ def _snapshot(
         wordings=wordings,
     )
     now = compared.with_known_words(now)
-    if compared.unfinished(now) or now.is_open and compared.searching(now):
+    if compared.being_read(now):
         now = replace(now, can_send=False, stops=[*stops, "still_checking"])
     return now
 

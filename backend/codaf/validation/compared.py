@@ -81,6 +81,7 @@ _FAILED = "The check did not finish because of an error."
 _NO_ROWS = "Nothing was found in the logs so far."
 _UNREACHABLE = "The service that reads it could not be reached."
 _NOT_YET = "It was not compared yet."
+_READS_A_FILE: Final = ("check_file", "read_demo", "match_evidence", "read_diagram")
 # Why a contradiction no longer counts. The partner and Databricks both read these
 _REMOVED = "The file was removed."
 _UPLOADED_AGAIN = "The file was removed, and the same file was uploaded again."
@@ -593,6 +594,21 @@ def searching(now: Snapshot) -> list[Row]:
         if w["kind"] == "log_check" and w["state"] == "running"
         and (w["error_code"] not in NO_WAREHOUSE or w["input"].get("has_warehouse"))
     ]
+
+
+def being_read(now: Snapshot) -> list[Row]:
+    """What an approval and a send wait for: each file that is being checked, read or compared, or
+    that waits for a sign-in; a review of the code that runs; and ``unfinished`` and ``searching``.
+    No score holds a package any more, so without this one could go before anybody looked (#567).
+
+    A row that failed, or that waits for a time, holds nothing: the package says what was not
+    compared."""
+    if not now.is_open:
+        return []
+    return [*unfinished(now), *searching(now), *(
+        w for w in live_rows(now) if w["kind"] in _READS_A_FILE and (
+            w["state"] in ("ready", "running") or w["waiting_for"] == "owner")
+        or w["kind"] == "repo_review" and w["state"] == "running")]
 
 
 def _subjects(now: Snapshot) -> list[tuple[str, str | None, str | None]]:

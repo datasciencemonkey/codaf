@@ -330,7 +330,8 @@ def _in_full(
         }
     if claims := sum(r.status == "claimed" for r in now.results):
         told["items_only_claimed"] = (
-            f"{claims}. A claim earns nothing until Databricks checks it."
+            f"{claims}. They earn half the points. The partner engineer goes through them with the"
+            " partner."
         )
     if not running:
         told["background_checks"] = NO_RUNNER
@@ -412,7 +413,7 @@ def _failure(work: Row) -> str:
             "No SQL warehouse was running, so the logs were not searched. The owner can start one"
             " and check again, or go on without it."
         )
-    return "It ended with an error. The owner can check again, or show it another way."
+    return "It ended with an error. The owner can check again, or go on without it."
 
 
 def _against(now: Snapshot) -> dict[str, dict[str, Any]]:

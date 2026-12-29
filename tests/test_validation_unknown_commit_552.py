@@ -1,7 +1,8 @@
 """Going back to code without a commit, when its newest one cannot be looked up (#552).
 
 Then the check does not know which commit it is about. What was last found against an item in that
-code still counts: otherwise the partner sends a package with a problem that everybody knew.
+code still counts: otherwise the partner sends a package that does not name a problem that everybody
+knew. It holds no send (#567).
 """
 
 from __future__ import annotations
@@ -63,9 +64,15 @@ class Partner(World):
                 await self.settle()
         await self.settle()
 
-    async def send(self) -> None:
-        """Approve what is on screen and send it, as the owner's two presses do."""
-        sha256 = build_manifest(await self.case.now())[1]
+    async def send(self, *, problem: bool = False) -> None:
+        """Approve what is on screen and send it, as the owner's two presses do. ``problem``: if
+        what the code said about the driver is the first thing in it."""
+        manifest, sha256 = build_manifest(await self.case.now())
+        first = (package.summary_of(manifest) or [])[0]
+        assert first["title"] == "To go through with the partner"
+        against = [line for line in first["lines"]
+                   if line["parts"][0]["text"].startswith("Something speaks against")]
+        assert (TITLE in str(against)) is problem
         await package.approve(self.case.db, self.case.vid, sha256, owner=OWNER)
 
         async def read(path: str, **_: Any) -> Any:
@@ -88,7 +95,7 @@ async def partner(case: Case, monkeypatch: pytest.MonkeyPatch) -> Partner:  # no
 
 @pytest.mark.parametrize("between", ["nothing", "a new check", "other types"])
 @pytest.mark.parametrize("code", ["acme/a", "bundle a"])
-async def test_a_known_problem_is_not_sent_when_the_newest_commit_cannot_be_looked_up(
+async def test_a_known_problem_is_named_when_the_newest_commit_cannot_be_looked_up(
     partner: Partner, code: str, between: str
 ) -> None:
     await partner.code(code)
@@ -98,12 +105,11 @@ async def test_a_known_problem_is_not_sent_when_the_newest_commit_cannot_be_look
     await partner.between(between)
     partner.no_head = "private_or_missing"
     await partner.code(code)
-    await partner.again()  # the app asks for one more try, and after that it goes on
+    await partner.again()
     now = await partner.case.now()
     assert now.cycle["commit_sha"] is None
-    with pytest.raises(record.RecordError, match="cannot_send"):
-        await partner.send()
     assert _status(now, DRIVER) == "conflict"
+    await partner.send(problem=True)
 
 
 @pytest.mark.parametrize("between", ["nothing", "a new check", "other types"])
@@ -143,14 +149,13 @@ async def test_a_problem_that_a_later_look_at_the_same_commit_cleared_does_not_c
     assert now.can_send
 
 
-@pytest.mark.parametrize("between", ["nothing", "a new check"])
 @pytest.mark.parametrize("why", ["private_or_missing", "no_head"])
-async def test_the_partner_reads_what_to_do_and_has_a_way_out(
-    partner: Partner, between: str, why: str
+async def test_the_partner_waits_for_the_look_up_and_is_held_no_longer(
+    partner: Partner, why: str
 ) -> None:
     await partner.code("acme/a")
     await partner.code("acme/b")
-    await partner.between(between)
+    await partner.between("a new check")
     partner.no_head = why
     await record.set_source(partner.case.db, partner.case.vid, repo="acme/a", owner=OWNER)
 
@@ -158,24 +163,14 @@ async def test_the_partner_reads_what_to_do_and_has_a_way_out(
         await partner.offered()  # and the page has what it asks for
         return validation_view(await partner.case.now()).next_step
 
-    now = await partner.case.now()
-    assert "still_checking" in now.stops and (await step()).code == "wait_for_checks"
+    assert "still_checking" in (await partner.case.now()).stops
+    assert (await step()).code == "wait_for_checks"
     await partner.settle()
     once = await step()
-    assert (once.who, once.code) == ("you", "check_again") and TITLE in once.text
-    assert "could not be read" in once.text and "public" in once.text
+    assert once.code == "review_package" and "You can check again" in once.text
     await partner.again()
-    twice = await step()
-    assert (twice.code, twice.item_id) == ("fix_item", DRIVER)
-    assert "check your latest code" in twice.text and "If it is gone" in twice.text
-    # It stays gone: also a new check has a way out, and other code is one
-    await partner.between("a new check")
-    assert (await step()).code == "check_again"
-    await partner.again()
-    assert (await step()).text == twice.text
-    partner.no_head = None
-    await partner.code("acme/b")
-    await partner.send()
+    assert "check again" not in (await step()).text
+    await partner.send(problem=True)
 
 
 async def test_the_newest_commit_decides_once_it_can_be_looked_up(partner: Partner) -> None:
@@ -197,8 +192,7 @@ async def test_a_bundle_is_a_file_to_remove(partner: Partner) -> None:
     partner.no_head = "no_head"
     await partner.code("bundle a")
     await partner.again()
-    step = validation_view(await partner.case.now()).next_step
-    assert step.code == "fix_item" and step.text.startswith("A file you uploaded speaks against")
+    assert _status(await partner.case.now(), DRIVER) == "conflict"
     await record.remove_file(
         partner.case.db, partner.case.vid, partner.files["bundle a"], owner=OWNER)
     await partner.send()
@@ -242,7 +236,7 @@ async def test_the_yearly_check_keeps_what_last_years_code_said_against_an_item(
     await partner.code("acme/a")
     await partner.answer(False, "uses_jdbc")
     assert _status(await partner.case.now(), DRIVER) == "not_applicable"
-    await partner.send()
+    await partner.send(problem=True)
 
     partner.no_head, calls = "private_or_missing", partner.calls
     await partner.case.sql("UPDATE codaf.validations SET next_check_at = NOW()")
@@ -266,8 +260,7 @@ async def test_the_yearly_check_keeps_what_last_years_code_said_against_an_item(
     now = await partner.case.now()
     assert now.cycle["commit_sha"] is None and _status(now, DRIVER) == "conflict"
     await partner.offered()
-    with pytest.raises(record.RecordError, match="cannot_send"):
-        await partner.send()
+    await partner.send(problem=True)
 
 
 @pytest.mark.parametrize("removed", ["before a new check", "after a new check", "in one check"])
@@ -299,8 +292,7 @@ async def test_a_bundle_whose_bytes_come_back_while_its_look_up_fails(
     assert {o["observation"] for o in compared.counting(now) if o["source"] == "repo"} == {
         "contradicts", *(["supports"] if removed == "after a new check" else [])}
     await partner.offered()
-    with pytest.raises(record.RecordError, match="cannot_send"):
-        await partner.send()
+    assert now.can_send
 
     partner.no_head = None
     await partner.again()
