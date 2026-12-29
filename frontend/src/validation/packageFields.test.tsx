@@ -159,7 +159,7 @@ describe("what the package shows", () => {
 });
 
 /** The server's next words for it (#511). The screen takes them once the server has them. */
-const NEXT = "Your package is in your outbox. Tell your Databricks partner contact that it is ready, if you have not yet.";
+const NEXT = "Your package was put in your outbox. Tell your Databricks partner contact that it is ready, if you have not yet.";
 
 it("says after a send what the server says (#438)", () => {
   const server = routes.replace(/"\n\s*"/g, "");
