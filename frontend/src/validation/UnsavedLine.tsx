@@ -13,6 +13,8 @@ function aboutOf(left: Left, view: ValidationView): { what: string; open: boolea
     }
     case "describe":
       return { what: "your description", open: true };
+    case "share":
+      return { what: place.way === "repo" ? "your code" : "your logs", open: place.way === "log" || view.cycle.repo === null };
     case "answer":
       return { what: "a question you copied in", open: view.questions?.some((q) => q.question_id === place.question) ?? false };
     case "pasted":

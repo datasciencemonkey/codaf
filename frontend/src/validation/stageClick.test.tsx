@@ -60,7 +60,7 @@ describe("a stage pressed the moment it is there", () => {
     await screen.findByRole("region", { name: "Your demo" });
     await settle();
     expect(shown()).toEqual(["Show"]);
-    const pressed = pressAtOnce("Describe", () => named("Prove")?.getAttribute("aria-current") === "step");
+    const pressed = pressAtOnce("Describe", () => named("Review")?.getAttribute("aria-current") === "step");
     const v = world(api, "type");
     v.track = "connected_isv";
     window.dispatchEvent(new Event("focus"));
@@ -78,6 +78,6 @@ describe("a stage pressed the moment it is there", () => {
     const v = world(api, "type");
     v.track = "connected_isv";
     window.dispatchEvent(new Event("focus"));
-    await waitFor(() => expect(shown()).toEqual(["Prove"]));
+    await waitFor(() => expect(shown()).toEqual(["Review"]));
   });
 });

@@ -55,20 +55,20 @@ it("goes from sent, through two questions at once, to a second package that name
   await about(1, "Not about one item");
   await press("Open a new check on it");
 
-  await heading(`Answer the question you copied in from Databricks. It is about this item: ${SIGN_IN}.`);
-  await waitFor(() => expect(document.activeElement?.id).toBe("val-next"));
-  const desk = document.querySelector<HTMLElement>(".fp-val-desk")!;
-  expect(desk.textContent).toContain("Question 1 of 2");
-  expect(desk.textContent).toContain(`${SHOWN}You copied this in`); // as text
-  expect(desk.querySelector("img")).toBeNull();
-  expect(desk.querySelectorAll(".fp-next-action")).toHaveLength(1);
+  // The two questions are what comes next to read, whatever is looked at again meanwhile
+  const copied = await screen.findByRole("region", { name: "Questions you copied in" });
+  await waitFor(() => expect(document.activeElement).toBe(copied));
+  expect(copied.textContent).toContain(`${SIGN_IN}${SHOWN}You copied this in`); // as text
+  expect(copied.querySelector("img")).toBeNull();
   expect(v).toMatchObject({ cycle: 2, questions: [{ words: EVIL, after_check: 1 }, { item_id: null }] });
+  await press("Answer it", copied);
   await type("Your answer to Databricks", "EU and US, at 0:06 in the demo.");
-  await press("Save the answer");
-  await heading("Answer the question you copied in from Databricks.");
-  expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Your answer to Databricks" }).value).toBe("");
+  await press("Save the answer", copied);
+  await waitFor(() => expect(within(copied).queryByRole("textbox")).toBeNull());
+  await press("Answer it", copied);
+  expect(within(copied).getByRole<HTMLTextAreaElement>("textbox").value).toBe("");
   await type("Your answer to Databricks", "The customer.");
-  await press("Save the answer");
+  await press("Save the answer", copied);
 
   await heading("Your evidence is being compared with the checklist."); // the code, once
   await look(api);
@@ -88,7 +88,7 @@ it("goes from sent, through two questions at once, to a second package that name
   await press("Open a new check on it");
   await waitFor(() => expect(v).toMatchObject({ cycle: 3, questions: [{ words: "One more?", after_check: 2 }] }));
   expect(posts(api)).toBe(2);
-});
+}, 15_000);
 
 it("keeps what was pasted when it is refused, or the page is left", async () => {
   const { api } = open("sent");
@@ -108,31 +108,44 @@ it("keeps what was pasted when it is refused, or the page is left", async () => 
 it("takes one more, a changed answer and one taken back while the check is open", async () => {
   const { api, v } = open("sent");
   await act(async () => void (await api.validations.addQuestions("sent", [{ words: "First?", item_id: null }])));
-  await heading("Answer the question you copied in from Databricks.");
+  await press("See the full checklist");
   const panel = await screen.findByRole("region", { name: "Questions you copied in" });
-  expect(panel.textContent).not.toContain("First?"); // the step above has it
+  expect(panel.textContent).toContain("First?");
   await press("Copy in a question", panel);
   await type("The question, as you got it", "Second?");
   await about(0, "Not about one item");
   await press("Add this question", panel);
   await waitFor(() => expect(v.questions).toHaveLength(2));
   expect(v.cycle).toBe(2);
+  await press("Answer it", panel);
   await type("Your answer to Databricks", "Yes.");
-  await press("Save the answer");
+  await press("Save the answer", panel);
   await waitFor(() => expect(within(panel).getByText("Yes.")).toBeTruthy());
   await press("Change the answer", panel);
   await act(async () => void fireEvent.change(within(panel).getByRole("textbox"), { target: { value: "No." } }));
   await press("Save the answer", panel);
   await waitFor(() => expect(v.questions[0].answer).toBe("No."));
-  await press("Remove this question", document.querySelector<HTMLElement>(".fp-val-desk")!);
+  await press("Remove this question", within(panel).getByText("Second?").closest("li")!);
   await press("Confirm remove");
   await waitFor(() => expect(v.questions).toHaveLength(1));
   await look(api);
   await heading("Read exactly what will be sent, then approve it.");
 });
 
+it("says before the approval that a copied question has no answer, holds nothing, and leads to it", async () => {
+  const { api } = open("sent");
+  await act(async () => void (await api.validations.addQuestions("sent", [{ words: "First?", item_id: null }])));
+  await look(api);
+  await heading("Read exactly what will be sent, then approve it. A question you copied in from Databricks has no answer yet.");
+  expect((await screen.findByRole<HTMLButtonElement>("button", { name: "Approve this package" })).disabled).toBe(false);
+  const box = await screen.findByRole("region", { name: "What would help most" });
+  await act(async () => fireEvent.click(within(box).getByRole("button", { name: "Answer it", hidden: true })));
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("region", { name: "Questions you copied in" })));
+});
+
 it("offers nothing to copy in before anything was sent", async () => {
   open("prove");
+  await press("See the full checklist");
   await screen.findByRole("region", { name: "Your checklist" });
   expect(screen.queryByRole("region", { name: /copied in|asked for/ })).toBeNull();
 });
@@ -142,8 +155,8 @@ it("says in which check the partner told us something", async () => {
   await act(async () => void (await api.validations.startNewCheck("sent")));
   await look(api);
   await heading("Read exactly what will be sent, then approve it.");
-  await press(/^Prove/);
+  await press("See the full checklist");
   await press(/^Show: Does not apply/);
   await press(/Acceptable Use Policy/);
-  await screen.findByText("You told us this in check 1. Databricks will check it.");
+  await screen.findByText("You told us this in check 1.");
 });

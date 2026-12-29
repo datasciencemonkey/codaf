@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:4e74ea967166dea339cc1354a960cdd5bcdd607fa0ea30455c89c626d98dec88
+// shared/openapi.json sha256:4c372b8a6c227d6f478da162188ae27f3e3f9f391ac52e6bdb9d62c6bff7f07e
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -7005,9 +7005,15 @@ export interface components {
             who: "app" | "partner_proof" | "partner_confirms" | "databricks";
             /**
              * Status
+             * @description What the app saw, whatever the partner says
              * @enum {string}
              */
             status: "not_applicable" | "databricks" | "conflict" | "failed" | "verified" | "partly" | "shown" | "claimed" | "unclear" | "open";
+            /**
+             * By Word
+             * @description The partner says that the product does this. It earns half the points, also with something against it. False where the item does not count. Never null
+             */
+            by_word: boolean | null;
             /**
              * Applies When
              * @description fact_id values that must all be true
@@ -7744,7 +7750,7 @@ export interface components {
         NextStepView: {
             /**
              * Code
-             * @description check_again: a check failed or never ran, and only the owner's Check starts it
+             * @description check_again: a file could not be checked, and only the owner's Check starts it again. No step asks for an item, an answer, code or logs, so fix_item, prove_item, answer_question, answer_databricks and review_facts are not used any more
              * @enum {string}
              */
             code: "describe_expectations" | "upload_demo" | "upload_diagram" | "wait_for_files" | "wait_for_demo" | "confirm_points" | "confirm_track" | "fix_item" | "prove_item" | "wait_for_checks" | "check_again" | "review_facts" | "review_package" | "send_package" | "wait_for_databricks" | "answer_question" | "answer_databricks";
@@ -9666,7 +9672,7 @@ export interface components {
             message: string;
             /**
              * Stops
-             * @description Only with cannot_send: everything that keeps can_send false
+             * @description Only with cannot_send: everything that keeps can_send false. No checklist item, answer or score ever does
              * @default []
              */
             stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent" | "question_unanswered" | "points_not_confirmed" | "still_checking")[];
@@ -9744,9 +9750,19 @@ export interface components {
             next_step: components["schemas"]["NextStepView"];
             /**
              * Score
-             * @description 0 to 100: how complete the evidence is, not a verdict
+             * @description 0 to 100: how complete the evidence is, not a verdict and no gate. It is score_shown and score_by_word together
              */
             score: number;
+            /**
+             * Score Shown
+             * @description The part that is shown. Never null
+             */
+            score_shown: number | null;
+            /**
+             * Score By Word
+             * @description What the partner's word adds to it, half for each item. Never null
+             */
+            score_by_word: number | null;
             /** Can Send */
             can_send: boolean;
             /**
@@ -9795,9 +9811,19 @@ export interface components {
             next_step: components["schemas"]["NextStepView"];
             /**
              * Score
-             * @description 0 to 100: how complete the evidence is, not a verdict
+             * @description 0 to 100: how complete the evidence is, not a verdict and no gate. It is score_shown and score_by_word together
              */
             score: number;
+            /**
+             * Score Shown
+             * @description The part that is shown. Never null
+             */
+            score_shown: number | null;
+            /**
+             * Score By Word
+             * @description What the partner's word adds to it, half for each item. Never null
+             */
+            score_by_word: number | null;
             /** Can Send */
             can_send: boolean;
             /**
@@ -9843,7 +9869,7 @@ export interface components {
             user_agent_product: string | null;
             /**
              * Stops
-             * @description Everything that keeps can_send false
+             * @description Everything that keeps can_send false: what is missing of the description, the type, the demo and the diagram, or still_checking while something is read
              */
             stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent" | "question_unanswered" | "points_not_confirmed" | "still_checking")[];
             /** @description Null when nothing is being compared. It changes with every answer */

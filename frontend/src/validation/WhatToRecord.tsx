@@ -4,7 +4,7 @@ import { usePage } from "./page";
 import { Copy } from "./parts";
 import { PartnerTypeForm } from "./PartnerType";
 import { Group } from "./QuestionSet";
-import { clipsInWords, EXPORT, maybe, ONLY_IF, onlyRecorded, planText, recordingPlan, recordingQuestions, surely, type Shot } from "./recording";
+import { clipsInWords, EXPORT, LATER, maybe, ONLY_IF, onlyRecorded, planText, recordingPlan, recordingQuestions, surely, type Shot } from "./recording";
 import { useKept } from "./useValidation";
 
 /**
@@ -43,7 +43,7 @@ function AnyType({ onChoosing }: { onChoosing(on: boolean): void }) {
         <li>Use it the way a customer would.</li>
         <li>Show the result in Databricks.</li>
       </ol>
-      <p className="fp-val-note">Each type asks for more than this. Choose yours before you record, to avoid a second recording.</p>
+      <p className="fp-val-note">Choose your type before you record, and you get a list for it.</p>
       {choosing ? (
         <PartnerTypeForm primary={false} startHere onDone={() => choose(false)} />
       ) : (
@@ -124,7 +124,7 @@ function Plan({ ref }: { ref?: Ref<HTMLHeadingElement> }) {
           {ifs.length > 0 && (
             <details className="fp-val-fold" open={sure.length === 0 || undefined}>
               <summary>{ONLY_IF} <span className="fp-count">{ifs.reduce((n, g) => n + g.shots.length, 0)}</span></summary>
-              <p className="fp-val-note">Each depends on a question without an answer. You can answer them under Prove.</p>
+              <p className="fp-val-note">Each depends on a question without an answer. You can answer them in the full checklist.</p>
               <div className="fp-val-plan-shots">
                 {ifs.map((g) => <Fragment key={g.when}><p className="fp-val-plan-if">{g.when}:</p><Shots shots={g.shots} /></Fragment>)}
               </div>
@@ -133,12 +133,12 @@ function Plan({ ref }: { ref?: Ref<HTMLHeadingElement> }) {
         </>
       )}
       {plan.words.length > 0 && (
-        <p className="fp-val-note">Some of this is here because you wrote {plan.words.map((w) => `“${w}”`).join(", ")}. If that is wrong, correct it under Prove.</p>
+        <p className="fp-val-note">Some of this is here because you wrote {plan.words.map((w) => `“${w}”`).join(", ")}. If that is wrong, correct it in the full checklist.</p>
       )}
-      {plan.example && <p className="fp-val-note">A video cannot show everything. For example, “{plan.example.title}” is proven with {plan.example.how}. You do that after the upload.</p>}
       {elsewhere > 0 && (
         <details className="fp-val-fold">
           <summary>{elsewhere} {elsewhere === 1 ? "thing" : "things"} a video cannot show</summary>
+          <p className="fp-val-note">{LATER}</p>
           <dl className="fp-val-facts">
             {plan.elsewhere.map((e) => (
               <Fragment key={e.how}>
