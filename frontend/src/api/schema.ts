@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:4c372b8a6c227d6f478da162188ae27f3e3f9f391ac52e6bdb9d62c6bff7f07e
+// shared/openapi.json sha256:9af3e8f908d2a5d5168ff4fd750b03af2c78cc5c307fe39e1f54c3317697ac14
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -6042,6 +6042,92 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/validations/{validation_id}/claims": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["ClaimsBody"];
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/validations/{validation_id}/check": {
         parameters: {
             query?: never;
@@ -7046,6 +7132,27 @@ export interface components {
              * @description At most 4000 characters
              */
             words: string;
+        };
+        /**
+         * ClaimsBody
+         * @description The list ``unseen`` as it was on the screen: each of its lines is in one of the two.
+         */
+        ClaimsBody: {
+            /**
+             * Listed
+             * @description item_id of each line that the partner says yes to
+             */
+            listed: string[];
+            /**
+             * Left Out
+             * @description item_id of each line that they took out. It stays open
+             */
+            left_out: string[];
+            /**
+             * Digest
+             * @description unseen_digest of the view that the list was drawn from
+             */
+            digest: string;
         };
         /**
          * CloseRunReply
@@ -9522,6 +9629,29 @@ export interface components {
             run_ids: string[];
         };
         /**
+         * UnseenItemView
+         * @description One line of "We did not see these in your demo".
+         */
+        UnseenItemView: {
+            /** Item Id */
+            item_id: string;
+            /**
+             * Words
+             * @description What the partner says yes to, in plain words. It is quoted in their answer, so show it as it is
+             */
+            words: string;
+            /**
+             * Group
+             * @description The heading it stands under. The lines of one are together. Null: the list is short, so it has no headings
+             */
+            group: string | null;
+            /**
+             * Left Out
+             * @description The partner saw this line and took it out, so do not ask again. False again once there is a demo that was not there then
+             */
+            left_out: boolean;
+        };
+        /**
          * UpdateMatter
          * @description One thing in an update that deserves a look. Computed by the app from the bundle it
          *     checked and pushed, never taken from the worker's word.
@@ -9890,6 +10020,16 @@ export interface components {
              * @description Empty until a track is confirmed
              */
             items: components["schemas"]["ChecklistItemView"][];
+            /**
+             * Unseen
+             * @description What the app did not see and the partner did not say yes to, in the order to show it, for one yes to all. POST .../claims takes every line, left_out or not. Nothing waits for it. Empty while a file is read and before a demo was compared. Never null
+             */
+            unseen: components["schemas"]["UnseenItemView"][] | null;
+            /**
+             * Unseen Digest
+             * @description What the lines of unseen say. POST .../claims sends it back, and is refused if a line or its words are others by then. Never null
+             */
+            unseen_digest: string | null;
             /** Facts */
             facts: components["schemas"]["FactView"][];
             /** Points */

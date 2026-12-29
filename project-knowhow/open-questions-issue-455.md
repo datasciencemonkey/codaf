@@ -27,5 +27,5 @@ On the page (`ItemQuestion` in `QuestionSet.tsx`, `answerFirst` in `questions.ts
 - **A choice that is not saved is shared by every form that shows its question (#480)**, by `unsaved` in
   `QuestionSet.tsx`: an open row and the list cannot hold different ones. Only the form it was made in saves it and asks
   for its reason, so neither form can turn off the other's button, or store a reason for another question.
-- **`MissingProof` says before the approval** how many questions had no answer. The package names them at each item (`unanswered`, #487).
+- **`NoAnswer.tsx` says before the approval** how many questions had no answer. The package names them at each item (`unanswered`, #487).
 - **To see it:** `npm run dev:fake`, then `#validations/question?fake=validationWaits`, and open the full checklist.

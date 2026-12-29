@@ -1,4 +1,4 @@
-import { useId, useState, type Ref } from "react";
+import { useId, useState } from "react";
 import type { ChecklistItem } from "../api/validations";
 import { checklistGroups, type ItemGroup } from "./checklistModel";
 import { EvidenceList, ItemStatusLine, needs, standing, Ways } from "./Item";
@@ -87,10 +87,10 @@ function Group({ group }: { group: ItemGroup }) {
 }
 
 /** The checklist: what needs attention first, three at a time, the rest folded with a count. */
-export function ChecklistPanel({ ref }: { ref?: Ref<HTMLElement> }) {
+export function ChecklistPanel() {
   const { view, editable } = usePage();
   return (
-    <Panel ref={ref} title="Your checklist" note={`${view.items_verified} of ${view.items_total} items have the evidence they need.`} action={view.cycle.checklist_status === "draft" && <span className="fp-tag">Draft checklist</span>}>
+    <Panel title="Your checklist" note={`${view.items_verified} of ${view.items_total} items have the evidence they need.`} action={view.cycle.checklist_status === "draft" && <span className="fp-tag">Draft checklist</span>}>
       <Score of={view} />
       {checklistGroups(view.items, { sent: !editable, doubtful: questionsFor(view).ask.map((f) => f.fact_id), unanswered: view.facts.filter((f) => f.value === null).map((f) => f.fact_id) }).map((g) => <Group key={g.id} group={g} />)}
     </Panel>
