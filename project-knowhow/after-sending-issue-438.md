@@ -6,7 +6,7 @@ description: What the app may say once a package is sent (#438), where those wor
 - **"Sent" means: in the partner's own outbox volume.** Nothing tells Databricks, so the step
   `wait_for_databricks` has `who: "you"`, and `"databricks"` only by the partner's own word (#511). The code keeps its name because the contract may only grow. A
   receipt (#381) is what may change `who` to `databricks`; `TURN` in `words.ts` has the place for it.
-- **The same thing is said in five places:** `_STEPS` in `api/validations.py`, `SENT` and `stageName` in
+- **The same thing is said in five places:** `_STEPS` in `validation/next_step.py`, `SENT` and `stageName` in
   `words.ts`, `_package` in `agent_state.py`, `prompt.py` (with its fixture in
   `tests/fixtures/agent-instructions/`) and `docs/INSTALL.md`. A test holds `SENT` to the server's words.
 - **`package_path` comes from the package's row**, so older packages have it too. An approved row can also

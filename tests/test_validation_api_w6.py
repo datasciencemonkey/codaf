@@ -19,13 +19,14 @@ import pytest
 
 from codaf.api import _validation_signals as signals
 from codaf.api import validations
-from codaf.api.validations import _STEPS, _progress, stage_and_next_step
+from codaf.api.validations import _progress, stage_and_next_step
 from codaf.app import create_main_app
 from codaf.auth.middleware import issue_csrf_token
 from codaf.config import load_settings
 from codaf.protocols import FakeCredentialBroker
-from codaf.validation import compared, package, record
+from codaf.validation import compared, next_step, package, record
 from codaf.validation.checklist import load_ref
+from codaf.validation.next_step import _STEPS
 
 NOW = datetime(2026, 12, 27, tzinfo=UTC)
 REF = "connected_isv@1"
@@ -483,7 +484,7 @@ def _paused(seconds: int, *, since: int = 0) -> dict[str, Any]:
         *(({"files": UNCHECKED, "work": (
             ("check_file", "running", DIAGRAM), ("match_evidence", "waiting", MATCH, _paused(60)),
             ("log_check", "waiting", LOGS, {**_paused(60), "error_code": error}))},
-           "wait_for_files", "app", f"being checked. {validations._WHY_FAILED[error][1]}")
+           "wait_for_files", "app", f"being checked. {next_step._WHY_FAILED[error][1]}")
           for error in ("no_running_warehouse", "warehouse_not_running", "needs_grant")),
     ],
 )
@@ -495,11 +496,11 @@ def test_a_wait_or_a_failure_says_why(
     now = _snapshot(**given)
     if only:
         now = dataclasses.replace(now, results=[
-            r if r.item.id == LOGS["item_ids"][0] or r.status not in validations._UNPROVEN
+            r if r.item.id == LOGS["item_ids"][0] or r.status not in next_step._UNPROVEN
             else dataclasses.replace(r, status="not_applicable") for r in now.results])
     _, step = stage_and_next_step(now)
     assert (step.code, step.who) == (code, who) and words in step.text
-    if any(why in step.text for _, why in validations._WHY_FAILED.values()):
+    if any(why in step.text for _, why in next_step._WHY_FAILED.values()):
         assert "don't need to do anything" not in step.text
 
 
@@ -669,7 +670,7 @@ def test_the_note_never_hides_a_check_that_could_help(
     now = dataclasses.replace(now, observations=[
         {**o, "evidence": {"asked_with": compared.asked_with(now, o["source"], o["subject"])}}
         for o in now.observations])
-    note = validations._check_note(now)
+    note = next_step._check_note(now)
     assert note is None if says is None else says in (note or "")
     assert bool(record.check_would(now)) is (says != "Nothing changed since the last check")
 

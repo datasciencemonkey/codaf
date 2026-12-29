@@ -4,7 +4,7 @@ description: Items that apply only because nobody answered their question (#455)
 # A question nobody answered (#455)
 
 Code: `ItemResult.unanswered` and `can_send` in `backend/codaf/validation/status.py`, `_ask` and `_about` in
-`api/validations.py`, `_items` in `agent_state.py`.
+`validation/next_step.py`, `_items` in `agent_state.py`.
 
 - **An unanswered question still counts as yes**, so no item is dropped. `unanswered` says that the item is here by
   assumption. Its status is still what the evidence says ("failed"), so **a new use of `failed` or `conflict` must

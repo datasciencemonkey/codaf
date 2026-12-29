@@ -13,6 +13,13 @@ Code: `backend/codaf/validation/compared.py` and `status.py`. Tests: `tests/test
 - **Something new that a row can read** gets one condition in `still_counts`, and a row and a change in the test's
   table. The table asks the step, the agent, the runner, the package, the reader and the SQL guard.
 
+## The next step
+- **It is in `validation/next_step.py`**, which knows no route and no database. `stage_and_next_step` in
+  `api/validations.py` is what everybody calls: it hands over the two things that only `package.py` can tell.
+- **`next_step.py` may not import `package.py`**, the door out, and neither may the agent. So the agent still takes
+  the step from the API module. To end that, take what only reads (`build_manifest`, `seen_secrets`, `is_approved`)
+  out of `package.py`; do not add a name to the list of who may import it.
+
 ## What is meant to differ
 - **The SQL guard (`runner._LIVE`) asks less:** the checklist, the file and the open check. `compared.goes_on` is its twin.
   A running row for an older User-Agent, repository or commit may end, because a review whose source was changed and
