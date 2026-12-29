@@ -14,13 +14,16 @@ the end of the file, check no owner: never call one with an id that came from a 
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import inspect
+import json
 import math
 import re
 import uuid
+from collections import Counter
 from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Final, Literal
 
 import psycopg
@@ -36,6 +39,7 @@ from codaf.validation.checklist import Checklist, Item, current_version, load_ch
 from codaf.validation.compared import FILE_SOURCE as FILE_SOURCE
 from codaf.validation.file_checks import CLIP_ENDINGS, MAX_DEMO_SECONDS, kinds_in
 from codaf.validation.status import Basis, ItemResult, Observation, Score, can_send, evaluate, score
+from codaf.validation.unseen_words import HEADINGS, PLAIN_WORDS
 
 Row = dict[str, Any]
 Event = Literal[
@@ -612,10 +616,12 @@ async def _carry_answers(
     copies = {f["file_id"]: paths.get(f["volume_path"]) for f in before.files
               if f["state"] == "checked"}
     commit = before.basis.commit_sha
-    # The unusable ones only count how often it was tried
+    # The unusable ones only count how often it was tried, or say what the partner left out of the
+    # list (``left_out``)
     vain = [
         o for o in before.observations if o["observation"] == "unusable"
-        and (o["subject"] in copies or o["source"] == "repo" and o["subject"] == commit)
+        and (o["subject"] in copies or o["source"] == "partner"
+             or o["source"] == "repo" and o["subject"] == commit)
     ]
     items = {r.item.id for r in after.results}
     for o in sorted([*compared.counting(before), *vain], key=lambda o: o["observation_id"]):
@@ -1255,6 +1261,107 @@ async def add_claim(
             conn, cycle_id=cycle["cycle_id"], work_id=f"claim-{uuid.uuid4()}", item_id=item_id,
             source="partner", subject="partner", observation="supports", evidence={"words": words},
         )
+
+
+def plain_words(item: Item) -> str:
+    """The line of the list for this item, which the partner's yes to it quotes."""
+    return PLAIN_WORDS.get(item.id) or PLAIN_WORDS.get(item.title, item.title)
+
+
+def digest_of(items: Sequence[Item]) -> str:
+    """The list as it is read: each line's item and words, in order. A press names it, because an
+    update of the app can change a sentence while the page is open."""
+    lines = [[item.id, plain_words(item)] for item in items]
+    return hashlib.sha256(json.dumps(lines).encode()).hexdigest()[:16]
+
+
+def headings(items: Sequence[Item]) -> dict[str, str]:
+    """Per item what it stands under. A list of five lines or fewer has no headings."""
+    return {i.id: HEADINGS[i.id] for i in items if i.id in HEADINGS} if len(items) > 5 else {}
+
+
+def _in_order(items: list[Item]) -> list[Item]:
+    """Heading by heading, the one with the most must-haves first. Under each, and in a list
+    without them, must-haves first, then as in the checklist."""
+    of = headings(items)
+    musts = Counter(of.get(i.id) for i in items if i.must_pass)
+    first: dict[str | None, int] = {}
+    for n, item in enumerate(items):
+        first.setdefault(of.get(item.id), n)
+    return sorted(items, key=lambda i: (
+        -musts[of.get(i.id)], first[of.get(i.id)], not i.must_pass))
+
+
+def _demos(now: Snapshot) -> set[str]:
+    """The contents of this check's demos, whatever they are called or uploaded as."""
+    return {f["sha256"] for f in now.files
+            if f["state"] == "checked" and compared.source_of(f) == "demo"}
+
+
+def left_out(now: Snapshot) -> set[str]:
+    """The items that the partner saw in the list and took out, so that nobody asks them again. A
+    demo that was not there then makes each one a question again, if it does not show it either."""
+    # Oldest first. The last thing they said about an item has to be this one
+    newest = {o["item_id"]: o for o in now.observations if o["source"] == "partner"}
+    demos = _demos(now)
+    return {item_id for item_id, o in newest.items()
+            if o["observation"] == "unusable" and demos <= set(o["evidence"].get("demos") or ())}
+
+
+def unseen(now: Snapshot) -> list[Item]:
+    """What the app did not see and the partner did not say yes to, in the order to show it. Items
+    that only the partner can confirm are in it, though they earn no points. Not one with something
+    against it, or one that a question without an answer may still take off.
+
+    Empty while something is read, and until every file was compared: a line would be there that
+    the app sees a minute later. A look that failed for good is over, or the list would never come.
+    But if nothing at all was compared with a demo, nobody looked.
+    """
+    if not now.is_open or compared.being_read(now):
+        return []
+    in_vain = compared.tried_in_vain(now)
+    if any(m["file_id"] and (m["item_id"], m["source"], m["file_id"]) not in in_vain
+           for m in compared.not_compared(now)):
+        return []
+    if not any(compared.compared(now, "demo", f["file_id"]) for f in now.files
+               if f["state"] == "checked" and compared.source_of(f) == "demo"):
+        return []
+    # Not ``by_word``, which is only for what earns points
+    said = {o["item_id"] for o in compared.counting(now)
+            if o["source"] == "partner" and o["observation"] == "supports"}
+    return _in_order([
+        r.item for r in now.results if r.item.id not in said and not r.unanswered
+        and r.status in ("open", "unclear", "shown", "partly")])
+
+
+async def claim_all(
+    db: DbTarget, validation_id: str, listed: Collection[str], left_out: Collection[str],
+    digest: str, *, owner: str,
+) -> None:
+    """The partner's yes to the lines of ``unseen``, in one press. ``listed`` and ``left_out``
+    together are the list as it was on the screen, and ``digest`` is of its words (``digest_of``).
+    If either is another one now, nothing is stored, so that nobody says yes to a line, or to
+    words, that they did not see.
+
+    What was left out stays open. It is stored as an answer that says nothing (``unusable``), so it
+    counts for no status, score or package, and only keeps the page from asking again."""
+    async with _tx(db) as conn:
+        validation, cycle = await _lock_open(conn, validation_id, owner)
+        now = (await _snapshots(conn, [validation], evidence=False))[0]
+        items, yes, no = unseen(now), set(listed), set(left_out)
+        if digest != digest_of(items) or yes & no or yes | no != {item.id for item in items}:
+            raise RecordError("draft_changed")
+        day, demos = f"{datetime.now(UTC):%Y-%m-%d}", sorted(_demos(now))
+        for item in items:
+            says: tuple[str, Row] = ("supports", {
+                "words": f'Confirmed in the list after the demo, {day}: "{plain_words(item)}".',
+            }) if item.id in yes else ("unusable", {
+                "words": f"Left out of the list after the demo, {day}.", "demos": demos})
+            await add_observation(
+                conn, cycle_id=cycle["cycle_id"], work_id=f"claim-{uuid.uuid4()}",
+                item_id=item.id, source="partner", subject="partner", observation=says[0],
+                evidence=says[1],
+            )
 
 
 # --- Files and integration points -------------------------------------------------------------
