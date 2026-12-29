@@ -27,7 +27,7 @@ from psycopg.types.json import Jsonb
 from codaf.db.pool import DbTarget
 from codaf.validation import plan_number, record
 from codaf.validation.checklist import Checklist, current_version, load_checklist
-from codaf.validation.file_checks import TAKEN_OUT, secret_in, without_secrets
+from codaf.validation.file_checks import TAKEN_OUT, without_secrets
 from codaf.validation.interview import (
     Answer,
     Asked,
@@ -456,7 +456,8 @@ async def confirm(
         draft, said = interview.talk.draft, now.validation
         if interview.summary.missing or draft.description is None or draft.track is None:
             raise RecordError("draft_incomplete")
-        _refuse_a_masked_name(draft, said)
+        if TAKEN_OUT in f"{draft.partner_name} {draft.product_name}":
+            raise RecordError("secret_found")  # the words that stand for a token are no name
         if not now.is_open and new_check:
             await record.open_resubmit(conn, validation_id, owner=owner)
         names = draft.partner_name or "", draft.product_name or ""
@@ -478,18 +479,6 @@ async def confirm(
             tip=draft.tip, confirmed_at=datetime.now(UTC), confirmed_digest=digest)
         await plan_number.first_plan(conn, validation_id)
         return True
-
-
-def _refuse_a_masked_name(draft: Draft, said: Row) -> None:
-    """The words that stand for a token are no name. The package refuses the token too."""
-    from codaf.validation.package import SecretFound  # it imports this module
-
-    for column, what in (("partner_name", "partner"), ("product_name", "product")):
-        if TAKEN_OUT in (getattr(draft, column) or ""):
-            if kind := secret_in(said[column]):
-                raise SecretFound(
-                    kind, f"The name of the {what}", "Write the name without it on this card.")
-            raise RecordError("secret_found")
 
 
 async def _store_answers(

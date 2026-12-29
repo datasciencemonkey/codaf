@@ -357,10 +357,7 @@ async def test_a_name_with_a_token_is_not_replaced_by_the_mask(db_conn: Conn) ->
     card = await _fill(db_conn, vid, _filled())
     assert card.talk.draft.product_name == f"Sync {GONE}"
     before = await _dump(db_conn)
-    with pytest.raises(package.SecretFound) as refused:
-        await store.confirm(db_conn, vid, card.digest, owner=OWNER)
-    assert refused.value.code == "secret_found" and "dapi" not in refused.value.words
-    assert refused.value.words.startswith("The name of the product has what looks like ")
+    await _refused("secret_found", store.confirm(db_conn, vid, card.digest, owner=OWNER))
     assert await _dump(db_conn) == before
     # And one that is typed on the card
     typed = await _fill(db_conn, vid, Card(product_name=f"Other {TOKEN}"))
