@@ -170,11 +170,6 @@ function Body() {
     setPicked(null);
     goToStep();
   };
-  const toCard = () => show("describe", opened + 1);
-  const accepted = () => {
-    setPicked(null);
-    goToStep();
-  };
   const step = view.next_step.code;
   // Below a package, or it would push Approve down
   const packing = step === "review_package" || step === "send_package";
