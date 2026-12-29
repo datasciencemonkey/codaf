@@ -186,11 +186,17 @@ def _one(value: Any, kind: type) -> Any:
     return value if good else None
 
 
+def _hidden(value: Any) -> str | None:
+    """A reader's words without what looks like a password or a token: the page names the place
+    (``package.seen_secrets``) and never the value (#525)."""
+    return package.without_secrets(_one(value, str))
+
+
 def _moments(value: Any) -> list[MomentView]:
     """The moments that are sent (``package.moment_times``), with what was seen at them."""
     return [
         MomentView(
-            **times, what=_one(m.get("what"), str) or "", on_screen=_one(m.get("on_screen"), str)
+            **times, what=_hidden(m.get("what")) or "", on_screen=_hidden(m.get("on_screen"))
         )
         for m in (value if isinstance(value, list) else [])
         if (times := package.moment_times(m)) is not None
@@ -207,12 +213,13 @@ def _evidence_view(row: Row) -> EvidenceView:
         commit_sha=subject if source == "repo" else None,
         words=_one(given.get("words"), str),
         from_check=_one(given.get("from_check"), int),
-        reasoning=_one(given.get("reasoning"), str),
-        citations=_parts(CitationView, given.get("citations")),
+        reasoning=_hidden(given.get("reasoning")),
+        citations=[c.model_copy(update={"text": _hidden(c.text)})
+                   for c in _parts(CitationView, given.get("citations"))],
         not_read=_strings(given.get("not_read")),
         moments=_moments(given.get("moments")),
         sound_read=_one(given.get("sound_read"), bool),
-        labels=_strings(given.get("labels")),
+        labels=[_hidden(v) or "" for v in _strings(given.get("labels"))],
         page=_one(given.get("page"), int),
         log_window=subject if source == "log" else None,
         log_rows=_one(given.get("row_count"), int),
@@ -276,11 +283,14 @@ def validation_view(
     unanswered: Row = {"value": None, "reason": None, "answered_at": None}
     progress = _progress(now, package_approved=package_approved)
     own_look = record.need_own_look(now.points)
+    seen: dict[str, list[SeenSecretView]] = {}
+    for place in package.seen_secrets(now):
+        seen.setdefault(place["file_id"], []).append(SeenSecretView(**place))
     return ValidationView(
         **progress,
         track_confirmed_at=_at(said["track_confirmed_at"]),
         proposed_track=said["proposed_track"],
-        proposed_track_reason=said["proposed_track_reason"],
+        proposed_track_reason=_hidden(said["proposed_track_reason"]),
         expectations=said["expectations"],
         expectations_confirmed_at=_at(said["expectations_confirmed_at"]),
         user_agent_product=said["user_agent_product"],
@@ -333,7 +343,10 @@ def validation_view(
         points=[
             PointView(**{
                 **{k: p.get(k) for k in PointView.model_fields},
-                "edited": record.was_edited(p), "read_as": record.read_as(p),
+                **({} if package._is_typed(p) else {
+                    k: _hidden(p[k]) for k in ("title", "detail")}),
+                "evidence_text": _hidden(p["evidence_text"]),
+                "edited": record.was_edited(p), "read_as": _hidden(record.read_as(p)),
                 "answered": record.was_answered(p),
                 "clip_withdrawn": record.clip_withdrawn(p, now.files),
                 "own_look": p["point_id"] in own_look,
@@ -349,8 +362,9 @@ def validation_view(
         ],
         last_sent_check=cycle["last_sent"],
         files=[
-            FileView(**{**{k: f[k] for k in FileView.model_fields},
-                        "received_at": f["received_at"].isoformat()})
+            FileView(**{**{k: f.get(k) for k in FileView.model_fields},
+                        "received_at": f["received_at"].isoformat(),
+                        "seen_secrets": seen.get(f["file_id"])})
             for f in now.files
         ],
         work=[

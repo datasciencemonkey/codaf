@@ -369,6 +369,10 @@ def _next_to_show(now: Snapshot, unproven: list[ItemResult], rows: list[Row]) ->
     )))
 
 
+_SEEN_EARLY = (
+    "One of your files seems to show a password or a token. Under Your files you see where. If it"
+    " is real, make it invalid now. "
+)
 _LOOK_FIRST: Final = (
     "you", "One of your files seems to show a password or a token. Look at it, then approve the"
     " package.",
@@ -536,9 +540,20 @@ def stage_and_next_step(
     The screens and the agent's state check both use this, so they never disagree.
     ``package_approved``: the owner approved the package as it would be built now.
     ``has_open_place``: whether a file seems to show a password or a token that the partner said
-    nothing about (#510).
+    nothing about (#510). It is told at once, before whatever the step is (#525).
     ``title_of``: the title of the item that a copied question is about.
     """
+    stage, step = _stands(
+        now, package_approved=package_approved, has_open_place=has_open_place, title_of=title_of)
+    if now.is_open and step.text != _LOOK_FIRST[1] and has_open_place(now):
+        step = step.model_copy(update={"text": _SEEN_EARLY + step.text})
+    return stage, step
+
+
+def _stands(
+    now: Snapshot, *, package_approved: bool, has_open_place: Callable[[Snapshot], bool],
+    title_of: Callable[[Row], str | None],
+) -> tuple[ValidationStage, NextStepView]:
     if not now.is_open:
         words = _STEPS["told_databricks"] if now.cycle["told_at"] else None
         return "send", _step("wait_for_databricks", words=words)

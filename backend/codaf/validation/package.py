@@ -320,14 +320,17 @@ def _seen_texts(row: Row) -> Iterator[tuple[int | None, int | None, str]]:
 def seen_secrets(now: Snapshot) -> list[Row]:
     """Each place in a file of this package where a reader wrote down what looks like a password or
     a token: the file, the second or the page, the kinds, and whether the partner said that it is
-    not a real one. Never the text. Nothing, as long as this cannot be sent anyway."""
-    if not now.is_open or not now.can_send or not (now.read_in_files or now.not_real):
+    not a real one. Never the text. From the moment that the file was read: a real one has to be
+    made invalid now, and not once the package is ready (#525)."""
+    if not now.is_open or not (now.read_in_files or now.not_real):
         return []
     seen: dict[tuple[str, int | None, int | None], dict[str, None]] = {}
     for row in now.read_in_files:
         for second, page, text in _seen_texts(row):
             for kind in kinds_in(text):
                 seen.setdefault((row["sha256"], second, page), {})[kind] = None
+        for kind in row.get("kinds", ()):  # of a point that a later read replaced
+            seen.setdefault((row["sha256"], _second(row["start_s"]), None), {})[kind] = None
     said = {(r["sha256"], r["start_s"], r["page"]): set(r["kinds"]) for r in now.not_real}
     for place, kinds in said.items():  # so that it can be taken back
         seen.setdefault(place, dict.fromkeys(sorted(kinds)))
@@ -382,8 +385,8 @@ async def answer_seen(
     ) as held:
         if not held.now.is_open:
             raise RecordError("no_open_cycle")
-        if not held.now.can_send:  # nothing is asked until then
-            raise CannotSend(held.now.stops)
+        if held.now.checklist is None or held.now.validation["expectations"] is None:
+            raise CannotSend(held.now.stops)  # there is no package yet to say it in
         here = [
             s for s in seen_secrets(held.now)
             if (s["file_id"], s["start_s"], s["page"]) == (file_id, start_s, page)
