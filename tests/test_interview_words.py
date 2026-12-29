@@ -33,6 +33,7 @@ def test_every_question_has_words_hints_and_one_group() -> None:
     [
         ("uses_sql", "It sends queries to a serverless warehouse."),
         ("uses_api", "We call the REST endpoints."),
+        ("uses_jdbc", "It comes with a driver."),
         ("has_users", "Admins set it up with OAuth."),
         ("runs_unattended", "We sync CRM data every hour."),
         ("touches_data", "We sync CRM data into Delta."),

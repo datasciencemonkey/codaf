@@ -17,7 +17,7 @@ from typing import Any, Literal
 
 from codaf.validation.checklist import Checklist
 from codaf.validation.file_checks import TAKEN_OUT, without_secrets
-from codaf.validation.interview_noes import denies, is_plain_no, names_it, with_it
+from codaf.validation.interview_noes import denies, is_plain_no, names_it, only_others, with_we
 from codaf.validation.interview_words import (
     FOLLOWS_NO,
     FOLLOWS_YES,
@@ -222,7 +222,7 @@ def _why_not(given: Given, found: _Found | None, names: Sequence[str | None]) ->
         return "not_said"
     answers_it = fact in found.answers
     if given.value == "no":
-        message = [with_it(s, names) for s in found.message]
+        message = [with_we(s, names) for s in found.message]
         if is_plain_no(fact, message, found.quoted, asked=answers_it):
             return None
         about = answers_it or any(names_it(fact, s) for s in found.sentences)
@@ -239,8 +239,15 @@ def _why_not(given: Given, found: _Found | None, names: Sequence[str | None]) ->
 
 def _speaks_of(fact: str, text: str, names: Sequence[str | None]) -> bool:
     """It is about this, and is not only a plain no to it."""
-    found = [with_it(_judged(text[a:b]), names) for a, b in _sentences(text)]
+    found = [with_we(_judged(text[a:b]), names) for a, b in _sentences(text)]
     return any(names_it(fact, s) and not denies(fact, s) for s in found)
+
+
+def _names_others(fact: str, found: _Found, names: Sequence[str | None]) -> bool:
+    """Asked about several things, the whole reply is plainly about the others."""
+    message = [with_we(s, names) for s in found.message]
+    return only_others(fact, message) and any(
+        names_it(f, s) for f in found.answers - {fact} for s in message)
 
 
 def take(
@@ -252,10 +259,13 @@ def take(
     A refused answer becomes a hint, so it is asked or stays open. A stored "no" does not stand
     either when the partner now says maybe, or speaks of it again in words that were not found.
     """
-    answers, hints = dict(talk.draft.answers), dict(talk.draft.hints)
+    before = talk.draft.answers
+    answers, hints = dict(before), dict(talk.draft.hints)
     places = list(_places(talk, turn_id))
     names = (talk.draft.product_name, talk.draft.partner_name)
-    _, newest, _ = places[0]
+    now = places[0][1]
+    # For each answer of this call how old its words are, 0 for this turn's own message
+    ages: dict[str, tuple[int, int]] = {}
     refused: list[Refused] = []
     for one in given:
         fact = one.fact_id
@@ -263,27 +273,34 @@ def take(
             refused.append(Refused(fact, "unknown"))
             continue
         if one.point_id is not None:
-            found = _in_the_moment(one, points)
+            age, found = 0, _in_the_moment(one, points)
         else:
-            found = next(
-                (_Found(source, *hit, answers=about) for source, text, about in places
-                 if (hit := _find(one.quote, text))), None)
+            age, found = next(
+                ((i, _Found(source, *hit, answers=about))
+                 for i, (source, text, about) in enumerate(places)
+                 if (hit := _find(one.quote, text))), (0, None))
+        if found and age and fact in before:
+            continue  # the agent sent an old note again
         quote = (without_secrets(one.quote) or "").strip()
         code = _why_not(one, found, names)
         if code is None:
             value: Value = "unclear" if one.value == "unsure" else one.value
-            answers[fact] = Answer(value, found.source, quote, found.file_id, found.at_s, at)
-            hints.pop(fact, None)
+            # The newest words win, whatever the order of the notes. In the same words a no is last
+            rank = age, ("unclear", "yes", "no").index(value)
+            if fact not in ages or rank <= ages[fact]:
+                ages[fact] = rank
+                answers[fact] = Answer(value, found.source, quote, found.file_id, found.at_s, at)
+                hints.pop(fact, None)
             continue
         refused.append(Refused(fact, code))
+        if fact in ages:
+            continue
         if fact in answers and answers[fact].value == "no":
             if code == "only_maybe":
                 del answers[fact]
-            elif _speaks_of(fact, newest, names):
+            elif _speaks_of(fact, now, names):
                 answers[fact] = Answer("unclear", "said", None, None, None, at)
-        other_named = found is not None and any(
-            names_it(f, s) for f in found.answers - {fact} for s in found.sentences)
-        if one.value == "no" and code == "not_about_this" and other_named:
+        if one.value == "no" and code == "not_about_this" and _names_others(fact, found, names):
             continue  # "Only SQL": the partner confirms the others in the list
         if fact not in answers:
             hints[fact] = quote if found else ""  # never words that nobody said

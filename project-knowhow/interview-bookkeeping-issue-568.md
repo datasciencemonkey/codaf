@@ -3,8 +3,8 @@ description: The bookkeeping of the interview (#568) - whose words count for a y
 ---
 # The bookkeeping of the interview (#568)
 
-Code: `interview.py` (`take`, `summary`, `next_question`, `with_doubts`) and `interview_words.py` in
-`backend/codaf/validation/`. Both are pure. Tests: `tests/test_interview.py`, `tests/test_interview_words.py`.
+Code: `interview.py` (`take`, `summary`, `next_question`, `with_doubts`), `interview_noes.py` and `interview_words.py` in
+`backend/codaf/validation/`. All are pure. Tests: `tests/test_interview*.py`.
 
 ## What the caller must do
 - **`Talk.described` is the text that the partner wrote or confirmed, and only that.** The draft's description is the
@@ -25,10 +25,18 @@ Code: `interview.py` (`take`, `summary`, `next_question`, `with_doubts`) and `in
 Code: `interview_noes.py`. **It has no list of what makes a no doubtful, since such a list always misses one.** A sentence is
 a no only in one of a few fixed forms, about the thing's own narrow name, with nothing left over. All else is refused.
 - After its question, a bare "No" counts only if the whole reply is plain: "No, but we use SQL" is, "No, admins only" is not.
-- A sentence right after a no that names nothing else, or says "it", can be an exception: "Admins can turn it on."
+- **Every sentence after a no has to be plain too, however far away.** "We use SQL" is. "Except in dashboards", "But
+  dashboards" and all with "it" or "that" are not: each can be an exception.
+- "We don't use SQL. We use JDBC" is no no to SQL (`FOLLOWS_YES`).
 - To let more plain noes through, add a form or a name, then try to get around it. Put both kinds of sentence in
   `tests/test_interview_noes.py`.
-- Asked about several things, "Only SQL" is no answer about the others. They go to the list, not to the hints.
+- Asked about several things, "Only SQL" is no answer about the others. They go to the list, not to the hints, but only if
+  the whole reply is plain: "SQL, and one more that I forget" leaves them open.
+
+## Notes that come again
+The agent can send all its notes in every turn. So an answer that exists changes only with words from this turn's message
+or with a moment of the demo, and an older note is passed over without a word. In one call the newest words win, whatever
+the order. A demo note that comes again does replace a "no" that the partner gave after it, so do not send those again.
 
 ## Traps
 - **A wrong "no" takes a requirement away without a word, a wrong "yes" does not.** So a doubt leaves a point open.
@@ -41,7 +49,8 @@ a no only in one of a few fixed forms, about the thing's own narrow name, with n
   Built-On. OpenSharing is searched by the names of its shares, and MCP has no search. A new search changes this by itself.
 
 ## Accepted limits
-- Only English. A plain no in an unusual form is refused, so it costs a question or stays "not clear yet".
-- An exception that comes later in a long message, names another feature and does not name this one is not seen.
-- An old no that the agent quotes again counts again, even after a later yes.
-- The second reader and the partner's own press on the list come after this.
+- Only English. A plain no in an unusual form is refused, so it costs a question or stays "not clear yet". So does a plain
+  no with free text after it, such as "We don't use Genie. It loads CRM data every hour."
+- What stands **before** the no is not judged, unless it names the thing: "Admins see it. We don't use Genie." is kept.
+- Only this turn's message is compared with a new note. A partner who takes a no back in words that the agent does not note
+  is left to the second reader, and to their own press on the list.

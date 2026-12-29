@@ -115,9 +115,31 @@ def test_a_no_to_one_of_several_that_was_not_named_goes_to_the_list() -> None:
     talk = _talk("Hello.", "Only SQL.", asked=group)
     draft, refused = _take(talk, "uses_genie", "no", "Only SQL")
     assert refused and "uses_genie" not in {*draft.answers, *draft.hints}
-    # Nothing of the question was named: this can be an exception
-    talk = _talk("Hello.", "Admins only.", asked=group)
-    assert "uses_genie" in _take(talk, "uses_genie", "no", "Admins only")[0].hints
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["Admins only.", "SQL mostly, and for some customers the other one too.",
+     "SQL, and one more that I forget.", "SQL. And one more that I forget."],
+)
+def test_what_can_be_an_exception_stays_open(message: str) -> None:
+    talk = _talk("Hello.", message, asked=("uses_sql", "uses_jdbc", "uses_genie"))
+    for quote in (message, message.split()[0]):
+        assert "uses_genie" in _take(talk, "uses_genie", "no", quote)[0].hints
+
+
+def test_the_answer_to_a_question_about_one_thing_stays_open_too() -> None:
+    talk = _talk("Hello.", "Only SQL.", asked=GENIE)
+    assert "uses_genie" in _take(talk, "uses_genie", "no", "Only SQL")[0].hints
+
+
+@pytest.mark.parametrize("backwards", [False, True])
+def test_a_misread_yes_does_not_undo_a_plain_no_in_the_same_words(backwards: bool) -> None:
+    notes = [Given("uses_genie", v, "We don't use Genie") for v in ("no", "yes")]
+    talk = _talk("We don't use Genie.")
+    draft, _ = take(
+        talk, notes[::-1] if backwards else notes, points=(), turn_id="t0", at=AT)
+    assert draft.answers["uses_genie"].value == "no" and not draft.hints
 
 
 def test_only_the_question_just_before_makes_a_bare_no_an_answer() -> None:
@@ -160,7 +182,7 @@ def test_with_no_person_signed_in_is_a_yes_to_running_alone() -> None:
      "'We \"never\" use Genie'"],
 )
 def test_a_quote_is_found_with_other_marks_and_line_breaks(quote: str) -> None:
-    talk = _talk("Hourly.\nWe \"never\"\n  use Genie.\nIt’s SQL.")
+    talk = _talk("Hourly.\nWe \"never\"\n  use Genie.\nWe use SQL.")
     assert _take(talk, "uses_genie", "no", quote)[1] is None
 
 
@@ -236,6 +258,46 @@ def test_a_refused_answer_can_open_a_no_again(
     draft, refused = _take(talk, "uses_genie", value, quote)
     assert refused
     assert getattr(draft.answers.get("uses_genie"), "value", None) == after
+
+
+NO = Given("uses_genie", "no", "We don't use Genie")
+YES = Given("uses_genie", "yes", "we do show Genie answers")
+TO_YES = ("We don't use Genie.", "Correction: we do show Genie answers in the app.", "Hello.")
+TO_NO = ("In the app we do show Genie answers.", "We don't use Genie.", "Hello.")
+
+
+@pytest.mark.parametrize("backwards", [False, True])
+@pytest.mark.parametrize(
+    ("messages", "first", "value"), [(TO_YES, NO, "yes"), (TO_NO, YES, "no")])
+def test_old_words_change_no_answer(
+    messages: tuple[str, ...], first: Given, value: str, backwards: bool
+) -> None:
+    """The agent sends all its notes again. Their order does not matter."""
+    notes = [YES, NO] if backwards else [NO, YES]
+    talk = Talk(Draft(), (Heard("t0", messages[0]),))
+    draft, refused = take(talk, [first], points=(), turn_id="t0", at="t0")
+    assert not refused and draft.answers["uses_genie"].value != value
+    for turn in (1, 2):
+        heard = tuple(Heard(f"t{i}", m) for i, m in enumerate(messages[:turn + 1]))
+        draft, refused = take(
+            Talk(draft, heard), notes, points=(), turn_id=f"t{turn}", at=f"t{turn}")
+        assert not refused
+        answer = draft.answers["uses_genie"]
+        assert (answer.value, answer.heard_at) == (value, "t1")
+    # Nothing was noted before: the newest words count
+    draft, _ = take(Talk(Draft(), heard), notes, points=(), turn_id="t2", at="t2")
+    assert draft.answers["uses_genie"].value == value
+
+
+@pytest.mark.parametrize("backwards", [False, True])
+def test_the_demo_can_still_change_an_answer(backwards: bool) -> None:
+    talk = Talk(
+        Draft(answers=_said(uses_genie="no")),
+        (Heard("t0", "We don't use Genie."), Heard("t1", "Hello.")))
+    seen = Given("uses_genie", "yes", "Genie answers a question", "p1")
+    notes = [seen, NO] if backwards else [NO, seen]
+    draft, refused = take(talk, notes, points=[_point()], turn_id="t1", at="t1")
+    assert not refused and draft.answers["uses_genie"].source == "demo"
 
 
 def test_a_token_is_in_no_quote() -> None:

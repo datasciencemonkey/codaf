@@ -86,7 +86,7 @@ _HINTS: Mapping[str, re.Pattern[str]] = {
         "uses_sql": r"sql|quer(?:y|ies|ied|ying)|warehouses?|odbc|drivers?",
         "uses_api": r"(?:rest )?apis?(?![ -](?:keys?|tokens?|secrets?)\b)|rest endpoints?"
         r"|endpoints?|sdks?|cli",
-        "uses_jdbc": r"jdbc",
+        "uses_jdbc": r"jdbc|drivers?",
         "uses_lakebase": r"lakebase|postgres(?:ql)?|oltp",
         "uses_iceberg": r"iceberg",
         "is_embedded": r"embed(?:s|ded|ding)?|(?:inside|within) (?:another|other)|plug-?ins?"

@@ -86,7 +86,6 @@ PLAIN = [
     (GENIE, False, "There is no Genie."),
     (GENIE, False, "We don't use Lakebase, Genie or JDBC."),
     (JDBC, False, "We use neither Genie nor JDBC."),
-    (GENIE, False, "We don't use Genie. It loads CRM data into Delta every hour."),
     (USERS, False, "Nobody signs in to Databricks."),
     (USERS, False, "People don't sign in."),
     (ALONE, False, "It never runs unattended."),
@@ -162,6 +161,98 @@ PLAIN += [
     ("is_data_privacy", False, "It doesn't encrypt or tokenize data."),
     ("runs_python", False, "We never run Python."),
     (API, False, "We don't call any APIs."),
+]
+
+# An exception somewhere after the no: found in review
+WRONG += [(GENIE, False, f"We don't use Genie.{after}") for after in (
+    " Except in dashboards.", " Just for the BI view.", " Well, apart from the SQL assistant.",
+    " Only in the SQL editor.", " Only when the customer brings SQL warehouses.",
+    " Unless the customer has dashboards.", " Apart from reports.", " Not in the API anyway.",
+    " Outside of the chat assistant.", "\n- except for the pilot with dashboards",
+    " We use SQL. Although honestly some of our enterprise customers do turn that on in the admin"
+    " console.",
+    " Sorry, I was thinking of Lakebase. We show its answers in every dashboard.",
+)]
+WRONG += [
+    # A no to the thing, and a yes to what cannot be without it
+    (SQL, False, "We don't use SQL. We use JDBC."),
+    (SQL, True, "No. We use JDBC."),
+    (SQL, True, "No, only JDBC."),
+    (GENIE, True, "Not really."),
+    (GENIE, True, "No, not at the moment."),
+    (GENIE, False, "We're not using Genie at the moment."),
+    # Plain, and refused all the same: "it" can be the thing. That costs a question
+    (GENIE, False, "We don't use Genie. It loads CRM data into Delta every hour."),
+]
+# Found by trying to get around the rule again
+WRONG += [
+    (GENIE, False, "We don't use Genie. But dashboards."),
+    (GENIE, False, "We don't use Genie. Dashboards only."),
+    (GENIE, True, "No. The dashboards."),
+    (GENIE, True, "Only for admins. No."),
+]
+# 40 more, written before the rule was changed
+WRONG += [(GENIE, False, f"We don't use Genie. {after}") for after in (
+    "The dashboards page is another story.",
+    "Dashboards have a tab with its answers.",
+    "Our API can call it.",
+    "One customer has it next to the reports.",
+    "We use SQL. The chat assistant is different, though.",
+    "We use SQL. We use jobs. And in the BI module you can ask questions in plain words.",
+    "Python notebooks can.",
+    "Lakebase customers get the add-on.",
+    "The SQL team built a tab with this.",
+    "Reports are an exception.",
+    "We have a flag for this in the jobs settings.",
+    "For metric views we make an exception.",
+    "People who sign in with OAuth see more.",
+    "With the premium API you get answers too.",
+    "We use dashboards. Those have a question box.",
+    "At least not in the SQL part.",
+    "I mean in the API. The dashboards are richer.",
+    "Though in the catalog view we embed a room.",
+    "We use JDBC. The rest depends on the workspace and on the SQL warehouse.",
+    "That was the old version with dashboards.",
+    "The connector does when permissions allow.",
+    "Our agents talk to a space sometimes.",
+    "We only link to a room from the dashboard.",
+    "Not from SQL. From the dashboard, yes.",
+)]
+WRONG += [(GENIE, True, f"No. {after}") for after in (
+    "Dashboards only link to a space.",
+    "It has dashboards.",
+    "We use SQL. Admins have a chat with their data.",
+    "Except where reports need answers.",
+    "We use dashboards and they include this.",
+    "Unless you count the SQL assistant.",
+    "In the API, yes.",
+    "We use SQL. Then again, there is the space for finance reports.",
+)]
+WRONG += [(fact, False, message) for fact, message in (
+    (SQL, "We don't use SQL. The reports send a few queries."),
+    (JDBC, "We don't use JDBC. Older SQL clients still can."),
+    (USERS, "Nobody signs in. Only for dashboards."),
+    (USERS, "People don't sign in. The API setup needs an admin login once."),
+    ("uses_lakebase", "We never use Lakebase. The jobs keep their state in that."),
+    ("is_bi", "We have no dashboards. SQL results come with a small chart."),
+    ("is_orchestrator", "We don't run any jobs. The API starts one at night."),
+    ("runs_python", "We never run Python. Except in notebooks."),
+)]
+PLAIN += [
+    (GENIE, False, "We're not using Genie."),
+    (GENIE, False, "We aren't using Genie."),
+    (GENIE, False, "We are not using Genie."),
+    (GENIE, False, "SQL, not using Genie."),
+    (GENIE, False, "Genie isn't part of the product."),
+    (GENIE, False, "There's no Genie in the product."),
+    ("is_orchestrator", False, "It doesn't start jobs."),
+    (GENIE, True, "No, not for us."),
+    (GENIE, True, "No, nothing like that."),
+    (GENIE, True, "No, that's not something we do."),
+    (GENIE, False, "We don't use Genie. We use SQL. We never use Lakebase."),
+    (GENIE, False, "We don't use Genie. Acme Sync uses SQL."),
+    (SQL, False, "We don't use SQL. We never use JDBC."),
+    (JDBC, True, "No. We use SQL."),
 ]
 
 
