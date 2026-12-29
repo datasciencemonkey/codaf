@@ -322,6 +322,19 @@ async def is_outbox(db: DbTarget, volume: str) -> bool:
         ) is not None
 
 
+async def is_private(db: DbTarget, volume: str) -> bool:
+    """An upload went there, or was about to, or the settings already name it for uploads. Until
+    then ``volumes.check_private`` looks at what the volume holds (#484)."""
+    path = parse_volume(volume)
+    async with acquire_connection(db) as conn:
+        return await _one(
+            conn, "SELECT 1 AS yes FROM codaf.validation_volume_roles"
+            " WHERE volume = %s AND role = 'private' UNION ALL"
+            " SELECT 1 FROM codaf.validation_settings WHERE id = 1 AND private_volume = %s",
+            path, path,
+        ) is not None
+
+
 # LOCK ORDER. A transaction takes the locks it needs from this list, always from the top down:
 #   1. the settings row (``_hold_settings``; ``put_settings``)
 #   2. the validation's row (``_lock``, and all that call it); never two validations in one go

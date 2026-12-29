@@ -834,6 +834,16 @@
 
 /* ---------------------------------------------------------------- overlays */
 
+/* An overlay is a child of the body, so that the page behind it can be inert (#503). It brings the
+   shell's type and buttons along, and none of its box or its grid. */
+.fp-over {
+  display: contents;
+}
+
+.fp-over::before {
+  content: none;
+}
+
 .fp-overlay {
   position: fixed;
   inset: 0;
