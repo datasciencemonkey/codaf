@@ -2641,9 +2641,15 @@ def _the_card_comes_first(page: Any, pg_dsn: str, shot: Callable[[str], None]) -
     assert ways == ["Accept", "Change something"]
     assert _facts(pg_dsn, "Second") == {}  # nothing counts yet
     desk.get_by_role("heading", name="Read this once, then accept it.").wait_for()
+    in_sight = """() => {
+        const y = document.getElementById('val-next').getBoundingClientRect().top;
+        return y > 56 && y < innerHeight;  // and not under the bar
+    }"""
+    page.wait_for_function(in_sight)
     shot("card-summary")
     desk.get_by_role("button", name="Change something").press("Enter")
     desk.get_by_role("heading", name="Change what is not right, then read it once more.").wait_for()
+    page.wait_for_function(in_sight)
     desk.get_by_role("radiogroup", name="Use Lakebase").get_by_role(
         "radio", name="Not sure").check()
     desk.get_by_role("radiogroup", name="Load data into Databricks").get_by_role(

@@ -43,10 +43,7 @@ export function InterviewCard({ primary, opened = 0, onAccepted }: { primary: bo
   // What another tab changed while the fields were open here: facts and texts that are not as the fields had them
   const [theirs, setTheirs] = useState<ReadonlySet<string>>(new Set());
   const heading = useRef<HTMLHeadingElement>(null);
-  const toHeading = () => void window.setTimeout(() => {
-    heading.current?.focus({ preventScroll: true });
-    heading.current?.scrollIntoView?.({ block: "start" });
-  }, 0);
+  const toHeading = () => void window.setTimeout(() => toTop(heading.current), 0);
   const open = () => {
     if (!card) return;
     change({ open: true, ...(card.track && card.missing.length === 0 && { was: card.track }) });
@@ -79,6 +76,12 @@ export function InterviewCard({ primary, opened = 0, onAccepted }: { primary: bo
         : <Summary card={card} theirs={theirs} primary={primary} again={again} heading={heading} pending={typed.pending === true} onChange={open} onAccepted={(there) => { done(); if (there) onAccepted?.(); }} key={view.validation_id} />}
     </div>
   );
+}
+
+/** The card is to be read from its start. As the page's step, that is the step's own title, right above. */
+function toTop(heading: HTMLElement | null) {
+  heading?.focus({ preventScroll: true });
+  (heading?.closest(".fp-val-desk") ?? heading)?.scrollIntoView?.({ block: "start" });
 }
 
 /** What the server puts in place of what looks like a token (`TAKEN_OUT`). It refuses a name with it. */
@@ -344,9 +347,7 @@ function Summary({ card, theirs, primary, again, heading, pending, onChange, onA
       // The button was off while it was busy, and that took the focus from it. Another card is to be read from its heading on
       window.setTimeout(() => {
         if (!other && focusIsFree()) actions.current?.querySelector("button")?.focus({ preventScroll: true });
-        if (!other) return;
-        heading.current?.focus({ preventScroll: true });
-        heading.current?.scrollIntoView?.({ block: "start" });
+        if (other) toTop(heading.current);
       }, 0);
       throw err;
     }
