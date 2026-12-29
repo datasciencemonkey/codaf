@@ -1252,7 +1252,7 @@ span.fp-val-time {
   z-index: 1;
   padding: var(--space-2) 0;
   font-weight: 500;
-  background: var(--ground);
+  background: var(--canvas);
 }
 
 .fp-val-answer {
