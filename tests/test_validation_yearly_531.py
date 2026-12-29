@@ -21,7 +21,8 @@ from codaf.validation.gateway import GatewayError, PermanentFailure, TemporaryFa
 from codaf.validation.log_checks import NeedsGrant, NoRowsYet
 from codaf.validation.package import build_manifest
 from test_validation_handlers_w9 import OWNER, Case, case, rig  # noqa: F401 - fixtures
-from test_validation_order_w9 import World
+from test_validation_order_w9 import World, _status
+from test_validation_unknown_commit_552 import DRIVER, Partner, partner  # noqa: F401 - a fixture
 
 SHARE = "delta_sharing.grant"
 TYPES = ("connected_isv", "mcpm", "built_on", "delta_sharing")
@@ -240,6 +241,87 @@ async def test_the_date_is_held_only_if_no_look_at_all_could_be_made(
     assert (now.cycle["number"], world.calls) == (3 if held else 2, calls)
 
 
+@pytest.mark.parametrize("applies", [False, True])
+async def test_a_yearly_check_in_which_neither_the_code_nor_the_logs_can_be_looked_at(
+    partner: Partner, monkeypatch: pytest.MonkeyPatch, applies: bool  # noqa: F811
+) -> None:
+    """#552 and #502 and #507 together. The search holds the send while it runs, and both failures
+    hold nobody up. The known problem in the code does, if its item applies this year. The new files
+    were looked at, so the date moves."""
+    case = partner.case  # noqa: F811
+    await partner.code("acme/a")
+    await partner.answer(False, "uses_jdbc")
+    await partner.send()
+    during: list[tuple[bool, bool]] = []
+
+    async def broken(*_: Any, **__: Any) -> Any:
+        now = await case.now()
+        during.append((now.can_send, "still_checking" in now.stops))
+        raise PermanentFailure("http_400")
+
+    monkeypatch.setattr(log_checks, "run_log_check", broken)
+    partner.no_head = "private_or_missing"
+    await _year_passes(case, partner)
+    for kind, what in (("demo", "a new demo"), ("diagram", "a new diagram"),
+                       ("other", "a new document")):
+        await partner.upload(kind, what)
+    await partner.settle()
+    await partner.confirm_points()
+    await partner.answer(applies, "uses_jdbc")
+    await partner.settle()
+    await partner.offered()
+    await partner.again()
+    await partner.offered()
+    now = await case.now()
+    assert len(during) >= 2 and {*during} == {(False, True)}
+    assert (now.cycle["origin"], now.cycle["commit_sha"]) == ("renewal", None)
+    assert {w["state"] for w in now.work if w["kind"] in ("log_check", "repo_review")} == {"failed"}
+    if applies:
+        assert now.stops == ["must_pass_conflict"] and _status(now, DRIVER) == "conflict"
+        assert stage_and_next_step(now)[1].item_id == DRIVER
+        partner.no_head, partner.bad = None, set()  # fixed, and public again. Still no logs
+        await partner.again()
+    await partner.send()
+    ((later,),) = await case.sql("SELECT next_check_at > NOW() + INTERVAL '330 days'"
+                                 " FROM codaf.validations")
+    assert later
+
+
+async def test_a_yearly_check_with_no_look_at_all_moves_no_date(
+    partner: Partner, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """The date falls into an open check, and everything fails for good, the newest commit too. What
+    is sent is last year's. The check after it has nothing to send, and still knows the problem."""
+    case = partner.case  # noqa: F811
+    await partner.code("acme/a")
+    await partner.answer(False, "uses_jdbc")
+    await partner.send()
+    await case.sql("UPDATE codaf.validation_observations SET observed_at = NOW()"
+                   " - INTERVAL '340 days'")
+    await case.sql("UPDATE codaf.validations SET valid_until = NOW() + INTERVAL '20 days'")
+
+    async def no_access(*_: Any) -> Any:
+        raise PermanentFailure("permission_denied")
+
+    Logs(partner, monkeypatch).how, partner.no_head = "broken", "private_or_missing"
+    monkeypatch.setattr(handlers._Handlers, "_open", no_access)
+    await record.open_resubmit(case.db, case.vid, owner=OWNER)
+    await _year_passes(case, partner)
+    await partner.again()
+    now = await case.now()
+    assert (now.cycle["number"], now.cycle["commit_sha"]) == (2, None)
+    await partner.send()
+    ((due,),) = await case.sql("SELECT next_check_at <= NOW() FROM codaf.validations")
+    calls = partner.calls
+    await partner.settle()
+    await partner.settle()
+    await partner.answer(True, "uses_jdbc")
+    now = await case.now()
+    assert due and (now.cycle["number"], now.cycle["origin"]) == (3, "renewal")
+    assert _status(now, DRIVER) in ("conflict", "failed") and partner.calls == calls
+    assert not now.can_send and "score_too_low" in now.stops
+
+
 # --- What the partner is told --------------------------------------------------------------------
 
 
@@ -376,8 +458,10 @@ async def test_no_order_of_events_leads_to_a_step_without_its_press(
     bulk: collections.Counter[str] = collections.Counter()
     told: collections.Counter[str] = collections.Counter()
     asleep: collections.Counter[str] = collections.Counter()
+    unknown: collections.Counter[str] = collections.Counter()  # the newest commit
     for seed in range(SEEDS):
         roll = random.Random(seed)  # noqa: S311 - a test
+        gone = random.Random(-1 - seed)  # noqa: S311 - so that the other changes stay as they were
         track, salt = TYPES[seed % len(TYPES)], seed
         # Logs that speak against one item while the search waits for others: seldom by chance
         speaks = seed in (3, 7)  # of delta_sharing: in a first check, and in a yearly one
@@ -402,6 +486,7 @@ async def test_no_order_of_events_leads_to_a_step_without_its_press(
             now = await case.now()
             step = stage_and_next_step(now)[1]
             steps[step.code] += 1
+            unknown[now.cycle["origin"]] += compared.from_older_code(now)
             asleep[now.cycle["origin"]] += "check your logs" in step.text and bool(
                 compared.answered_against(now))
             opened.add((now.cycle["checklist"] or "", now.cycle["origin"]))
@@ -413,9 +498,13 @@ async def test_no_order_of_events_leads_to_a_step_without_its_press(
             except AssertionError as error:
                 raise AssertionError(f"seed {seed}: {did}\n{error}") from error
 
-        async def change(what: str, roll: random.Random = roll, did: list[str] = did) -> None:
+        async def change(
+            what: str, roll: random.Random = roll, did: list[str] = did,
+            gone: random.Random = gone,
+        ) -> None:
             now, db, vid = await case.now(), case.db, case.vid
             did.append(what)
+            world.no_head = "private_or_missing" if gone.random() < 0.3 else None  # (#552)
             with contextlib.suppress(record.RecordError):  # such as a change after a send
                 if what == "show":
                     await _show(world)
@@ -502,10 +591,26 @@ async def test_no_order_of_events_leads_to_a_step_without_its_press(
             await look()
             if roll.random() < 0.8:
                 await world.settle()
+        # Chance never leads to a yearly check of code that spoke against an item and is gone (#552)
+        if good == 30 and gone.random() < 0.4:
+            did.append("known code, then a year in which nobody can look")
+            world.no_head = None
+            await record.open_resubmit(case.db, case.vid, owner=OWNER)
+            await record.set_source(case.db, case.vid, repo="acme/c", owner=OWNER)
+            await world.settle()
+            await record.mark_sent(case.db, (await case.now()).cycle["cycle_id"], owner=OWNER)
+            logs.how = gone.choice(("broken", "no warehouse", "slow", "no access"))
+            for what in ("yearly", "show", "press", "due", "logs", "press"):
+                await change(what)
+                world.no_head = "private_or_missing"
+                await look()
+                await world.settle()
+                await look()
     # Every partner type had a yearly check, and every kind of step that asks for something came up
     assert {ref.partition("@")[0] for ref, origin in opened if origin == "renewal"} == {*TYPES}
     assert told["first"] and told["renewal"], told
     assert asleep["first"] and asleep["renewal"], asleep
+    assert unknown["renewal"], unknown
     assert min(bulk["confirm the rest"], bulk["take back"]) > 5, bulk
     assert {*steps} >= {
         "upload_demo", "upload_diagram", "wait_for_checks", "confirm_points", "answer_question",
