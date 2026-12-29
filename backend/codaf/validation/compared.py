@@ -238,12 +238,18 @@ def still_counts(now: Snapshot, kind: str, given: Mapping[str, Any]) -> bool:
     return kind == "check_file" or given.get("file_id") in (None, *now.basis.checked_files)
 
 
+def live_rows(now: Snapshot) -> list[Row]:
+    """The rows that still count, whatever their state, oldest first. One that ends for a removed
+    file, or for an older name or source, holds nobody up."""
+    return [w for w in now.work if still_counts(now, w["kind"], w["input"])]
+
+
 def newest_rows(now: Snapshot) -> list[Row]:
     """Of the rows that still count, the newest for each piece of work. It took over from the ones
     before it, whatever became of them."""
     newest = {
-        (w["kind"], w["input"].get("file_id")): w for w in now.work  # oldest first
-        if w["state"] != "cancelled" and still_counts(now, w["kind"], w["input"])
+        (w["kind"], w["input"].get("file_id")): w for w in live_rows(now)
+        if w["state"] != "cancelled"
     }
     return list(newest.values())
 

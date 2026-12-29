@@ -22,6 +22,7 @@ from codaf.api.validations import (
     _never_compared,
     _readers,
     _review,
+    stage_and_next_step,
     validation_view,
 )
 from codaf.validation import compared, log_checks, record, runner
@@ -76,10 +77,6 @@ MAY_END = {("User-Agent", "logs"), ("repository", "code"), ("repository", "newes
 # Where one of them says something else today: who, what changed, which row
 DISAGREES = {
     *(("agent", change, row) for change, (_, over) in CHANGES.items() for row in over),
-    # A search without a name does not depend on the name
-    *(("step", change, "logs without a name") for change in CHANGES if change != "checklist"),
-    # A refused bundle that is still named as the source
-    ("step", "files rejected", "bundle"),
 }
 
 
@@ -340,3 +337,48 @@ async def test_a_search_without_a_name_is_replaced_by_the_one_for_the_name(
     await _row(db_conn, vid, "w2", "log_check", "done", user_agent=AGENT, item_ids=[FORMAT])
     now = await record.get_validation(db_conn, vid, owner=OWNER)
     assert runner._unsettled_items(now) == set()
+
+
+async def test_the_step_counts_the_tries_as_the_package_does(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """A search without a name read the same as the one after it, so together they are two tries."""
+    vid = await _ready(db_conn)
+    await db_conn.execute("DELETE FROM codaf.validation_work")
+    await _row(db_conn, vid, "w0", "log_check", "failed", user_agent="Older", item_ids=[FORMAT])
+    await _row(db_conn, vid, "w1", "log_check", "failed", user_agent=None, item_ids=[FORMAT])
+    await _row(db_conn, vid, "w2", "log_check", "failed", user_agent=AGENT, item_ids=[FORMAT])
+    await db_conn.execute("DELETE FROM codaf.validation_observations WHERE item_id = %s", (FORMAT,))
+    now = await record.get_validation(db_conn, vid, owner=OWNER)
+    (row,) = _readers(now, "failed")
+    assert row["work_id"] == "w2" and _given_up(now, row, FORMAT)
+    assert [m["tries"] for m in compared.not_compared(now) if m["item_id"] == FORMAT
+            and m["source"] == "log"] == [2]
+
+
+@pytest.mark.parametrize("state", ["running", "waiting"])
+async def test_what_no_longer_counts_holds_nobody_up(
+    db_conn: psycopg.AsyncConnection, state: str
+) -> None:
+    """It was started before the change and ends by itself. The step said "being compared", or
+    asked for a sign-in, for something that nobody needs any more."""
+    vid = await _ready(db_conn)
+    await db_conn.execute("DELETE FROM codaf.validation_work")
+
+    async def step() -> str:
+        now = await record.get_validation(db_conn, vid, owner=OWNER)
+        return stage_and_next_step(now)[1].text
+
+    free = await step()
+    outdated: list[tuple[str, dict[str, Any]]] = [
+        ("log_check", {"user_agent": "Older", "item_ids": [FORMAT]}),
+        ("repo_review", {**CODE, "item_ids": [SET_BY]}), ("propose_track", {}),
+    ]
+    for kind, given in outdated:
+        await _row(db_conn, vid, kind, kind, "running", **given)
+        if state == "waiting":
+            await db_conn.execute("UPDATE codaf.validation_work SET state = 'waiting',"
+                                  " waiting_for = 'owner', leader_epoch = NULL")
+        assert await step() == free, kind
+    await _row(db_conn, vid, "w", "log_check", "running", user_agent=AGENT, item_ids=[FORMAT])
+    assert await step() != free
