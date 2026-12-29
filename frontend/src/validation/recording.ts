@@ -27,8 +27,6 @@ export interface RecordingPlan {
   parts: Part[];
   /** What no video can show, by what proves it. */
   elsewhere: { how: string; titles: string[] }[];
-  /** The one to name as the example of those. */
-  example: { how: string; title: string } | null;
   /** Some of those depend on a question that has no answer. */
   elsewhereOpen: boolean;
   /** Words of the description that put items on the list. */
@@ -160,7 +158,7 @@ export function recordingQuestions(view: ValidationView): Fact[] {
 
 export function recordingPlan(view: ValidationView): RecordingPlan {
   const said = new Map(view.facts.filter((f) => f.value === null).map((f) => [f.fact_id, mention(f.fact_id, view)]));
-  const plan: RecordingPlan = { whole: null, parts: [], elsewhere: [], example: null, elsewhereOpen: false, words: [] };
+  const plan: RecordingPlan = { whole: null, parts: [], elsewhere: [], elsewhereOpen: false, words: [] };
   const parts = new Map<string, Shot[]>(ORDER.map((title) => [title, []]));
   const words = new Set<string>();
   const proveWith = (sources: readonly ProofSource[], title: string) => {
@@ -168,7 +166,6 @@ export function recordingPlan(view: ValidationView): RecordingPlan {
     const same = plan.elsewhere.find((e) => e.how === how);
     if (same) same.titles.push(title);
     else plan.elsewhere.push({ how, titles: [title] });
-    return how;
   };
   for (const item of view.items) {
     if (settled(item)) continue;
@@ -176,12 +173,12 @@ export function recordingPlan(view: ValidationView): RecordingPlan {
     const others = [...new Set(item.unmet.flat())].filter((s) => s !== "demo");
     if (!demoShows(item)) {
       if (others.length === 0) continue; // the partner confirms it: nothing to show
+      if (item.item_id.endsWith(".diagram")) continue; // the next step asks for it, and it is needed
       if (open) {
         plan.elsewhereOpen = true;
         continue;
       }
-      const how = proveWith(others, item.title);
-      if (!plan.example && item.must_pass && !others.includes("diagram")) plan.example = { how, title: item.title };
+      proveWith(others, item.title);
       continue;
     }
     if (Object.hasOwn(WHOLE, item.item_id)) {
@@ -214,6 +211,8 @@ export function clipsInWords(parts: readonly Part[], left: number | null): strin
 
 /** 24 MB at 1 Mbit/s is a little over three minutes. */
 export const EXPORT = `${megabytes(UPLOADS.demo.max)} is about 3 minutes at 1 Mbit/s, so export at 720p. Keep passwords, tokens and customer data off the screen.`;
+/** Of what a video cannot show. The diagram is not in it: that one is needed (#567). */
+export const LATER = "You can share these later. You do not need to.";
 /** What depends on a question without an answer, under one line of its own (#512). */
 export const ONLY_IF = "Only if your product does this";
 
@@ -244,6 +243,6 @@ export function planText(plan: RecordingPlan, view: ValidationView): string {
     ].filter(Boolean).join("\n"),
     ...surely(plan.parts).map((p, n) => `${n + 1}. ${p.title}\n${p.shots.map(line).join("\n")}`),
     ...(ifs.length ? [`${ONLY_IF}\n${ifs.map((g) => `${g.when}:\n${g.shots.map((s) => `  ${line(s)}`).join("\n")}`).join("\n")}`] : []),
-    ...(plan.elsewhere.length ? [`A video cannot show these\n${plan.elsewhere.map((e) => `- With ${e.how}: ${e.titles.join("; ")}`).join("\n")}`] : []),
+    ...(plan.elsewhere.length ? [`A video cannot show these. ${LATER}\n${plan.elsewhere.map((e) => `- With ${e.how}: ${e.titles.join("; ")}`).join("\n")}`] : []),
   ].join("\n\n");
 }

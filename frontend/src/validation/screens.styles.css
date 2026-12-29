@@ -1236,12 +1236,23 @@ span.fp-val-time {
   outline-offset: 2px;
 }
 
-.fp-val-took:empty {
+.fp-val-took:empty,
+.fp-val-older:empty {
   display: none;
 }
 
 .fp-val-took {
   font-weight: 500;
+}
+
+/* In sight wherever the item is that was saved: its group can be long */
+.fp-val-older {
+  position: sticky;
+  top: var(--bar-h);
+  z-index: 1;
+  padding: var(--space-2) 0;
+  font-weight: 500;
+  background: var(--ground);
 }
 
 .fp-val-answer {

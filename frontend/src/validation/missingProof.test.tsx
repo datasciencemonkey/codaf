@@ -32,7 +32,7 @@ it("says once what would help most, folded, right above Approve, which stays ava
   const { approve, titles } = await review(2);
   const fold = notice().querySelector("details")!;
   expect(fold.open).toBe(false);
-  expect(fold.querySelector("summary")!.textContent).toBe("Showing 2 more must-haves would help most. This stops nothing.");
+  expect(fold.querySelector("summary")!.textContent).toBe("You can send this as it is. 2 must-haves are not shown yet.");
   expect([...notice().querySelectorAll("li")].map((li) => li.textContent)).toEqual(titles);
   expect(notice().textContent).not.toContain("your word");
   expect(notice().nextElementSibling!.contains(approve)).toBe(true);
@@ -48,7 +48,7 @@ it("says once what would help most, folded, right above Approve, which stays ava
 
 it("counts the only claimed ones with them, and names them apart", async () => {
   const { titles } = await review(1, 1);
-  expect(notice().querySelector("summary")!.textContent).toBe("Showing 2 more must-haves would help most. This stops nothing.");
+  expect(notice().querySelector("summary")!.textContent).toBe("You can send this as it is. 2 must-haves are not shown yet.");
   expect([...notice().querySelectorAll("ul")].map((ul) => ul.textContent)).toEqual(titles);
   expect(notice().querySelectorAll("ul")[1].previousElementSibling!.textContent).toBe("Only your word so far:");
 });

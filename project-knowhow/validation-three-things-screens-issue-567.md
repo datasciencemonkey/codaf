@@ -17,6 +17,10 @@ Code: `FullChecklist.tsx`, `Score` in `parts.tsx`, `MissingProof.tsx`, `ONLY_REA
   the app's database, and the package has only the commit. Check those four again before you change a word or the reader.
 - **An answer given while the package is on screen makes it an older one.** So after each save the page shows "Show what changed"
   in place of Approve. In a test, press it and wait for Approve, or the button that you look for is not there.
+  That notice is far above the checklist, so each place that saves something there says "Your package above changed. Go to it."
+  (`OlderPackage.tsx`), until the new package is on screen.
+- **A sentence can ask for more without a word like "must".** "Proven with your code. You do that after the upload." did.
+  `threeThings.test.ts` looks for such words in the screens' source, and `whatToRecord.test.tsx` for code and logs in the step itself.
 - **Approve within two screens of a phone:** the journey measures it with every line that can stand above it, and with the
   longest words that the server has for the review step. A new line there has to take the place of another one.
 - **The fake's points and files are shared between its validations.** Replace one in a test and never change it, or the next test starts in another step.

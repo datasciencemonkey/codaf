@@ -13,6 +13,15 @@ it("never says that a score, an item or a word of the partner stops a send", () 
   }
 });
 
+it("never says that anything else has to be done, or is done later on the way", () => {
+  // Without the comments, which say what the code has to do
+  const text = Object.entries(sources).map(([file, source]) => [file, source.replace(/\/\*[\s\S]*?\*\/|(^|\s)\/\/.*$/gm, " ").replace(/\s+/g, " ")]);
+  // "Do not need to" is what may be said
+  for (const never of [/\byou (must|have to|need to|will need)\b/i, /(?<!not |n['’]t )\bneed to\b/i, /\b(do|share|add|show|upload) (that|this|it|them) after\b/i, /\bafter the upload\b/i, /\b(is|are|be) proven with\b/i, /\basks for more\b/i, /\bstill (needed|missing|required)\b/i]) {
+    expect(text.flatMap(([file, t]) => (never.test(t) ? [`${file}: ${never.exec(t)![0]}`] : [])), String(never)).toEqual([]);
+  }
+});
+
 it("has the four stages", () => {
   expect(STAGES.map((s) => s.name)).toEqual(["Describe", "Show", "Review", "Send"]);
 });

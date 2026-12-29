@@ -13,6 +13,9 @@ export interface Page {
   /** The points of the last "Confirm the rest" (#532). They go with the page. */
   atOnce: readonly string[];
   setAtOnce(ids: readonly string[]): void;
+  /** The package on screen is no longer the one that would be sent. */
+  older: boolean;
+  setOlder(older: boolean): void;
   /** False once it was sent: everything is there to read, nothing to change. */
   editable: boolean;
   /** Null until read; `settingsError` says why it is still null, and `readSettings` tries again. */

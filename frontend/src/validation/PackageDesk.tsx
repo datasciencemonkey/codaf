@@ -69,7 +69,7 @@ function usePackage() {
  * `onLate` hears that another one went out before this one: then there is nothing left to send here.
  */
 export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: PackageView | null; onShowMore(at: ListPart): void; onSent(sent: PackageView): void; onLate(error: ApiError): void }) {
-  const { id, view, read } = usePage();
+  const { id, view, read, setOlder } = usePage();
   const { validations } = useApi();
   const latest = usePackage();
   const [shown, setShown] = useState<PackageView | null>(null);
@@ -90,6 +90,12 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
     if (written) onSent(written);
   }, [written, onSent]);
 
+  const stale = !written && now !== null && shown !== null && now.manifest_sha256 !== shown.manifest_sha256;
+  useEffect(() => {
+    setOlder(stale);
+    return () => setOlder(false);
+  }, [stale, setOlder]);
+
   if (written) {
     return <Folded line="See what is in it" pkg={written} facts={view.facts} />;
   }
@@ -103,7 +109,6 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
       </>
     );
   }
-  const stale = now !== null && now.manifest_sha256 !== shown.manifest_sha256;
   // Approved counts only for what is on screen, and only while the server says so
   const approved = !stale && now?.state === "approved";
   // Approved once, and then the contents became others
@@ -218,7 +223,7 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
       {/* Sent already, and what was sent could not be read yet: all there is to do is to read it */}
       {late && <button type="button" className="fp-val-quiet fp-val-start" onClick={() => { latest.read(); read(); }}>Check again</button>}
       {!late && !stale && !approved && seen.length === 0 && <p className="fp-val-note">{LOOK}</p>}
-      {!late && !stale && !approved && <MissingProof manifest={shown.manifest} assumed={open} onShowMore={onShowMore} />}
+      {!late && !stale && !approved && <MissingProof manifest={shown.manifest} assumed={open} ready={now?.can_send === true && !stopped} onShowMore={onShowMore} />}
       {!late && !stale && !approved && (
         <div className="fp-val-row fp-val-actions" ref={end} role="group" aria-label="Approve" tabIndex={-1}>
           <Go type="button" primary busy={approving.busy} busyLabel="Approving" disabled={!now?.can_send || stopped} onClick={approve}>Approve this package</Go>

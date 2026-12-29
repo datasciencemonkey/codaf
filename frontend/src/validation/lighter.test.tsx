@@ -50,12 +50,12 @@ it("names on one line each what a partner must know before approving, and says n
   const summary = within(screen.getByRole("region", { name: "What Databricks reads first" }));
   const row = (name: string) => summary.getByText(name).closest("dl > div")!;
   expect(read(row("Not compared by the app"))).toContain("acme-sync-demo.mp4");
-  const must = row("Open must-haves");
+  const must = row("To go through with the partner");
   expect(must.querySelector("p")!.dataset.count).toBe(String(must.querySelectorAll("li").length));
   expect(read(must)).not.toContain(must.querySelector("li")!.textContent!);
-  await click(summary.getByRole("button", { name: "Open must-haves" }));
+  await click(summary.getByRole("button", { name: "To go through with the partner" }));
   expect(read(must)).toContain(must.querySelector("li")!.textContent!);
-  await click(summary.getByRole("button", { name: "Open must-haves" }));
+  await click(summary.getByRole("button", { name: "To go through with the partner" }));
   expect(document.querySelectorAll("iframe")).toHaveLength(1);
   expect(twice()).toEqual([]);
 });

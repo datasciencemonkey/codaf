@@ -113,7 +113,7 @@ import zipfile
 import zlib
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -2097,6 +2097,23 @@ def _open_the_checklist(page: Any) -> None:
     page.get_by_role("button", name="See the full checklist").click()
 
 
+def _show_the_newest_package(page: Any) -> None:
+    """Work that ends in the background, such as the log search, can change the package again after
+    a press. So the button is pressed for as long as it comes back, until Approve is there."""
+    from playwright.sync_api import TimeoutError as Late
+
+    changed = page.get_by_role("button", name="Show what changed")
+    approve = page.get_by_role("button", name="Approve this package")
+    for _ in range(10):
+        changed.or_(approve).first.wait_for()
+        if approve.is_visible():
+            return
+        # It is gone when the page moved on to a wait in between: then there is nothing to press
+        with suppress(Late):
+            changed.click(timeout=2000)
+    raise AssertionError("The package changed after each of 10 presses")
+
+
 def _open_item(page: Any, group: str, title: str) -> Any:
     """An item's own row in the checklist, opened."""
     row = page.locator(f"[data-group={group}] .fp-val-check").filter(has_text=title)
@@ -2295,10 +2312,11 @@ def _answer_what_databricks_asked(
     place.get_by_role("button", name="Save the answer").click()
     place.get_by_role("button", name="Change the answer").nth(1).wait_for()
     # The package was on screen all the time, so what changed in it is shown by a press
-    page.get_by_role("button", name="Show what changed").click()
-    # The logs are searched again before anything can be approved
-    page.get_by_role("button", name="Approve this package").wait_for()
-    page.locator("[data-part=asked]").get_by_text("With OAuth, at 0:06.").wait_for()  # opened
+    _show_the_newest_package(page)
+    # A second press marks only what changed since the first one, so the part can be closed again
+    page.evaluate("""() => { for (let e = document.querySelector('[data-part=asked]'); e;
+        e = e.parentElement.closest('details')) e.open = true; }""")
+    page.locator("[data-part=asked]").get_by_text("With OAuth, at 0:06.").wait_for()
     told = page.locator("[data-part=asked]").inner_text()
     assert "With OAuth, at 0:06." in told and "Copied in after check 1" in told
     # What was brought along says so, and the page for the engineer has the question (#450)
@@ -2526,7 +2544,7 @@ def _what_to_record_comes_first(page: Any, pg_dsn: str, shot: Callable[[str], No
     # Whoever has a recording already sees where it goes without scrolling
     button = desk.get_by_role("button", name="Choose a recording").bounding_box()
     assert button["y"] + page.evaluate("scrollY") + button["height"] < page.viewport_size["height"]
-    desk.get_by_text("is proven with your code or your logs").wait_for()
+    desk.get_by_text(re.compile(r"^\d+ things a video cannot show$")).wait_for()
     assert desk.get_by_text("Explore in Genie").count() == 0
     shot("record")
     with psycopg.connect(pg_dsn, autocommit=True) as db:
@@ -2693,6 +2711,12 @@ def _check_validation_screens_379(
             asked.get_by_role("button", name="Save answers").first.click()
             page.get_by_text(re.compile(r"That took \d+ items? off your list")).wait_for()
             _shot("prove")
+            # The package is far above, so the way to what changed in it is right here (#567)
+            asked.get_by_text("Your package above changed.").wait_for()
+            asked.get_by_role("button", name="Go to it").click()
+            page.wait_for_function("""() => { const r = [...document.querySelectorAll('button')]
+                .find((b) => b.textContent === 'Show what changed')?.getBoundingClientRect();
+                return r && r.top > 0 && r.bottom < innerHeight; }""")
             # A yes taken from the description is confirmed with Space, though it is already chosen
             page.get_by_text("taken as yes from what you showed us").click()
             assumed = page.get_by_role("radio", name="Yes, assumed")
@@ -2797,7 +2821,7 @@ def _check_validation_screens_379(
             # What the demo and the logs could not show is named right above Approve (#443)
             missing_proof = page.get_by_role("region", name="What would help most")
             helps = missing_proof.get_by_text(re.compile(
-                r"^Showing \d+ more must-haves? would help most\. This stops nothing\.$"))
+                r"^You can send this as it is\. \d+ must-haves? (is|are) not shown yet\.$"))
             assert page.get_by_role("button", name="Approve this package").is_enabled()
             before.locator("summary").click()
             points.locator("summary").click()

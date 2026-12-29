@@ -26,9 +26,10 @@ export function ValidationPage({ id, href, listHref, onCard }: { id: string; hre
   useStepCard(view, href, onCard);
   const settings = useSettings();
   const [atOnce, setAtOnce] = useState<readonly string[]>([]);
+  const [older, setOlder] = useState(false);
   const page = useMemo<Page | null>(
-    () => view && { id, view, write, read, atOnce, setAtOnce, editable: view.cycle.is_open, settings: settings.view, settingsError: settings.error, readSettings: settings.read, onSettings: settings.put },
-    [id, view, write, read, atOnce, settings.view, settings.error, settings.read, settings.put]
+    () => view && { id, view, write, read, atOnce, setAtOnce, older, setOlder, editable: view.cycle.is_open, settings: settings.view, settingsError: settings.error, readSettings: settings.read, onSettings: settings.put },
+    [id, view, write, read, atOnce, older, settings.view, settings.error, settings.read, settings.put]
   );
   const back = (
     <a className="fp-val-back" href={listHref}>

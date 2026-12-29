@@ -362,6 +362,43 @@ describe("one validation", () => {
     play.mockRestore();
   });
 
+  it("leads back to the package after a save far below it, for as long as that is an older one", async () => {
+    app(createFakeApi("validations"), "/prove");
+    await screen.findByRole("button", { name: "Approve this package" });
+    await press("See the full checklist");
+    const list = within(screen.getByRole("region", { name: /^(Make your list shorter|Your answers)$/ }));
+    expect(screen.queryByText(/Your package above changed/)).toBeNull();
+    fireEvent.click(list.getAllByRole("radio", { name: "Yes" })[0]);
+    await press("Save answers");
+    expect((await list.findByText(/^Your package above changed\./)).closest(".fp-val-took")!.textContent).toBe("Saved. Your package above changed. Go to it");
+    await press("Go to it");
+    await waitFor(() => expect(document.activeElement).toBe(document.getElementById("val-next")));
+    await press("Show what changed");
+    expect(screen.queryByText(/Your package above changed/)).toBeNull();
+    // The item goes to another group, so its first group says it
+    await press(/^SQL connections carry your User-Agent/);
+    await press("Tell us instead");
+    type("In your own words", "Our driver sets it.");
+    await press("Save what you said");
+    expect((await screen.findByText(/^Your package above changed\./)).closest("[data-group]")!.getAttribute("data-group")).toBe("todo");
+  });
+
+  it("promises nothing for a word about an item that is half shown", async () => {
+    const api = createFakeApi("validations");
+    const get = api.validations.get;
+    api.validations.get = async (id) => {
+      const v = await get.call(api.validations, id);
+      return { ...v, items: v.items.map((i) => (i.title.startsWith("SQL connections carry") ? { ...i, status: "partly" as const } : i)) };
+    };
+    app(api, "/prove");
+    await press("See the full checklist");
+    await press(/^Show \d+ more: Show next$/);
+    await press(/^SQL connections carry your User-Agent/);
+    await press("Tell us instead");
+    expect(screen.getByText("Both go into the package.")).toBeTruthy();
+    expect(screen.queryByText(/earns half/)).toBeNull();
+  });
+
   it("keeps a claim in the partner's words, and says who checks it", async () => {
     const api = createFakeApi("validations");
     app(api, "/prove");

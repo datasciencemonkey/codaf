@@ -13,10 +13,10 @@ export function missingProof(items: Manifest["items"]) {
 }
 
 /**
- * Said once, right above Approve (#443), about the package on screen: what would help most, in one line, and the rest a press
- * away. It stops nothing. `assumed`: the questions nobody answered, which the package does not say were only assumed (#455).
+ * Said once, right above Approve (#443), about the package on screen: what is not shown yet, in one line, and the rest a press
+ * away. It stops nothing. `ready`: nothing else stops it either. `assumed`: the questions nobody answered, which the package does not say were only assumed (#455).
  */
-export function MissingProof({ manifest, assumed, onShowMore }: { manifest: Manifest; assumed: number; onShowMore(at: ListPart): void }) {
+export function MissingProof({ manifest, assumed, ready, onShowMore }: { manifest: Manifest; assumed: number; ready: boolean; onShowMore(at: ListPart): void }) {
   const { none, claimed } = missingProof(manifest.items);
   const asked = unanswered(manifest);
   const more = none.length + claimed.length;
@@ -33,7 +33,7 @@ export function MissingProof({ manifest, assumed, onShowMore }: { manifest: Mani
       )}
       {more + assumed > 0 && (
         <details className="fp-val-fold">
-          <summary>{more > 0 ? `Showing ${many(more, "more must-have", "more must-haves")} would help most.` : guess} This stops nothing.</summary>
+          <summary>{ready && "You can send this as it is. "}{more > 0 ? `${many(more, "must-have is", "must-haves are")} not shown yet.` : guess}</summary>
           {none.length > 0 && <ul className="fp-val-titles">{none.map((t) => <li key={t}>{t}</li>)}</ul>}
           {claimed.length > 0 && <p className="fp-val-note">Only your word so far:</p>}
           {claimed.length > 0 && <ul className="fp-val-titles">{claimed.map((t) => <li key={t}>{t}</li>)}</ul>}

@@ -1,6 +1,7 @@
 import { useId, useRef, useState, type Ref } from "react";
 import type { CopiedQuestion } from "../api/validations";
 import { ConfirmButton } from "../floor/ConfirmButton";
+import { OlderPackage } from "./OlderPackage";
 import { usePage } from "./page";
 import { Go, Outcome, Panel, Said } from "./parts";
 import { goToStep } from "./StepCard";
@@ -109,7 +110,7 @@ export function AskedPanel({ onOpened }: { onOpened(): void }) {
   );
 }
 
-function AnswerForm({ question, onDone }: { question: CopiedQuestion; onDone(): void }) {
+function AnswerForm({ question, onDone }: { question: CopiedQuestion; onDone(saved: boolean): void }) {
   const { id: validation, write } = usePage();
   const [answer, setAnswer, saved] = useDraft(`${validation}:copied:${question.question_id}`, question.answer ?? "", { kind: "answer", question: question.question_id });
   const { busy, error, run } = useDoing();
@@ -123,7 +124,7 @@ function AnswerForm({ question, onDone }: { question: CopiedQuestion; onDone(): 
         void run(() => write((api, v) => api.answerQuestion(v, question.question_id, answer))).then((ok) => {
           if (!ok) return;
           saved();
-          onDone();
+          onDone(true);
         });
       }}
     >
@@ -134,7 +135,7 @@ function AnswerForm({ question, onDone }: { question: CopiedQuestion; onDone(): 
       </div>
       <div className="fp-val-row fp-val-actions">
         <Go primary={false} busy={busy} busyLabel="Saving" disabled={!answer.trim()}>Save the answer</Go>
-        <button type="button" className="fp-text-btn" disabled={busy} onClick={() => { saved(); onDone(); }}>Cancel</button>
+        <button type="button" className="fp-text-btn" disabled={busy} onClick={() => { saved(); onDone(false); }}>Cancel</button>
         {!answer.trim() && <p className="fp-val-note">Write a sentence or two first.</p>}
       </div>
       <Outcome error={error} />
@@ -158,6 +159,7 @@ function TakeOut({ question }: { question: CopiedQuestion }) {
 function Row({ question }: { question: CopiedQuestion }) {
   const { editable } = usePage();
   const [changing, setChanging] = useState(false);
+  const [saved, setSaved] = useState(false);
   const row = useRef<HTMLLIElement>(null);
   useArrive((l) => l.place?.kind === "answer" && l.place.question === question.question_id, (going) => {
     setChanging(true);
@@ -170,7 +172,8 @@ function Row({ question }: { question: CopiedQuestion }) {
       <Said by="copied">{nameText(question.words)}</Said>
       {question.answer !== null && !changing && <Said by="partner">{question.answer}</Said>}
       {question.answer === null && <p className="fp-val-note">Not answered yet.</p>}
-      {changing && <AnswerForm question={question} onDone={() => setChanging(false)} />}
+      {changing && <AnswerForm question={question} onDone={(ok) => { setChanging(false); setSaved(ok); }} />}
+      {saved && !changing && <p className="fp-val-took" role="status">Saved. <OlderPackage /></p>}
       {editable && !changing && (
         <div className="fp-val-row">
           <button type="button" className="fp-val-quiet" onClick={() => setChanging(true)}>{question.answer === null ? "Answer it" : "Change the answer"}</button>
