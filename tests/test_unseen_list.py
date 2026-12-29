@@ -41,6 +41,7 @@ DOES = {
 SHARE_DEMO = "delta_sharing.demo"
 GRANT, SETUP, CLEANUP = (
     "delta_sharing.grant", "delta_sharing.guided_setup", "delta_sharing.cleanup")
+CHANGED = (409, "draft_changed")
 
 
 class Partner:
@@ -93,9 +94,10 @@ class Partner:
 
     async def press(self, *left_out: str) -> Any:
         """Yes to every line on the screen but these."""
-        lines = _ids(await self.view())
+        view = await self.view()
         return await self.browser.ok("POST", "/claims", {
-            "listed": [i for i in lines if i not in left_out], "left_out": left_out})
+            "listed": [i for i in _ids(view) if i not in left_out], "left_out": left_out,
+            "digest": view["unseen_digest"]})
 
 
 @pytest.fixture
@@ -205,7 +207,7 @@ async def test_one_press_is_one_claim_each_with_date(partner: Partner) -> None:
     assert {c["item_id"] for c in manifest["claims"]} == {*_ids(before)} - {GRANT}
     # The same press again is about another list
     assert await partner.browser.refused("POST", "/claims", json={
-        "listed": _ids(before), "left_out": []}) == (409, "draft_changed")
+        "listed": _ids(before), "left_out": [], "digest": before["unseen_digest"]}) == CHANGED
 
 
 async def test_it_is_stored_all_or_not_at_all(
@@ -222,7 +224,7 @@ async def test_it_is_stored_all_or_not_at_all(
 
     monkeypatch.setattr(record, "add_observation", breaks)
     assert await partner.browser.refused("POST", "/claims", json={
-        "listed": _ids(before), "left_out": []}) == (409, "busy")
+        "listed": _ids(before), "left_out": [], "digest": before["unseen_digest"]}) == (409, "busy")
     assert await partner.view() == before
 
 
@@ -236,8 +238,9 @@ async def test_an_old_list_stores_nothing(partner: Partner) -> None:
         ([], []),
     ):
         assert await partner.browser.refused("POST", "/claims", json={
-            "listed": listed, "left_out": left_out}) == (409, "draft_changed")
-    for bad in ({"listed": ["\x00"], "left_out": []}, {"listed": [first]}):
+            "listed": listed, "left_out": left_out, "digest": view["unseen_digest"]}) == CHANGED
+    whole = {"listed": [first, *rest], "left_out": []}
+    for bad in ({**whole, "listed": ["\x00"], "digest": "0"}, whole):
         assert await partner.browser.refused("POST", "/claims", json=bad) == (
             422, "invalid_request")
     assert await partner.view() == view
@@ -245,13 +248,28 @@ async def test_an_old_list_stores_nothing(partner: Partner) -> None:
     partner.shows = {GRANT}
     await partner.upload("demo", "a second demo")
     assert await partner.browser.refused("POST", "/claims", json={
-        "listed": _ids(view), "left_out": []}) == (409, "draft_changed")
+        "listed": _ids(view), "left_out": [], "digest": view["unseen_digest"]}) == CHANGED
     await partner.world.settle()
     await partner.confirm_moments()
     await partner.world.settle()
     assert await partner.browser.refused("POST", "/claims", json={
-        "listed": _ids(view), "left_out": []}) == (409, "draft_changed")
+        "listed": _ids(view), "left_out": [], "digest": view["unseen_digest"]}) == CHANGED
     assert set(_ids(await partner.view())) == {*_ids(view)} - {GRANT}
+
+
+async def test_words_that_changed_while_the_page_was_open_store_nothing(
+    partner: Partner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The items are the same, but the partner said yes to another sentence."""
+    seen = await partner.three_things("delta_sharing")
+    words = {**PLAIN_WORDS, "Read-only access for the recipient": "Another sentence"}
+    monkeypatch.setattr(record, "PLAIN_WORDS", words)
+    now = await partner.view()
+    assert _ids(now) == _ids(seen) and now["unseen_digest"] != seen["unseen_digest"]
+    assert await partner.browser.refused("POST", "/claims", json={
+        "listed": _ids(seen), "left_out": [], "digest": seen["unseen_digest"]}) == CHANGED
+    assert await partner.view() == now
+    assert (await partner.press())["unseen"] == []
 
 
 # --- What was left out ---------------------------------------------------------------------------
@@ -274,6 +292,13 @@ async def test_what_was_left_out_stays_open(partner: Partner) -> None:
     # Or say yes to the item itself
     await partner.browser.ok("POST", f"/items/{SETUP}/claim", {"words": "We do"})
     assert (await partner.view())["unseen"] == []
+    # Taking that back is a newer word than leaving it out was, so it is a question again
+    now = await partner.world.case.now()
+    await record.add_observation(
+        partner.world.case.db, cycle_id=now.cycle["cycle_id"], work_id="w", item_id=SETUP,
+        source="partner", subject="partner", observation="not_found", evidence={"words": "No"})
+    view = await partner.view()
+    assert (_ids(view), _out(view)) == ([SETUP], set())
 
 
 async def test_a_new_demo_asks_again_only_about_what_it_does_not_show(partner: Partner) -> None:
@@ -325,7 +350,7 @@ async def test_nothing_against_an_item_is_on_the_list(partner: Partner, source: 
     assert view["unseen"] and _item(await partner.press(), GRANT)["status"] == "failed"
     # Nor can it be put there
     assert await partner.browser.refused("POST", "/claims", json={
-        "listed": [GRANT], "left_out": []}) == (409, "draft_changed")
+        "listed": [GRANT], "left_out": [], "digest": view["unseen_digest"]}) == CHANGED
 
 
 async def test_what_is_half_there_is_on_it_until_the_partner_says_yes(partner: Partner) -> None:
