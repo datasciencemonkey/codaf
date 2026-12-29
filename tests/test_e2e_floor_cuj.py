@@ -103,13 +103,16 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
+import subprocess
 import threading
 import time
 import zipfile
 import zlib
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -126,7 +129,7 @@ from codaf.github.vault import GitHubTokenVault
 from codaf.protocols import FakeCredentialBroker
 from codaf.runtime import bootstrap_runtime
 from codaf.server import DualListenerServer
-from codaf.validation import handlers, startup, volumes
+from codaf.validation import handlers, record, startup, volumes
 from codaf.validation.checklist import load_checklist
 from codaf.worker import messaging
 from cuj_matrix import FULL_MATRIX, THEMES, developer_view, views
@@ -1399,41 +1402,85 @@ def _ground(page: Any) -> tuple[int, ...]:
     return tuple(zlib.decompress(packed)[1:4])
 
 
+def _keeps_the_keyboard(page: Any, dialog: Any, opener: str) -> None:
+    """Tab goes round in an open dialog and the page behind it is inert. Escape gives the page and
+    the focus back at once, and the next press is the page's (#503)."""
+    inside = "() => document.activeElement.closest('[role=dialog]') !== null"
+    for key in ["Tab"] * 8 + ["Shift+Tab"] * 8:
+        page.keyboard.press(key)
+        page.wait_for_function(inside)  # nowhere for a moment, on its way through a frame
+        assert page.evaluate("document.getElementById('root').inert") is True
+    at = dialog.bounding_box()
+    # In the page of a sandboxed frame the app hears no key, so not from there
+    dialog.get_by_role("button", name=re.compile("^Close")).focus()
+    page.evaluate("""() => {
+      window.__reached = 0;
+      window.addEventListener('pointerdown', (e) => {
+        window.__reached += 1; e.stopPropagation();
+      }, { capture: true, once: true });
+    }""")
+    page.keyboard.press("Escape")
+    assert page.evaluate("document.activeElement.textContent") == opener
+    page.mouse.click(at["x"] + at["width"] / 2, at["y"] + at["height"] - 60)
+    assert page.evaluate("window.__reached") == 1
+    dialog.wait_for(state="detached")
+    assert page.evaluate("document.querySelectorAll('body > [inert]').length") == 0
+
+
 def _presses_reach_approve(ctx: Any, url: str) -> None:
     """Straight after the second page was opened and closed, at both sizes: Chrome keeps the frame
-    of a closed fold where it was, and it caught every press on what is there now (#450). In a tab
-    of its own, where the press is counted and approves nothing."""
-    page = ctx.new_page()
-    page.goto(url)
-    pages = page.get_by_role("region", name="The pages Databricks reads")
-    pages.wait_for()
-    # At a phone's width an open panel covers the page
-    fold = page.get_by_role("button", name="Collapse to the composer", exact=True)
-    if fold.is_visible():
-        fold.click()
-    page.evaluate("""() => {
-      window.__pressed = 0;
-      window.__count = (e) => {
-        if (!e.target.closest('button')?.textContent.includes('Approve this package')) return;
-        e.stopImmediatePropagation(); e.preventDefault(); window.__pressed += 1;
-      };
-      window.addEventListener('click', window.__count, true);
-    }""")
-    results = pages.get_by_text("the app's own results")
-    approve = page.get_by_role("button", name="Approve this package")
-    for number, (width, height) in enumerate([(390, 844), (1440, 900)] * 3, 1):
+    of a closed fold where it was, and it caught every press on what is there now (#450). In tabs
+    of their own, where the press is counted and approves nothing.
+
+    A tab for each size, never one that grows: the first page's frame is hidden on a phone, and for
+    a moment after it appears (gone within 50 ms) Chrome still sends presses to where it was before
+    the scroll. The press on the fold was lost there on a busy machine. Nobody resizes a window,
+    scrolls and presses that fast, and no wait is certain: two drawn frames were not enough."""
+    from playwright.sync_api import TimeoutError as Late
+
+    for width, height in ((390, 844), (1440, 900)):
+        page = ctx.new_page()
         page.set_viewport_size({"width": width, "height": height})
-        # No scroll between the fold and the press: Approve comes to where the frame was
-        approve.evaluate("e => scrollBy(0, e.getBoundingClientRect().top - innerHeight + 180)")
-        results.click()
-        pages.frame_locator("iframe").nth(1).get_by_text("Open this after").wait_for()
-        page.wait_for_timeout(300)  # until the frame is drawn, as for somebody who looks at it
-        results.click()
-        at = approve.bounding_box()
-        page.mouse.click(at["x"] + at["width"] / 2, at["y"] + at["height"] / 2)
-        assert page.evaluate("window.__pressed") == number, (width, number, at)
-        assert pages.locator("iframe").count() == 1
-    page.close()
+        page.goto(url)
+        pages = page.get_by_role("region", name="The pages Databricks reads")
+        pages.wait_for()
+        # At a phone's width an open panel covers the page
+        fold = page.get_by_role("button", name="Collapse to the composer", exact=True)
+        if fold.is_visible():
+            fold.click()
+        page.evaluate("""() => {
+          window.__pressed = 0;
+          window.__clicks = [];
+          window.__count = (e) => {
+            window.__clicks.push(e.target.textContent.slice(0, 40));
+            if (!e.target.closest('button')?.textContent.includes('Approve this package')) return;
+            e.stopImmediatePropagation(); e.preventDefault(); window.__pressed += 1;
+          };
+          window.addEventListener('click', window.__count, true);
+        }""")
+        results = pages.get_by_text("the app's own results")
+        approve = page.get_by_role("button", name="Approve this package")
+        for number in range(1, 4):
+            # No scroll between the fold and the press: Approve comes to where the frame was
+            approve.evaluate("e => scrollBy(0, e.getBoundingClientRect().top - innerHeight + 180)")
+            results.click()
+            try:
+                pages.frame_locator("iframe").nth(1).get_by_text("Open this after").wait_for()
+            except Late as late:
+                # Was the press lost (no click), or is the fold open and its frame empty?
+                state = pages.evaluate("""e => ({
+                  clicks: window.__clicks,
+                  folds: [...e.querySelectorAll('details')].map(
+                    d => ({open: d.open, frames: d.querySelectorAll('iframe').length})),
+                })""")
+                raise AssertionError(f"no second page: {(width, number)} {state}") from late
+            page.wait_for_timeout(300)  # until the frame is drawn, as for somebody who looks at it
+            results.click()
+            at = approve.bounding_box()
+            page.mouse.click(at["x"] + at["width"] / 2, at["y"] + at["height"] / 2)
+            assert page.evaluate("window.__pressed") == number, (width, number, at)
+            assert pages.locator("iframe").count() == 1
+        page.close()
 
 
 def _open_page(
@@ -1617,7 +1664,7 @@ def _check_notifications_260(browser: Any, origin: str, seen: _Seen, pg_dsn: str
 
     # Back in front: the next one shows on the Floor, not in the notification centre
     page.bring_to_front()
-    assert page.evaluate("document.hasFocus()") is True
+    _until(page, "() => document.hasFocus()")  # Chrome tells the page a moment later
     _ask_again(pg_dsn, "run-260-ask-2", 6)
     _until(page, "() => document.querySelectorAll('article.fp-card').length === 2")
     assert page.evaluate("window.__notes.length") == 1
@@ -2235,6 +2282,36 @@ def _answer_what_databricks_asked(
         ).fetchall() == []
 
 
+def _the_yearly_check_says_what_it_is(
+    page: Any, pg_dsn: str, shot: Callable[[str], None]
+) -> None:
+    """The date comes (#531): the alert says that it is the yearly check and what it needs, once,
+    and the step asks for the first of it."""
+    with psycopg.connect(pg_dsn, autocommit=True) as db:
+        db.execute("UPDATE codaf.validations SET product_name = 'Acme Sync',"
+                   " next_check_at = NOW(), valid_until = NOW()")
+        (vid,) = db.execute("SELECT validation_id FROM codaf.validations").fetchone()
+
+    async def date_comes() -> None:
+        async with await psycopg.AsyncConnection.connect(pg_dsn, autocommit=True) as conn:
+            assert await record.open_renewal(conn, vid)
+
+    with ThreadPoolExecutor(1) as other:  # Playwright has this thread's event loop
+        other.submit(asyncio.run, date_comes()).result(timeout=30)
+    page.keyboard.press("Escape")  # a phone's chat, which the test before this one left open
+    page.reload()  # as somebody who comes back after a year
+    page.get_by_role("heading", name=re.compile("^Upload a recording")).wait_for()
+    alert = page.locator(".fp-val-toast")
+    said = "^The yearly check has started. It needs your recording and your diagram again."
+    alert.get_by_text(re.compile(said)).wait_for()
+    assert alert.count() == 1 and "renew" not in page.inner_text("body").lower()
+    page.get_by_role("button", name="Choose a recording").wait_for()
+    assert not page.get_by_role("button", name="Download the package").count()  # nor told of (#515)
+    shot("yearly")
+    alert.get_by_role("button", name="Got it").click()
+    alert.wait_for(state="detached")
+
+
 def _long_name_fits_the_step_card(page: Any, pg_dsn: str) -> None:
     """The longest product name the server takes ends in an ellipsis inside the chat's card, and
     pushes neither the stage nor the step out of it, at both widths."""
@@ -2509,6 +2586,14 @@ def _check_validation_screens_379(
             )
             _shot("points")
             _one_clip_too_many(page, _shot)
+            # All at once and back, by keyboard: none of them is answered after that (#532)
+            page.get_by_role("button", name="Confirm the rest: 3 points").press("Enter")
+            _step("Confirm the partner type. It decides which checklist applies.")
+            page.get_by_text("You confirmed 3 points at once.").wait_for()
+            _shot("confirmed-at-once")
+            page.get_by_role("button", name="Take that back").press("Enter")
+            _step("Confirm what the demo shows, or correct it.")
+            page.get_by_text("1 of 3, at 0:06").wait_for()
             page.get_by_role("button", name="Yes, that is right").click()
             page.get_by_text("2 of 3, at 0:21").wait_for()
             page.get_by_role("button", name="Change the words").click()
@@ -2719,8 +2804,7 @@ def _check_validation_screens_379(
             end = whole.frame_locator("iframe").get_by_text("About this package")
             end.scroll_into_view_if_needed()
             _shot("whole-page")
-            whole.get_by_role("button", name=re.compile("^Close")).click()
-            whole.wait_for(state="detached")
+            _keeps_the_keyboard(page, whole, "Read the whole page")
             pages.get_by_text("the app's own results").click()
             read = pages.locator("iframe").evaluate_all("all => all.map(f => f.srcdoc)")
             pages.get_by_text("the app's own results").click()
@@ -2750,17 +2834,49 @@ def _check_validation_screens_379(
             _step(ready)
             page.mouse.up()
             _step(ready, other)  # the other tab hears of it
-            # Where it is and whom to tell (#438), and nothing that only a receipt could prove
-            ((outbox_path, _),) = files_api.within(
+            # The very file goes to the partner, who hands it over (#515), and nothing is said that
+            # only a receipt could prove
+            ((outbox_path, in_outbox),) = files_api.within(
                 "/Volumes/main/partyfact/partyfact_outbox"
             ).items()
+            fingerprint = hashlib.sha256(in_outbox).hexdigest()
             for tab in (page, other):
                 desk = tab.locator(".fp-val-desk")
-                desk.get_by_text(outbox_path, exact=True).wait_for()
-                desk.get_by_role("button", name="Copy the path").wait_for()
-                message = desk.get_by_role("group", name="A message to send").inner_text()
-                assert "Acme Sync" in message and outbox_path in message
+                with tab.expect_download() as got:
+                    desk.get_by_role("button", name="Download the package").click()
+                assert got.value.suggested_filename == "validation-package.zip"
+                saved = shots / "validation-package.zip"
+                got.value.save_as(saved)
+                assert saved.read_bytes() == in_outbox
+                message = desk.get_by_role("group", name="A message to send with it").inner_text()
+                assert "Acme Sync" in message and fingerprint in message
+                assert "/Volumes/" not in desk.inner_text()
+                # The engineer runs the line of the message, next to the file
+                (command,) = (x for x in message.splitlines() if x.startswith("shasum "))
+                said = subprocess.run(  # noqa: S603 - our own words
+                    shlex.split(command), cwd=shots, capture_output=True, text=True, check=True
+                ).stdout
+                assert said.split()[0] == fingerprint
+                tab.get_by_text(outbox_path, exact=True).wait_for()
                 assert "With Databricks now" not in tab.inner_text("body")
+            saved.unlink()
+            # Somebody changed the file in the outbox: nothing is saved, and the page says why
+            files_api.files[outbox_path] = in_outbox[:-1] + b"?"
+            page.get_by_role("button", name="Download the package").click()
+            page.get_by_text("is not the package you approved any more").wait_for()
+            _shot("sent-altered")
+            seen.console.remove(_REFUSED)  # Chrome logs a refusal; any other error still fails
+            files_api.files[outbox_path] = in_outbox
+            # The volume does not answer: the file may be fine, and there is another way to it
+            files_api.answer = 503
+            page.get_by_role("button", name="Download the package").click()
+            page.get_by_text("You can also take it from your outbox yourself").wait_for()
+            _shot("sent-no-answer")
+            seen.console.remove(_REFUSED.replace("409 (Conflict)", "503 (Service Unavailable)"))
+            files_api.answer = None
+            with page.expect_download():
+                page.get_by_role("button", name="Download the package").click()
+            page.get_by_text("is not the package you approved any more").wait_for(state="detached")
             _shot("sent")
             (sent,) = files_api.within("/Volumes/main/partyfact/partyfact_outbox").values()
             with zipfile.ZipFile(io.BytesIO(sent)) as package:
@@ -2791,8 +2907,10 @@ def _check_validation_screens_379(
             told_them = "You said that you told Databricks about your package."
             page.get_by_role("heading", name=re.compile(f"^{told_them}")).wait_for()
             other.get_by_role("heading", name=re.compile(f"^{told_them}")).wait_for()
-            assert outbox_path in page.locator(".fp-val-desk").inner_text()
+            page.get_by_role("button", name="Download the package").wait_for()
             assert page.locator(".fp-next-action").count() == 0
+            page.mouse.move(0, 0)
+            page.wait_for_timeout(1000)  # for the picture: the colours fade
             _shot("told")
             page.get_by_role("link", name="All validations").click()
             page.get_by_text("Nothing needs you now").wait_for()
@@ -2812,6 +2930,7 @@ def _check_validation_screens_379(
             row.get_by_role("link", name="Acme Sync").click()
             _step(ready)
             _long_name_fits_the_step_card(page, pg_dsn)
+            _the_yearly_check_says_what_it_is(page, pg_dsn, _shot)
             seen.csp.extend(page.evaluate("window.__csp"))
             ctx.close()
 

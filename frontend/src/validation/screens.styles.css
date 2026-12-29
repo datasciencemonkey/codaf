@@ -887,6 +887,23 @@ select.fp-val-input {
     background-color var(--dur-2) var(--ease-out);
 }
 
+/* Several that would lie on each other */
+.fp-val-ruler-mark[data-n]::before {
+  content: attr(data-n);
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+  color: var(--ink);
+}
+
+.fp-val-ruler-mark[data-n][data-state="seen"]::before {
+  color: var(--canvas);
+}
+
 .fp-val-ruler-mark[data-state="seen"]::before {
   border-color: var(--ink);
   background: var(--ink);
@@ -905,6 +922,21 @@ select.fp-val-input {
 .fp-val-review {
   display: grid;
   gap: var(--space-3);
+  scroll-margin-top: calc(var(--bar-h) + var(--space-4));
+}
+
+.fp-val-rest {
+  display: grid;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+}
+
+.fp-val-point .fp-val-said + .fp-val-note {
+  margin-top: var(--space-1);
+}
+
+.fp-val-took-all {
+  margin-bottom: var(--space-3);
   scroll-margin-top: calc(var(--bar-h) + var(--space-4));
 }
 
@@ -958,7 +990,8 @@ select.fp-val-input {
   flex: none;
   min-width: 52px;
   height: 28px;
-  padding: 0 var(--space-2);
+  padding: 0;
+  white-space: nowrap;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   font-weight: 400;
@@ -1781,7 +1814,8 @@ span.fp-val-time {
   padding: 0 0 var(--space-4) 24px;
 }
 
-.fp-val-part-body .fp-val-mono {
+.fp-val-part-body .fp-val-mono,
+.fp-val-note.fp-val-mono {
   overflow-wrap: anywhere;
 }
 

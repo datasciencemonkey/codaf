@@ -1,4 +1,4 @@
-import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi, type FakeApi } from "../api/fake";
@@ -9,7 +9,6 @@ import { noEvidence, validationView } from "../api/fake/validations.fake";
 
 // What the background work waits for (#379), on the fake backend's words for each wait.
 
-configure({ asyncUtilTimeout: 3000 });
 
 const open = async (id: string, change?: (v: ReturnType<typeof world>) => void, arrive?: () => Promise<unknown>) => {
   const api = createFakeApi("validationWaits");

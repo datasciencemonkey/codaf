@@ -23,6 +23,12 @@ Code: `no_longer_counts` in `backend/codaf/validation/compared.py`, `_earlier_co
   asked again for the same bytes; if you keep the first answer one day, the reader's version must be the same too.
 - **A type changed and changed back can leave no check of the other type.** `confirm_track` uses a check without
   answers again. So the reason comes from `track_confirmed_at`, not from the checklists of the checks.
+- **Going back to earlier code brings back what a check before found against an item at that commit** (`_bring_back_code` in
+  `record.py`, #513). A new check copies only the answers that count as it opens, and those about code that was changed in
+  between do not. They come back once the commit is known, and are asked again (`ask_again`). What spoke for an item does
+  not come back: in a yearly check that failed to look, last year's yes would prove the item.
+- **To repeat a rare failure of the random-order test:** a seed alone is not the same twice, because readers run at once.
+  Take the list of changes from the failure, force that order, and vary the seed for the details.
 - **An item keeps the title of the checklist it was judged by**, because this check's list may not have it.
 - **More proof never clears an item, so the step's words say what does:** a file counts until it is removed,
   code needs a new check, and logs count for 14 days (`log_checks.WINDOW`), also those from before the fix.

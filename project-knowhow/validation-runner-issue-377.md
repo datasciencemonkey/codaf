@@ -31,13 +31,13 @@ Code: `backend/codaf/validation/runner.py`. Tests: `tests/test_validation_runner
 - **A clean-up after a timed wait belongs in a `finally`.** The app can stop during that wait.
 
 ## Alerts in a renewal
-- The partner never sees that we check on a schedule, or that a validation runs out. The
-  record says `renewal`, `renewal_started` and `lapsed`; the API view says `repeated` (as the package
-  does), `new_check_started` and `time_to_check_again` (`api/validations.py`).
+- The partner is told that it is the yearly check, once, and never reads "renewal" (#531,
+  `yearly-check-issue-531.md`). The record says `renewal`, `renewal_started` and `lapsed`; the API view says `repeated`
+  (as the package does), `new_check_started` and `time_to_check_again` (`api/validations.py`).
 - After the rows of each pass, every open renewal is compared with the item statuses in the manifest of the last written package, not with statuses worked out again.
 - `no_longer_compliant`: the item is `failed` or `conflict` now and was neither then. An item the manifest does not have is new, so it raises nothing.
 - `needs_new_evidence`: the item was `verified`, no longer is, nothing is running, and a source that could prove it was read and answered `not_found`. No answer yet, or only an unusable one, raises nothing, or one uploaded diagram would ask for everything else at once. A reader that waits or failed before it got to the item holds the alert back.
-- The alert says what kind it is and which item. It holds no date and no schedule, and no text for the partner should add one.
+- The alert says what kind it is and which item. It holds no date.
 
 ## In the app
 - `ValidationRuntime` (`validation/startup.py`) builds the runner and runs it beside the server, in both builds. Its handlers need an https host: a test with a local http workspace must pass its own.
