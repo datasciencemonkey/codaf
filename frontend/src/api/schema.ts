@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:6d5e1aa4d6221f4750d5582a45ce96aa5b57a8b6491fb48f337d16e8357c3e07
+// shared/openapi.json sha256:27d31910a256f6add9a35cfbe604294009828de8e552297504da0e1ce017ea91
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -7600,9 +7600,14 @@ export interface components {
             field: string;
             /**
              * By Update
-             * @description An update of the app added or dropped something in it, and no value is different. False: a value is different, whoever changed it
+             * @description An update of the app added or dropped something in it, and no value is different, or only what hides_secret says. False: a value is different, whoever changed it
              */
             by_update: boolean;
+            /**
+             * Hides Secret
+             * @description All that is different: the app now hides what looks like a token in its reader's words
+             */
+            hides_secret: boolean | null;
         };
         /** PackageEarlierItemView */
         PackageEarlierItemView: {
@@ -7999,6 +8004,45 @@ export interface components {
              */
             answer: string | null;
         };
+        /** PackageSummaryLineView */
+        PackageSummaryLineView: {
+            /**
+             * Parts
+             * @description A sentence. Empty: only the list
+             */
+            parts: components["schemas"]["PackageSummaryPartView"][];
+            /**
+             * Under
+             * @description The list under it
+             */
+            under: components["schemas"]["PackageSummaryPartView"][][];
+            /**
+             * Fold
+             * @description The words on the fold that has the list. Null: no fold
+             */
+            fold: string | null;
+        };
+        /** PackageSummaryPartView */
+        PackageSummaryPartView: {
+            /** Text */
+            text: string;
+            /**
+             * Kind
+             * @description said: untrusted, the partner's words or the name of a file. Show it so that it cannot read as the app's words. name: from the checklist or the record
+             * @enum {string}
+             */
+            kind: "text" | "name" | "said" | "strong";
+        };
+        /**
+         * PackageSummaryRowView
+         * @description One row of the summary that is on top of the first page, word for word (#508).
+         */
+        PackageSummaryRowView: {
+            /** Title */
+            title: string;
+            /** Lines */
+            lines: components["schemas"]["PackageSummaryLineView"][];
+        };
         /**
          * PackageView
          * @description The package as it would be sent now.
@@ -8031,6 +8075,11 @@ export interface components {
              * @description The pages a Databricks engineer reads, in the order to read them. Null: a package from before it had any, or one whose pages this version cannot make again
              */
             pages: components["schemas"]["PackagePageView"][] | null;
+            /**
+             * Summary
+             * @description What a Databricks engineer reads first: the summary on the first page, from the same manifest. Null: a package whose first page has none
+             */
+            summary: components["schemas"]["PackageSummaryRowView"][] | null;
             /** Approved At */
             approved_at: string | null;
             /** Written At */

@@ -245,7 +245,10 @@ SECRET_SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
     )),
     # Labels that are also ordinary words (#510): what follows may not look like words either
     ("labelled_token", re.compile(
-        r"(?i:(?:token|secret|account[ _-]?key|shared[ _-]?access[ _-]?key)"
+        # Not where a list goes on, nor what guards a form: those are made up for each request
+        r"(?i:(?:(?<!page)(?<!page[_ -])(?<!next)(?<!next[_ -])(?<!cursor[_ -])"
+        r"(?<!continuation)(?<!continuation[_ -])(?<!csrf)(?<!csrf[_ -])(?<!xsrf)(?<!xsrf[_ -])"
+        r"token|secret|account[ _-]?key|shared[ _-]?access[ _-]?key)"
         r"[\"'`]?\s{0,5}[:=]{1,2}[*_]{0,2}\s{0,5}[\"'`]?|bearer\s{1,5})"
         r"(?P<value>[A-Za-z0-9+/=_.~-]{8,200})"
     )),

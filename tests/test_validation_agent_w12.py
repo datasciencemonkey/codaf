@@ -525,7 +525,7 @@ def test_the_agent_modules_name_only_what_reads() -> None:
                 named |= {alias.name for alias in node.names}
     assert named == {
         "record.list_validations", "record.get_validation", "runner.kick", "stage_and_next_step",
-        "_package_approved", "sent_path",
+        "_package_approved", "sent_path", "has_open_place",
     }
 
 

@@ -1,0 +1,136 @@
+"""The same bytes, removed and uploaded again, are the same file for a package's reader (#509)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import psycopg
+import pytest
+
+import test_validation_package_w7 as w7
+from codaf.validation import record
+from test_validation_package_w7 import OWNER, _add_file, _items, _manifest, _observe, _ready
+from test_validation_summary_508 import AGAINST, _said
+
+ITEM = "connected.oauth.u2m"
+AGAIN = "The file was removed, and the same file was uploaded again."
+SPOKE = ("Before, and it no longer counts: Document: <sign-in.pdf> spoke against People sign in"
+         f" with OAuth Must have, in check 1. {AGAIN} The same file is in this package")
+
+
+@pytest.fixture(autouse=True)
+def same_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Files whose id starts with "same" have the same contents."""
+    plain = w7._bytes
+    monkeypatch.setattr(
+        w7, "_bytes", lambda file_id: plain("same" if file_id.startswith("same") else file_id))
+
+
+async def _against(db: Any, vid: str, file_id: str, name: str = "sign-in.pdf") -> None:
+    """It speaks against the item, and is removed."""
+    await _add_file(db, vid, file_id, "other", name=name)
+    await _observe(db, vid, ITEM, "document", file_id, "contradicts")
+    await record.remove_file(db, vid, file_id, owner=OWNER)
+
+
+@pytest.mark.parametrize("next_check", [False, True])
+async def test_the_page_links_both_names_and_both_answers(
+    db_conn: psycopg.AsyncConnection, next_check: bool
+) -> None:
+    vid = await _ready(db_conn)
+    if next_check:  # removed as the copy that the new check has, or in the check before
+        await _against(db_conn, vid, "same1")
+        await record.open_resubmit(db_conn, vid, owner=OWNER)
+    else:
+        await _against(db_conn, vid, "same1")
+    await _add_file(db_conn, vid, "same2", "other", name="oauth-guide.pdf")
+    # Not compared yet: nothing is said for it
+    manifest, _ = await _manifest(db_conn, vid)
+    assert _said(manifest)[AGAINST] == (
+        f"{SPOKE} as <oauth-guide.pdf>. Now it has no answer about People sign in with OAuth.")
+    await _observe(db_conn, vid, ITEM, "document", "same2", "supports")
+
+    manifest, _ = await _manifest(db_conn, vid)
+    assert _said(manifest)[AGAINST] == (
+        f"{SPOKE} as <oauth-guide.pdf>. Now it shows People sign in with OAuth.")
+    assert manifest["withdrawn_files"] == []
+    (earlier,) = manifest["earlier_contradictions"]
+    assert (earlier["file_id"], earlier["name"]) == ("same2", "sign-in.pdf")
+    assert {"source": "document", "observation": "supports", "file_id": "same2"} in _items(
+        manifest)[ITEM]["evidence"]
+
+
+async def test_a_copy_that_was_removed_in_the_next_check_is_linked_too(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    vid = await _ready(db_conn)
+    await _add_file(db_conn, vid, "same1", "other", name="sign-in.pdf")
+    await _observe(db_conn, vid, ITEM, "document", "same1", "contradicts")
+    await record.open_resubmit(db_conn, vid, owner=OWNER)
+    now = await record.get_validation(db_conn, vid, owner=OWNER)
+    (copy,) = [f["file_id"] for f in now.files if f["name"] == "sign-in.pdf"]
+    await record.remove_file(db_conn, vid, copy, owner=OWNER)
+    await _add_file(db_conn, vid, "same2", "other", name="oauth-guide.pdf")
+    await _observe(db_conn, vid, ITEM, "document", "same2", "not_found")
+    assert _said((await _manifest(db_conn, vid))[0])[AGAINST] == (
+        f"{SPOKE} as <oauth-guide.pdf>. Now it does not show People sign in with OAuth.")
+
+
+async def test_other_bytes_keep_the_words_of_a_removed_file(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    vid = await _ready(db_conn)
+    await _against(db_conn, vid, "same1")
+    await _add_file(db_conn, vid, "other2", "other", name="sign-in.pdf")
+    await _observe(db_conn, vid, ITEM, "document", "other2", "supports")
+    manifest, _ = await _manifest(db_conn, vid)
+    assert _said(manifest)[AGAINST] == (
+        "Before, and it no longer counts: Document: <sign-in.pdf> (not in this package) spoke"
+        " against People sign in with OAuth Must have, in check 1. The file was removed.")
+    assert [f["file_id"] for f in manifest["withdrawn_files"]] == ["same1"]
+
+
+async def test_a_file_removed_by_mistake_is_told_of_calmly(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """Same name, same answer: it speaks against the item now, and nothing is said of the past."""
+    vid = await _ready(db_conn)
+    await _against(db_conn, vid, "same1")
+    await _add_file(db_conn, vid, "same2", "other", name="sign-in.pdf")
+    await _observe(db_conn, vid, ITEM, "document", "same2", "contradicts")
+    manifest, _ = await _manifest(db_conn, vid)
+    assert manifest["earlier_contradictions"] == manifest["withdrawn_files"] == []
+    assert _said(manifest)[AGAINST] == (
+        "Now: People sign in with OAuth Must have: Document: <sign-in.pdf>")
+
+
+async def test_it_says_how_often_the_same_file_was_tried(db_conn: psycopg.AsyncConnection) -> None:
+    vid = await _ready(db_conn)
+    await _against(db_conn, vid, "same1", "a.pdf")
+    await _against(db_conn, vid, "same2", "b.pdf")
+    await _add_file(db_conn, vid, "same3", "other", name="c.pdf")
+    await _observe(db_conn, vid, ITEM, "document", "same3", "supports")
+    (earlier,) = (await _manifest(db_conn, vid))[0]["earlier_contradictions"]
+    assert (earlier["name"], earlier["why"]) == (
+        "b.pdf", f"{AGAIN} It spoke against an item and was removed 2 times.")
+    # Removed once more, it is a withdrawn file like any other
+    await record.remove_file(db_conn, vid, "same3", owner=OWNER)
+    manifest, _ = await _manifest(db_conn, vid)
+    assert [f["name"] for f in manifest["withdrawn_files"]] == ["a.pdf", "b.pdf"]
+    assert manifest["earlier_contradictions"][0]["why"] == "The file was removed."
+
+
+async def test_each_removal_counts_once_across_checks(db_conn: psycopg.AsyncConnection) -> None:
+    """In the check before, in this one as the copy of it, and never one that was only copied."""
+    vid = await _ready(db_conn)
+    await _against(db_conn, vid, "same1")
+    await _add_file(db_conn, vid, "same2", "other", name="b.pdf")
+    await _observe(db_conn, vid, ITEM, "document", "same2", "contradicts")
+    await record.open_resubmit(db_conn, vid, owner=OWNER)
+    now = await record.get_validation(db_conn, vid, owner=OWNER)
+    (copy,) = [f["file_id"] for f in now.files if f["name"] == "b.pdf"]
+    await record.remove_file(db_conn, vid, copy, owner=OWNER)
+    await _add_file(db_conn, vid, "same3", "other", name="c.pdf")
+    await _observe(db_conn, vid, ITEM, "document", "same3", "supports")
+    (earlier,) = (await _manifest(db_conn, vid))[0]["earlier_contradictions"]
+    assert earlier["why"] == f"{AGAIN} It spoke against an item and was removed 2 times."

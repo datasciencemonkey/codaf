@@ -265,6 +265,8 @@ SECRETS = {
     "labelled_token": "access_" + "token = " + "Zq8fK2mPw9XcV7bN4tR1",
 }
 
+OPAQUE = "Zq8fK2mPw9XcV7bN4tR1"
+
 
 def test_there_is_a_made_up_secret_and_words_for_each_shape() -> None:
     names = [name for name, _ in file_checks.SECRET_SHAPES]
@@ -289,9 +291,6 @@ def test_a_text_file_with_a_secret_is_refused_by_its_kind(name: str, ending: str
 ], ids=lambda text: re.split("[:=]", text)[0])
 def test_a_password_is_known_by_its_label(text: str) -> None:
     assert file_checks.secret_in(f"Use {text} here") == "labelled_password"
-
-
-OPAQUE = "Zq8fK2mPw9XcV7bN4tR1"
 
 
 @pytest.mark.parametrize("text", [
@@ -343,6 +342,8 @@ ORDINARY = [
     "secret: kv-prod-db2/key1", "secret=scope1.key2", "token: base64url-encoded",
     "access token: M2M/OAuth2.0", "Bearer authentication/2.0 is used",
     "token = x7b2k9z4(user1)", "max_tokens: 4096", "AccountKey: rotated-every-90days",
+    f"page_token={OPAQUE}", f'"next_page_token": "{OPAQUE}"', f"nextPageToken: {OPAQUE}",
+    f"continuation_token = {OPAQUE}", f"csrf_token={OPAQUE}", f"X-CSRF-Token: {OPAQUE}",
     "PWD=/home/user1", "TOKEN=API_TOKEN_1",
 ]
 

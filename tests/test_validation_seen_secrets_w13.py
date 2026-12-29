@@ -13,7 +13,8 @@ from typing import Any
 
 import pytest
 
-from codaf.validation import package, record
+from codaf.api import validations
+from codaf.validation import agent_state, file_checks, package, readable, record
 from test_validation_file_checks_w7 import SECRETS, mp4, pdf
 from test_validation_file_routes_w7 import (  # noqa: F401 - fixtures
     OUTBOX,
@@ -88,8 +89,7 @@ async def test_a_token_in_a_point_of_a_clip_stops_the_package_whatever_is_made_o
         await owner.done()
     status, words = await _approve(owner)
     assert status == 409
-    for said in ("demo.mp4\u201d at 0:12", "a Databricks token", "upload the file again",
-                 "remove this one", "invalid"):
+    for said in ("demo.mp4\u201d at 0:12", "a Databricks token", package.IF_REAL):
         assert said in words
     assert await _seen(owner) == [("demo.mp4", 12, None, "a Databricks token", False)]
 
@@ -107,6 +107,8 @@ async def test_a_token_in_an_answer_about_a_file_stops_the_package(
     await _answers(owner, "diagram", ids["diagram"], labels=[TOKEN], page=None)
     await _answers(owner, "document", paper, labels=["Set-up", f"Use {TOKEN}"], page=3)
     pat = "a Databricks token"
+    # The words of a file with no pages can have a number too
+    await _answers(owner, "diagram", ids["diagram"], labels=[TOKEN], page=2)
     assert await _seen(owner) == [
         ("demo.mp4", None, None, pat, False), ("demo.mp4", 75, None, pat, False),
         ("diagram.png", None, None, pat, False), ("setup.pdf", None, 3, pat, False)]
@@ -135,6 +137,7 @@ async def test_a_token_seen_in_an_earlier_check_is_not_forgotten(
     await owner.ok("DELETE", f"/files/{(await _ids(owner))['demo']}")
     assert await _seen(owner) == []  # it is not in the package
     await owner.checked("demo", "again.mp4", mp4())
+    await owner.prove()
     assert [s[:2] for s in await _seen(owner)] == [("again.mp4", 5)]
 
 
@@ -184,15 +187,15 @@ async def test_the_partners_word_counts_for_one_place_of_one_file_and_can_be_tak
     assert [s[-1] for s in await _seen(owner)] == [False] * 3
 
 
-async def test_a_word_about_what_the_reader_no_longer_says_can_still_be_taken_back(
-    owner: Owner  # noqa: F811
+async def test_a_word_about_what_is_no_longer_found_can_still_be_taken_back(
+    owner: Owner, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
-    """The clip can be read again. The package still says what the partner said."""
+    """An update can know a kind better. The package still says what the partner said."""
     await owner.ready()
-    demo = (await _ids(owner))["demo"]
-    await record.propose_points(owner.pool, demo, [{**CLEAN, "evidence": TOKEN}])
+    await _answers(owner, "demo", (await _ids(owner))["demo"], moments=[
+        {"start_s": 12, "end_s": None, "what": "", "on_screen": TOKEN}])
     await _say(owner)
-    await record.propose_points(owner.pool, demo, [])
+    monkeypatch.setattr(package, "kinds_in", lambda _: [])
     assert [s[1:] for s in await _seen(owner)] == [(12, None, "a Databricks token", True)]
     await _say(owner, not_real=False)
     assert await _seen(owner) == []
@@ -235,6 +238,16 @@ async def test_an_approval_from_before_this_is_kept_and_stopped_at_sending(
         assert (await _approve(owner))[0] == 200
     view = await owner.ok("GET", "/package")
     assert (view["state"], view["approval_ended"]) == ("approved", None)
+    # The page, the list and the chat agent say the same, and not "send it"
+    async with owner.pool.connection() as conn:
+        state = await agent_state.read_state(
+            conn, owner=OWNER, settings=owner.app.state.settings, running=True)
+    (card,) = (await owner.client.get("/api/validations")).json()["validations"]
+    page = await owner.ok("GET", "")
+    assert state.told is not None and state.told["may_be_sent"] is False
+    words = {page["next_step"]["text"], card["next_step"]["text"], state.told["next_step"]["what"]}
+    assert (len(words), page["stage"], card["stage"], state.told["stage"]) == (1, *["review"] * 3)
+    assert words.pop().startswith("One of your files seems to show a password or a token.")
     assert [s["start_s"] for s in view["seen_secrets"]] == [12]
     reply = await owner.call("POST", "/package/send")
     assert reply.json()["detail"]["code"] == "secret_found"
@@ -242,5 +255,79 @@ async def test_an_approval_from_before_this_is_kept_and_stopped_at_sending(
     # The partner's word is new in the package, so that is what they approve again
     view = await _say(owner)
     assert (view["state"], view["approval_ended"]["changes"]) == (
-        "draft", [{"field": "partner_says_not_real", "by_update": False}])
+        "draft", [{"field": "partner_says_not_real", "by_update": False, "hides_secret": False}])
     await _sent(owner)
+
+
+async def test_an_approval_that_ends_because_the_app_now_hides_a_token_says_so(
+    owner: Owner, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """The reader's words had a token that an older version did not know."""
+    await owner.ready()
+    demo = (await _ids(owner))["demo"]
+    secret = SECRETS["labelled_token"]
+    await record.propose_points(owner.pool, demo, [{**CLEAN, "what": f"Shows {secret}"}])
+    point = (await owner.ok("GET", ""))["points"][0]
+    await owner.ok("PUT", f"/points/{point['point_id']}", {"state": "confirmed"})
+    await owner.prove()
+    with monkeypatch.context() as before:
+        old = tuple(s for s in file_checks.SECRET_SHAPES if s[0] != "labelled_token")
+        for module in (file_checks, package):
+            before.setattr(module, "SECRET_SHAPES", old)
+        assert (await _approve(owner))[0] == 200
+    view = await owner.ok("GET", "/package")
+    assert view["approval_ended"]["changes"] == [
+        {"field": "points", "by_update": True, "hides_secret": True}]
+    # Something else in the same part is not called that
+    await owner.ok("PUT", f"/points/{point['point_id']}", {"state": "confirmed", "title": "Mine"})
+    await owner.done()
+    (change,) = (await owner.ok("GET", "/package"))["approval_ended"]["changes"]
+    assert (change["by_update"], change["hides_secret"]) == (False, False)
+
+
+async def test_the_audit_says_which_way_it_was_answered_and_never_what_was_seen(
+    owner: Owner, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    await owner.ready()
+    demo = (await _ids(owner))["demo"]
+    await _answers(owner, "demo", demo, moments=[
+        {"start_s": 5, "end_s": None, "what": "", "on_screen": TOKEN}])
+    told: list[Any] = []
+    monkeypatch.setattr(validations, "emit_security_audit",
+                        lambda event, **given: told.append((event, given["details"])))
+    await _say(owner)
+    await _say(owner, not_real=False)
+    assert told == [("validation_seen_secret_answered", {
+        "validation_id": owner.vid, "file_id": demo, "answer": answer,
+    }) for answer in ("not_real", "taken_back")]
+
+
+async def test_the_page_for_databricks_says_that_it_is_the_partners_word(
+    owner: Owner  # noqa: F811
+) -> None:
+    await owner.ready()
+    paper = await owner.checked("other", "setup.pdf", pdf())
+    demo = (await _ids(owner))["demo"]
+    await _answers(owner, "document", paper, labels=[TOKEN], page=3)
+    await _answers(owner, "demo", demo, moments=[
+        {"start_s": 70 + n, "end_s": None, "what": "", "on_screen": TOKEN} for n in range(5)])
+    title = "Looks like a password or a token"
+    assert title not in [r["title"] for r in (await owner.ok("GET", "/package"))["summary"]]
+    for nth in range(6):
+        view = await _say(owner, nth)
+    (row,) = [r for r in view["summary"] if r["title"] == title]
+    line, fold = row["lines"]
+    said = "".join(p["text"] for p in line["parts"])
+    assert said.startswith(
+        "6. The app saw these in the files. The partner says that it is not a real one: demo.mp4 at"
+        " 1:10, like a Databricks token; demo.mp4 at 1:11")
+    assert (fold["fold"], len(fold["under"])) == ("and 2 more", 2)
+    assert "".join(p["text"] for p in fold["under"][1]) == (
+        "setup.pdf on or near page 3, like a Databricks token")
+    assert title in view["pages"][0]["html"] and TOKEN not in view["pages"][0]["html"]
+
+
+def test_the_page_has_words_for_every_kind() -> None:
+    """Its own, because they are on approved pages. A new kind needs a new layout only if the words
+    of an old one change."""
+    assert readable._LOOKS == file_checks.SECRET_WORDS

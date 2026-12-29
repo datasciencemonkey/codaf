@@ -94,6 +94,8 @@ class Snapshot:
     questions: Sequence[Row] = ()
     # Where the partner says that what looks like a token in a file is not a real one (#510)
     not_real: Sequence[Row] = ()
+    # What readers wrote about its files, in any check (``_texts_read``). Only once it can be sent
+    read_in_files: Sequence[Row] = ()
 
     @property
     def is_open(self) -> bool:
@@ -1369,8 +1371,8 @@ async def _snapshots(
         "SELECT * FROM codaf.validation_not_real WHERE validation_id = ANY(%s)"
         " ORDER BY sha256, start_s NULLS FIRST, page NULLS FIRST",
         ids,
-    ) if evidence else {}
-    return [
+    )
+    found = [
         _snapshot(
             v, c, facts.get(c["cycle_id"], []), files.get(c["cycle_id"], []),
             points.get(c["cycle_id"], []), observations.get(c["cycle_id"], []),
@@ -1382,6 +1384,41 @@ async def _snapshots(
         for v in validations
         if (c := cycles.get(v["validation_id"])) is not None
     ]
+    # Also for the list and the chat agent, so that all of them say the same (#510)
+    return [
+        replace(now, read_in_files=await _texts_read(conn, now.validation["validation_id"]))
+        if now.is_open and now.can_send else now for now in found
+    ]
+
+
+async def _texts_read(conn: psycopg.AsyncConnection, validation_id: str) -> list[Row]:
+    """All that readers ever wrote about a file of this validation, in any check, by the file's
+    contents: a new check copies a clip and not every answer about it, and a clip can be uploaded
+    twice. A row has the point, or the evidence of an answer. Not the words of the partner."""
+    points = await _all(
+        conn,
+        "SELECT f.sha256, p.* FROM codaf.validation_points p JOIN codaf.validation_files f"
+        " ON f.file_id = COALESCE(p.file_id, p.withdrawn_file_id)"
+        " JOIN codaf.validation_cycles c ON c.cycle_id = f.cycle_id"
+        " WHERE c.validation_id = %s AND p.source = 'demo'",
+        validation_id,
+    )
+    answers = await _all(
+        conn,
+        "SELECT DISTINCT f.sha256, f.media_type = 'application/pdf' AS has_pages, o.evidence"
+        " FROM codaf.validation_observations o"
+        " JOIN codaf.validation_files f ON f.file_id = o.subject"
+        " JOIN codaf.validation_cycles c ON c.cycle_id = f.cycle_id"
+        " WHERE c.validation_id = %s AND o.source = ANY(%s)",
+        validation_id, list(FILE_SOURCE.values()),
+    )
+    return [
+        {"sha256": p["sha256"], "has_pages": False, "evidence": None, "start_s": p["start_s"],
+         "texts": [
+             p["evidence_text"], p["reader_title"], p["reader_detail"],
+             *((p["title"], p["detail"]) if not was_edited(p) else ()),
+         ]} for p in points
+    ] + [{**a, "start_s": None, "texts": []} for a in answers]
 
 
 def _snapshot(
@@ -1538,48 +1575,12 @@ async def get_manifest(db: DbTarget, package_id: str, *, owner: str) -> dict[str
     return dict(row["manifest"])
 
 
-async def texts_read(db: DbTarget, validation_id: str, *, owner: str) -> list[Row]:
-    """All that readers ever wrote about a file of this validation, in any check, by the file's
-    contents: a new check copies a clip and not every answer about it, and a clip can be uploaded
-    twice. A row has the point, or the evidence of an answer. Not the words of the partner."""
-    async with _tx(db) as conn:
-        if await _one(
-            conn, "SELECT 1 AS yes FROM codaf.validations"
-            " WHERE validation_id = %s AND launched_by = %s", validation_id, owner,
-        ) is None:
-            raise RecordError("not_found")
-        points = await _all(
-            conn,
-            "SELECT f.sha256, p.* FROM codaf.validation_points p JOIN codaf.validation_files f"
-            " ON f.file_id = COALESCE(p.file_id, p.withdrawn_file_id)"
-            " JOIN codaf.validation_cycles c ON c.cycle_id = f.cycle_id"
-            " WHERE c.validation_id = %s AND p.source = 'demo'",
-            validation_id,
-        )
-        answers = await _all(
-            conn,
-            "SELECT DISTINCT f.sha256, o.evidence FROM codaf.validation_observations o"
-            " JOIN codaf.validation_files f ON f.file_id = o.subject"
-            " JOIN codaf.validation_cycles c ON c.cycle_id = f.cycle_id"
-            " WHERE c.validation_id = %s AND o.source = ANY(%s)",
-            validation_id, list(FILE_SOURCE.values()),
-        )
-    return [
-        {"sha256": p["sha256"], "evidence": None, "start_s": p["start_s"], "texts": [
-            p["evidence_text"], p["reader_title"], p["reader_detail"],
-            *((p["title"], p["detail"]) if not was_edited(p) else ()),
-        ]} for p in points
-    ] + [{**a, "start_s": None, "texts": []} for a in answers]
-
-
 async def keep_not_real(
     held: HeldForPackage, sha256: str, start_s: int | None, page: int | None,
     kinds: Sequence[str], *, not_real: bool,
 ) -> None:
     """The partner looked at this place of a file and says that it holds no real token, or takes
     that back. Together with what they said about it before."""
-    if not held.now.is_open:
-        raise RecordError("no_open_cycle")
     place = held.now.validation["validation_id"], sha256, start_s, page
     if not not_real:
         await held.conn.execute(

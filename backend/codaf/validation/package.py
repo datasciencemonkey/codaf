@@ -115,6 +115,13 @@ class SecretFound(RecordError):
         )
 
 
+# The screen says the same (``SeenSecrets.tsx``)
+IF_REAL: Final = (
+    "If it is real, make it invalid first, because others may have seen it. Then hide it, upload"
+    " the file again and remove the old one. Changing your words does not take it out of the file."
+)
+
+
 class SecretSeen(SecretFound):
     """A reader saw one in a file that would be sent (#510). Other words do not take it out of the
     file, so the way on is another file, or the partner's word that it is not a real one."""
@@ -123,10 +130,8 @@ class SecretSeen(SecretFound):
         RecordError.__init__(self, "secret_found")
         self.words = (
             f"{place} shows what looks like {looks_like}, so this package cannot be approved or"
-            " sent. Changing your words does not take it out of the file. Hide it, upload the file"
-            " again and remove this one. Make that token or password invalid too: others may"
-            " have seen it. If you looked and it is not a real one, say so in the list on this"
-            " page."
+            f" sent. {IF_REAL} If you looked and it is not a real one, say so in the list on this"
+            " screen."
         ) + (f" {more} more {'place is' if more == 1 else 'places are'} in the list."
              if more else "")
 
@@ -221,7 +226,9 @@ def _evidence(snapshot: Snapshot) -> tuple[dict[str, list[Row]], list[Row]]:
 
 
 def _withdrawn(snapshot: Snapshot) -> list[Row]:
-    """Files the partner removed after a reader found that they contradicted an item."""
+    """Files the partner removed after a reader found that they contradicted an item. Not one whose
+    bytes are in this package under any name: ``earlier_contradictions`` links the two (#509)."""
+    here = {f["sha256"] for f in shareable_files(snapshot)}
     against: dict[str, set[str]] = {}
     for o in snapshot.observations:
         if o["source"] in FILE_SOURCES and o["observation"] == "contradicts":
@@ -232,6 +239,7 @@ def _withdrawn(snapshot: Snapshot) -> list[Row]:
          "contradicted": sorted(against[f["file_id"]])}
         for f in snapshot.files
         if f["kind"] in SHAREABLE_KINDS and f["state"] == "removed" and f["file_id"] in against
+        and f["sha256"] not in here
     ]
 
 
@@ -252,8 +260,10 @@ def _earlier_contradictions(snapshot: Snapshot) -> list[Row]:
     for row, why in compared.no_longer_counts(snapshot):
         source, is_file = row["source"], row["source"] in FILE_SOURCES
         named = is_file and row["file_kind"] in SHAREABLE_KINDS
-        # A new check has a copy of each file, and the copy is what this package holds
-        copy = here.get(row["file_sha256"]) if row["check"] != snapshot.cycle["number"] else None
+        # The same bytes in this package: a new check has a copy of each file, and a removed one can
+        # have been uploaded again, with any name
+        is_other = row["check"] != snapshot.cycle["number"] or row["file_state"] == "removed"
+        copy = here.get(row["file_sha256"]) if is_other else None
         subject = "" if source == "log" else row["subject"]  # two searches are the same logs
         entry = grouped.setdefault((row["check"], source, subject, why), {
             "check": row["check"],
@@ -285,7 +295,7 @@ def _second(start_s: float | None) -> int | None:
 
 
 def _seen_texts(row: Row) -> Iterator[tuple[int | None, int | None, str]]:
-    """Every text of a row of ``record.texts_read``, with its second or its page."""
+    """Every text of a row of ``Snapshot.read_in_files``, with its second or its page."""
     for text in row["texts"]:
         if text:
             yield _second(row["start_s"]), None, text
@@ -296,17 +306,19 @@ def _seen_texts(row: Row) -> Iterator[tuple[int | None, int | None, str]]:
         for _, text in _texts(moment):
             yield _second(times["start_s"] if times else None), None, text
     page = evidence.get("page")
-    page = page if type(page) is int and 1 <= page < 2**31 else None
+    page = page if row["has_pages"] and type(page) is int and 1 <= page < 2**31 else None
     for _, text in _texts(evidence):
         yield None, page, text
 
 
-def seen_secrets(now: Snapshot, texts: list[Row]) -> list[Row]:
+def seen_secrets(now: Snapshot) -> list[Row]:
     """Each place in a file of this package where a reader wrote down what looks like a password or
     a token: the file, the second or the page, the kinds, and whether the partner said that it is
-    not a real one. Never the text. ``texts``: ``record.texts_read``."""
+    not a real one. Never the text. Nothing, as long as this cannot be sent anyway."""
+    if not now.is_open or not now.can_send or not (now.read_in_files or now.not_real):
+        return []
     seen: dict[tuple[str, int | None, int | None], dict[str, None]] = {}
-    for row in texts:
+    for row in now.read_in_files:
         for second, page, text in _seen_texts(row):
             for kind in kinds_in(text):
                 seen.setdefault((row["sha256"], second, page), {})[kind] = None
@@ -325,13 +337,13 @@ def seen_secrets(now: Snapshot, texts: list[Row]) -> list[Row]:
     ]
 
 
-async def look_in_files(db: record.DbTarget, now: Snapshot) -> list[Row]:
-    return seen_secrets(now, await record.texts_read(
-        db, now.validation["validation_id"], owner=now.validation["launched_by"]))
+def open_places(now: Snapshot) -> list[Row]:
+    """Those that still stop the approval and the send."""
+    return [s for s in seen_secrets(now) if not s["not_real"]]
 
 
-def refuse_seen(seen: list[Row]) -> None:
-    left = [s for s in seen if not s["not_real"]]
+def refuse_seen(now: Snapshot) -> None:
+    left = open_places(now)
     if not left:
         return
     first = left[0]
@@ -362,8 +374,12 @@ async def answer_seen(
         db, validation_id, owner=owner, private_override=private_override,
         outbox_override=outbox_override,
     ) as held:
+        if not held.now.is_open:
+            raise RecordError("no_open_cycle")
+        if not held.now.can_send:  # nothing is asked until then
+            raise CannotSend(held.now.stops)
         here = [
-            s for s in await look_in_files(held.conn, held.now)
+            s for s in seen_secrets(held.now)
             if (s["file_id"], s["start_s"], s["page"]) == (file_id, start_s, page)
         ]
         shown = [k for s in here for k in s["kinds"] if k in kinds]
@@ -533,7 +549,7 @@ def build_manifest(
         ]),
     }
     # Made from the rest of it. With their hashes in here, the approval is of the pages too (#450)
-    manifest["pages"] = readable.listed(manifest, _asked_in(manifest), layout)
+    manifest["pages"] = readable.listed(manifest, _terms(manifest), layout)
     return manifest, hashlib.sha256(canonical_json(manifest)).hexdigest()
 
 
@@ -542,17 +558,28 @@ def _is_typed(point: Row) -> bool:
     return point["source"] == "partner" or record.was_edited(point) is True
 
 
-def _asked_in(manifest: dict[str, Any]) -> dict[str, str]:
-    """The words of the questions, by their ids, from the manifest's own checklist. That version is
-    never edited, so an update does not change the pages of an approved package."""
+def _terms(manifest: dict[str, Any]) -> readable.Terms:
+    """What the manifest's own checklist says about its questions and items. That version is never
+    edited, so an update does not change the pages of an approved package."""
     with contextlib.suppress(LookupError, TypeError):
-        return {f.id: f.question for f in load_ref(manifest["checklist"]["id"])[0].facts}
-    return {}
+        checklist = load_ref(manifest["checklist"]["id"])[0]
+        return readable.Terms(
+            questions={f.id: f.question for f in checklist.facts},
+            applies_when={i.id: i.applies_when for i in checklist.items},
+            proof={i.id: i.proof for i in checklist.items},
+            is_draft=checklist.status == "draft",
+        )
+    return readable.Terms()
 
 
 def pages_of(manifest: dict[str, Any]) -> dict[str, str] | None:
     """The very pages that a manifest names, see ``readable.of``."""
-    return readable.of(manifest, _asked_in(manifest))
+    return readable.of(manifest, _terms(manifest))
+
+
+def summary_of(manifest: dict[str, Any]) -> list[Row] | None:
+    """The summary on the first of those pages, or None if it has none (#508)."""
+    return readable.summary_of(manifest, _terms(manifest))
 
 
 # --- What an approval still covers (#485) --------------------------------------------------------
@@ -590,6 +617,15 @@ def _in_both(value: Any, other: Any) -> Any:
     return value
 
 
+def _hides(value: Any) -> Any:
+    """The words of points, as this version sends them: with nothing that looks like a token."""
+    if isinstance(value, dict):
+        return {k: _hides(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_hides(v) for v in value]
+    return without_secrets(value) if isinstance(value, str) else value
+
+
 def changes(approved: dict[str, Any], manifest: dict[str, Any]) -> list[Row]:
     """The parts of the manifest that are not as they were approved.
 
@@ -597,9 +633,16 @@ def changes(approved: dict[str, Any], manifest: dict[str, Any]) -> list[Row]:
     version of the app can do. If it is false, a value is different: the partner or a check changed
     it, or an update did, which cannot be told apart. The pages are made from the other fields, so
     they are named only if they are new, or if nothing else is different.
+    ``hides_secret``: all that is different is that the reader's words for a point no longer show
+    what looks like a token. The app knows more of them since, so an update did that (#510).
     """
+    hidden = {
+        field for field in ("points", "left_out_points")
+        if field in approved and approved[field] != manifest.get(field) == _hides(approved[field])
+    }
     found = [
-        {"field": field, "by_update": field not in _SOMETIMES and (
+        {"field": field, **({"hides_secret": True} if field in hidden else {}),
+         "by_update": field in hidden or field not in _SOMETIMES and (
             field not in approved or field not in manifest
             or _in_both(approved[field], manifest[field])
             == _in_both(manifest[field], approved[field]))}
@@ -679,10 +722,9 @@ def _where(path: tuple[Any, ...], manifest: dict[str, Any], now: Snapshot) -> tu
 
 
 def _check(
-    now: Snapshot, approved_sha256: str, approved: dict[str, Any] | None, seen: list[Row]
+    now: Snapshot, approved_sha256: str, approved: dict[str, Any] | None
 ) -> dict[str, Any]:
     """The manifest, if it is the approved one and may leave. ``approve`` and ``send`` both ask.
-    ``seen``: from ``look_in_files``.
     ``approved``: the one from before, which counts if it is the one that was named."""
     if not now.is_open:
         raise RecordError("no_open_cycle")
@@ -702,7 +744,7 @@ def _check(
     )
     if sha256 != approved_sha256:
         raise RecordError("package_changed")
-    refuse_seen(seen)
+    refuse_seen(now)
     refuse_secrets(manifest, now)
     return manifest
 
@@ -744,8 +786,7 @@ async def approve(
         outbox_override=outbox_override,
     ) as held:
         manifest = _check(
-            held.now, manifest_sha256, await approved_manifest(held.conn, held.now),
-            await look_in_files(held.conn, held.now),
+            held.now, manifest_sha256, await approved_manifest(held.conn, held.now)
         )
         last = held.now.package
         if (
@@ -871,8 +912,7 @@ async def _ready_to_send(
     ):
         raise RecordError("package_changed")
     manifest = _check(
-        held.now, package["manifest_sha256"], await approved_manifest(held.conn, held.now),
-        await look_in_files(held.conn, held.now),
+        held.now, package["manifest_sha256"], await approved_manifest(held.conn, held.now)
     )
     if package["outbox_path"] not in (None, _outbox_path(held)):
         # An earlier try may have left a zip in the other outbox, and this row remembers it
