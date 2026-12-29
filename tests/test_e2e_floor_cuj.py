@@ -1428,39 +1428,58 @@ def _keeps_the_keyboard(page: Any, dialog: Any, opener: str) -> None:
 
 def _presses_reach_approve(ctx: Any, url: str) -> None:
     """Straight after the second page was opened and closed, at both sizes: Chrome keeps the frame
-    of a closed fold where it was, and it caught every press on what is there now (#450). In a tab
-    of its own, where the press is counted and approves nothing."""
-    page = ctx.new_page()
-    page.goto(url)
-    pages = page.get_by_role("region", name="The pages Databricks reads")
-    pages.wait_for()
-    # At a phone's width an open panel covers the page
-    fold = page.get_by_role("button", name="Collapse to the composer", exact=True)
-    if fold.is_visible():
-        fold.click()
-    page.evaluate("""() => {
-      window.__pressed = 0;
-      window.__count = (e) => {
-        if (!e.target.closest('button')?.textContent.includes('Approve this package')) return;
-        e.stopImmediatePropagation(); e.preventDefault(); window.__pressed += 1;
-      };
-      window.addEventListener('click', window.__count, true);
-    }""")
-    results = pages.get_by_text("the app's own results")
-    approve = page.get_by_role("button", name="Approve this package")
-    for number, (width, height) in enumerate([(390, 844), (1440, 900)] * 3, 1):
+    of a closed fold where it was, and it caught every press on what is there now (#450). In tabs
+    of their own, where the press is counted and approves nothing.
+
+    A tab for each size, never one that grows: the first page's frame is hidden on a phone, and for
+    a moment after it appears (gone within 50 ms) Chrome still sends presses to where it was before
+    the scroll. The press on the fold was lost there on a busy machine. Nobody resizes a window,
+    scrolls and presses that fast, and no wait is certain: two drawn frames were not enough."""
+    from playwright.sync_api import TimeoutError as Late
+
+    for width, height in ((390, 844), (1440, 900)):
+        page = ctx.new_page()
         page.set_viewport_size({"width": width, "height": height})
-        # No scroll between the fold and the press: Approve comes to where the frame was
-        approve.evaluate("e => scrollBy(0, e.getBoundingClientRect().top - innerHeight + 180)")
-        results.click()
-        pages.frame_locator("iframe").nth(1).get_by_text("Open this after").wait_for()
-        page.wait_for_timeout(300)  # until the frame is drawn, as for somebody who looks at it
-        results.click()
-        at = approve.bounding_box()
-        page.mouse.click(at["x"] + at["width"] / 2, at["y"] + at["height"] / 2)
-        assert page.evaluate("window.__pressed") == number, (width, number, at)
-        assert pages.locator("iframe").count() == 1
-    page.close()
+        page.goto(url)
+        pages = page.get_by_role("region", name="The pages Databricks reads")
+        pages.wait_for()
+        # At a phone's width an open panel covers the page
+        fold = page.get_by_role("button", name="Collapse to the composer", exact=True)
+        if fold.is_visible():
+            fold.click()
+        page.evaluate("""() => {
+          window.__pressed = 0;
+          window.__clicks = [];
+          window.__count = (e) => {
+            window.__clicks.push(e.target.textContent.slice(0, 40));
+            if (!e.target.closest('button')?.textContent.includes('Approve this package')) return;
+            e.stopImmediatePropagation(); e.preventDefault(); window.__pressed += 1;
+          };
+          window.addEventListener('click', window.__count, true);
+        }""")
+        results = pages.get_by_text("the app's own results")
+        approve = page.get_by_role("button", name="Approve this package")
+        for number in range(1, 4):
+            # No scroll between the fold and the press: Approve comes to where the frame was
+            approve.evaluate("e => scrollBy(0, e.getBoundingClientRect().top - innerHeight + 180)")
+            results.click()
+            try:
+                pages.frame_locator("iframe").nth(1).get_by_text("Open this after").wait_for()
+            except Late as late:
+                # Was the press lost (no click), or is the fold open and its frame empty?
+                state = pages.evaluate("""e => ({
+                  clicks: window.__clicks,
+                  folds: [...e.querySelectorAll('details')].map(
+                    d => ({open: d.open, frames: d.querySelectorAll('iframe').length})),
+                })""")
+                raise AssertionError(f"no second page: {(width, number)} {state}") from late
+            page.wait_for_timeout(300)  # until the frame is drawn, as for somebody who looks at it
+            results.click()
+            at = approve.bounding_box()
+            page.mouse.click(at["x"] + at["width"] / 2, at["y"] + at["height"] / 2)
+            assert page.evaluate("window.__pressed") == number, (width, number, at)
+            assert pages.locator("iframe").count() == 1
+        page.close()
 
 
 def _open_page(
