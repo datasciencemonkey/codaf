@@ -13,7 +13,10 @@ import psycopg
 import pytest
 
 import test_validation_package_w7 as w7
-from codaf.validation import record
+from codaf.validation import compared, record
+from codaf.validation.package import build_manifest
+from test_validation_handlers_w9 import Case, case, rig  # noqa: F401 - fixtures
+from test_validation_order_w9 import World
 from test_validation_package_w7 import OWNER, _add_file, _items, _manifest, _observe, _ready
 from test_validation_summary_508 import AGAINST, _said
 
@@ -140,3 +143,32 @@ async def test_each_removal_counts_once_across_checks(db_conn: psycopg.AsyncConn
     await _observe(db_conn, vid, ITEM, "document", "same3", "supports")
     (earlier,) = (await _manifest(db_conn, vid))[0]["earlier_contradictions"]
     assert earlier["why"] == f"{AGAIN} It spoke against an item and was removed 2 times."
+
+
+@pytest.mark.parametrize(("between", "name", "why"), [
+    ("a changed description", "second.png", compared._REWORDED), ("a year", "first.png", AGAIN)])
+async def test_a_real_upload_that_is_asked_again_still_names_the_first_answer(
+    case: Case, monkeypatch: pytest.MonkeyPatch, between: str, name: str, why: str  # noqa: F811
+) -> None:
+    """An upload takes over what is known since #533. After these two it is asked again all the
+    same, and the page has to say once what the first answer was."""
+    monkeypatch.undo()
+    world = World(case, monkeypatch, lambda item, _: "contradicts" if item == ITEM else "supports")
+    await case.open()
+    await record.confirm_expectations(case.db, case.vid, "It syncs", owner=OWNER)
+    fid = await world.upload("other", "sign-in", "first")
+    await world.settle()
+    await record.remove_file(case.db, case.vid, fid, owner=OWNER)
+    if between == "a year":
+        await record.mark_sent(case.db, (await case.now()).cycle["cycle_id"], owner=OWNER)
+        await case.sql("UPDATE codaf.validations SET next_check_at = NOW()")
+        await record.open_renewal(case.db, case.vid)
+    else:
+        await record.confirm_expectations(case.db, case.vid, "It copies tables", owner=OWNER)
+    world.says = lambda *_: "supports"
+    await world.upload("other", "sign-in", "second")
+    await world.settle()
+    now = await case.now()
+    assert {o["observation"] for o in compared.counting(now)} == {"supports"}
+    (left,) = build_manifest(now)[0]["earlier_contradictions"]
+    assert (left["name"], left["why"], [i["id"] for i in left["items"]]) == (name, why, [ITEM])

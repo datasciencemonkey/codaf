@@ -756,14 +756,24 @@ async def _take_over(conn: psycopg.AsyncConnection, now: Snapshot) -> bool:
         now = (await _snapshots(conn, [now.validation], evidence=False))[0]
     known = await _all(
         conn,
-        "SELECT o.*, f.sha256, c.number AS \"check\" FROM codaf.validation_observations o"
+        "SELECT o.*, f.sha256, f.kind AS file_kind, c.number AS \"check\""
+        " FROM codaf.validation_observations o"
         " JOIN codaf.validation_files f ON f.file_id = o.subject"
         " JOIN codaf.validation_cycles c ON c.cycle_id = o.cycle_id"
         " WHERE o.subject = ANY(%s) AND o.source = ANY(%s) AND o.observation <> 'unusable'"
         " ORDER BY o.observation_id",
         [f["file_id"] for f in uploads], list(FILE_SOURCE.values()),
     )
-    for answer, file_id, source, evidence in compared.from_same_bytes(now, known):
+    # A later check has a copy of the file, and no row that says so
+    read_again = {f["file_id"] for f in await _all(
+        conn,
+        "SELECT f.file_id FROM codaf.validation_files f WHERE f.cycle_id = %s AND EXISTS ("
+        "SELECT 1 FROM codaf.validation_files u JOIN codaf.validation_work w"
+        " ON w.input ->> 'file_id' = u.file_id WHERE u.volume_path = f.volume_path"
+        " AND w.kind = 'read_demo')",
+        now.cycle["cycle_id"],
+    )}
+    for answer, file_id, source, evidence in compared.from_same_bytes(now, known, read_again):
         changed = True
         await _copy_answer(
             conn, answer, now.cycle["cycle_id"], file_id, evidence, source=source)

@@ -139,6 +139,25 @@ class World:
         kinds = CLIPS if file["name"].endswith(".mp4") else ("other", "diagram")
         await self.upload(roll.choice(kinds), self.names[file["volume_path"]], "again")
 
+    async def another_set(self, roll: random.Random) -> None:
+        """Take back the moments of a demo, remove it, upload the same bytes, and answer its
+        moments otherwise."""
+        db, vid, now = self.case.db, self.case.vid, await self.case.now()
+        file = roll.choice([f for f in now.files if f["name"].endswith(".mp4")])
+        mine = [p["point_id"] for p in now.points
+                if p["file_id"] == file["file_id"] and p["state"] == "confirmed"]
+        with contextlib.suppress(record.RecordError):  # one with other words is not taken back
+            await record.answer_points(db, vid, state="proposed", point_ids=mine, owner=OWNER)
+        if file["state"] != "removed":
+            await record.remove_file(db, vid, file["file_id"], owner=OWNER)
+        fid = await self.upload("demo", self.names[file["volume_path"]], "another set")
+        await self.settle()
+        for p in (await self.case.now()).points:
+            if p["file_id"] == fid:
+                await record.update_point(
+                    db, vid, p["point_id"], state=roll.choice(("confirmed", "dismissed")),
+                    owner=OWNER)
+
     async def answer(self, value: bool, fact: str = FACT) -> None:
         await record.set_fact(
             self.case.db, self.case.vid, fact, value, "Tables only", owner=OWNER)
@@ -179,7 +198,20 @@ class World:
         assert {i for i, in live} == {
             w["work_id"] for w in now.work if now.is_open and compared.goes_on(now, w["input"])}
         read: list[tuple[str, str, str, str | None]] = []  # source, subject, what is read, agent
-        # A file that was here before keeps its first answer, also with other moments (#533)
+        # A file that was here before keeps its first answer (#533). Also with other moments, but
+        # only of a clip that was another file in between, or whose moments were read again
+        ways = {sha: (kinds, times) for sha, kinds, times in await self.case.sql(
+            "SELECT f.sha256, array_agg(DISTINCT f.kind), count(DISTINCT w.work_id)"
+            " FROM codaf.validation_files f JOIN codaf.validation_cycles c USING (cycle_id)"
+            " LEFT JOIN codaf.validation_work w ON w.kind = 'read_demo'"
+            " AND w.input ->> 'file_id' = f.file_id WHERE c.validation_id = %s GROUP BY 1",
+            self.case.vid)}
+        same_moments = {f["file_id"] for f in now.files if ways[f["sha256"]] == (["demo"], 1)}
+
+        def keeps(o: dict[str, Any], what: str | None) -> bool:
+            return o["item_id"] in compared.compared(now, o["source"], o["subject"]) and (
+                o["subject"] not in same_moments or o["evidence"]["read"] == what)
+
         first = {(o["item_id"], o["subject"]): o for o in now.observations
                  if o["observation"] != "unusable"}
         first = {key: o for key, o in first.items() if "from_file" in o["evidence"]}
@@ -200,7 +232,7 @@ class World:
             for source, subject, what, agent in read:
                 if any(source in group for group in r.item.proof):
                     kept = first.get((r.item.id, subject))
-                    if r.item.id not in compared.compared(now, source, subject):
+                    if kept and not keeps(kept, what):
                         kept = None  # another moment since, or everything is asked again
                     full.append(Observation(
                         len(full), r.item.id, source, subject,
@@ -216,10 +248,11 @@ class World:
                     full.append(Observation(len(full), r.item.id, "log", "",
                                             self.says(r.item.id, f"log {agent}"),
                                             {"user_agent": agent}))
+        reads = {(source, subject): what for source, subject, what, _ in read}
         # No answer yet, or the last one was about other moments
         last = {(o["item_id"], o["source"], "" if o["source"] == "log" else o["subject"],
                  o["evidence"].get("user_agent")): "what it was" if "from_file" in o["evidence"]
-                and o["item_id"] in compared.compared(now, o["source"], o["subject"])
+                and keeps(o, reads.get((o["source"], o["subject"])))
                 else None if "from_file" in o["evidence"] else o["evidence"].get("read")
                 for o in now.observations if o["observation"] != "unusable"
                 # A search of the check before counts, and is made again
@@ -227,7 +260,6 @@ class World:
                 and not o["evidence"].get("ask_again")}
         due = {r.item.id for r in now.results if r.status != "not_applicable"}
         proof = {r.item.id: r.item.proof for r in now.results}
-        reads = {(source, subject): what for source, subject, what, _ in read}
         missing = {
             (o.item_id, o.source, o.subject if o.source in FILE_SOURCES else None) for o in full
             if o.item_id in due and any(o.source in group for group in proof[o.item_id])
@@ -1031,7 +1063,7 @@ async def test_any_order_ends_like_comparing_everything_at_once(
     done: collections.Counter[str] = collections.Counter()
     for seed in range(SEEDS):
         roll, busy = random.Random(seed), asyncio.Lock()  # noqa: S311 - a test
-        world.points = roll.choice((0, 1, 1))
+        world.points = roll.choice((0, 1, 2))
         case.vid = await record.create_validation(
             case.db, partner_name="Acme", product_name=f"P{seed}", launched_by=OWNER)
         did: list[str] = []
@@ -1046,7 +1078,7 @@ async def test_any_order_ends_like_comparing_everything_at_once(
                 ("answer",) * 6 + ("upload",) * 3 + ("moment",) * 2
                 + ("type",) * 3 + ("again",) * 2 + (
                     "remove", "code", "logs", "points", "check", "words", "new check", "yearly",
-                    "points at once", "taken back"))
+                    "points at once", "another set") + ("taken back",) * 3)
             did.append(what)
             with contextlib.suppress(record.RecordError):  # such as an answer before a type
                 if what == "answer" and now.checklist and now.checklist.facts:
@@ -1058,6 +1090,10 @@ async def test_any_order_ends_like_comparing_everything_at_once(
                         roll.choice(("demo", "clip", "diagram", "other")), f"f{roll.random()}")
                 elif what == "again" and now.files:
                     await world.again(roll)
+                elif what == "another set" and when == "between" and any(  # it lets readers end
+                    f["name"].endswith(".mp4") for f in now.files
+                ):
+                    await world.another_set(roll)
                 elif what == "remove" and now.files:
                     fid = roll.choice(now.files)["file_id"]
                     await record.remove_file(case.db, case.vid, fid, owner=OWNER)
@@ -1131,7 +1167,8 @@ async def test_any_order_ends_like_comparing_everything_at_once(
                     await world.offered()
             # Seldom one after the other above, and each order can leave a point without a state
             await world.settle()
-            steps = ("points at once", "remove", "taken back", *(("words",) if small else ()))
+            steps = ("points at once", "remove", "taken back", "another set",
+                     *(("words",) if small else ()))
             for what in roll.sample(steps, len(steps)):
                 await change(what=what)
                 world.four_states(await case.now())
@@ -1189,7 +1226,7 @@ async def test_any_order_ends_like_comparing_everything_at_once(
             assert world.calls == before
         except AssertionError as error:
             raise AssertionError(f"seed {seed}: {did}\n{error}") from error
-    assert len(done) == 33 and min(done.values()) >= 1, done  # each change, at both times
+    assert len(done) == 34 and min(done.values()) >= 1, done  # each change, at both times
 
 
 async def test_no_order_clears_a_finding_by_uploading_the_same_bytes_again(
