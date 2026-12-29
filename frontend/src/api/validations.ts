@@ -55,6 +55,8 @@ export interface ValidationsApi {
   setFact(id: string, factId: string, value: boolean, reason?: string): Promise<ValidationView>;
   addPoint(id: string, body: Schemas["PointBody"]): Promise<ValidationView>;
   answerPoint(id: string, pointId: string, body: Schemas["PointAnswerBody"]): Promise<ValidationView>;
+  /** All of them or none. `proposed` takes a confirmation back. */
+  answerPoints(id: string, body: Schemas["PointAnswersBody"]): Promise<ValidationView>;
   setRepo(id: string, repo: string): Promise<ValidationView>;
   claim(id: string, itemId: string, words: string): Promise<ValidationView>;
   check(id: string): Promise<ValidationView>;
@@ -171,6 +173,7 @@ export function createValidationsApi(http: Http, session: SessionApi): Validatio
     setFact: (id, factId, value, reason) => write("PUT", at(id, `/facts/${enc(factId)}`), { value, reason: reason ?? null }),
     addPoint: (id, body) => write("POST", at(id, "/points"), body),
     answerPoint: (id, pointId, body) => write("PUT", at(id, `/points/${enc(pointId)}`), body),
+    answerPoints: (id, body) => write("PUT", at(id, "/points"), body),
     setRepo: (id, repo) => write("PUT", at(id, "/source"), { repo }),
     claim: (id, itemId, words) => write("POST", at(id, `/items/${enc(itemId)}/claim`), { words }),
     check: (id) => write("POST", at(id, "/check")),

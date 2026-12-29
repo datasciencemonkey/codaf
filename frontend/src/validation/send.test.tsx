@@ -491,10 +491,12 @@ describe("after a send", () => {
     await told();
     await press("Download the package");
     await waitFor(() => expect(files).toHaveLength(1));
-    const text = await new Promise((done) => {
-      const reader = new FileReader(); // jsdom's Blob has no text()
+    // A Blob of Node's fetch has text() and is not one for jsdom's FileReader; jsdom's own is the other way round
+    const file = files[0].file;
+    const text = "text" in file ? await file.text() : await new Promise((done) => {
+      const reader = new FileReader();
       reader.onload = () => done(reader.result);
-      reader.readAsText(files[0].file);
+      reader.readAsText(file);
     });
     expect([files[0].name, text]).toEqual(["validation-package.zip", ZIP]);
     // The one Lava goes on to the message
