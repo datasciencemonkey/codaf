@@ -3,6 +3,7 @@ nothing, a press stores all of the card or nothing, and it works with no talk an
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from dataclasses import replace
@@ -286,6 +287,16 @@ async def test_confirm_twice_is_one_plan(db_conn: Conn) -> None:
     # An answer that changed elsewhere since: the old card is no longer what is stored
     await record.set_fact(db_conn, vid, "uses_genie", True, owner=OWNER)
     await _refused("card_changed", store.confirm(db_conn, vid, card.digest, owner=OWNER))
+
+
+async def test_two_presses_at_the_same_moment_are_one(pool: Any) -> None:  # noqa: F811
+    vid = await record.create_validation(
+        pool, partner_name="Acme", product_name="Twice", launched_by=OWNER)
+    card = await _fill(pool, vid, _filled())
+    done = await asyncio.gather(*(
+        store.confirm(pool, vid, card.digest, owner=OWNER) for _ in range(3)))
+    assert sorted(done) == [False, False, True]
+    assert (await store.read(pool, vid, owner=OWNER)).plan_number == 1
 
 
 async def test_an_old_card_is_refused(db_conn: Conn, monkeypatch: pytest.MonkeyPatch) -> None:
