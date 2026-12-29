@@ -25,6 +25,7 @@ description: Second installs on a used database, and the deploy health check - h
 - The old version survives a failed upgrade only with **zero-downtime deployments** (always on for
   new apps, a switch under Settings > Compute for older ones). Otherwise the app stops.
 - A bundle's `config` takes only `command` and `env` (CLI 1.32 schema), so the health check cannot
-  be written in `databricks.yml`. Not tried live: whether a bundle deploy reads it from `app.yaml`.
+  be written in `databricks.yml`. A bundle deploy reads it from `app.yaml`: the
+  build log says "Waiting for healthcheck /api/health" and "Healthcheck passed" (2026-12-28, #460).
 - Tests that need a second role use their own database, not only their own role: `pg_dsn` is shared,
   and an `agentbricks` schema left by another test belongs to the superuser.
