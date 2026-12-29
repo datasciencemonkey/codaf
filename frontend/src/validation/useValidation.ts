@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useApi } from "../api/context";
 import type { ValidationsApi, ValidationView } from "../api/validations";
 import { ApiError } from "../api/views";
-import { draftOf, forgetDraft, keepDraft, useUnsaved, type Place } from "./unsaved";
+import { draftOf, forgetDraft, keepDraft, useUnsaved, whileSaving, type Place } from "./unsaved";
 
 /**
  * Live state for the validation screens (#379). No timers: a page reads when it opens, when the
@@ -131,7 +131,7 @@ export function useValidation(id: string): OpenValidation {
   const write = useCallback<Write>(
     async (change) => {
       try {
-        const next = await change(validations, id);
+        const next = await whileSaving(id, change(validations, id));
         put(next);
         return next;
       } catch (err) {
