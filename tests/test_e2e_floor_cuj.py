@@ -2102,8 +2102,10 @@ def _open_item(page: Any, group: str, title: str) -> Any:
     row = page.locator(f"[data-group={group}] .fp-val-check").filter(has_text=title)
     row.get_by_role("button", name=re.compile(f"^{title}")).click()
     # Its arrow turns, and halfway round it is wider than at rest, so nothing is measured till then
-    row.evaluate(
-        "e => Promise.allSettled(e.getAnimations({ subtree: true }).map((a) => a.finished))")
+    row.evaluate("""e => Promise.race([
+        Promise.allSettled(e.getAnimations({ subtree: true }).map((a) => a.finished)),
+        new Promise((over) => setTimeout(over, 2000)),
+    ])""")
     return row
 
 
@@ -2278,7 +2280,11 @@ def _answer_what_databricks_asked(
         assert "Your demo shows this" in place.inner_text()  # it came along
     else:
         page.get_by_text("2 questions that you copied in have no answer").first.wait_for()
+        page.wait_for_function("() => document.activeElement.id === 'val-next'")
         _open_stage(page, "Prove")
+        page.get_by_role("button", name="Show: Evidence found").click()
+        demo = _open_item(page, "found", "A recorded demo")
+        assert "Your demo shows this" in demo.inner_text()  # it came along
         place = page.get_by_role("region", name="Questions you copied in")
         place.get_by_role("button", name="Answer it").first.click()
     assert pasted.splitlines()[1] in place.inner_text()
@@ -2572,6 +2578,8 @@ def _check_validation_screens_379(
 ) -> None:
     """From nothing to a shorter checklist, one next step at a time. The page follows the
     background runner by itself."""
+    from playwright.sync_api import TimeoutError as Late
+
     for theme in THEMES:
         for name, size in views(VIEWS).items():
             readers.read.clear()
@@ -2669,7 +2677,10 @@ def _check_validation_screens_379(
             # review at once, and what is said about an item is said in its row under Prove
             goes_on = page.locator(".fp-val-desk-title").filter(
                 has_text=re.compile("^(Show more for this item|Read exactly what will be sent)"))
-            step_asks = goes_on.inner_text().startswith("Show more")
+            try:
+                step_asks = goes_on.inner_text().startswith("Show more")
+            except Late:
+                raise AssertionError(page.locator(".fp-val-desk-title").all_inner_texts()) from None
             if not step_asks:
                 _open_stage(page, "Prove")
             asked = page.get_by_role("region", name="Make your list shorter")
@@ -2735,12 +2746,12 @@ def _check_validation_screens_379(
             if step_asks:
                 again = re.compile("not compared with .* Check again")
                 page.get_by_role("heading", name=again).wait_for()
+            unsaved.wait_for()  # the item is shown and its form gone: the page has heard of it
             now_at, shown = page.evaluate(
                 "['[aria-current=step]', '[aria-pressed=true]'].map("
                 "s => document.querySelector('.fp-val-station-btn' + s).innerText)")
             assert (now_at[:6], shown[:5]) == ("Review", "Prove")
             assert why.input_value() == "It only reads."
-            unsaved.wait_for()
             _shot("unsaved")
             asked.get_by_role("button", name="Skip these").click()
             if not step_asks:  # the partner opened Prove, so it stays until they leave it
