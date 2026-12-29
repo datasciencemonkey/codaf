@@ -1363,8 +1363,9 @@ MIGRATION_V216_SQL: tuple[str, ...] = (
 
 MIGRATION_V217_SQL: tuple[str, ...] = (
     # #514: descriptions that were replaced, because an answer keeps only the hash of the one it was
-    # given with (`compared.text_key`). `verdicts`: by the hash of a later text, what the judge said
-    # of the change from this one to that one, so that nobody asks twice.
+    # given with (`compared.text_key`). Only as long as an answer that counts was given with it.
+    # `verdicts`: by a later text and the judge (`compared.verdict_key`), what that one said of the
+    # change from this text to that one, so that nobody asks twice.
     f"""
     CREATE TABLE IF NOT EXISTS codaf.validation_wordings (
         validation_id TEXT NOT NULL REFERENCES codaf.validations (validation_id),

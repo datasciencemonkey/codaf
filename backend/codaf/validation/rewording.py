@@ -8,7 +8,8 @@ Only a clear "small" keeps an answer. Unsure, an error, a timeout and no access 
 the same as no judge. The description is the partner's text: the judge gets it as data.
 
 The rules below are the ones that were tried on made-up pairs
-(``project-knowhow/small-edits-issue-514.md``). Try them again when you change a word of them.
+(``project-knowhow/small-edits-issue-514.md``). Try them again when you change a word of them, and
+raise ``compared.JUDGE_VERSION``.
 """
 
 from __future__ import annotations
@@ -28,7 +29,6 @@ from codaf.validation.gateway import UnusableAnswer, ask, quote_untrusted, text_
 logger = logging.getLogger(__name__)
 
 Verdict = Literal["small", "significant", "unsure"]
-JUDGE_MODEL: Final = "system.ai.claude-haiku-5-5"
 MAX_TOKENS: Final = 2000  # it thinks before some answers, and that counts too
 # The owner waits for this while the description is saved. 19 of 20 answers took under 2 seconds
 SECONDS = 10.0
@@ -64,7 +64,7 @@ async def judge(
     try:
         reply = await ask(
             [text_part(texts)], _Reply, host=host, token=token, transport=transport, once=True,
-            rules=_RULES, model=JUDGE_MODEL, max_tokens=MAX_TOKENS,
+            rules=_RULES, model=compared.JUDGE_MODEL, max_tokens=MAX_TOKENS,
         )
     except UnusableAnswer:
         return "unsure"
@@ -75,13 +75,15 @@ async def judge(
 async def judge_saved(
     connect: Callable[[], AbstractAsyncContextManager[Any]], validation_id: str, *, owner: str,
     ask: Callable[[str, str], Awaitable[Verdict]],
-) -> None:
+) -> bool:
     """Judge the description that was just saved against each text that settled answers were given
-    with, and keep what comes of it. No call if there is none, or if it is known already.
+    with, and keep what comes of it. No call if there is none, or if it is known already. Whether
+    there is a new verdict.
 
     It never raises: the text is saved, and without a verdict the answers are compared again. No
     connection is held while the model answers.
     """
+    kept = False
     try:
         async with connect() as db:
             now = await record.get_validation(db, validation_id, owner=owner)
@@ -91,6 +93,7 @@ async def judge_saved(
         after = now.validation["expectations"]
 
         async def one(key: str) -> None:
+            nonlocal kept
             try:
                 async with asyncio.timeout(SECONDS):
                     verdict = await ask(texts[key], after)
@@ -100,7 +103,8 @@ async def judge_saved(
             logger.info("a changed description was judged: %s", verdict)
             async with connect() as db:
                 await record.keep_verdict(
-                    db, validation_id, key, compared.text_key(after), verdict, owner=owner)
+                    db, validation_id, key, after, verdict, owner=owner)
+            kept = True
 
         async with asyncio.TaskGroup() as group:
             for key in keys:
@@ -108,3 +112,4 @@ async def judge_saved(
                     group.create_task(one(key))
     except Exception as error:  # noqa: BLE001 - as above
         logger.warning("a changed description was not judged: %s", type(error).__name__)
+    return kept
