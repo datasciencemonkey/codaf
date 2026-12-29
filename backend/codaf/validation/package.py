@@ -51,12 +51,11 @@ from codaf import __version__
 from codaf.validation import compared, readable, record, volumes
 from codaf.validation.checklist import load_ref
 from codaf.validation.file_checks import (
-    SECRET_SHAPES,
     SECRET_WORDS,
-    _is_placeholder,
     is_text,
     kinds_in,
     secret_in,
+    without_secrets,
 )
 from codaf.validation.gateway import (
     AuthExpired,
@@ -396,43 +395,6 @@ async def answer_seen(
             raise RecordError("not_found")
         sha256 = next(f["sha256"] for f in held.now.files if f["file_id"] == file_id)
         await record.keep_not_real(held, sha256, start_s, page, shown, not_real=not_real)
-
-
-TAKEN_OUT = "[a password or token was removed]"
-_REST_OF_TOKEN = re.compile(r"[A-Za-z0-9_+/=-]*")
-_REST_OF_PASSWORD = re.compile(r"[^\s\"'`,;@]*")
-_TO_THE_QUOTE = {q: re.compile(rf"(?:\\.|[^{q}\\])*", re.DOTALL) for q in "\"'`"}
-_END_OF_KEY = re.compile(r"-----END [A-Z0-9 ]{0,40}-----")
-
-
-def without_secrets(text: str | None) -> str | None:
-    """``text`` with fixed words for all that ``refuse_secrets`` would find in it.
-
-    For the reader's words, which the partner cannot edit. The reader may have copied a token from
-    the screen: then the file is refused, not the words (``refuse_seen``), and the words are sent
-    like this if the partner says that it is not a real one. What was typed is refused as it is.
-    """
-    if text is None:
-        return None
-    for name, pattern in SECRET_SHAPES:
-        kept, at = [], 0
-        for match in pattern.finditer(text):
-            if match.start() < at or _is_placeholder(name, match):
-                continue
-            labelled = "value" in pattern.groupindex
-            start, end = match.span("value" if labelled else 0)
-            if name == "private_key_pem":  # the pattern is only its first line
-                last = _END_OF_KEY.search(text, end)
-                end = last.end() if last else len(text)
-            else:  # a pattern can stop before the token does
-                rest = _REST_OF_PASSWORD if labelled else _REST_OF_TOKEN
-                if labelled and text[start - 1] in _TO_THE_QUOTE:  # it can have spaces
-                    rest, end = _TO_THE_QUOTE[text[start - 1]], start
-                end = max(end, found.end()) if (found := rest.match(text, end)) else end
-            kept += text[at:start], TAKEN_OUT
-            at = end
-        text = "".join(kept) + text[at:]
-    return TAKEN_OUT if secret_in(text) else text
 
 
 def canonical_json(manifest: dict[str, Any]) -> bytes:

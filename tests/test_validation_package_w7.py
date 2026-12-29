@@ -23,7 +23,7 @@ from psycopg_pool import AsyncConnectionPool
 
 import codaf
 from codaf.api.validations import stage_and_next_step
-from codaf.validation import compared, package, readable, record
+from codaf.validation import compared, file_checks, package, readable, record
 from codaf.validation.checklist import load_ref
 from codaf.validation.demo import MAX_POINTS
 from codaf.validation.gateway import AuthExpired, PermanentFailure, TemporaryFailure
@@ -714,7 +714,7 @@ async def test_a_secret_the_reader_copied_never_leaves_and_never_locks_the_partn
     assert hidden not in text
     for told in (sent["points"][0]["title"], sent["points"][1]["read_as"],
                  sent["left_out_points"][0]["read_as"]):
-        assert told.split()[0] in ("Reads", "Types", "Shows") and package.TAKEN_OUT in told
+        assert told.split()[0] in ("Reads", "Types", "Shows") and file_checks.TAKEN_OUT in told
     assert sent["partner_says_not_real"] == [
         {"file_id": "demo1", "start_s": at, "page": None, "kinds": [name]} for at in (1, 2, 3)]
 
@@ -731,12 +731,12 @@ async def test_the_partners_words_with_a_token_are_refused_also_when_they_reword
     # Answered before the app kept the reader's text: these can be the reader's, so the clip is
     # named, and these words cannot be changed any more
     await _run(pool, "UPDATE codaf.validation_points SET state = 'dismissed', reader_title = NULL")
-    assert (await _told(pool, vid))[1] == [(f"Uses {package.TAKEN_OUT}", None, 1.0)]
+    assert (await _told(pool, vid))[1] == [(f"Uses {file_checks.TAKEN_OUT}", None, 1.0)]
     assert isinstance(await _refused("secret_found", _approve(pool, vid)), package.SecretSeen)
 
 
 def test_all_of_a_secret_is_removed_and_the_words_around_it_stay() -> None:
-    pat, gone = SECRETS["databricks_pat"], package.TAKEN_OUT
+    pat, gone = SECRETS["databricks_pat"], file_checks.TAKEN_OUT
     placeholder = "Set token=" + "da" + "pi" + "0" * 32
     key = "-----BEGIN " + "PRIVATE KEY-----\nMIIEabc\nxyz9\n-----END " + "PRIVATE KEY-----"
     for text, left in {

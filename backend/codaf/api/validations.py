@@ -108,7 +108,7 @@ from codaf.validation import (
     rewording,
     volumes,
 )
-from codaf.validation.file_checks import MAX_BYTES, MAX_DEMO_SECONDS, secret_in
+from codaf.validation.file_checks import MAX_BYTES, MAX_DEMO_SECONDS, secret_in, without_secrets
 from codaf.validation.gateway import AuthExpired, GatewayError, TemporaryFailure
 from codaf.validation.log_checks import USER_AGENT_HELP
 from codaf.validation.record import RecordError, Row, Snapshot
@@ -189,7 +189,7 @@ def _one(value: Any, kind: type) -> Any:
 def _hidden(value: Any) -> str | None:
     """A reader's words without what looks like a password or a token: the page names the place
     (``package.seen_secrets``) and never the value (#525)."""
-    return package.without_secrets(_one(value, str))
+    return without_secrets(_one(value, str))
 
 
 def _moments(value: Any) -> list[MomentView]:
