@@ -1012,6 +1012,8 @@ class _Digest:
 
 
 class _DigestOf3(_Digest):
+    not_said = "The partner said nothing about"
+
     def __init__(self, manifest: Row, terms: Terms) -> None:
         super().__init__(manifest, terms)
         self.claims = {c["item_id"]: c for c in manifest["claims"]}
@@ -1034,7 +1036,7 @@ class _DigestOf3(_Digest):
             return [_t(". The partner says: "), *(_joined(nos) or [_t("that it does not apply")])]
         claim = self.claims.get(item["id"])
         if claim is None:
-            return [_t(". The partner said nothing about it")]
+            return [_t(f". {self.not_said} it")]
         first = f" (from check {claim['from_check']})" if "from_check" in claim else ""
         return [_t(". The partner says: "), _short(claim["words"]), *([_t(first)] if first else [])]
 
@@ -1069,7 +1071,10 @@ class _DigestOf3(_Digest):
             ])
         no_and_demo = [[
             _n(self.terms.questions.get(f["id"], f["id"])), _t(" The partner says No, because "),
-            _short(f["reason"]), _t(". The demo seems to show it: "),
+            _short(f["reason"]),
+            # A reason of ours, and most of theirs, end with a period
+            _t(f"{'' if str(f['reason']).endswith(('.', '!', '?')) else '.'}"
+               " The demo seems to show it: "),
             *self.place({"source": "demo", "file_id": f["file_id"]}),
             _t(f", at {_clock(f['start_s'])}"),
         ] for f in self.manifest["facts"] if "start_s" in f]
@@ -1081,8 +1086,8 @@ class _DigestOf3(_Digest):
             *_lines([_t("There is only the partner's word for:")], kinds["word"]),
             *_lines([_t("There is something, but not every kind of proof that is asked for:")],
                     kinds["part"]),
-            *_lines([_t("The partner said nothing about these, and the app found nothing that"
-                        " shows them:")], kinds["nothing"]),
+            *_lines([_t(f"{self.not_said} these, and the app found nothing that shows them:")],
+                    kinds["nothing"]),
             *_lines([_t("The app cannot check these, only Databricks can:")], for_databricks),
         ]
         return [*found, _line([_t(
@@ -1091,11 +1096,18 @@ class _DigestOf3(_Digest):
         )])]
 
 
+class _DigestOf4(_DigestOf3):
+    """The partner saw these in the list after the demo and left them open, so "said nothing" is
+    not true (#568)."""
+
+    not_said = "The partner has not said yes to"
+
+
 def summary(manifest: Row, terms: Terms, layout: int) -> list[Row]:
     """What matters, for the first screen of the page and for the owner before they approve: rows
     with a ``title`` and ``lines``. The texts are plain, not HTML. ``kind`` "said" is what the
     partner wrote or named: it is shown in a box, so that it never reads as the app's words."""
-    of_3 = _DigestOf3(manifest, terms)
+    of_3 = (_DigestOf4 if layout >= FIRST_WITH_NO_AND_DEMO else _DigestOf3)(manifest, terms)
     digest = _Digest(manifest, terms) if layout < 3 else of_3
     disputed, on_paper = digest.disputed(), digest.on_paper()
     if layout >= FIRST_WITH_NO_AND_DEMO and on_paper == [_NONE]:

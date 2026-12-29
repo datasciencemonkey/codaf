@@ -13,7 +13,8 @@ What counts as a yes or a no is in [`interview-bookkeeping-issue-568.md`](interv
   the idea of `unseen_digest`. A message or a new moment of the demo can change the card too, so the page has to
   read the interview again on `changed`.
 - **The same press again is a success that changes nothing.** A card looks different once it is stored (a line then says
-  "stored"), so the row keeps `confirmed_digest`. A change of an answer or the type clears it (`plan_number.answers_changed`).
+  "stored"), so the row keeps `confirmed_digest`. A change of an answer or the type clears it (`plan_number.answers_changed`), and
+  after a change of a name, the description or the User-Agent elsewhere it no longer counts (`base` is another one).
 - **What was changed elsewhere wins over the draft.** `base` is what was stored when the draft was saved last. A
   stored value that is another one now is newer. No clocks are compared: the draft's time is the app's, an answer's the
   database's.
@@ -26,14 +27,18 @@ What counts as a yes or a no is in [`interview-bookkeeping-issue-568.md`](interv
 ## The video and the partner disagree
 - The answer stands. `against_a_no` gives the clip and second for each No: from the talk (`shown_sha256`, `shown_at_s` with the
   answer), else from the words of the moments (`interview.demo_shows`). The second also finds it with no talk, and in a demo that comes later.
-- `demo_shows` looks for the thing's name (`NAMES`) in the title and detail of a moment. Not for the wide hints, and not in what was
-  read from the screen: the menu of the workspace names Jobs, Genie and Dashboards in every demo.
+- **Rather miss one than accuse an honest partner.** `demo_shows` has its own short table (`SHOWN`): Genie, Genie One, Lakebase, JDBC and
+  ODBC to Databricks, the Iceberg REST Catalog, metric views, OpenSharing or Delta Sharing. Each sentence of the title and detail with
+  the name has to be one of its plain forms, as a whole ("Genie answers a question about sales"). With names like "dashboard" or
+  "API", an ordinary demo gave six false lines. If it misses too much, add a form, not a word for "no".
+- It misses: every other question; other words ("opens Genie", "Genie in action"); a subject that is the product's name ("Acme connects to
+  Databricks with JDBC"); a sentence with a comma; and what is only written on the screen. The agent in the talk can still point to the moment.
 - A clip is kept by its contents: a new check has a copy with another id. A moment that the partner left out no longer counts.
 - The package has it in `facts` (`file_id`, `start_s`) from **layout 4** on. For an older approved layout `build_manifest` leaves it out,
   so an update ends no approval. The two names were in the manifest before, so the page's test of all fields needs no change.
 
 ## Accepted limits
 - `hear` keeps 8000 characters of a message, which is the longest the chat takes, and 40 messages. At that size one read takes about 0.8 seconds.
-- A message is cut between two words, then masked: half a token would not be found.
+- A message is masked, then cut: half a token would not be found. The cut is between two words if there is a space in the last 200 characters.
 - With a new check and a new type in one press, two checks are opened and the first is closed.
 - A User-Agent that is stored cannot be taken out on the card, only replaced.

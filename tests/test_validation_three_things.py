@@ -354,14 +354,14 @@ async def test_to_go_through_with_the_partner(db_conn: psycopg.AsyncConnection) 
         " <doc1.bin>, which speaks against it"
     ) in {d.partition(". It may not apply")[0] for d in disputed}
     assert any(d.startswith(
-        f"{title[conflict]} Must have. The partner said nothing about it. The app saw: Demo:"
+        f"{title[conflict]} Must have. The partner has not said yes to it. The app saw: Demo:"
         " <demo1.bin>, at 1:05 to 1:10, which speaks against it; Document: <doc1.bin>, which shows"
         " it") for d in disputed)
     (only,) = lines["There is only the partner's word for:"]
     assert only.startswith(
         f"{title[word]} Must have. The partner says: <People use OAuth>. The app saw nothing that"
         " shows it")
-    missing = lines["The partner said nothing about these, and the app found nothing that shows"
+    missing = lines["The partner has not said yes to these, and the app found nothing that shows"
                     " them:"]
     assert any(m.startswith(f"{title[nothing]} Must have") for m in missing)
     musts = ["Must have" in m for m in missing]

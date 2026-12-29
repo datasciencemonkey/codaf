@@ -111,11 +111,14 @@ def _clean(text: str | None) -> str | None:
 
 
 def _message(text: str) -> str:
-    """A message to keep. It is cut between two words: half a token would not be found."""
-    if len(text) > MAX_MESSAGE:
-        head = text[:MAX_MESSAGE]
-        text = head[:max(head.rfind(" "), head.rfind("\n"), 0)]
-    return _clean(text) or ""
+    """A message to keep. Masked before it is cut: half a token would not be found. The cut is
+    between two words, or a "nothing" could end as a "no", if there is a space close by."""
+    text = _clean(text) or ""
+    if len(text) <= MAX_MESSAGE:
+        return text
+    head = text[:MAX_MESSAGE]
+    end = max(head.rfind(" "), head.rfind("\n"))
+    return (head[:end] if end > MAX_MESSAGE - 200 else head).strip()
 
 
 def _clean_talk(talk: Talk) -> Talk:
@@ -314,10 +317,13 @@ async def _save(
     }
     names = ", ".join(row)
     await conn.execute(
-        f"INSERT INTO codaf.validation_interviews (validation_id, team_id, launched_by,"  # noqa: S608 - names from this file
+        f"INSERT INTO codaf.validation_interviews AS i (validation_id, team_id, launched_by,"  # noqa: S608 - names from this file
         f" factory_id, {names}) VALUES (%s, %s, %s, %s{', %s' * len(row)})"
         f" ON CONFLICT (validation_id) DO UPDATE SET"
-        f" {', '.join(f'{name} = EXCLUDED.{name}' for name in row)}, updated_at = NOW()",
+        f" {', '.join(f'{name} = EXCLUDED.{name}' for name in row)}, updated_at = NOW()"
+        # Something was changed elsewhere, so the card that was accepted is not what is stored
+        + ("" if "confirmed_digest" in row else ", confirmed_digest = CASE WHEN i.base"
+           " = EXCLUDED.base THEN i.confirmed_digest END"),
         (*(now.validation[k] for k in ("validation_id", "team_id", "launched_by", "factory_id")),
          *row.values()),
     )
@@ -432,7 +438,7 @@ async def confirm(
     async with record._tx(db) as conn:
         found = await _open(conn, validation_id, owner)
         now, interview, row = found.now, found.interview, found.row
-        if row is not None and digest == row["confirmed_digest"] and (
+        if row is not None and digest == row["confirmed_digest"] and row["base"] == _base(now) and (
             digest != interview.digest or not interview.changes
         ):
             return False  # it is stored. The card can look different since, as it says where from

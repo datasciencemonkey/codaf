@@ -28,8 +28,9 @@ from codaf.validation.interview_words import (
     FOLLOWS_YES,
     LIST_GROUPS,
     LIST_WORDS,
-    NAMES,
     ONE_OF,
+    SHOWN,
+    SWITCHED_OFF,
     half_no,
     hint_in,
     hints_at,
@@ -343,20 +344,24 @@ def _merge(
 
 
 def demo_shows(fact_id: str, points: Sequence[Row]) -> Row | None:
-    """The first moment of the demo that speaks of this very thing and does not say no to it.
-    ``points`` as for ``take``.
+    """The first moment of the demo that plainly shows this very thing. ``points`` as for ``take``.
 
-    By the names of the thing, not by its hints: those are wide on purpose. Not by what is written
-    on the screen either, where a menu names what nobody uses."""
-    if fact_id not in NAMES:
+    It stands against a partner's No, so it rather misses one: only a few names, each sentence with
+    the name has to be a form in ``SHOWN``, and no sentence of the moment may say no or maybe. Not
+    by what is written on the screen, where a menu names what nobody uses."""
+    if fact_id not in SHOWN:
         return None
+    name, shown = SHOWN[fact_id]
     for point in points:
         if point["state"] == "dismissed" or point["clip_withdrawn"] is not False or (
             point["file_id"] is None or point["start_s"] is None
         ):
             continue
-        if any(NAMES[fact_id].search(sentence) and not half_no(sentence, fact_id)
-               for name in ("title", "detail") for sentence in _message(_readable(point[name]))):
+        said = [s for part in ("title", "detail") for s in _message(_readable(point[part]))]
+        about = [s for s in said if name.search(s)]
+        if about and all(shown.fullmatch(s.strip(_EDGES)) for s in about) and not any(
+            half_no(s) or SWITCHED_OFF.search(s) for s in said
+        ):
             return point
     return None
 
