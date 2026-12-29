@@ -53,3 +53,5 @@ Code: `backend/codaf/validation/readable.py`, `build_manifest` in `package.py`. 
   got a white ground and the height of the frame. `styles.test.ts` now refuses a second rule for a class.
 - **Compare screenshots with a run of `main`**, not with other shots of your own branch: those all had the same fault.
 - The Chrome test's own scripts run in the frame too, and would fail there on `localStorage`: `_InTheAppOnly`.
+- **The summary on top of Review is the server's** (`PackageSummary.tsx`, #508). The Chrome journey compares its text with the
+  frame's. It says "the partner", as the page does, so one line says that this is the owner.

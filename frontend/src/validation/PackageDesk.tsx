@@ -8,6 +8,7 @@ import { MissingProof } from "./MissingProof";
 import { NewCheck } from "./NewCheck";
 import { changedParts, PackageContents, Stops, type Part } from "./PackageContents";
 import { PackagePages } from "./PackagePages";
+import { PackageSummary } from "./PackageSummary";
 import { usePage } from "./page";
 import { Go, Outcome, Panel } from "./parts";
 import { itemsBehind } from "./questions";
@@ -64,6 +65,7 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
     return (
       <div className="fp-val-review">
         <p className="fp-val-lede">This is what is in it.</p>
+        <PackageSummary rows={written.summary} />
         <PackageContents manifest={written.manifest} facts={view.facts} />
         <PackagePages pages={written.pages} named={written.manifest.pages !== null} />
       </div>
@@ -172,6 +174,7 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
       )}
       {changed.length > 0 && !stale && <p className="fp-val-took" role="status">This is the new version. The parts that changed are open and marked.</p>}
       {ended && <ApprovalEnded ended={ended} version={shown.manifest.app_version} />}
+      <PackageSummary rows={shown.summary} />
       <PackageContents key={shown.manifest_sha256} manifest={shown.manifest} facts={view.facts} changed={[...changed, ...partsSince(ended)]} />
       <PackagePages pages={shown.pages} named={shown.manifest.pages !== null} />
       {/* Sent already, and what was sent could not be read yet: all there is to do is to read it */}
@@ -232,7 +235,7 @@ export function SentPanel() {
   const { view: sent, error } = usePackage();
   return (
     <Panel title="What is in your package" note={view.sent_at ? `Written to your outbox ${new Date(view.sent_at).toLocaleString(undefined, { dateStyle: "long", timeStyle: "short" })}.` : undefined}>
-      {sent?.state === "written" && <><PackageContents manifest={sent.manifest} facts={view.facts} /><PackagePages pages={sent.pages} named={sent.manifest.pages !== null} /></>}
+      {sent?.state === "written" && <><PackageSummary rows={sent.summary} /><PackageContents manifest={sent.manifest} facts={view.facts} /><PackagePages pages={sent.pages} named={sent.manifest.pages !== null} /></>}
       <Outcome error={error} />
       <NewCheck />
     </Panel>
