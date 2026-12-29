@@ -34,9 +34,11 @@ a no only in one of a few fixed forms, about the thing's own narrow name, with n
   the whole reply is plain: "SQL, and one more that I forget" leaves them open.
 
 ## Notes that come again
-The agent can send all its notes in every turn. So an answer that exists changes only with words from this turn's message
-or with a moment of the demo, and an older note is passed over without a word. In one call the newest words win, whatever
-the order. A demo note that comes again does replace a "no" that the partner gave after it, so do not send those again.
+The agent can send all its notes in every turn. So an answer that exists changes only with words from this turn's message,
+and an older note is passed over without a word. In one call the newest words win, whatever the order.
+
+**The partner's own words win over the demo**, in every order. The demo fills only what the partner did not speak about, and
+what they say replaces it. The disagreement is not lost: the comparison after the talk looks at the demo and shows it.
 
 ## Traps
 - **A wrong "no" takes a requirement away without a word, a wrong "yes" does not.** So a doubt leaves a point open.

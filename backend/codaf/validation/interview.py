@@ -243,6 +243,12 @@ def _speaks_of(fact: str, text: str, names: Sequence[str | None]) -> bool:
     return any(names_it(fact, s) and not denies(fact, s) for s in found)
 
 
+def _is_the_partners(answer: Answer) -> bool:
+    """They said or chose it. An "unclear" without their words is only a doubt."""
+    doubt = answer.value == "unclear" and answer.source == "said" and answer.quote is None
+    return answer.source != "demo" and not doubt
+
+
 def _names_others(fact: str, found: _Found, names: Sequence[str | None]) -> bool:
     """Asked about several things, the whole reply is plainly about the others."""
     message = [with_we(s, names) for s in found.message]
@@ -264,7 +270,8 @@ def take(
     places = list(_places(talk, turn_id))
     names = (talk.draft.product_name, talk.draft.partner_name)
     now = places[0][1]
-    # For each answer of this call how old its words are, 0 for this turn's own message
+    # For each answer of this call how old its words are, 0 for this turn's own message. The
+    # partner is believed: their words win over the demo
     ages: dict[str, tuple[int, int]] = {}
     refused: list[Refused] = []
     for one in given:
@@ -273,14 +280,16 @@ def take(
             refused.append(Refused(fact, "unknown"))
             continue
         if one.point_id is not None:
-            age, found = 0, _in_the_moment(one, points)
+            if fact in before and _is_the_partners(before[fact]):
+                continue
+            age, found = len(places), _in_the_moment(one, points)  # behind all their words
         else:
             age, found = next(
                 ((i, _Found(source, *hit, answers=about))
                  for i, (source, text, about) in enumerate(places)
                  if (hit := _find(one.quote, text))), (0, None))
-        if found and age and fact in before:
-            continue  # the agent sent an old note again
+            if found and age and fact in before and before[fact].source != "demo":
+                continue  # the agent sent an old note again
         quote = (without_secrets(one.quote) or "").strip()
         code = _why_not(one, found, names)
         if code is None:
