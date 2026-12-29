@@ -298,7 +298,11 @@ def _in_full(
         "alerts": [
             {"what": _ALERTS.get(a["kind"], ""), "item_id": a["item_id"]} for a in now.alerts
         ],
-        "score": f"{now.score} of 100. It shows how much evidence is here and decides nothing.",
+        "score": (
+            f"{now.score.total} of 100. It shows how much evidence is here and decides nothing."
+        ),
+        "score_shown": now.score.shown,
+        "score_by_word": now.score.by_word,
         "items_with_evidence": f"{proven} of {counted}",
         "items_to_work_on": list(_items(now)),
         "points_in_the_demo": {

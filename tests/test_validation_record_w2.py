@@ -396,7 +396,7 @@ async def test_from_a_demo_to_a_confirmed_track_each_event_creates_its_work(
     assert live["read_diagram", "dia1"] == ["connected.diagram"]
     snap = await record.get_validation(db_conn, vid, owner=OWNER)
     assert snap.cycle["checklist"] == "connected_isv@1"
-    assert (snap.score, snap.can_send, snap.stops) == (0, False, ["score_too_low"])
+    assert (snap.score.total, snap.can_send, snap.stops) == (0, False, ["score_too_low"])
     assert (snap.checklist_changed, snap.validation["proposed_track"]) == (False, "connected_isv")
 
 
@@ -809,7 +809,7 @@ async def test_answers_are_stored_once_and_the_list_shows_progress(
 
         second, first = await record.list_validations(pool, owner=OWNER)
         assert (second.validation["product_name"], second.progress) == ("Second", (0, 0))
-        assert (first.progress, first.score) == ((1, 11), 10)
+        assert (first.progress, first.score.total) == ((1, 11), 10)
         assert first.score == (await record.get_validation(pool, vid, owner=OWNER)).score
 
         # Two requests at once take turns: one new cycle each, never two open ones

@@ -442,7 +442,7 @@ def build_manifest(
         # The hash of the file the statuses below were worked out with
         "checklist": {"id": checklist.ref, "sha256": snapshot.checklist_sha256}
         if checklist else None,
-        "score": snapshot.score,
+        "score": snapshot.score.shown,
         # Of what the code says below: an earlier check's, if the newest could not be looked up
         "commit_sha": snapshot.basis.commit_sha,
         "expectations": validation["expectations"],

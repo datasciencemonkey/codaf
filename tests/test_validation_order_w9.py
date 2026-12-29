@@ -286,7 +286,7 @@ class World:
         assert {i: got.get(i) for i in counts} == {i: want.get(i) for i in counts}
         assert [(r.item.id, r.status) for r in now.results] == [
             (r.item.id, r.status) for r in right]
-        assert now.score == score(right) and now.comparison is None
+        assert now.score.shown == score(right).shown and now.comparison is None
         return now
 
 
@@ -629,7 +629,7 @@ async def test_a_type_switched_back_before_the_old_row_ended_is_compared(
     monkeypatch.setattr(runner, "_move", moved)
     await runner.start()
     await world.settle()
-    assert (await world.check()).score > 0
+    assert (await world.check()).score.shown > 0
 
 
 @pytest.mark.parametrize("points", [0, 1])

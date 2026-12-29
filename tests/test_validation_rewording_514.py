@@ -480,7 +480,7 @@ async def test_an_answer_that_counts_again_keeps_its_verdict(edits: Edits) -> No
     await record.confirm_track(db, vid, "delta_sharing", owner=OWNER)
     await edits.settle()
     now = await edits.case.now()
-    assert _asked_otherwise(now) is None and edits.calls == calls and now.score
+    assert _asked_otherwise(now) is None and edits.calls == calls and now.score.shown
 
 
 async def test_the_verdicts_on_a_text_stay_when_the_text_goes(edits: Edits) -> None:

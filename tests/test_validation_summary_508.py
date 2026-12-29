@@ -176,7 +176,7 @@ async def answers(db: Any, vid: str | None = None) -> str:
 
 async def test_an_honest_strong_package_has_a_short_calm_summary(pool: Any) -> None:  # noqa: F811
     vid = await strong(pool)
-    assert (await _snap(pool, vid)).score == 100
+    assert (await _snap(pool, vid)).score.shown == 100
     said = _said((await _manifest(pool, vid))[0])
     assert list(said) == [OPEN, AGAINST, NOT_COMPARED, PAPER, "The checklist", OFF]
     assert said[OPEN].startswith("None.") and said[AGAINST] == "Nothing, now or before."
@@ -203,7 +203,7 @@ async def test_a_weak_honest_package_names_what_is_open(pool: Any) -> None:  # n
 
 async def test_a_no_that_the_evidence_is_about_is_marked(pool: Any) -> None:  # noqa: F811
     vid = await looks_better(pool)
-    assert (await _snap(pool, vid)).score == 100
+    assert (await _snap(pool, vid)).score.shown == 100
     said = _said((await _manifest(pool, vid))[0])
     assert said[OFF] == (
         "There is evidence about: Writes to managed tables by default. No to: Does the product load"

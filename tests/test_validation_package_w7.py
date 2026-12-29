@@ -162,7 +162,7 @@ async def test_the_manifest_holds_what_the_design_lists_and_nothing_private(
 
     snap = await record.get_validation(db_conn, vid, owner=OWNER)
     assert (manifest["score"], manifest["expectations"], manifest["commit_sha"]) == (
-        snap.score, "It copies tables.", COMMIT,
+        snap.score.shown, "It copies tables.", COMMIT,
     )
     assert manifest["checklist"] == {
         "id": "connected_isv@1", "sha256": snap.cycle["checklist_sha256"],
@@ -1002,11 +1002,11 @@ async def _score_59(db: AsyncConnectionPool, vid: str) -> None:
     for (item,) in await _run(
         db, "SELECT DISTINCT item_id FROM codaf.validation_observations ORDER BY 1"
     ):
-        if (await record.get_validation(db, vid, owner=OWNER)).score <= 59:
+        if (await record.get_validation(db, vid, owner=OWNER)).score.shown <= 59:
             break
         await _run(db, "DELETE FROM codaf.validation_observations WHERE item_id = %s", item)
     snap = await record.get_validation(db, vid, owner=OWNER)
-    assert (snap.score, snap.stops) == (59, ["score_too_low"])
+    assert (snap.score.shown, snap.stops) == (59, ["score_too_low"])
 
 
 BLOCKERS: dict[str, tuple[Callable[[AsyncConnectionPool, str], Awaitable[Any]], str]] = {

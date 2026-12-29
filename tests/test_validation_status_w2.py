@@ -10,6 +10,7 @@ from codaf.validation.status import (
     Basis,
     ItemResult,
     Observation,
+    Score,
     can_send,
     evaluate,
     score,
@@ -118,10 +119,47 @@ def test_score_weighs_must_pass_items_and_rounds_down() -> None:
         *((_results((s, True), ("verified", False)), 25)
           for s in ("conflict", "failed", "shown", "claimed", "unclear", "open")),
     ]
-    assert [score(results) for results, _ in table] == [want for _, want in table]
+    assert [score(results) for results, _ in table] == [Score(want, 0) for _, want in table]
     # Items the partner confirms never count, whatever their status
-    confirms = [ItemResult(_item((), **CONFIRMS), s, ()) for s in ("claimed", "open", "shown")]
-    assert score([*confirms, *_results(("verified", True))]) == 100
+    confirms = [ItemResult(_item((), **CONFIRMS), s, (), by_word=True)
+                for s in ("claimed", "open", "shown")]
+    assert score([*confirms, *_results(("verified", True))]) == Score(100, 0)
+
+
+def test_a_word_counts_half_whatever_was_found() -> None:
+    """#567: the partner is believed, also where something speaks against the item."""
+    basis = Basis({}, frozenset({"f1"}), COMMIT, UA)
+    for rows, status, want in [
+        ((), "claimed", Score(0, 50)),
+        ((("repo", COMMIT, "contradicts"),), "failed", Score(0, 50)),
+        ((("repo", COMMIT, "contradicts"), ("log", W1, "supports")), "conflict", Score(0, 50)),
+        ((("repo", COMMIT, "not_found"),), "claimed", Score(0, 50)),
+        ((("demo", "f1", "supports"),), "shown", Score(0, 50)),
+        ((("repo", COMMIT, "supports"),), "verified", Score(100, 0)),
+    ]:
+        (result,) = evaluate([_item()], _obs(*rows, CLAIM), basis)
+        assert (result.status, result.by_word, score([result])) == (status, True, want)
+        (without,) = evaluate([_item()], _obs(*rows), basis)
+        assert not without.by_word and score([without]).by_word == 0
+    # One of two kinds of proof is half already, so the word adds nothing
+    (half,) = evaluate(
+        [_item(AND, must_pass=False)], _obs(("document", "f1", "supports"), CLAIM), basis)
+    assert (half.status, score([half])) == ("partly", Score(50, 0))
+    # A word on an item that does not count is no word
+    for item in (_item(applies_when=("no",)), _item((), who="databricks", must_pass=False)):
+        (off,) = evaluate([item], _obs(CLAIM), dataclasses.replace(basis, facts={"no": False}))
+        assert not off.by_word and score([off]) == Score(0, 0)
+
+
+def test_the_two_parts_of_the_score_add_up() -> None:
+    """The whole is rounded once, and the word has the rest. Words alone give at most half."""
+    mixed = [*_results(("verified", False)),
+             *(dataclasses.replace(r, by_word=True) for r in _results(("claimed", False))),
+             *_results(("open", False))]
+    assert (score(mixed), score(mixed).total) == (Score(33, 17), 50)
+    words = [dataclasses.replace(r, by_word=True)
+             for r in _results(*[("claimed", True)] * 7, *[("failed", False)] * 4)]
+    assert score(words) == Score(0, 50)
 
 
 def test_can_send_names_everything_that_is_missing() -> None:
@@ -130,10 +168,10 @@ def test_can_send_names_everything_that_is_missing() -> None:
         "expectations_confirmed": True,
     }
     passing = _results(("verified", True), ("verified", True), ("open", True), ("failed", False))
-    assert score(passing) == 60
+    assert score(passing).shown == 60
     assert can_send(passing, **ready) == (True, [])
     below = _results(*[("verified", False)] * 59, *[("open", False)] * 41)
-    assert (score(below), can_send(below, **ready)) == (59, (False, ["score_too_low"]))
+    assert (score(below).shown, can_send(below, **ready)) == (59, (False, ["score_too_low"]))
     high = [("verified", True)] * 9
     assert can_send(_results(*high, ("failed", True)), **ready) == (False, ["must_pass_failed"])
     assert can_send(_results(*high, ("conflict", True)), **ready) == (
@@ -181,7 +219,7 @@ def test_an_item_that_applies_only_by_assumption_needs_the_answer_and_never_fail
     # Unanswered, it still counts in the score. One that is only not shown yet stops nothing
     assert stops({}, []) == ("open", ("yes", "asked", "asked_too"), [])
     unknown = evaluate([item], [], dataclasses.replace(basis, facts={}))
-    assert score([*high, *unknown]) == 90
+    assert score([*high, *unknown]).shown == 90
     # One the partner knows applies still fails the send, beside one that waits for an answer
     two = [*high, *evaluate([item], against, dataclasses.replace(basis, facts={})),
            *_results(("failed", True))]

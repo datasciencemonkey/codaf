@@ -246,7 +246,9 @@ def _progress(now: Snapshot, *, package_approved: bool = False) -> dict[str, Any
         "track": said["track"],
         "stage": stage,
         "next_step": next_step,
-        "score": now.score,
+        "score": now.score.total,
+        "score_shown": now.score.shown,
+        "score_by_word": now.score.by_word,
         "can_send": now.can_send and now.is_open,
         "items_verified": verified,
         "items_total": total,
@@ -326,7 +328,7 @@ def validation_view(
             ChecklistItemView(
                 item_id=r.item.id, title=r.item.title, why=r.item.why, ask=r.item.ask,
                 source_url=r.item.source_url, must_pass=r.item.must_pass, who=r.item.who,
-                status=r.status, applies_when=list(r.item.applies_when),
+                status=r.status, by_word=r.by_word, applies_when=list(r.item.applies_when),
                 unmet=[list(group) for group in r.unmet],
                 evidence=evidence.get(r.item.id, []),
             )
@@ -1407,7 +1409,7 @@ async def set_source(validation_id: Id, body: SourceBody, request: Request) -> V
 async def add_claim(
     validation_id: Id, item_id: Id, body: ClaimBody, request: Request
 ) -> ValidationView:
-    """What the partner says about an item. It earns no points; Databricks will check it."""
+    """What the partner says about an item. It earns half the points, marked as their word."""
     return await _write(request, record.add_claim, validation_id, item_id, body.words)
 
 

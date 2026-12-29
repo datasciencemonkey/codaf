@@ -35,7 +35,7 @@ from codaf.validation import compared
 from codaf.validation.checklist import Checklist, Item, current_version, load_checklist, load_ref
 from codaf.validation.compared import FILE_SOURCE as FILE_SOURCE
 from codaf.validation.file_checks import CLIP_ENDINGS, MAX_DEMO_SECONDS, kinds_in
-from codaf.validation.status import Basis, ItemResult, Observation, can_send, evaluate, score
+from codaf.validation.status import Basis, ItemResult, Observation, Score, can_send, evaluate, score
 
 Row = dict[str, Any]
 Event = Literal[
@@ -84,7 +84,7 @@ class Snapshot:
     package: Row | None  # the newest one approved in this cycle, without its manifest
     basis: Basis
     results: list[ItemResult]
-    score: int
+    score: Score
     can_send: bool
     stops: list[str]
     # The answers of the checks before this one, wherever one of them spoke against an item, with
@@ -919,7 +919,7 @@ async def add_questions(
 async def answer_question(
     db: DbTarget, validation_id: str, question_id: str, answer: str, *, owner: str
 ) -> None:
-    """The partner's answer, in their own words. It is sent, and earns no points."""
+    """The partner's answer, in their own words. It is sent. No points depend on it."""
     answer = _text("reply", answer, 4000)
     await _change_question(
         db, validation_id, question_id, "UPDATE codaf.validation_questions SET answer = %s",
@@ -1242,7 +1242,7 @@ async def set_source(
 async def add_claim(
     db: DbTarget, validation_id: str, item_id: str, words: str, *, owner: str
 ) -> None:
-    """Record what the partner says about an item. It never earns points."""
+    """Record what the partner says about an item. It earns half the points (``status.score``)."""
     words = _text("claim", words, 4000)
     async with _tx(db) as conn:
         _, cycle = await _lock_open(conn, validation_id, owner)
