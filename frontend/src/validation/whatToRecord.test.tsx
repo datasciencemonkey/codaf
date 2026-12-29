@@ -62,7 +62,11 @@ describe("before the first upload", () => {
     expect(desk().queryByRole("radiogroup")).toBeNull();
     expect(desk().getByRole("heading", { name: "Genie and agents" })).toBeTruthy();
     expect(desk().getByText(/open the link\.$/).textContent).toContain("Only a recording can show this.");
-    expect(desk().getByText(/is proven with your code or your logs/).textContent).toContain("A video cannot show everything.");
+    // Code and logs are named in one place, and right there it says that they are not needed
+    const others = desk().getByText(/^\d+ things a video cannot show$/).closest("details")!;
+    expect(others.textContent).toContain("You can share these later. You do not need to.With your code or your logs");
+    others.remove();
+    expect(document.querySelector(".fp-val-desk")!.textContent).not.toMatch(/your (code|logs)/);
 
     await press("Copy the list");
     const text = String(copied.mock.calls.at(-1)?.at(0));

@@ -19,9 +19,9 @@ function Kept() {
 
 /**
  * A new round of checking (#379): for newer code, or for changes after sending. It cannot be taken
- * back, so it says first what stays and what is looked at again. `primary`: it is the next step.
+ * back, so it says first what stays and what is looked at again.
  */
-export function NewCheck({ primary = false }: { primary?: boolean }) {
+export function NewCheck() {
   const { view, write } = usePage();
   const [asking, setAsking] = useState(false);
   const { busy, error, run } = useDoing();
@@ -36,7 +36,7 @@ export function NewCheck({ primary = false }: { primary?: boolean }) {
     const open = repo ? "Check my latest code" : "Start a new check";
     return (
       <div className="fp-val-row" ref={opener}>
-        {primary ? <Go type="button" primary onClick={() => setAsking(true)}>{open}</Go> : <button type="button" className="fp-val-quiet" onClick={() => setAsking(true)}>{open}</button>}
+        <button type="button" className="fp-val-quiet" onClick={() => setAsking(true)}>{open}</button>
       </div>
     );
   }
@@ -57,7 +57,7 @@ export function NewCheck({ primary = false }: { primary?: boolean }) {
       </p>
       <div className="fp-val-row fp-val-actions">
         <button ref={cancel} type="button" className="fp-text-btn" disabled={busy} onClick={close}>Cancel</button>
-        <Go type="button" primary={primary} busy={busy} busyLabel={all ? "Start a new check" : "Starting"} onClick={() => start(false)}>Start a new check</Go>
+        <Go type="button" primary={false} busy={busy} busyLabel={all ? "Start a new check" : "Starting"} onClick={() => start(false)}>Start a new check</Go>
         <button type="button" className="fp-val-quiet" disabled={busy} onClick={() => start(true)}>{busy && all ? "Starting" : "Check everything again"}</button>
       </div>
       <p className="fp-val-note">“Check everything again” also compares again what did not change. It takes longer. What was found before counts until it is compared again.</p>

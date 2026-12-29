@@ -77,11 +77,11 @@
   color: var(--ink-secondary);
 }
 
-/* ---------------------------------------------------------------- the five stages */
+/* ---------------------------------------------------------------- the four stages */
 
 .fp-val-track {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   margin: 0 0 var(--space-4);
   padding: 0;
   list-style: none;
@@ -1016,6 +1016,20 @@ span.fp-val-time {
   margin-top: var(--space-6);
 }
 
+.fp-val-desk-more {
+  display: block;
+  margin-top: var(--space-1);
+  font-size: 13px;
+  line-height: 20px;
+  letter-spacing: 0;
+  font-weight: 400;
+  color: var(--ink-secondary);
+}
+
+.fp-val-full {
+  margin-top: var(--space-6);
+}
+
 .fp-val-panel[tabindex] {
   scroll-margin-top: calc(var(--bar-h) + var(--space-4));
 }
@@ -1222,12 +1236,23 @@ span.fp-val-time {
   outline-offset: 2px;
 }
 
-.fp-val-took:empty {
+.fp-val-took:empty,
+.fp-val-older:empty {
   display: none;
 }
 
 .fp-val-took {
   font-weight: 500;
+}
+
+/* In sight wherever the item is that was saved: its group can be long */
+.fp-val-older {
+  position: sticky;
+  top: var(--bar-h);
+  z-index: 1;
+  padding: var(--space-2) 0;
+  font-weight: 500;
+  background: var(--canvas);
 }
 
 .fp-val-answer {
@@ -1253,8 +1278,39 @@ span.fp-val-time {
   font-variant-numeric: tabular-nums;
 }
 
-/* Where sending starts: a tick through the bar */
-.fp-val-meter-from {
+/* The part that rests on the partner's word: ruled, so that it is not told apart by a shade alone */
+.fp-val-meter-word {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: repeating-linear-gradient(135deg, var(--ink) 0 1.5px, transparent 1.5px 4px);
+}
+
+.fp-val-score-parts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+}
+
+.fp-val-score-parts > span::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: var(--space-2);
+  border: 1px solid var(--ink);
+}
+
+.fp-val-score-parts > [data-part="shown"]::before {
+  background: var(--ink);
+}
+
+.fp-val-score-parts > [data-part="word"]::before {
+  background: repeating-linear-gradient(135deg, var(--ink) 0 1.5px, transparent 1.5px 4px);
+}
+
+/* A good goal: a tick through the bar */
+.fp-val-meter-goal {
   position: absolute;
   top: -5px;
   bottom: -5px;
@@ -1427,18 +1483,6 @@ span.fp-val-time {
 
 .fp-val-page .fp-val-out-act .fp-confirm:not([data-armed]) .fp-confirm-btn {
   --fp-btn-border: var(--rule-strong);
-}
-
-/* The next step itself: the page's one Lava fill, until it asks to confirm */
-.fp-val-page .fp-val-out-act[data-main] .fp-confirm:not([data-armed]) .fp-confirm-btn {
-  min-height: 40px;
-  padding: 0 var(--space-4);
-  --fp-btn-bg: var(--accent);
-  --fp-btn-border: var(--accent);
-  --fp-btn-ink: var(--on-accent);
-  --fp-btn-ink-hover: var(--on-accent);
-  --fp-btn-bg-hover: var(--accent-hover);
-  --fp-btn-border-hover: var(--accent-hover);
 }
 
 .fp-val-moment {
@@ -2191,7 +2235,9 @@ span.fp-val-time {
 
 @media (forced-colors: active) {
   .fp-val-meter-fill,
-  .fp-val-meter-from,
+  .fp-val-meter-word,
+  .fp-val-score-parts > span::before,
+  .fp-val-meter-goal,
   .fp-val-node::after,
   .fp-val-pips > span[data-state="done"],
   .fp-val-yesno > label[data-on] {

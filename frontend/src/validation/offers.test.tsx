@@ -2,7 +2,7 @@ import { cleanup, configure, fireEvent, render, screen, waitFor, within } from "
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi, type FakeApi } from "../api/fake";
-import { noEvidence, type FakeValidation } from "../api/fake/validations.fake";
+import { type FakeValidation } from "../api/fake/validations.fake";
 import { FloorShell } from "../floor/FloorShell";
 
 // Whatever the step asks for, the page offers (#531). The server's half, that a note never takes the button's place and
@@ -26,14 +26,7 @@ async function open(scenario: "validations" | "validationWaits", id: string, cha
 /** Fails with the step's words if one of the presses they name is not on the page. */
 function offered() {
   const text = words();
-  if (/check again under Prove/i.test(text)) fireEvent.click(screen.getByRole("button", { name: /^Prove/ }));
-  if (/\bcheck again\b/i.test(text)) expect(pressable("Check again") || pressable("Check my logs"), text).toBe(true);
-  if (/check your logs/i.test(text)) {
-    const other = within(desk()).queryByRole("button", { name: "Use your logs" });
-    if (other) fireEvent.click(other);
-    expect(pressable("Check my logs"), text).toBe(true);
-  }
-  if (/check your latest code/i.test(text)) expect(pressable(/^(Check my latest code|Start a new check)$/), text).toBe(true);
+  if (/\bcheck again\b/i.test(text)) expect(pressable("Check again"), text).toBe(true);
   // Only the package of the newest check can be downloaded (#515)
   expect(pressable("Download the package"), text).toBe(/^(Your package was put in your outbox|You said that you told Databricks)/.test(text));
   if (/^Your package was put in your outbox/.test(text)) expect(pressable("I told them"), text).toBe(true);
@@ -60,8 +53,6 @@ it("has the press for every step there is", async () => {
   expect(asks).toBeGreaterThan(8);
 }, 30_000);
 
-const LOGS = { work_id: "w1", kind: "log_check" as const, file_id: null, updated_at: "2026-12-29T10:00:00Z", needs: null };
-
 it("offers no download in the next check, before it has a package of its own", async () => {
   await open("validations", "sent");
   offered();
@@ -71,25 +62,10 @@ it("offers no download in the next check, before it has a package of its own", a
   offered();
 });
 
-it("lets the logs be searched again when they speak against an item, also while they wait for others", async () => {
-  await open("validationWaits", "fixLogs", (v) => {
-    v.work = [{ ...LOGS, state: "waiting", waiting_for: "time", error_code: null, failed_items: null, tries_again_at: "2099-01-01T00:00:00Z" }];
-  });
-  expect(words()).toContain("then check your logs");
-  offered();
-  // Something from it was found, so nothing says that there is nothing
-  expect(desk().textContent).not.toContain("There is nothing from it in the logs yet");
-});
-
-it("has the button under Prove that the step for the package names, when only items could not be searched", async () => {
+it("has the reload that the review step names, when something waits for a new sign-in", async () => {
   await open("validationWaits", "gapPackage", (v) => {
-    const item = "connected.uc.managed_tables";
-    v.facts.writes_data = { value: true, reason: null, at: "2026-12-29T10:00:00Z" };
-    v.evidence[item] = [noEvidence({ answer: "not_found", file_id: "demo1" })];
-    v.notCompared = [{ source: "log", file_id: null, why: "No SQL warehouse was running.", item_ids: [item] }];
-    v.work = [{ ...LOGS, state: "failed", waiting_for: null, error_code: "warehouse_not_running", failed_items: [{ item_id: item, error_code: "warehouse_not_running" }], tries_again_at: null }];
-    v.code = "review_package";
-    v.says = ["you", "Read exactly what will be sent, then approve it. Your logs were not searched, because no SQL warehouse is running. If you can start one, check again under Prove first. Or go on: the package says that they were not searched."];
+    v.says = ["you", "Read exactly what will be sent, then approve it. Some of your evidence waits for a new sign-in. Reload the page, or go on."];
   });
   offered();
+  expect(pressable("Check again")).toBe(true); // what was not compared can be, too
 });

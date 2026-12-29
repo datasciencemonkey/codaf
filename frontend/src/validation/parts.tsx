@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
-import { NOT_READY, type ValidationStage } from "../api/validations";
+import { NOT_READY, type ValidationSummary } from "../api/validations";
 import type { ApiError } from "../api/views";
 import { MarkShape, type MarkKind } from "../floor/StateMark";
-import { STAGES } from "./words";
+import { STAGES, type Stage } from "./words";
 
 /**
  * Text someone else wrote: a model that watched the demo, or the partner. Always text nodes behind
@@ -90,10 +90,10 @@ export function Copy({ text, label = "Copy", primary = false }: { text: string; 
 }
 
 /**
- * The five stages, in order. Each is a button: the one in progress is where the page opens, and
+ * The four stages, in order. Each is a button: the one in progress is where the page opens, and
  * the others can be looked at any time without losing the next step above them.
  */
-export function StageTrack({ stage, shown, sent, onShow }: { stage: ValidationStage; shown: ValidationStage; sent: boolean; onShow(stage: ValidationStage): void }) {
+export function StageTrack({ stage, shown, sent, onShow }: { stage: Stage; shown: Stage; sent: boolean; onShow(stage: Stage): void }) {
   const now = STAGES.findIndex((s) => s.id === stage);
   return (
     <nav aria-label="Stages">
@@ -130,25 +130,27 @@ export function Panel({ title, note, action, ref, children }: { title: string; n
   );
 }
 
-/** Where 60 is. Below it nothing can be sent; above it a must-have item can still stop it. */
-export const SEND_FROM = 60;
+/** A goal and no gate (#567): anything can be sent with less. */
+export const GOAL = 60;
 
-export function Score({ score, brief = false }: { score: number; brief?: boolean }) {
+/** The score in its two parts: what is shown, and what the partner's word adds. An older server gives only the sum. */
+export function Score({ of, brief = false }: { of: Pick<ValidationSummary, "score" | "score_shown" | "score_by_word">; brief?: boolean }) {
+  const byWord = of.score_by_word ?? 0;
+  const shown = of.score_shown ?? of.score - byWord;
   return (
     <div className="fp-val-score" data-brief={brief || undefined}>
       <p>
-        Score <strong className="fp-val-score-n">{score}</strong> of 100
+        Score <strong className="fp-val-score-n">{of.score}</strong> of 100
       </p>
       <div className="fp-val-meter" aria-hidden="true">
-        <span className="fp-val-meter-fill" style={{ transform: `scaleX(${score / 100})` }} />
-        <span className="fp-val-meter-from" style={{ left: `${SEND_FROM}%` }} />
+        <span className="fp-val-meter-fill" style={{ transform: `scaleX(${shown / 100})` }} />
+        <span className="fp-val-meter-word" style={{ left: `${shown}%`, width: `${byWord}%` }} />
+        <span className="fp-val-meter-goal" style={{ left: `${GOAL}%` }} />
       </div>
-      {!brief && (
-        <p className="fp-val-note">
-          The mark is {SEND_FROM}, where you can send. The score shows how complete your evidence is. It is an incentive, never a pass:
-          a Databricks partner engineer decides.
-        </p>
-      )}
+      <p className="fp-val-note fp-val-score-parts">
+        <span data-part="shown">{shown} shown</span> <span data-part="word">{byWord} by your word</span>
+      </p>
+      {!brief && <p className="fp-val-note">{GOAL} is a good goal. You can send with less. A Databricks partner engineer decides.</p>}
     </div>
   );
 }

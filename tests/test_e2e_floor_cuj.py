@@ -113,7 +113,7 @@ import zipfile
 import zlib
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -2015,6 +2015,18 @@ _CLIP = zlib.decompress(base64.b64decode(
 ))
 
 
+# The count of a comparison that goes on, in the bar and in the heading. Both are read in one step:
+# the logs are not held, so the count can move between two reads, and the first one never comes back
+_THE_BAR_AND_THE_HEADING_AGREE_JS = """() => {
+    const desk = document.querySelector('.fp-val-desk');
+    const bar = desk?.querySelector('[role=progressbar][aria-label="Comparing your evidence"]');
+    if (!bar) return false;
+    const [done, total] = ['now', 'max'].map((v) => Number(bar.getAttribute(`aria-value${v}`)));
+    return 0 <= done && done < total
+        && desk.querySelector('h3').textContent.includes(`${done} of ${total} items done`);
+}"""
+
+
 class _Readers:
     """The readers behind the real runner (#377), without a model. Each waits until it is let go,
     so that the page can be seen while it waits."""
@@ -2080,9 +2092,45 @@ def _everything_was_shown(pg_dsn: str, *, but_one: bool = False) -> None:
                 )
 
 
-def _clear_what_speaks_against_an_item(page: Any, pg_dsn: str, shot: Callable[[str], None]) -> None:
-    """A diagram speaks against the diagram item (#439): the step names it, asks for another
-    diagram, and then removing the first one is the main action and clears the item."""
+def _open_the_checklist(page: Any) -> None:
+    """The app fills it in by itself, so it is behind one quiet link (#567)."""
+    page.get_by_role("button", name="See the full checklist").click()
+
+
+def _show_the_newest_package(page: Any) -> None:
+    """Work that ends in the background, such as the log search, can change the package again after
+    a press. So the button is pressed for as long as it comes back, until Approve is there."""
+    from playwright.sync_api import TimeoutError as Late
+
+    changed = page.get_by_role("button", name="Show what changed")
+    approve = page.get_by_role("button", name="Approve this package")
+    for _ in range(10):
+        changed.or_(approve).first.wait_for()
+        if approve.is_visible():
+            return
+        # It is gone when the page moved on to a wait in between: then there is nothing to press
+        with suppress(Late):
+            changed.click(timeout=2000)
+    raise AssertionError("The package changed after each of 10 presses")
+
+
+def _open_item(page: Any, group: str, title: str) -> Any:
+    """An item's own row in the checklist, opened."""
+    row = page.locator(f"[data-group={group}] .fp-val-check").filter(has_text=title)
+    row.get_by_role("button", name=re.compile(f"^{title}")).click()
+    # Its arrow turns, and halfway round it is wider than at rest, so nothing is measured till then
+    row.evaluate("""e => Promise.race([
+        Promise.allSettled(e.getAnimations({ subtree: true }).map((a) => a.finished)),
+        new Promise((over) => setTimeout(over, 2000)),
+    ])""")
+    return row
+
+
+def _clear_what_speaks_against_an_item(
+    page: Any, pg_dsn: str, shot: Callable[[str], None]
+) -> None:
+    """A diagram speaks against the diagram item (#439). No step is about it and it stops nothing
+    (#567): the item's row names the diagram, takes another one, and removes the first."""
 
     def said(name: str, answer: str) -> None:
         with psycopg.connect(pg_dsn, autocommit=True) as db:
@@ -2096,29 +2144,50 @@ def _clear_what_speaks_against_an_item(page: Any, pg_dsn: str, shot: Callable[[s
             )
         page.evaluate("window.dispatchEvent(new Event('focus'))")
 
-    desk = page.locator(".fp-val-desk")
+    # What the partner answered on this page is in the package after one press, and so is this
+    approve = page.get_by_role("button", name="Approve this package")
+    page.get_by_role("button", name="Show what changed").click()
+    approve.wait_for()
     said("plan.png", "contradicts")
-    page.get_by_role("heading", name=re.compile(
-        "^A file you uploaded speaks against this item: An architecture diagram")).wait_for()
-    desk.get_by_text("Your diagram speaks against this (plan.png).").wait_for()
-    assert "It is your only diagram" in desk.inner_text()
-    assert desk.get_by_role("button", name="Choose a recording").count() == 0
-    desk.get_by_role("button", name="Choose a diagram").wait_for()
+    page.get_by_role("button", name="Show what changed").click()
+    approve.wait_for()
+    assert approve.is_enabled()
+    group = page.locator("[data-group=fix]")
+    group.get_by_text("Nothing stops you from sending.").wait_for()
+    place = _open_item(page, "fix", "An architecture diagram")
+    place.get_by_role("button", name="Upload a diagram").click()
+    place.get_by_text("Your diagram speaks against this (plan.png).").wait_for()
+    assert "It is your only diagram" in place.inner_text()
+    assert place.get_by_role("button", name="Choose a recording").count() == 0
+    place.get_by_role("button", name="Choose a diagram").wait_for()
     shot("against")
-    desk.locator("input[type=file]").set_input_files(
+    place.locator("input[type=file]").set_input_files(
         {"name": "new-plan.png", "mimeType": "image/png", "buffer": png(chunk(b"tEXt", b"a\0b"))}
     )
     # Uploaded, checked and looked at by the real background work
-    page.wait_for_function(
-        "() => !document.querySelector('.fp-val-desk').innerText.includes('your only diagram')")
+    place.get_by_text("It is your only diagram").wait_for(state="detached")
     said("new-plan.png", "supports")
-    remove = desk.locator("[data-main]").get_by_role("button", name="Remove plan.png")
+    remove = place.get_by_role("button", name="Remove plan.png")
     remove.wait_for()
-    desk.get_by_text("Your diagram shows this (new-plan.png).").wait_for()
+    place.get_by_text("Your diagram shows this (new-plan.png).").wait_for()
     shot("remove")
     remove.click()
-    desk.get_by_role("button", name="Confirm remove").click()
-    page.get_by_role("heading", name=re.compile("^Show more for this item")).wait_for()
+    place.get_by_role("button", name="Confirm remove").click()
+    place.wait_for(state="detached")
+
+
+def _code_is_offered_and_not_asked_for(page: Any, shot: Callable[[str], None]) -> None:
+    """One quiet line under the checklist, and each form behind it says what happens (#567)."""
+    share = page.get_by_role("region", name="Your code and logs")
+    share.get_by_text("You do not need to.").wait_for()
+    assert share.get_by_role("textbox").count() == 0
+    share.get_by_role("button", name="Share your code").click()
+    share.get_by_text("only reads your code").wait_for()
+    share.scroll_into_view_if_needed()
+    shot("share-code")
+    share.get_by_role("button", name="Share your logs").click()
+    share.get_by_text("We look for Acme_Sync.").wait_for()
+    share.get_by_role("button", name="Share your logs").click()
 
 
 def _a_refused_file_is_named_in_the_step(
@@ -2172,8 +2241,8 @@ def _answer_the_question_an_item_depends_on(
     page: Any, pg_dsn: str, shot: Callable[[str], None]
 ) -> None:
     """The demo speaks against an item that is here only because the demo shows a sign-in
-    (#455): the step asks the question, a no with its reason takes the item away, and the step goes
-    on. What spoke against it stays in the package, under the item."""
+    (#455): the item's own row asks the question, and a no with its reason takes the item away.
+    What spoke against it stays in the package, under the item."""
     question = "Do people sign in to Databricks through the product?"
     with psycopg.connect(pg_dsn, autocommit=True) as db:
         db.execute(
@@ -2185,23 +2254,19 @@ def _answer_the_question_an_item_depends_on(
             " FROM codaf.validation_files WHERE kind = 'demo' AND state = 'checked'"
         )
     page.evaluate("window.dispatchEvent(new Event('focus'))")
-    page.get_by_role("heading", name=f"Answer this first: {question}").wait_for()
-    desk = page.locator(".fp-val-desk")
-    desk.get_by_text("So the app took it as a yes.").wait_for()
-    # Its group below was being worked on, and leaves it to the step
-    asked = page.locator("[role=radiogroup]").filter(has_text=question)
-    assert asked.count() == 1
-    assert "Evidence speaks against it" not in page.locator("main").inner_text()
-    assert desk.get_by_role("button", name=re.compile("^(Remove|Choose)")).count() == 0
-    desk.get_by_role("radiogroup", name=question).get_by_role("radio", name="No").check()
+    place = _open_item(page, "ask", "People sign in with OAuth")
+    assert "Evidence speaks against it" not in place.inner_text()
+    place.get_by_text("So the app took it as a yes.").wait_for()
+    assert place.get_by_role("button", name=re.compile("^(Remove|Choose)")).count() == 0
+    place.get_by_role("radiogroup", name=question).get_by_role("radio", name="No").check()
     # The pointer is still on it, and the choice can be read
-    ink, ground = desk.locator(".fp-val-yesno > label[data-on]").evaluate(
+    ink, ground = place.locator(".fp-val-yesno > label[data-on]").evaluate(
         "e => [getComputedStyle(e).color, getComputedStyle(e).backgroundColor]")
     assert ink != ground and ground == page.evaluate("getComputedStyle(document.body).color")
-    desk.get_by_role("textbox", name=re.compile("^Why not")).fill("Only a service signs in.")
+    place.get_by_role("textbox", name=re.compile("^Why not")).fill("Only a service signs in.")
     shot("question")
-    desk.get_by_role("button", name="Save my answer").click()
-    page.get_by_role("heading", name=re.compile("^Show more for this item")).wait_for()
+    place.get_by_role("button", name="Save my answer").click()
+    place.wait_for(state="detached")
     page.get_by_role("button", name="Show: Does not apply").click()
     page.locator("[data-group=out]").get_by_text("People sign in with OAuth").wait_for()
 
@@ -2210,7 +2275,8 @@ def _answer_what_databricks_asked(
     page: Any, pg_dsn: str, files_api: FilesApi, shot: Callable[[str], None]
 ) -> None:
     """From sent, through a question that the partner copies in, to a second package that names it
-    (#451). The files and the answers about them come along, so no reader is asked again."""
+    (#451). The files and the answers about them come along, so no reader is asked again.
+    The questions are what the page then shows, and the review says that one has no answer yet."""
     outbox = "/Volumes/main/partyfact/partyfact_outbox"
     first = set(files_api.within(outbox))
     panel = page.get_by_role("region", name="Databricks asked for something")
@@ -2224,26 +2290,33 @@ def _answer_what_databricks_asked(
         label="Not about one item")
     shot("asked")
     panel.get_by_role("button", name="Open a new check on it").click()
-    desk = page.locator(".fp-val-desk")
-    page.get_by_role("heading", name=re.compile(
-        "^Answer the question you copied in from Databricks. It is about this item: A recorded"
-        " demo\\."
-    )).wait_for()
-    page.wait_for_function("() => document.activeElement.id === 'val-next'")
-    assert pasted.splitlines()[1] in desk.inner_text()
-    assert desk.locator("img").count() == 0 and page.evaluate("window.__xss") is None
-    assert "Your demo shows this" in desk.inner_text()  # it came along
+    place = page.get_by_role("region", name="Questions you copied in")
+    page.wait_for_function(
+        "() => document.activeElement.getAttribute('aria-label') === 'Questions you copied in'")
+    page.get_by_role("heading", name=re.compile("has no answer yet\\.$")).wait_for()
+    fold = page.get_by_role("region", name="What would help most")
+    fold.get_by_text("2 copied questions have no answer yet.").wait_for()
+    page.get_by_role("button", name="Show: Evidence found").click()
+    demo = _open_item(page, "found", "A recorded demo")
+    assert "Your demo shows this" in demo.inner_text()  # it came along
+    place.get_by_role("button", name="Answer it").first.click()
+    assert pasted.splitlines()[1] in place.inner_text()
+    assert place.locator("img").count() == 0 and page.evaluate("window.__xss") is None
     shot("copied")
-    answer = desk.get_by_role("textbox", name="Your answer to Databricks")
+    answer = place.get_by_role("textbox", name="Your answer to Databricks")
     answer.fill("With OAuth, at 0:06.")
-    desk.get_by_role("button", name="Save the answer").click()
-    desk.get_by_text("Question 2 of 2").wait_for()
+    place.get_by_role("button", name="Save the answer").click()
+    place.get_by_role("button", name="Change the answer").wait_for()
+    place.get_by_role("button", name="Answer it").click()
     answer.fill("All of them.")
-    desk.get_by_role("button", name="Save the answer").click()
-    # The logs are searched again before anything can be approved
-    page.get_by_role("button", name="Approve this package").wait_for()
-    page.get_by_text("Your checklist, files and answers").click()
-    page.locator("[data-part=asked] > summary").click()
+    place.get_by_role("button", name="Save the answer").click()
+    place.get_by_role("button", name="Change the answer").nth(1).wait_for()
+    # The package was on screen all the time, so what changed in it is shown by a press
+    _show_the_newest_package(page)
+    # A second press marks only what changed since the first one, so the part can be closed again
+    page.evaluate("""() => { for (let e = document.querySelector('[data-part=asked]'); e;
+        e = e.parentElement.closest('details')) e.open = true; }""")
+    page.locator("[data-part=asked]").get_by_text("With OAuth, at 0:06.").wait_for()
     told = page.locator("[data-part=asked]").inner_text()
     assert "With OAuth, at 0:06." in told and "Copied in after check 1" in told
     # What was brought along says so, and the page for the engineer has the question (#450)
@@ -2382,13 +2455,26 @@ def _the_fullest_review_fits(page: Any, pg_dsn: str, shot: Any) -> None:
         say.click()
         found.get_by_role("button", name=re.compile("^Take that back")).wait_for()
         approve = page.get_by_role("button", name="Approve this package")
+        db.execute(
+            "INSERT INTO codaf.validation_questions (cycle_id, question_id, team_id, launched_by,"
+            " checklist, words, after_check) SELECT cycle_id, 'cuj', team_id, launched_by,"
+            " 'connected_isv@1', 'Which regions?', 1"
+            " FROM codaf.validation_cycles")
         page.reload()  # what is answered is folded for whoever comes to it anew
         approve.wait_for()
         assert not found.get_by_role("button", name=re.compile("^Take that back")).is_visible()
+        # Also with the most that the server says in this step (#567)
+        page.locator("#val-next > span").evaluate(
+            "(e, words) => { e.lastChild.data = words }",
+            "Some of your evidence is not compared yet. The app tries again by itself within 15"
+            " minutes. You can wait, or go on. A question you copied in from Databricks has no"
+            " answer yet.")
+        page.get_by_text("1 copied question has no answer yet.").wait_for()
         _within_two_screens(page, approve)
         shot("full")
         db.execute(put, (words, point))
         db.execute("DELETE FROM codaf.validation_not_real")
+        db.execute("DELETE FROM codaf.validation_questions")
     page.reload()
     approve.wait_for()
     assert found.count() == 0
@@ -2458,7 +2544,7 @@ def _what_to_record_comes_first(page: Any, pg_dsn: str, shot: Callable[[str], No
     # Whoever has a recording already sees where it goes without scrolling
     button = desk.get_by_role("button", name="Choose a recording").bounding_box()
     assert button["y"] + page.evaluate("scrollY") + button["height"] < page.viewport_size["height"]
-    desk.get_by_text("is proven with your code or your logs").wait_for()
+    desk.get_by_text(re.compile(r"^\d+ things a video cannot show$")).wait_for()
     assert desk.get_by_text("Explore in Genie").count() == 0
     shot("record")
     with psycopg.connect(pg_dsn, autocommit=True) as db:
@@ -2515,6 +2601,7 @@ def _check_validation_screens_379(
 ) -> None:
     """From nothing to a shorter checklist, one next step at a time. The page follows the
     background runner by itself."""
+
     for theme in THEMES:
         for name, size in views(VIEWS).items():
             readers.read.clear()
@@ -2606,15 +2693,16 @@ def _check_validation_screens_379(
             page.get_by_role("button", name="Confirm Connected product").click()
             _step("Your evidence is being compared with the checklist.")
             _shot("waiting")
-            bar = page.locator(".fp-val-desk").get_by_role(
-                "progressbar", name="Comparing your evidence"
-            )
-            bar.wait_for()
-            done, total = (int(bar.get_attribute(f"aria-value{v}") or -1) for v in ("now", "max"))
-            assert 0 <= done < total
-            page.get_by_role("heading", name=f"{done} of {total} items done").wait_for()
+            page.wait_for_function(_THE_BAR_AND_THE_HEADING_AGREE_JS)
             readers.compare.set()
-            page.get_by_role("heading", name=re.compile("^Show more for this item")).wait_for()
+            # Three things are enough (#567): what comes next is the package, with little to read
+            _step("Read exactly what will be sent, then approve it.")
+            assert page.get_by_role("button", name="Approve this package").is_enabled()
+            assert page.get_by_role("region", name="Your checklist").count() == 0
+            _shot("ready")
+            _open_the_checklist(page)
+            page.get_by_text("60 is a good goal. You can send with less.").wait_for()
+            _code_is_offered_and_not_asked_for(page, _shot)
             asked = page.get_by_role("region", name="Make your list shorter")
             assert asked.get_by_role("radiogroup").count() == 3  # of 26, and the rest unseen
             assert page.locator("[data-group=todo] .fp-val-check").count() == 3  # of 44
@@ -2623,6 +2711,12 @@ def _check_validation_screens_379(
             asked.get_by_role("button", name="Save answers").first.click()
             page.get_by_text(re.compile(r"That took \d+ items? off your list")).wait_for()
             _shot("prove")
+            # The package is far above, so the way to what changed in it is right here (#567)
+            asked.get_by_text("Your package above changed.").wait_for()
+            asked.get_by_role("button", name="Go to it").click()
+            page.wait_for_function("""() => { const r = [...document.querySelectorAll('button')]
+                .find((b) => b.textContent === 'Show what changed')?.getBoundingClientRect();
+                return r && r.top > 0 && r.bottom < innerHeight; }""")
             # A yes taken from the description is confirmed with Space, though it is already chosen
             page.get_by_text("taken as yes from what you showed us").click()
             assumed = page.get_by_role("radio", name="Yes, assumed")
@@ -2654,10 +2748,11 @@ def _check_validation_screens_379(
                 assert facts == [(False, "Our product does not do this.")]
             _clear_what_speaks_against_an_item(page, pg_dsn, _shot)
             _answer_the_question_an_item_depends_on(page, pg_dsn, _shot)
-            # Written in the step, which then goes, and chosen below it: neither is saved (#511)
-            desk = page.locator(".fp-val-desk")
-            desk.get_by_role("button", name="Tell us instead").click()
-            desk.get_by_role("textbox", name="In your own words").fill("See page 3.")
+            # Written about an item that is then shown, so its form goes, and chosen in the
+            # questions: neither is saved (#511)
+            place = _open_item(page, "todo", "A recorded demo")
+            place.get_by_role("button", name="Tell us instead").click()
+            place.get_by_role("textbox", name="In your own words").fill("See page 3.")
             asked.get_by_role("radio", name="No", exact=True).first.check()
             why = asked.get_by_role("textbox", name=re.compile("^Why not"))
             why.fill("It only reads.")
@@ -2667,39 +2762,31 @@ def _check_validation_screens_379(
                     "UPDATE codaf.validation_files SET name = kind || %s || right(name, 4)",
                     ("_customer_walkthrough_with_only_underscores_in_it_final_v2",),
                 )
-            # The page hears of it as it hears of the background work, and the stage moves by itself
+            unsaved = page.get_by_text("You wrote something for “")
+            # The page hears of it as it hears of the background work
             with psycopg.connect(pg_dsn) as db:
                 (vid,) = db.execute("SELECT validation_id FROM codaf.validations").fetchone()
             signals.changed(vid)
-            # The readers gave no usable answer: one more try, and then the package says so
-            again = re.compile("not compared with .* Check again")
-            page.get_by_role("heading", name=again).wait_for()
-            stage = page.locator(".fp-val-station-btn[aria-pressed=true]")
-            now_at = page.locator(".fp-val-station-btn[aria-current=step]")
-            assert (now_at.inner_text()[:6], stage.inner_text()[:5]) == ("Review", "Prove")
             assert why.input_value() == "It only reads."
-            unsaved = page.get_by_text("You wrote something for “")
-            unsaved.wait_for()
             _shot("unsaved")
             asked.get_by_role("button", name="Skip these").click()
-            page.wait_for_function(
-                "() => document.querySelector('.fp-val-station-btn[aria-pressed=true]')"
-                ".innerText.startsWith('Review')")
-            # What was in the step has a line that leads back to it, until it is given up
+            # What was in the row has a line that leads back to it, until it is given up
             page.get_by_role("button", name="Go to it").click()
             page.wait_for_function("() => document.activeElement.value === 'See page 3.'")
             assert unsaved.count() == 0
             _shot("unsaved-back")
             page.reload()  # the form is gone, so what was in it is named
             unsaved.wait_for()
-            page.get_by_role("button", name=re.compile("^Review")).click()
-            unsaved.wait_for()
             _shot("unsaved-line")
+            # The readers gave no usable answer: one more try, and then the package says so
             gaps = page.get_by_role("region", name="Your checks")
             assert "The reader looked at it and gave no usable answer." in gaps.inner_text()
             assert "demo_customer_walkthrough" in gaps.inner_text()
             _shot("uncompared")
+            readers.compare.clear()  # held, so that the next review is the one after this check
             page.get_by_role("button", name="Check again").click()
+            _step("Your evidence is being compared with the checklist.")
+            readers.compare.set()
             _step("Read exactly what will be sent, then approve it.")
             page.get_by_role("button", name="Approve this package").wait_for()
             page.get_by_text("for visible passwords or tokens").wait_for()
@@ -2732,18 +2819,20 @@ def _check_validation_screens_379(
             page.locator("[data-part=items]").get_by_text("You did not answer: ").first.wait_for()
             page.locator("[data-part=items] > summary").click()
             # What the demo and the logs could not show is named right above Approve (#443)
-            missing_proof = page.get_by_role("region", name="Must-haves without evidence")
-            assert re.search(r"\d+ must-haves? ha(s|ve) no evidence\.", missing_proof.inner_text())
+            missing_proof = page.get_by_role("region", name="What would help most")
+            helps = missing_proof.get_by_text(re.compile(
+                r"^You can send this as it is\. \d+ must-haves? (is|are) not shown yet\.$"))
             assert page.get_by_role("button", name="Approve this package").is_enabled()
             before.locator("summary").click()
             points.locator("summary").click()
             _shot("uncompared-package")
+            helps.click()
             missing_proof.get_by_role("button", name="Show more first").click()
             page.wait_for_function(
                 "() => document.activeElement.getAttribute('aria-label') === 'Your checklist'"
                 " && document.activeElement.getBoundingClientRect().top < innerHeight / 2"
             )
-            page.get_by_role("button", name=re.compile("^Review")).click()
+            page.get_by_role("button", name="Hide the full checklist").click()
             _everything_was_shown(pg_dsn)
             page.evaluate("window.dispatchEvent(new Event('focus'))")
             page.get_by_role("button", name="Show what changed").click()

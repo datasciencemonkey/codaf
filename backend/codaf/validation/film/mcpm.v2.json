@@ -1,0 +1,28 @@
+{
+  "parts": [
+    "Connect the server",
+    "Call its tools"
+  ],
+  "whole": {
+    "mcpm.demo": "Show the server being connected in Databricks, then its tools being called."
+  },
+  "when": {},
+  "film": {
+    "mcpm.server_auth": {
+      "part": "Connect the server",
+      "film": "Show the server's address and the OAuth settings used to connect to it."
+    },
+    "mcpm.connection": {
+      "part": "Connect the server",
+      "film": "Show the server registered in Unity Gateway as an existing MCP server."
+    },
+    "mcpm.playground": {
+      "part": "Call its tools",
+      "film": "Show each tool being called in AI Playground, with its result."
+    },
+    "mcpm.hosted_model": {
+      "part": "Call its tools",
+      "film": "Show a model hosted by Databricks choosing and calling your tools, from start to finish."
+    }
+  }
+}

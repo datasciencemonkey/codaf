@@ -2,6 +2,7 @@ import { useId, useState, type Ref } from "react";
 import type { ChecklistItem } from "../api/validations";
 import { checklistGroups, type ItemGroup } from "./checklistModel";
 import { EvidenceList, ItemStatusLine, needs, standing, Ways } from "./Item";
+import { OlderPackage } from "./OlderPackage";
 import { usePage } from "./page";
 import { Mark, Panel, Score } from "./parts";
 import { answerFirst, openQuestions, questionsFor } from "./questions";
@@ -12,7 +13,7 @@ import { WayOut } from "./WayOut";
 function ItemRow({ item }: { item: ChecklistItem }) {
   const { editable, view } = usePage();
   const [open, setOpen] = useState(false);
-  useArrive((l, inStep) => !inStep && l.place?.kind === "item" && l.place.item === item.item_id, () => setOpen(true));
+  useArrive((l) => l.place?.kind === "item" && l.place.item === item.item_id, () => setOpen(true));
   const id = useId();
   const reasons = item.status === "not_applicable" ? view.facts.filter((f) => item.applies_when.includes(f.fact_id) && f.value === false) : [];
   const { word, mark } = standing(item, view.facts);
@@ -44,8 +45,8 @@ function ItemRow({ item }: { item: ChecklistItem }) {
             {editable && !first && needs(item) && <p className="fp-val-note">{needs(item)}</p>}
             {reasons.map((f) => <p className="fp-val-note" key={f.fact_id}>{f.question} You said no: {f.reason}</p>)}
             <EvidenceList item={item} />
-            {editable && !first && <WayOut item={item} primary={false} />}
-            {editable && !first && <Ways item={item} primary={false} startOpen={false} />}
+            {editable && !first && <WayOut item={item} />}
+            {editable && !first && <Ways item={item} />}
             <a className="fp-link" href={item.source_url} target="_blank" rel="noreferrer">Read the requirement<span className="fp-visually-hidden"> (opens in a new tab)</span></a>
           </div>
         )}
@@ -55,8 +56,10 @@ function ItemRow({ item }: { item: ChecklistItem }) {
 }
 
 function Group({ group }: { group: ItemGroup }) {
+  // What was saved for an item can move it to another group, so its own row cannot say this
+  const [saves, setSaves] = useState(0);
   const [more, setMore] = useState(false);
-  useArrive((l, inStep) => !inStep && l.place?.kind === "item" && group.items.slice(group.first).some((i) => l.place?.kind === "item" && i.item_id === l.place.item), () => setMore(true));
+  useArrive((l) => l.place?.kind === "item" && group.items.slice(group.first).some((i) => l.place?.kind === "item" && i.item_id === l.place.item), () => setMore(true));
   const folded = group.first === 0;
   const shown = more ? group.items : group.items.slice(0, group.first);
   const rest = group.items.length - shown.length;
@@ -68,7 +71,7 @@ function Group({ group }: { group: ItemGroup }) {
     </button>
   );
   return (
-    <section className="fp-val-group" aria-labelledby={id} data-group={group.id} data-folded={folded || undefined}>
+    <section className="fp-val-group" aria-labelledby={id} data-group={group.id} data-folded={folded || undefined} onSubmit={() => setSaves(saves + 1)}>
       <div className="fp-val-group-head">
         <h4 className="fp-val-group-title" id={id}>
           {group.title} <span className="fp-count">{group.items.length}</span>
@@ -76,6 +79,7 @@ function Group({ group }: { group: ItemGroup }) {
         {folded && toggle}
       </div>
       {(!folded || more) && <p className="fp-val-note">{group.note}</p>}
+      {saves > 0 && <p className="fp-val-older" role="status"><OlderPackage key={saves} /></p>}
       {shown.length > 0 && <ul className="fp-val-checks">{shown.map((i) => <ItemRow key={i.item_id} item={i} />)}</ul>}
       {!folded && (rest > 0 || more) && toggle}
     </section>
@@ -85,13 +89,10 @@ function Group({ group }: { group: ItemGroup }) {
 /** The checklist: what needs attention first, three at a time, the rest folded with a count. */
 export function ChecklistPanel({ ref }: { ref?: Ref<HTMLElement> }) {
   const { view, editable } = usePage();
-  if (view.items.length === 0) {
-    return <Panel title="Your checklist" note="It opens once your partner type is confirmed. It is chosen for your type, and only what applies to your product is on it." />;
-  }
   return (
     <Panel ref={ref} title="Your checklist" note={`${view.items_verified} of ${view.items_total} items have the evidence they need.`} action={view.cycle.checklist_status === "draft" && <span className="fp-tag">Draft checklist</span>}>
-      <Score score={view.score} />
-      {checklistGroups(view.items, { current: view.next_step.item_id, sent: !editable, doubtful: questionsFor(view).ask.map((f) => f.fact_id), unanswered: view.facts.filter((f) => f.value === null).map((f) => f.fact_id) }).map((g) => <Group key={g.id} group={g} />)}
+      <Score of={view} />
+      {checklistGroups(view.items, { sent: !editable, doubtful: questionsFor(view).ask.map((f) => f.fact_id), unanswered: view.facts.filter((f) => f.value === null).map((f) => f.fact_id) }).map((g) => <Group key={g.id} group={g} />)}
     </Panel>
   );
 }

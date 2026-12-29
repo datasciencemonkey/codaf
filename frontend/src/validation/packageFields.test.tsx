@@ -8,7 +8,7 @@ import api from "../../../backend/codaf/api/validations.py?raw";
 import type { Manifest, ValidationView } from "../api/validations";
 import { changedParts, PackageContents } from "./PackageContents";
 import { IF_REAL } from "./SeenSecrets";
-import { asksToCheck, SIGNED_OUT, SUBJECT } from "./waits";
+import { asksToCheck, namesCheck, namesReload, SIGNED_OUT, SUBJECT } from "./waits";
 import { SENT } from "./words";
 
 // The server's words for the next step, in the routes or in a module of their own (#513)
@@ -28,11 +28,18 @@ it("knows every way the server begins the words for a pause, or a pause would be
   expect(/_SIGN_IN_AGAIN = \(\s*"you", "([^"]+)"\s*\)/.exec(routes)?.[1]).toBe(`${SIGNED_OUT} Reload the page to go on.`);
 });
 
-it("knows the end of the server's words that ask for a check, or its button would be missing", () => {
-  const why = /_NO_WAREHOUSE = \([\s\S]*?\n\}/.exec(routes)![0].replace(/"\s*\n\s*"/g, "");
-  const said = [...why.matchAll(/"you", "([^"]+)"/g)].map((m) => m[1]);
-  expect(said).toHaveLength(2);
-  for (const text of said) expect(asksToCheck({ next_step: { code: "wait_for_files", who: "app", text, item_id: null } } as unknown as ValidationView), text).toBe(true);
+it("sees every time the server's words ask for a check or a reload, or its button would be missing", () => {
+  // As the server writes them, each one whole
+  const words = [...routes.replace(/"\s*\n\s*f?"/g, "").matchAll(/"([^"\n]{12,})"/g)].map((m) => m[1]);
+  const at = (code: string, text: string) => ({ next_step: { code, who: "you", text, item_id: null } }) as unknown as ValidationView;
+  // The sentences of the review step begin with a space
+  const added = words.filter((text) => text.startsWith(" "));
+  const [checks, reloads] = [added.filter((t) => namesCheck(at("review_package", t))), added.filter((t) => namesReload(at("review_package", t)))];
+  expect(checks).toEqual([" Some of your evidence was not compared. You can check again, or go on.", " Your words changed after the comparison. You can check again, or go on."]);
+  expect(reloads).toEqual([" Some of your evidence waits for a new sign-in. Reload the page, or go on."]);
+  // A step of its own, and it has the button in it
+  expect(words.filter((text) => /\bcheck again\b/i.test(text) && !text.startsWith(" ") && /^(A check needs|Your file could)/.test(text))).toHaveLength(2);
+  expect(asksToCheck(at("check_again", ""))).toBe(true);
 });
 
 describe("what the package shows", () => {
