@@ -218,7 +218,7 @@ def _review(now: Snapshot) -> NextStepView:
     step = _step("review_package")
     step.text += _not_compared(now) or _asked_otherwise(now)
     if any(q["answer"] is None for q in now.questions):
-        step.text += " A question you copied in has no answer yet."
+        step.text += " A question you copied in from Databricks has no answer yet."
     return step
 
 
