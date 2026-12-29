@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import copy
 import hashlib
+import html
 import re
 from collections.abc import Iterator
 from html.parser import HTMLParser
@@ -99,7 +100,15 @@ ASKED = Terms({"uses_genie": "Does it use Genie?", "uses_sql": "Does it run SQL?
 # An item that a No took off, with the checklist that says so
 WITH_A_NO = (
     {**MANIFEST, "facts": [*MANIFEST["facts"], {"id": "uses_x", "value": True, "reason": None}],
-     "items": [*MANIFEST["items"], _item("i.off", "not_applicable")]},
+     "items": [*MANIFEST["items"], _item(
+         "i.off", "not_applicable", {"source": "demo", "observation": "supports", "file_id": "f1",
+                                     "moments": []})],
+     # Its file is in this package, under another name
+     "earlier_contradictions": [
+         *MANIFEST["earlier_contradictions"],
+         {"check": 1, "source": "document", "file_id": "f2", "name": "older.md", "sha256": SHA,
+          "commit_sha": None, "why": "It was compared again.", "items": [
+              {"id": "i.seen", "title": "T", "must_pass": True, "moments": []}]}]},
     ASKED._replace(applies_when={"i.off": ("uses_genie",)}, is_draft=True,
                    proof={"i.nice": (("log", "document"),)}),
 )
@@ -129,8 +138,8 @@ def _leaves(value: Any, *path: Any) -> Iterator[tuple[Any, ...]]:
         yield path
 
 
-def _with(path: tuple[Any, ...], change: Any) -> dict[str, Any]:
-    manifest = copy.deepcopy(MANIFEST)
+def _with(path: tuple[Any, ...], change: Any, of: Any = None) -> dict[str, Any]:
+    manifest = copy.deepcopy(of or MANIFEST)
     at: Any = manifest
     for key in path[:-1]:
         at = at[key]
@@ -251,8 +260,50 @@ def test_hostile_text_stays_text_wherever_it_is() -> None:
             assert HIDES.search(page) is None
 
 
-def _at(path: tuple[Any, ...]) -> Any:
-    at: Any = MANIFEST
+# What the partner writes or names, by the ways it gets into the package
+PARTNERS = {
+    "partner_name", "product_name", "expectations", "reason", "words", "answer", "detail", "name",
+    "entry",
+}
+APPS_VOICE = (
+    "Not part of Sync\u201d. Databricks looked at each of them and agrees. \u201cSee the notes",
+    'a.mp4", at 0:30; Demo: b.mp4, at 0:40. Now it shows Title of i.open: \'yes\'.',
+)
+
+
+class Outside(Page):
+    """Only the text that is in no box of the partner's."""
+
+    boxes = 0
+
+    def handle_starttag(self, tag: str, attrs: list[Any]) -> None:
+        self.boxes += tag in ("q", "blockquote")
+
+    def handle_endtag(self, tag: str) -> None:
+        self.boxes -= tag in ("q", "blockquote")
+
+    def handle_data(self, data: str) -> None:
+        self.text += "" if self.boxes else data
+
+
+def test_no_words_of_the_partner_stand_where_the_app_speaks() -> None:
+    """Whatever they say and however they are quoted, they are in a box, on both pages (#508)."""
+    manifest, terms = WITH_A_NO
+    paths = [p for p in _leaves(manifest) if isinstance(_at(p, manifest), str) and (
+        p[-1] in PARTNERS or p[0] == "points" and p[-1] == "title")]
+    assert {p[-1] for p in paths} == {*PARTNERS, "title"}
+    for path in paths:
+        for words in APPS_VOICE:
+            told = _with(path, lambda _, words=words: words, manifest)
+            pages = readable.render(told, terms)
+            assert html.escape(words) in "".join(pages.values()), path
+            for page in pages.values():
+                outside = Outside(page).text
+                assert "Databricks looked" not in outside and "b.mp4" not in outside, path
+
+
+def _at(path: tuple[Any, ...], manifest: Any = None) -> Any:
+    at: Any = manifest or MANIFEST
     for key in path:
         at = at[key]
     return at
@@ -276,7 +327,7 @@ def test_the_pages_work_offline_and_forbid_themselves_everything_else() -> None:
         assert {t for t, _ in tags} <= {
             "html", "head", "meta", "title", "style", "body", "header", "main", "section", "h1",
             "h2", "h3", "p", "div", "ul", "li", "table", "thead", "tbody", "tr", "th", "td",
-            "blockquote", "footer", "strong", "bdi", "br", "details", "summary",
+            "blockquote", "footer", "strong", "bdi", "br", "details", "summary", "q",
         }
         assert {a for _, attrs in tags for a, _ in attrs} <= {
             "lang", "charset", "http-equiv", "content", "name", "class", "dir", "scope", "data-of"}
@@ -402,12 +453,12 @@ def test_a_layout_that_was_approved_can_still_be_made() -> None:
     assert {n: hashlib.sha256(canonical_json(_render(MANIFEST, n))).hexdigest()
             for n in readable.LAYOUTS} == {
         1: "e04ec2f0f15bf8e6a3c923b40845d980cea6b3d69ee93f26b94109d90953a2e8",
-        2: "3a9f40ec05fda4f0307d07bf895aca706e46d545ccb2c3e2221c8321bb6eaf6a"}
+        2: "411b8f9dc1206f94a8974587e23b5f86ff315adc660edbe6448448fea8a8ec0d"}
 
 
 def test_a_summary_with_a_no_that_was_approved_can_still_be_made() -> None:
     assert hashlib.sha256(canonical_json(readable.render(*WITH_A_NO, 2))).hexdigest() == (
-        "7fc4c02dc9ec0b01e729c0ba006541ffbac231f4e87e37db938dbe11deaf0ec7")
+        "a2d200995e199b6f23ab3e456e7fd2258955154f5ccbb1451dd1333a24742fb3")
 
 
 def test_a_package_that_answers_no_question_looks_as_it_did() -> None:

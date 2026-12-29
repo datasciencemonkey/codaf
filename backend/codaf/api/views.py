@@ -1672,8 +1672,9 @@ class PackagePageView(View):
 
 class PackageSummaryPartView(View):
     text: str
-    kind: Literal["text", "name", "strong"] = Field(
-        description="name: untrusted, a name or somebody's words within the sentence"
+    kind: Literal["text", "name", "said", "strong"] = Field(
+        description="said: untrusted, the partner's words or the name of a file. Show it so that it"
+        " cannot read as the app's words. name: from the checklist or the record"
     )
 
 

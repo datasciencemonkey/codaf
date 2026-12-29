@@ -26,6 +26,13 @@ Code: `backend/codaf/validation/readable.py`, `build_manifest` in `package.py`. 
     any file was compared: then nothing is known, and the row "Not compared by the app" says why.
   - A diagram counts as a document in "Only a document or a diagram", and an item that asks for nothing else is not there.
   - The list of the other Nos is the longest row, so it is last. Keep all the others within 768 pixels.
+  - **What the partner wrote or named is in a box, everywhere** (`_marked`, kind "said"), because a reason or a file name
+    can have quotation marks and whole sentences in the app's voice. A new inline place needs it too: the test with
+    `APPS_VOICE` fails if such text is outside a `<q>` or a quotation.
+  - Characters that hide are shown as codes by the server, so the screen shows the rows as they are.
+  - **"Is a draft" comes from the checklist's file.** To approve a checklist, add its next version with the status
+    `approved` and leave the old file as it is. A test pins each file. A change in place would end the approvals of
+    packages made with it.
   - Below the summary nothing is said again. A part that is empty is one word in the line "There are none of these".
 - **`<details>` needs no script and works in the sandboxed frame.** For paper, `details::details-content` opens it (Chrome
   131, Safari 18.4, Firefox 143). An older browser prints the fold's title only.
