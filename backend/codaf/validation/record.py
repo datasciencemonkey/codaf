@@ -2602,9 +2602,9 @@ async def raise_alert(
     """Raise an alert once per cycle and item. False when it was raised before.
 
     The two about a date say the same to the partner, so they are told once for each package that
-    was sent (#531): a second one is stored as seen. ``mark_sent`` closes what is still open. The
-    start of the yearly check also says what an open "it ran out" of the package before it says
-    (#549), so that one is seen then.
+    was sent (#531): a second one is stored as seen. ``mark_sent`` closes what is still open. A
+    new one also says what an open "it ran out" of the package before it says (#549), so that one
+    is seen then: the yearly check starts, or its date falls into a check that is open.
     """
     async with _tx(db) as conn:
         told = kind in _DATES and await _one(
@@ -2617,19 +2617,20 @@ async def raise_alert(
             " AND s.sent_at IS NOT NULL) LIMIT 1",
             list(_DATES), cycle_id,
         ) is not None
+        key = f"{cycle_id}:{kind}:{item_id or ''}"
         done = await conn.execute(
             "INSERT INTO codaf.validation_alerts (alert_key, validation_id, cycle_id, team_id,"
             " launched_by, factory_id, kind, item_id, seen_at)"
             " SELECT %s, validation_id, cycle_id, team_id, launched_by, factory_id, %s, %s,"
             " CASE WHEN %s THEN NOW() END"
             " FROM codaf.validation_cycles WHERE cycle_id = %s ON CONFLICT (alert_key) DO NOTHING",
-            (f"{cycle_id}:{kind}:{item_id or ''}", kind, item_id, told, cycle_id),
+            (key, kind, item_id, told, cycle_id),
         )
-        if done.rowcount and kind == "renewal_started" and not told:
+        if done.rowcount and kind in _DATES and not told:
             await conn.execute(
                 "UPDATE codaf.validation_alerts SET seen_at = NOW() WHERE kind = 'lapsed'"
-                " AND seen_at IS NULL AND validation_id = (SELECT validation_id"
-                " FROM codaf.validation_cycles WHERE cycle_id = %s)", (cycle_id,))
+                " AND seen_at IS NULL AND alert_key <> %s AND validation_id = (SELECT validation_id"
+                " FROM codaf.validation_cycles WHERE cycle_id = %s)", (key, cycle_id))
         return done.rowcount == 1
 
 

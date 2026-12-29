@@ -363,7 +363,7 @@ async def test_the_yearly_check_is_told_once(
     assert await told() == []
 
 
-@pytest.mark.parametrize("first", ["it ran out", "the yearly check"])
+@pytest.mark.parametrize("first", ["it ran out", "the yearly check", "an open check"])
 async def test_what_was_sent_with_old_answers_brings_one_line(
     case: Case, monkeypatch: pytest.MonkeyPatch, first: str  # noqa: F811
 ) -> None:
@@ -387,6 +387,13 @@ async def test_what_was_sent_with_old_answers_brings_one_line(
         await record.raise_alert(case.db, cycle, "needs_new_evidence", SHARE)
         await _year_passes(case, world)
         assert await told() == ["needs_new_evidence", "new_check_started"]
+    elif first == "an open check":  # it ran out, and then the yearly date falls into the check
+        await case.sql("UPDATE codaf.validations SET next_check_at = NOW() + INTERVAL '1 day'")
+        await runs_out()
+        await record.open_resubmit(case.db, case.vid, owner=OWNER)
+        await _year_passes(case, world)
+        assert (await case.now()).cycle["origin"] == "resubmit"
+        assert await told() == ["time_to_check_again"]
     else:
         await _year_passes(case, world)
         await runs_out()
