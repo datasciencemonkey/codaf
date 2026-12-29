@@ -1,10 +1,12 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useLayoutEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi } from "../api/fake";
 import { noEvidence, type FakeValidation } from "../api/fake/validations.fake";
 import { ApiError } from "../api/views";
 import { FloorShell } from "../floor/FloorShell";
+import { choose, useChoices } from "./unsaved";
 import { SENT } from "./words";
 
 // Where the next step let the partner down (#511): a refused first file, a send that nobody can take
@@ -54,7 +56,7 @@ describe("a refused first file", () => {
     expect(said.compareDocumentPosition(button)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     const reason = why.slice(why.indexOf(": ") + 2);
     expect(screen.getByRole("region", { name: "Your files" }).textContent).not.toContain(reason);
-    expect(document.querySelector(".fp-val-stepcard")?.textContent).toContain(why);
+    await waitFor(() => expect(document.querySelector(".fp-val-stepcard")?.textContent).toContain(why)); // in an effect after the page
     await go("#validations");
     await waitFor(() => expect(screen.getAllByText((_, el) => el?.tagName === "ARTICLE" && el.textContent!.includes(why))).toHaveLength(1));
     // With a good one there it is a line in the list of files, as before
@@ -94,6 +96,16 @@ it("needs nobody once Databricks was told and nothing else is open", async () =>
   await screen.findByText("Nothing needs you now");
 });
 
+it("shows a choice that was made before the page listens for choices", () => {
+  const Shown = () => {
+    const chosen = useChoices("early");
+    useLayoutEffect(() => choose("early", "f", false, "form"), []); // drawn, and its effects have not run
+    return <p>{String(chosen.f?.value)}</p>;
+  };
+  render(<Shown />);
+  expect(screen.getByText("false")).toBeTruthy();
+});
+
 describe("something that is not saved, when the check moves on by itself", () => {
   const ITEMS = (api: ReturnType<typeof open>["api"]) => api.validations.get("prove").then((v) => v.items.map((i) => i.item_id));
 
@@ -103,7 +115,7 @@ describe("something that is not saved, when the check moves on by itself", () =>
     const form = within(save.closest("form")!);
     const [first] = form.getAllByRole("radiogroup");
     fireEvent.click(within(first).getByRole("radio", { name: "No" }));
-    type(form.getByLabelText(/^Why not/), "It only reads.");
+    type(await form.findByLabelText(/^Why not/), "It only reads.");
     await movesOn(allShown(v, await ITEMS(api)));
     await heading(/^Read exactly what will be sent/);
     expect(stage()).toBe("Prove");
@@ -118,7 +130,7 @@ describe("something that is not saved, when the check moves on by itself", () =>
     await heading(/^Answer this first/);
     const question = desk().getByRole("radiogroup");
     fireEvent.click(within(question).getByRole("radio", { name: "No" }));
-    type(desk().getByLabelText(/^Why not/), "A person starts it.");
+    type(await desk().findByLabelText(/^Why not/), "A person starts it.");
     const all = (await api.validations.get("question")).items.map((i) => i.item_id);
     await movesOn(allShown(v, all));
     await heading(/^Read exactly what will be sent/);
@@ -184,7 +196,7 @@ describe("something that is not saved, when the check moves on by itself", () =>
     await press("Go to it", line()!);
     await screen.findByLabelText("In your own words");
     fireEvent.click((await screen.findAllByRole("radio", { name: "No" }))[0]);
-    const why = screen.getByLabelText<HTMLInputElement>(/^Why not/);
+    const why = await screen.findByLabelText<HTMLInputElement>(/^Why not/);
     await press("Save what you said");
     act(() => why.focus());
     await waitFor(() => expect(screen.queryByLabelText("In your own words")).toBeNull());
@@ -285,7 +297,7 @@ describe("something that is not saved, when the check moves on by itself", () =>
     await heading(/^Answer this first/);
     await click(screen.getByRole("button", { name: /^Show ?done/ }));
     fireEvent.click(desk().getByRole("radio", { name: "No" }));
-    type(desk().getByLabelText(/^Why not/), "It only reads.");
+    type(await desk().findByLabelText(/^Why not/), "It only reads.");
     const all = (await api.validations.get("question")).items.map((i) => i.item_id);
     await movesOn(allShown(v, all));
     await screen.findByRole("button", { name: "Approve this package" });
