@@ -10,23 +10,23 @@ A wrong "no" silently takes a requirement away, so in doubt a point stays open.
 from __future__ import annotations
 
 import re
+from bisect import bisect_left, bisect_right
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from codaf.validation.checklist import Checklist
 from codaf.validation.file_checks import TAKEN_OUT, without_secrets
+from codaf.validation.interview_noes import denies, is_plain_no, names_it, with_it
 from codaf.validation.interview_words import (
     FOLLOWS_NO,
     FOLLOWS_YES,
     LIST_GROUPS,
     LIST_WORDS,
     ONE_OF,
-    denies,
     half_no,
     hint_in,
     no_or_unknown,
-    only_maybe,
     plain,
 )
 from codaf.validation.log_checks import CHECKS
@@ -138,29 +138,40 @@ _SENTENCE_END = re.compile(
     r"(?<!\be\.g)(?<!\bi\.e)(?<!\betc)(?<!\bvs)(?<!\bincl)"
     r"(?:[.!;]+|\?(?! (?:no|nope|never)\b))\s|\n"  # "Genie? No." is one
 )
-# The next sentence takes something back
-_GOES_ON = re.compile(
-    r"(?:well,? )?(?:except|unless|apart from|other than|only|but|though|although|however|maybe)\b")
-_STARTS_WITH_YES = re.compile(r"\W*(?:yes|yeah|yep|yup|sure|of course)\b")
 _EDGES = " \n.,;:!?\"'-"
 
 
 @dataclass(frozen=True, slots=True)
 class _Found:
     source: Source
-    sentences: tuple[str, ...]  # each one that the quote touches
-    context: str  # with the sentence after them, if that one takes something back
+    message: tuple[str, ...]  # all sentences of the text
+    quoted: tuple[int, ...]  # which of them the quote touches
     answers: frozenset[str] = frozenset()  # what the question just before was about
     file_id: str | None = None
     at_s: float | None = None
+
+    @property
+    def sentences(self) -> list[str]:
+        return [self.message[i] for i in self.quoted]
 
 
 def _readable(text: str | None) -> str:
     return plain(without_secrets(text) or "")
 
 
-def _find(quote: str, text: str) -> tuple[tuple[str, ...], str] | None:
-    """The sentences of ``text`` (from ``_readable``) that have the quote, everywhere it stands."""
+def _sentences(text: str) -> list[tuple[int, int]]:
+    ends = [m.end() for m in _SENTENCE_END.finditer(text)]
+    spans = zip([0, *ends], [*ends, len(text)], strict=True)
+    return [(a, b) for a, b in spans if text[a:b].strip()]
+
+
+def _judged(text: str) -> str:
+    """The words that stand for a token say nothing about the product."""
+    return text.replace(plain(TAKEN_OUT), "").strip()
+
+
+def _find(quote: str, text: str) -> tuple[tuple[str, ...], tuple[int, ...]] | None:
+    """The sentences of ``text`` (from ``_readable``), and which of them have the quote."""
     words = _readable(quote).strip(_EDGES).split()
     if not words:
         return None
@@ -168,23 +179,14 @@ def _find(quote: str, text: str) -> tuple[tuple[str, ...], str] | None:
     spans = [m.span() for m in found.finditer(text)]
     if not spans:
         return None
-    ends = [m.end() for m in _SENTENCE_END.finditer(text)]
-    sentences = list(zip([0, *ends], [*ends, len(text)], strict=True))
-    touched: list[str] = []
-    context: list[str] = []
-    before = False
-    for start, end in sentences:
-        # The words that stand for a token say nothing about the product
-        sentence = text[start:end].replace(plain(TAKEN_OUT), "").strip()
-        if any(a < end and start < b for a, b in spans):
-            touched.append(sentence)
-            context.append(sentence)
-            before = True
-        else:
-            if before and _GOES_ON.match(sentence):
-                context.append(sentence)
-            before = False
-    return tuple(touched), " ".join(context)
+    sentences = _sentences(text)
+    starts = [a for a, _ in sentences]
+    quoted = {
+        i for x, y in spans for i in range(bisect_right(starts, x) - 1, bisect_left(starts, y))}
+    return (
+        tuple(_judged(text[a:b]) for a, b in sentences),
+        tuple(sorted(quoted)),
+    )
 
 
 def _places(talk: Talk, turn_id: str) -> Iterator[tuple[Source, str, frozenset[str]]]:
@@ -212,28 +214,33 @@ def _in_the_moment(given: Given, points: Sequence[Row]) -> _Found | None:
     return None
 
 
-def _why_not(given: Given, found: _Found | None) -> str | None:
+def _why_not(given: Given, found: _Found | None, names: Sequence[str | None]) -> str | None:
     """The code of ``Refused``, or None: it counts."""
     fact = given.fact_id
     # What a demo does not show can still be there
     if found is None or (found.source == "demo" and given.value != "yes"):
         return "not_said"
     answers_it = fact in found.answers
-    denied = any(denies(fact, s) for s in found.sentences)
     if given.value == "no":
-        says_yes = any(
-            _STARTS_WITH_YES.match(s) or (hint_in(fact, s) and not denies(fact, s))
-            for s in found.sentences)
-        if says_yes or not (denied or answers_it):
-            return "not_about_this"
-        return "only_maybe" if only_maybe(found.context, fact) else None
+        message = [with_it(s, names) for s in found.message]
+        if is_plain_no(fact, message, found.quoted, asked=answers_it):
+            return None
+        about = answers_it or any(names_it(fact, s) for s in found.sentences)
+        half = any(half_no(s, fact) for s in found.sentences)
+        return "only_maybe" if about and half else "not_about_this"
     if given.value == "yes":
         if answers_it:
-            no_yes = denied or any(no_or_unknown(s) for s in found.sentences)
+            no_yes = any(denies(fact, s) or no_or_unknown(s) for s in found.sentences)
         else:
             no_yes = any(half_no(s, fact) for s in found.sentences)
         return "only_maybe" if no_yes else None
     return None
+
+
+def _speaks_of(fact: str, text: str, names: Sequence[str | None]) -> bool:
+    """It is about this, and is not only a plain no to it."""
+    found = [with_it(_judged(text[a:b]), names) for a, b in _sentences(text)]
+    return any(names_it(fact, s) and not denies(fact, s) for s in found)
 
 
 def take(
@@ -242,11 +249,13 @@ def take(
     """The draft with the answers that hold, and why each of the others does not.
 
     ``points`` are the demo's moments, each with ``clip_withdrawn`` (``record.clip_withdrawn``).
-    A refused answer becomes a hint, so it is asked or stays open. It also opens a stored "no"
-    again if the partner's own words now say maybe.
+    A refused answer becomes a hint, so it is asked or stays open. A stored "no" does not stand
+    either when the partner now says maybe, or speaks of it again in words that were not found.
     """
     answers, hints = dict(talk.draft.answers), dict(talk.draft.hints)
     places = list(_places(talk, turn_id))
+    names = (talk.draft.product_name, talk.draft.partner_name)
+    _, newest, _ = places[0]
     refused: list[Refused] = []
     for one in given:
         fact = one.fact_id
@@ -260,15 +269,22 @@ def take(
                 (_Found(source, *hit, answers=about) for source, text, about in places
                  if (hit := _find(one.quote, text))), None)
         quote = (without_secrets(one.quote) or "").strip()
-        code = _why_not(one, found)
+        code = _why_not(one, found, names)
         if code is None:
             value: Value = "unclear" if one.value == "unsure" else one.value
             answers[fact] = Answer(value, found.source, quote, found.file_id, found.at_s, at)
             hints.pop(fact, None)
             continue
         refused.append(Refused(fact, code))
-        if code == "only_maybe" and fact in answers and answers[fact].value == "no":
-            del answers[fact]
+        if fact in answers and answers[fact].value == "no":
+            if code == "only_maybe":
+                del answers[fact]
+            elif _speaks_of(fact, newest, names):
+                answers[fact] = Answer("unclear", "said", None, None, None, at)
+        other_named = found is not None and any(
+            names_it(f, s) for f in found.answers - {fact} for s in found.sentences)
+        if one.value == "no" and code == "not_about_this" and other_named:
+            continue  # "Only SQL": the partner confirms the others in the list
         if fact not in answers:
             hints[fact] = quote if found else ""  # never words that nobody said
     return replace(talk.draft, answers=answers, hints=hints), tuple(refused)
@@ -346,8 +362,7 @@ def summary(talk: Talk, checklist: Checklist | None) -> Summary:
     for fact in no:
         if fact not in joined:
             both = (fact, *(f for f, other in joined.items() if other == fact))
-            answer = next((books.answers[f] for f in both if f in books.answers), None)
-            does_not.append(_line(both, answer, "list"))
+            does_not.append(_line(both, books.answers.get(fact), "list"))
     not_clear = parts["unclear"]
     if checklist:
         not_clear.sort(key=lambda fact: _rank((fact,), checklist, books.facts))

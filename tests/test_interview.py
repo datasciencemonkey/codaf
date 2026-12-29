@@ -105,7 +105,19 @@ def test_a_no_needs_the_partners_words_about_this(
 
 def test_a_no_to_one_of_several_is_none_for_the_one_they_do() -> None:
     talk = _talk("Hello.", "SQL and APIs, no Genie.", asked=("uses_genie", "uses_sql"))
-    assert _take(talk, "uses_sql", "no", "SQL and APIs, no Genie")[1] == "not_about_this"
+    assert _take(talk, "uses_sql", "no", "SQL and APIs, no Genie")[1] == "only_maybe"
+
+
+def test_a_no_to_one_of_several_that_was_not_named_goes_to_the_list() -> None:
+    """Asked how it connects, they name SQL. The others are neither a no nor open: the partner
+    confirms them in the list."""
+    group = ("uses_sql", "uses_jdbc", "uses_genie")
+    talk = _talk("Hello.", "Only SQL.", asked=group)
+    draft, refused = _take(talk, "uses_genie", "no", "Only SQL")
+    assert refused and "uses_genie" not in {*draft.answers, *draft.hints}
+    # Nothing of the question was named: this can be an exception
+    talk = _talk("Hello.", "Admins only.", asked=group)
+    assert "uses_genie" in _take(talk, "uses_genie", "no", "Admins only")[0].hints
 
 
 def test_only_the_question_just_before_makes_a_bare_no_an_answer() -> None:
@@ -165,7 +177,7 @@ def test_the_newest_message_with_the_words_decides() -> None:
 def test_what_the_agent_wrote_is_no_source_and_what_the_partner_wrote_is() -> None:
     """The draft's description is the agent's own text: it could quote itself."""
     written = "Acme never uses Genie."
-    talk = _talk("Hello.", draft=Draft(description=written))
+    talk = _talk("Hello.", draft=Draft(partner_name="Acme", description=written))
     assert _take(talk, "uses_genie", "no", written)[1] == "not_said"
     draft, _ = _take(replace(talk, described=written), "uses_genie", "no", written)
     assert draft.answers["uses_genie"].source == "description"
@@ -210,6 +222,9 @@ def test_i_do_not_know_is_an_answer_and_a_later_answer_wins() -> None:
         ("no", "Well, maybe Genie later.", "yes", None),  # the no does not stand any more
         ("yes", "No Genie, except for admins.", "no", "yes"),
         ("no", "Hello.", "yes", "no"),  # words that nobody said change nothing
+        ("no", "Genie is there for admins.", "yes", "unclear"),  # but it is about this
+        ("no", "As I said, no. Still no Genie.", "yes", "unclear"),
+        ("no", "No Genie.", "yes", "no"),
     ],
 )
 def test_a_refused_answer_can_open_a_no_again(
@@ -217,7 +232,7 @@ def test_a_refused_answer_can_open_a_no_again(
 ) -> None:
     earlier = Answer(before, "said", "earlier", None, None, AT)
     talk = _talk("Hello.", message, draft=Draft(answers={"uses_genie": earlier}))
-    quote = "It shows Genie" if message == "Hello." else message
+    quote = message if "maybe" in message or "except" in message else "It shows Genie"
     draft, refused = _take(talk, "uses_genie", value, quote)
     assert refused
     assert getattr(draft.answers.get("uses_genie"), "value", None) == after
@@ -316,6 +331,11 @@ def test_genie_one_is_named_with_genie() -> None:
     _, alone = _line_of(
         summary(Talk(_draft(**DECIDED, uses_genie="yes")), CONNECTED), "uses_genie_one")
     assert (alone.fact_ids, alone.words) == (("uses_genie_one",), "Use Genie One")
+    # What they said about Genie One is no reason for the no to Genie
+    _, both = _line_of(
+        summary(Talk(_draft(**DECIDED, uses_genie_one="no")), CONNECTED), "uses_genie")
+    assert (both.fact_ids, both.source, both.quote) == (
+        ("uses_genie", "uses_genie_one"), "list", None)
     # Not Genie, but perhaps Genie One: that one stays open
     shown = summary(Talk(_draft(("uses_genie_one",), **DECIDED, uses_genie="no")), CONNECTED)
     assert _line_of(shown, "uses_genie")[1].fact_ids == ("uses_genie",)

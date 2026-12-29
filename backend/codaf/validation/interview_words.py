@@ -10,7 +10,8 @@ import re
 import unicodedata
 from collections.abc import Iterator, Mapping
 
-# What stands in "Just confirming: your app does not do these things". The longest checklist has 26
+# What stands in "Just confirming: your app does not do these things". The longest list, that of a
+# connected product, has 26 lines, so each is a few words
 LIST_WORDS: Mapping[str, str] = {
     "uses_sql": "Run SQL on Databricks",
     "uses_api": "Call Databricks APIs, SDKs or the CLI",
@@ -145,27 +146,11 @@ _ONLY_MAYBE = re.compile(
     r"|later|roadmap|may|maybe|might|could|perhaps|possibly|probably|depends|optional(?:ly)?"
     r"|unsure|not (?:sure|certain)|no idea|(?:do not|don't|dont|not) know|i (?:think|guess))\b"
 )
-# These leave a no open, and take nothing from a yes: "today it loads data every hour"
-_NOT_A_FULL_NO = re.compile(
-    r"\b(?:only (?:for|when|with|by|in)|now|at the moment|currently|today|yet|some(?:times)?"
-    r"|usually|mostly|rarely|hardly)\b"
-)
-_BUT = re.compile(r"\b(?:but|though|although|however)\b")
 _BARE_NO = re.compile(
     r"(?:no|nope|nah|never|not at all|not really)"
     r"(?:,? (?:we|it|they) (?:[a-z]+n't|do not|does not))?"
 )
 _DO_NOT_KNOW = re.compile(r"\b(?:(?:do not|don't|dont) know|not (?:sure|certain)|no idea|unsure)\b")
-# "Cannot work without SQL" is a yes
-_TWICE_NO = re.compile(rf"(?:{_SAYS_NO.pattern})[^,;]{{0,60}}\bwithout\b")
-# Where a no ends: "we never use Genie, we use SQL"
-_NEW_THOUGHT = re.compile(
-    r";|\b(?:but|though|although|however)\b"
-    r"|(?:,(?: and| so)?| and) (?=(?:we|it|they|you|our|the|just|people|users|customers|admins)\b)"
-)
-_END_OF_PART = re.compile(r"[,;]|\b(?:and|or|but)\b")
-_NEAR = 300  # characters around a word that are searched for its "no"
-_AT_ONCE_NO = re.compile(r"\W{1,3}(?:no|nope|never|not at all)\W*(?:$|[,;.])")
 _MARKS = str.maketrans("‘’‚‛′`´“”„‟″«»‐‑‒–—−", "'''''''\"\"\"\"\"\"\"------")
 
 
@@ -182,28 +167,15 @@ def plain(text: str) -> str:
     return out.strip().lower()
 
 
-def _hints(fact_id: str, sentence: str) -> Iterator[re.Match[str]]:
+def hints_of(fact_id: str, sentence: str) -> Iterator[re.Match[str]]:
     pattern = _HINTS.get(fact_id)
     return pattern.finditer(sentence) if pattern else iter(())
 
 
 def hint_in(fact_id: str, text: str) -> str | None:
     """The first word in ``text`` that hints at this question, in lower case."""
-    found = next(_hints(fact_id, plain(text)), None)
+    found = next(hints_of(fact_id, plain(text)), None)
     return found.group() if found else None
-
-
-def only_maybe(sentence: str, fact_id: str | None = None) -> bool:
-    """As a no: it has an exception, or is not certain, or is only so for now. With a fact, "but"
-    makes an exception too ("no, but admins can"), unless it goes on about something else."""
-    text = plain(sentence)
-    if _ONLY_MAYBE.search(text) or _NOT_A_FULL_NO.search(text):
-        return True
-    but = _BUT.search(text)
-    if fact_id is None or but is None:
-        return False
-    named = {fact for fact in _HINTS if next(_hints(fact, text[but.end():]), None)}
-    return fact_id in named or not named
 
 
 def no_or_unknown(sentence: str) -> bool:
@@ -219,22 +191,3 @@ def half_no(sentence: str, fact_id: str | None = None) -> bool:
     if fact_id in _HINTS:
         text = _HINTS[fact_id].sub("", text)
     return bool(_SAYS_NO.search(text) or _ONLY_MAYBE.search(text))
-
-
-def denies(fact_id: str, sentence: str) -> bool:
-    """It names this very thing and says no to it, each time that it names it. The no stands before
-    the word in the same thought, or right after it: "SQL, not Genie" is no no to SQL."""
-    text = plain(sentence)
-    hints = list(_hints(fact_id, text))
-    for hint in hints:
-        before = text[max(0, hint.start() - _NEAR):hint.start()]
-        if hint.start() > _NEAR:
-            before = before.partition(" ")[2]  # the first word may be cut: "pia-no"
-        before = _NEW_THOUGHT.split(before + hint.group())[-1].removesuffix(hint.group())
-        after = _END_OF_PART.split(text[hint.end():hint.end() + _NEAR], maxsplit=1)[0]
-        if _TWICE_NO.search(before):
-            return False
-        at_once = _AT_ONCE_NO.match(text, hint.end())
-        if not (_SAYS_NO.search(before) or _SAYS_NO.search(after) or at_once):
-            return False
-    return bool(hints)

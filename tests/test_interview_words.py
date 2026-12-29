@@ -88,43 +88,7 @@ def test_a_sentence_that_says_no_or_only_maybe(sentence: str, is_half: bool) -> 
     assert words.half_no(sentence) is is_half
 
 
-@pytest.mark.parametrize(
-    ("sentence", "is_open"),
-    [
-        ("No, except for admins", True),
-        ("Only for admins", True),
-        ("Not yet", True),
-        ("No, not for now", True),
-        ("No, never", False),
-    ],
-)
-def test_a_no_that_is_not_a_full_no(sentence: str, is_open: bool) -> None:
-    assert words.only_maybe(sentence) is is_open
-
-
 def test_no_person_signed_in_is_a_yes_to_running_alone() -> None:
     sentence = "It connects with no person signed in"
     assert words.half_no(sentence)
     assert not words.half_no(sentence, "runs_unattended")
-
-
-@pytest.mark.parametrize(
-    ("fact", "sentence", "is_no"),
-    [
-        ("uses_genie", "We never use Genie", True),
-        ("uses_genie", "Genie is not used", True),
-        ("uses_genie", "Genie? No", True),
-        ("uses_genie", "SQL, yes; Genie, no", True),
-        ("uses_jdbc", "We have no Genie, Lakebase or JDBC", True),
-        ("uses_genie", "We use SQL, not Genie", True),
-        ("uses_sql", "We use SQL, not Genie", False),
-        ("uses_sql", "We use SQL and not Genie", False),
-        ("uses_sql", "We never use Genie, we use SQL", False),
-        ("uses_sql", "We never use Genie but run SQL", False),
-        ("uses_sql", "It cannot work without SQL", False),
-        ("uses_genie", "We use Genie", False),
-        ("uses_genie", "We run hourly", False),
-    ],
-)
-def test_a_no_is_about_the_thing_next_to_it(fact: str, sentence: str, is_no: bool) -> None:
-    assert words.denies(fact, sentence) is is_no
