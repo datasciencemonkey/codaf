@@ -30,6 +30,25 @@ const approve = () => screen.getByRole<HTMLButtonElement>("button", { name: "App
 beforeEach(() => window.localStorage.setItem("pf-view", "validation"));
 afterEach(() => window.history.replaceState(null, "", window.location.pathname));
 
+describe("a token in a file, before there is a package to approve", () => {
+  const row = async () => (await screen.findByText("acme-sync-demo.mp4", { selector: ".fp-val-file-name" })).closest("li")!;
+
+  it("is told in the step and beside its own file, with the place and what to do", async () => {
+    open("points", place(), place({ start_s: 80 }), place({ start_s: 90, not_real: true }));
+    expect((await row()).textContent).toContain(`This file seems to show a Databricks token at 1:12, and 1 more like it. ${IF_REAL}`);
+    expect(screen.getByRole("heading", { level: 3, name: /^One of your files seems to show a password or a token\. .* Confirm what the demo shows/ })).toBeTruthy();
+    expect(screen.getByText("architecture.png", { selector: ".fp-val-file-name" }).closest("li")!.textContent).not.toContain("seems to show");
+  });
+
+  it("names a page without a loose comma, and is gone with the partner's word", async () => {
+    open("points", place({ start_s: null, page: 3 }));
+    expect((await row()).textContent).toContain("a Databricks token, on or near page 3. If it is real");
+    cleanup();
+    open("points", place({ not_real: true }));
+    expect((await row()).textContent).not.toContain("seems to show");
+  });
+});
+
 describe("a token in a file of the package", () => {
   it("stops the approval, names the file and the place, and each word of the partner frees one place", async () => {
     const v = open("review", place(), place({ file_id: "diagram1", name: "architecture.png", start_s: null, looks_like: "a password" }));

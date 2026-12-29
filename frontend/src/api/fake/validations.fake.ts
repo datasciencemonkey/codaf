@@ -97,7 +97,7 @@ export const noEvidence = (over: Partial<Evidence>): Evidence => ({
 
 const file = (id: string, kind: FileKind, name: string, over: Partial<ValidationFile> = {}): ValidationFile => ({
   file_id: id, kind, name, media_type: kind === "demo" ? "video/mp4" : "image/png", size_bytes: kind === "demo" ? 18_400_000 : 640_000,
-  duration_s: kind === "demo" ? DEMO_SECONDS : null, state: "checked", reject_code: null, received_at: AT, ...over,
+  duration_s: kind === "demo" ? DEMO_SECONDS : null, state: "checked", reject_code: null, received_at: AT, seen_secrets: null, ...over,
 });
 
 const POINTS: readonly [number, string, string][] = [
@@ -349,6 +349,8 @@ function takeAway(v: FakeValidation, why: string, gone: (e: Evidence) => boolean
 }
 
 const LOOK_FIRST: [NextStep["who"], string] = ["you", "One of your files seems to show a password or a token. Look at it, then approve the package."];
+/** Before the words of any other step, as soon as the file was read (`_SEEN_EARLY`). */
+const SEEN_EARLY = "One of your files seems to show a password or a token. Under Your files you see where. If it is real, make it invalid now. ";
 /** `package.seen_secrets`: only of files that are in the package. */
 const seenIn = (v: FakeValidation) => (v.seen ?? []).filter((s) => v.files.some((f) => f.file_id === s.file_id && f.state === "checked"));
 const refuseSeen = (v: FakeValidation) =>
@@ -556,7 +558,7 @@ export function validationView(v: FakeValidation): ValidationView {
   });
   return {
     validation_id: v.id, partner_name: v.partner, product_name: v.product, created_at: v.createdAt, track: v.track, stage,
-    next_step: { code, who, text: text.replace("{title}", about?.title ?? "").replace("{question}", question?.question ?? ""), item_id: v.code ? null : (about?.item_id ?? null), fact_id: question?.id ?? null, question_id: code === "answer_databricks" ? (copied?.question_id ?? null) : null,
+    next_step: { code, who, text: (!look && !v.sentAt && seenIn(v).some((s) => !s.not_real) ? SEEN_EARLY : "") + text.replace("{title}", about?.title ?? "").replace("{question}", question?.question ?? ""), item_id: v.code ? null : (about?.item_id ?? null), fact_id: question?.id ?? null, question_id: code === "answer_databricks" ? (copied?.question_id ?? null) : null,
       refused_file: refused ? { file_id: refused.file_id, name: refused.name, reject_code: refused.reject_code, demo_limit_s: DEMO_LIMIT } : null },
     score, can_send: stops.length === 0, items_verified: counted.filter((i) => i.status === "verified").length, items_total: counted.length,
     cycle_number: v.cycle, sent_at: v.sentAt, track_confirmed_at: v.track ? AT : null, proposed_track: v.proposed?.[0] ?? null,
@@ -569,7 +571,7 @@ export function validationView(v: FakeValidation): ValidationView {
     points: v.points.map(({ neverAnswered, ownLook, ...p }) => ({
       ...p, answered: p.state !== "proposed" && !neverAnswered, clip_withdrawn: isGone(v, p.file_id), own_look: p.state === "proposed" && ownLook === true,
     })),
-    items, facts, questions: v.questions, last_sent_check: v.lastSent, files: v.files, demo_limit_s: DEMO_LIMIT, demo_left_s: demoLeft(v), work: v.work, alerts: v.alerts, package_path: v.sent?.package_path ?? null, package_sha256: v.sent?.package_sha256 ?? null, told_databricks_at: v.toldAt, outbox_leftover: v.leftover,
+    items, facts, questions: v.questions, last_sent_check: v.lastSent, files: v.files.map((f) => ({ ...f, seen_secrets: seenIn(v).filter((s) => s.file_id === f.file_id) })), demo_limit_s: DEMO_LIMIT, demo_left_s: demoLeft(v), work: v.work, alerts: v.alerts, package_path: v.sent?.package_path ?? null, package_sha256: v.sent?.package_sha256 ?? null, told_databricks_at: v.toldAt, outbox_leftover: v.leftover,
   };
 }
 

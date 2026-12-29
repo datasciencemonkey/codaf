@@ -3,11 +3,12 @@ import type { ValidationFile } from "../api/validations";
 import { ConfirmButton } from "../floor/ConfirmButton";
 import { usePage } from "./page";
 import { Mark, Outcome, Panel } from "./parts";
+import { IF_REAL, unanswered } from "./SeenSecrets";
 import { SetupVolumes } from "./SetupVolumes";
 import { UploadBox } from "./UploadBox";
 import type { UploadKind } from "./uploads";
 import { useDoing } from "./useValidation";
-import { clock, FILE_NAME, megabytes, nameText, rejectedWords } from "./words";
+import { clock, FILE_NAME, megabytes, nameText, placeIn, rejectedWords } from "./words";
 
 const STATE = {
   received: { mark: "working", word: "Being checked" },
@@ -22,6 +23,7 @@ function FileRow({ file }: { file: ValidationFile }) {
   const { mark, word } = STATE[file.state];
   // The step above has the reason already
   const said = view.next_step.refused_file?.file_id === file.file_id;
+  const seen = editable ? unanswered(file.seen_secrets ?? []) : [];
   return (
     <li className="fp-val-file">
       <Mark kind={mark} />
@@ -31,6 +33,11 @@ function FileRow({ file }: { file: ValidationFile }) {
           {FILE_NAME[file.kind]}, {megabytes(file.size_bytes)}
           {file.duration_s ? `, ${clock(file.duration_s)} long` : ""}. {word}.{file.state === "rejected" && !said && ` ${rejectedWords(file.reject_code, view.demo_limit_s)}`}
         </p>
+        {seen.length > 0 && (
+          <p className="fp-val-note">
+            <strong>This file seems to show {seen[0].looks_like}{placeIn(seen[0]).replace(/,$/, "")}{seen.length > 1 && `, and ${seen.length - 1} more like it`}.</strong> {IF_REAL} If it is not a real one, you can say so where you approve the package.
+          </p>
+        )}
         <Outcome error={error} />
       </div>
       {editable && (
