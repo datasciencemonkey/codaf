@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi } from "../api/fake";
-import { validationView } from "../api/fake/validations.fake";
+import { noEvidence, validationView } from "../api/fake/validations.fake";
 import { ApiError } from "../api/views";
 import { FloorShell } from "../floor/FloorShell";
 import { changedBesides } from "./PackageContents";
@@ -23,8 +23,10 @@ const NOTHING = "This list changed since you saw it, so nothing was saved. Look 
 /** Told that nothing was saved, and time to see the new list. */
 const told = async (words = NOTHING) => {
   await screen.findByText(words);
-  await act(async () => new Promise((done) => setTimeout(done, ON_ITS_WAY_MS + 50)));
+  await pass(ON_ITS_WAY_MS + 50);
 };
+const pass = (ms: number) => act(async () => new Promise((done) => setTimeout(done, ms)));
+const HERE = "This list changed while you were here. Look at it again.";
 /** Something that puts "People sign in with OAuth" on the list. */
 const oneMore = (v: { evidence: Record<string, unknown>; facts: Record<string, unknown> }) => {
   delete v.evidence["connected.oauth.u2m"];
@@ -145,6 +147,7 @@ it("asks nobody again about what was left out, until the server does, and then s
   await elsewhere(() => void (v.leftOut = { [first.item_id]: v.leftOut![first.item_id] }));
   const box = await screen.findByRole("region", { name: "We did not see this in your demo. Does your app do it?" });
   expect(lines(box)).toEqual([second.words]);
+  await told(HERE);
   const claimAll = vi.spyOn(api.validations, "claimAll");
   await press("Yes, it does this");
   expect(claimAll).toHaveBeenCalledWith("review", { listed: [second.item_id], left_out: [first.item_id], digest: expect.any(String) });
@@ -222,23 +225,136 @@ it.each(["the list", "boxes"])("takes no yes for a line that came while they rea
   expect(v.evidence["connected.oauth.u2m"]).toHaveLength(1);
 });
 
-it("says at once that the list changed, and still needs one press after the refusal", async () => {
-  const { v } = await review(2);
-  await list();
-  expect(screen.queryByText(/^This list changed/)).toBeNull();
+it("takes the first press once the note and the new lines were on screen for a moment", async () => {
+  const { api, v } = await review(2);
+  const claimAll = vi.spyOn(api.validations, "claimAll");
+  const box = await list();
+  expect(screen.queryByText(HERE)).toBeNull();
   await elsewhere(() => oneMore(v));
-  await screen.findByText("This list changed while you were here. Look at it again.");
-  await press("Yes, it does all of these");
-  await told();
-  expect(v.evidence["connected.oauth.u2m"]).toBeUndefined();
-  // Another change after the refusal needs its own
-  await elsewhere(() => void (v.evidence[Object.keys(v.evidence).find((i) => validationView(v).items.some((x) => x.item_id === i && x.status === "verified"))!] = []));
-  await press("Yes, it does all of these");
-  await told();
-  expect(v.evidence["connected.oauth.u2m"]).toBeUndefined();
+  await told(HERE);
+  // Both stay until the answer
+  expect(screen.getByText(HERE)).toBeTruthy();
+  expect(within(box).getAllByText("New")).toHaveLength(1);
   await press("Yes, it does all of these");
   await screen.findByText(/^Saved/);
+  expect(claimAll).toHaveBeenCalledTimes(1);
+  expect(v.evidence["connected.oauth.u2m"]).toHaveLength(1);
   expect(screen.queryByText(/^This list changed/)).toBeNull();
+});
+
+it("needs no second press when the list only got shorter", async () => {
+  const { api, v, ids } = await review(3);
+  await list();
+  await elsewhere(() => void (v.evidence[ids[0]] = [noEvidence({ source: "partner", words: "It does." })]));
+  await told(HERE);
+  expect(screen.queryByText("New")).toBeNull();
+  const claimAll = vi.spyOn(api.validations, "claimAll");
+  await press("Yes, it does all of these");
+  await screen.findByText(/^Saved/);
+  expect(claimAll).toHaveBeenCalledTimes(1);
+});
+
+/** The page reads a list with these other words for its lines. No server is asked. */
+async function reading() {
+  const { api, now } = await review(2);
+  const old = now();
+  const claimAll = vi.spyOn(api.validations, "claimAll").mockRejectedValue(new ApiError(409, NOTHING, "draft_changed"));
+  const get = vi.spyOn(api.validations, "get");
+  const is = (words: string) => ({ ...old, unseen: old.unseen!.map((l, i) => (i ? l : { ...l, words })), unseen_digest: words });
+  await list();
+  return { claimAll, get, old, reads: (words: string) => elsewhere(() => void get.mockResolvedValue(is(words))), sent: () => claimAll.mock.lastCall![1].digest };
+}
+
+it("counts from the last change, and what is new since they began to read stays named", async () => {
+  const { old, reads, sent } = await reading();
+  await reads("B");
+  await pass(ON_ITS_WAY_MS * 0.6);
+  await reads("C");
+  await pass(ON_ITS_WAY_MS * 0.6);
+  await press("Yes, it does all of these");
+  expect(sent()).toBe(old.unseen_digest);
+  await pass(ON_ITS_WAY_MS + 50);
+  await press("Yes, it does all of these");
+  expect(sent()).toBe("C");
+  await reads("D");
+  await pass(ON_ITS_WAY_MS + 50);
+  expect(lines(await list())).toEqual(["D New", old.unseen![1].words]);
+});
+
+it("counts only while the page can be seen", async () => {
+  const { old, reads, sent } = await reading();
+  const can = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  await reads("B");
+  await pass(ON_ITS_WAY_MS + 50);
+  await press("Yes, it does all of these");
+  expect(sent()).toBe(old.unseen_digest);
+  can.mockReturnValue("visible");
+  await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+  await press("Yes, it does all of these");
+  expect(sent()).toBe(old.unseen_digest);
+  await pass(ON_ITS_WAY_MS + 50);
+  await press("Yes, it does all of these");
+  expect(sent()).toBe("B");
+  can.mockRestore();
+});
+
+it("does not count the list on screen as read when the new one could not be read after a refusal", async () => {
+  const { claimAll, get, old } = await reading();
+  get.mockRejectedValue(new ApiError(0, "Couldn't reach PartyFact. Try again.", "network"));
+  for (const n of [1, 2]) {
+    await press("Yes, it does all of these");
+    await told();
+    expect(claimAll.mock.calls.map(([, body]) => body.digest)).toEqual(Array(n).fill(old.unseen_digest));
+  }
+  expect(screen.queryByText("New")).toBeNull();
+});
+
+it("takes no yes for a new line that came with the reply to the one before", async () => {
+  const { api, v } = await review(2);
+  const { claimAll } = api.validations;
+  const spy = vi.spyOn(api.validations, "claimAll").mockImplementationOnce(async (id, body) => {
+    await claimAll(id, body);
+    oneMore(v);
+    return validationView(v);
+  });
+  await press("Yes, it does all of these");
+  await press("Yes, it does this");
+  expect(spy).toHaveBeenCalledTimes(2);
+  expect(v.evidence["connected.oauth.u2m"]).toBeUndefined();
+  await told();
+  expect(screen.getAllByText("New")).toHaveLength(1);
+  await press("Yes, it does this");
+  await screen.findByText(/^Saved/);
+  expect(v.evidence["connected.oauth.u2m"]).toHaveLength(1);
+});
+
+it("puts the focus back on the button after a refusal, unless it is somewhere else by then", async () => {
+  const { claimAll } = await reading();
+  let refuse = () => {};
+  claimAll.mockImplementation(() => new Promise((_, no) => (refuse = () => no(new ApiError(409, NOTHING, "draft_changed")))));
+  const yes = button("Yes, it does all of these");
+  for (const other of [null, button("See the full checklist")]) {
+    yes.focus();
+    await press("Yes, it does all of these");
+    yes.blur(); // as Chrome does with a button that gets disabled
+    other?.focus();
+    await act(async () => refuse());
+    await screen.findByText(NOTHING);
+    expect(document.activeElement).toBe(other ?? yes);
+  }
+  // A key that is held down presses nothing again
+  expect(fireEvent.keyDown(yes, { key: "Enter", repeat: true })).toBe(false);
+  expect(fireEvent.keyDown(yes, { key: "Enter" })).toBe(true);
+});
+
+it("says what the server refused, and not that it may have been saved", async () => {
+  const { api, now } = await review(2);
+  vi.spyOn(api.validations, "claimAll").mockRejectedValue(new ApiError(409, "This check was sent already.", "already_sent"));
+  vi.spyOn(api.validations, "get").mockResolvedValue({ ...now(), unseen: [], unseen_digest: "none" });
+  await press("Yes, it does all of these");
+  await waitFor(() => expect(screen.queryByRole("region", { name: NAME })).toBeNull());
+  expect(screen.getByText("This check was sent already.")).toBeTruthy();
+  expect(screen.queryByText(/may have been saved/)).toBeNull();
 });
 
 it("refuses a press that was on its way when the refusal put the new list on screen", async () => {
@@ -266,7 +382,7 @@ it("does not take a list that went away and came back as another one for the one
   await waitFor(() => expect(screen.queryByRole("region", { name: NAME })).toBeNull());
   get.mockRestore();
   await elsewhere(() => oneMore(v));
-  await screen.findByText("This list changed while you were here. Look at it again.");
+  await screen.findByText(HERE);
 });
 
 it("says that nothing was saved when the list is gone altogether", async () => {
@@ -335,8 +451,7 @@ it("puts no package on screen by itself while a change from the checklist waits 
   fireEvent.click(answers.getAllByRole("button", { name: "Save answers" })[0]);
   await screen.findByText(/^Your package above changed\./);
   const by = now().score_by_word ?? 0;
-  await press("Yes, it does all of these"); // their answer changed the list too
-  await told();
+  await told(HERE); // their answer changed the list too
   await press("Yes, it does all of these");
   await waitFor(() => expect(now().score_by_word ?? 0).toBeGreaterThan(by));
   await screen.findByRole("group", { name: "What we did not see in your demo" });
