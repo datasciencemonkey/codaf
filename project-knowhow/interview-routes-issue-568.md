@@ -18,5 +18,6 @@ are in [`interview-draft-issue-568.md`](interview-draft-issue-568.md).
   for `PUT .../expectations`). The same press again only wakes the
   runner: the first wake can be lost with its reply, and the work would wait for up to an hour. It makes no second work.
 - **After a send** the card can be read and saved. The press is `no_open_cycle` without `new_check`.
-- A save whose reply was lost was saved, and the second try is `card_changed`: read the card again, it has the change.
+- **The same save twice** (a double click, a lost reply) is 200 with the same card. `card_changed` means that nothing of it was saved.
+- **A token in a name** is `secret_found` at the press, with words of its own: which name, and that nothing was saved.
 - The names of the fields are those of the view: `track` also in `missing` and `changes`.

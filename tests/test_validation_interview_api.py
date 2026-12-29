@@ -367,6 +367,39 @@ async def test_a_hostile_or_huge_body_gets_a_clean_refusal_and_saves_nothing(
     assert (card["user_agent"], card["product_name"]) == (None, "Sync")
 
 
+async def test_the_same_save_twice_is_the_same_card(page: Page, db_conn: Conn) -> None:
+    """A double click, or a reply that was lost."""
+    digest = (await page.save(track="connected_isv"))["digest"]
+    change = {"description": "It copies tables.", "product_name": "Sync 2",
+              "choices": {"uses_genie": "no", "writes_data": "yes", "touches_data": "no"}}
+    card = await page.save(digest=digest, **change)
+    before = await _dump(db_conn)
+    assert await page.save(digest=digest, **change) == card
+    assert await _dump(db_conn) == before
+    # One other value, and it is another card's save
+    assert await page.refused("PUT", {"digest": digest, **change, "product_name": "Sync 3"}) == (
+        409, "card_changed")
+
+
+@pytest.mark.parametrize(("names", "said"), [
+    (("partner_name",), "The partner name has"),
+    (("product_name",), "The product name has"),
+    (("partner_name", "product_name"), "The partner name and the product name have"),
+])
+async def test_a_name_with_a_token_is_refused_at_the_press_in_words_that_fit(
+    page: Page, db_conn: Conn, names: tuple[str, ...], said: str
+) -> None:
+    card = await page.filled(**{name: f"Try {TOKEN}" for name in names})
+    before = await _dump(db_conn)
+    assert await _refused(page.client, "POST", PRESS.format(page.vid), {
+        "digest": card["digest"]}) == (
+        409, "secret_found", f"{said} what looks like a password or a token, so nothing was saved."
+        " Take it out, then accept again.")
+    assert await _dump(db_conn) == before and page.runner.found == []
+    await page.save(**{name: "Clean" for name in names})
+    assert TOKEN not in json.dumps(await page.press())
+
+
 async def test_a_text_that_is_too_long_is_never_searched_for_tokens(
     page: Page, monkeypatch: pytest.MonkeyPatch
 ) -> None:
