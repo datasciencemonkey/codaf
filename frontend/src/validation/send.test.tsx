@@ -257,7 +257,7 @@ describe("reading and sending the package", () => {
   it("says why an approval no longer counts, and blames an update only for what it did (#485)", async () => {
     const api = createFakeApi("validations");
     const review = world(api, "review");
-    review.ended = { app_version: "0.0.9", outbox_changed: false, changes: [{ field: "items", by_update: true }, { field: "pages", by_update: true }, { field: "a_new_field", by_update: true }] };
+    review.ended = { app_version: "0.0.9", outbox_changed: false, changes: [{ field: "items", by_update: true, hides_secret: false }, { field: "pages", by_update: true, hides_secret: false }, { field: "a_new_field", by_update: true, hides_secret: false }] };
     const { unmount } = open(api, "review");
     const said = async () => (await screen.findByText(/You approved this package before/)).closest("[role=status]")!.textContent!;
     expect(await said()).toContain("You changed nothing there: The checklist, The pages Databricks reads, Technical details.");
@@ -266,13 +266,21 @@ describe("reading and sending the package", () => {
     expect(part("description").textContent).not.toContain("Changed");
     unmount();
 
-    review.ended = { app_version: "0.0.9", outbox_changed: false, changes: [{ field: "expectations", by_update: false }, { field: "track", by_update: false }, { field: "questions_copied_by_partner", by_update: false }] };
+    review.ended = { app_version: "0.0.9", outbox_changed: false, changes: [{ field: "expectations", by_update: false, hides_secret: false }, { field: "track", by_update: false, hides_secret: false }, { field: "questions_copied_by_partner", by_update: false, hides_secret: false }] };
     open(api, "review");
     expect(await said()).toContain("Not as you approved it: Your description, Questions you copied in. The app was also updated since, from version 0.0.9 to 0.1.0, and that can be a reason too.");
     expect(await said()).not.toContain("You changed nothing");
     await press("Approve this package");
     await screen.findByRole("button", { name: "Hold to send" });
     expect(screen.queryByText(/You approved this package before/)).toBeNull();
+    cleanup();
+
+    // The app knows a new kind of token, and hides it in its own words (#510)
+    review.approved = null;
+    review.ended = { app_version: "0.0.9", outbox_changed: false, changes: [{ field: "points", by_update: true, hides_secret: true }] };
+    open(api, "review");
+    expect(await said()).toContain("The app now hides what looks like a password or a token in the words it had written itself, under What your demo shows. You changed nothing there.");
+    expect(await said()).not.toMatch(/An update of the app changed|Not as you approved/);
   });
 
   it("names the outbox, and no update, when only the outbox ended the approval (#485)", async () => {

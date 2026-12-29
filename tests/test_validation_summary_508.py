@@ -304,13 +304,17 @@ async def test_a_package_approved_before_the_summary_keeps_its_approval_and_page
     pool: AsyncConnectionPool, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
 ) -> None:
     vid, volumes = await _ready(pool), Volumes()
+    await record.set_fact(pool, vid, "uses_genie", True, None, owner=OWNER)  # its cell stays (#510)
     with monkeypatch.context() as before:
         before.setattr(readable, "LAYOUT", 1)
         approved, _ = await _manifest(pool, vid)
-        await _approve(pool, vid)
+        package_id = await _approve(pool, vid)
+    assert [(f["id"], f["reason"]) for f in approved["facts"]] == [("uses_genie", None)]
     assert (await _manifest(pool, vid))[0]["pages"]["layout"] == 2
     assert await _stands(pool, vid)
     await volumes.send(pool, vid)
+    sent_manifest = await record.get_manifest(pool, package_id, owner=OWNER)
+    assert sent_manifest == approved and package.pages_of(sent_manifest) is not None
     with zipfile.ZipFile(io.BytesIO(volumes.writes[0][1])) as sent:
         assert json.loads(sent.read("manifest.json")) == approved
         assert "In short" not in sent.read("read-first.html").decode()

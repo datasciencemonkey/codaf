@@ -744,9 +744,11 @@ OF_ONE: list[tuple[str, str, Any]] = [
     ("GET", "/package", None),
     ("POST", "/package/approve", {"manifest_sha256": "a" * 64}),
     ("POST", "/package/send", {"manifest_sha256": "a" * 64}),
+    ("PUT", "/package/seen-secret", {"file_id": "demo1", "start_s": 1, "page": None,
+                                     "kinds": ["databricks_pat"], "not_real": True}),
 ]
 # They need a volume: tests/test_validation_file_routes_w7.py
-WITH_VOLUMES = {"/files", "/package/approve", "/package/send"}
+WITH_VOLUMES = {"/files", "/package/approve", "/package/send", "/package/seen-secret"}
 
 
 @pytest.fixture(autouse=True)

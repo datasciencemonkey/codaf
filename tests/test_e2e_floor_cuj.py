@@ -2324,6 +2324,42 @@ def _what_to_record_comes_first(page: Any, pg_dsn: str, shot: Callable[[str], No
     page.goto(before)
 
 
+def _a_token_in_the_demo_is_named(page: Any, pg_dsn: str, shot: Any) -> None:
+    """A reader wrote down what looks like a token (#510): the clip and the time are named, never
+    the token, and nothing can be approved until the partner says what it is."""
+    token = "da" + "pi" + "0123456789abcdef" * 2
+    with psycopg.connect(pg_dsn, autocommit=True) as db:
+        db.execute("UPDATE codaf.validation_points SET evidence_text = %s"
+                   " WHERE start_s = 21", (f"Token {token}",))
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    found = page.get_by_role("region", name="Passwords or tokens in your files")
+    found.wait_for()
+    assert ".mp4 at 0:21 looks like a Databricks token." in found.inner_text()
+    assert token not in page.content()
+    # The step says it too. "Take that back" is where the press was, never "Remove this file"
+    page.get_by_role("heading", name=re.compile("^One of your files seems to show")).wait_for()
+    approve = page.get_by_role("button", name="Approve this package")
+    assert approve.is_disabled()
+    found.scroll_into_view_if_needed()
+    shot("token-seen")
+    say = found.get_by_role("button", name=re.compile("^I looked, it is not a real one"))
+    before = say.bounding_box()
+    say.press("Enter")
+    back = found.get_by_role("button", name=re.compile("^Take that back"))
+    back.wait_for()
+    after = back.bounding_box()
+    assert (before["x"], before["width"]) == (after["x"], after["width"])
+    assert found.get_by_role("button", name=re.compile("^Remove")).count() == 0
+    assert page.evaluate("document.activeElement.innerText") == "Take that back"
+    page.locator("[data-part=files]").get_by_text("you said that it is not a real one").wait_for()
+    assert page.get_by_text("Something changed since you opened this").count() == 0
+    # What Databricks reads first says whose word it is
+    first = page.get_by_role("region", name="What Databricks reads first")
+    first.get_by_text("The partner says that it is not a real one").wait_for()
+    assert approve.is_enabled()
+    shot("token-answered")
+
+
 def _check_validation_screens_379(
     browser: Any, origin: str, seen: _Seen, shots: Path, pg_dsn: str, files_api: FilesApi,
     readers: _Readers,
@@ -2506,6 +2542,7 @@ def _check_validation_screens_379(
             assert "nothing now" in missing.inner_text()
             _long_file_names_wrap(page)
             _shot("review")
+            _a_token_in_the_demo_is_named(page, pg_dsn, _shot)
             # Another tab changes it: this one never swaps what is being read, or approves it unseen
             other = ctx.new_page()
             other.goto(page.url)
@@ -2583,6 +2620,8 @@ def _check_validation_screens_379(
             with zipfile.ZipFile(io.BytesIO(sent)) as package:
                 manifest = json.loads(package.read("manifest.json"))
                 assert manifest["expectations"] == "Changed."
+                (word,) = manifest["partner_says_not_real"]
+                assert (word["start_s"], word["kinds"]) == (21, ["databricks_pat"])
                 (earlier,) = manifest["earlier_contradictions"]
                 assert [i["id"] for i in earlier["items"]] == ["connected.diagram"]
                 (signs_in,) = [
