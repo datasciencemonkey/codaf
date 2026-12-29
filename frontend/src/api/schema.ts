@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:85d23504c31ed3c497f1d793d4091aa529f846a2504ab9920d8c0bfc6aaa694f
+// shared/openapi.json sha256:ce5aa543408beb3aca97285e942c101a8f7b01beb5abffba89c81b1a100e0057
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -7908,10 +7908,10 @@ export interface components {
             text: string;
             /**
              * Kind
-             * @description name: untrusted, a name or somebody's words within the sentence
+             * @description said: untrusted, the partner's words or the name of a file. Show it so that it cannot read as the app's words. name: from the checklist or the record
              * @enum {string}
              */
-            kind: "text" | "name" | "strong";
+            kind: "text" | "name" | "said" | "strong";
         };
         /**
          * PackageSummaryRowView

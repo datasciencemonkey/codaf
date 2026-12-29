@@ -1488,6 +1488,16 @@ span.fp-val-time {
   line-height: 20px;
 }
 
+.fp-val-first q {
+  padding: 0 0.25em;
+  border: 1px solid var(--ink-muted);
+  border-radius: 3px;
+  color: var(--ink);
+  quotes: none;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
 .fp-val-first dt {
   font-weight: 500;
 }
