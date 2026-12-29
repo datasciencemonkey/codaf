@@ -1,7 +1,7 @@
 import { Fragment, type ReactNode } from "react";
 import type { Fact, Manifest, Stop } from "../api/validations";
 import { Said } from "./parts";
-import { clock, EVIDENCE_FROM, EVIDENCE_SAYS, FILE_NAME, megabytes, nameText, NOT_A_FILE, STATUS, STOP, titlesOf, typeName } from "./words";
+import { clock, EVIDENCE_FROM, EVIDENCE_SAYS, FILE_NAME, fromCheck, megabytes, nameText, NOT_A_FILE, STATUS, STOP, titlesOf, typeName } from "./words";
 
 /** Every reason nothing can be sent yet, in words. A code this build does not know is left out. */
 export function Stops({ stops }: { stops: readonly string[] }) {
@@ -15,18 +15,19 @@ export function Stops({ stops }: { stops: readonly string[] }) {
   );
 }
 
-export type Part = "description" | "files" | "points" | "facts" | "uncompared" | "earlier" | "items" | "told" | "withdrawn" | "details";
+export type Part = "description" | "asked" | "files" | "points" | "facts" | "uncompared" | "earlier" | "items" | "told" | "withdrawn" | "details";
 
 /** The package in the parts the screen shows, so that what changed can be named. Its pages are made from the rest, so they are in none. */
 const partsOf = (m: Manifest): Record<Part, unknown> => ({
   description: [m.partner_name, m.product_name, m.track, m.expectations],
+  asked: m.questions ?? [],
   files: m.files,
   points: [m.points, m.left_out_points ?? []],
   facts: m.facts,
   uncompared: m.not_compared ?? [],
   earlier: m.earlier_contradictions ?? [],
-  items: [m.score, m.items.map(({ claim: _, ...i }) => i)],
-  told: m.items.map((i) => i.claim),
+  items: [m.score, m.items.map(({ claim: _, claim_from_check: _from, ...i }) => i)],
+  told: m.items.map((i) => [i.claim, i.claim_from_check]),
   withdrawn: m.removed_files,
   details: [m.validation_id, m.cycle_id, m.origin, m.format_version, m.cycle_number, m.checklist, m.checklist_sha256, m.commit_sha, m.app_version],
 });
@@ -104,13 +105,30 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
   const at = (p: { start_s: number | null; file_id: string | null; clip_withdrawn: boolean | null }) =>
     <span className="fp-val-seen">{whereIs(p.start_s, p.clip_withdrawn ? "a clip that you withdrew" : p.file_id && nameOf(p.file_id))}</span>;
   const told = m.items.filter((i) => i.claim !== null);
+  const asking = m.questions ?? [];
+  const found = m.items.flatMap((i) => i.evidence);
   const size = m.files.reduce((sum, f) => sum + f.size_bytes, 0);
   return (
     <div className="fp-val-package">
+      {found.length > 0 && found.every((e) => e.from_check !== null) && <p className="fp-val-note">In this check nothing was compared again: all evidence here was found by an earlier one. The package says so too.</p>}
       <Fold part="description" title="Your description" count={typeName(m.track)} changed={changed} open>
         <p>{nameText(m.product_name)}, by {nameText(m.partner_name)}</p>
         <Said by="partner">{m.expectations}</Said>
       </Fold>
+      {asking.length > 0 || changed.includes("asked") ? (
+        <Fold part="asked" title="Questions you copied in" count={asking.length === 0 ? "nothing now" : many(asking.length, "question")} changed={changed} open>
+          <p className="fp-val-note">From Databricks, as you got them. PartyFact has no link to Databricks, so the package calls them your copy.</p>
+          <ul className="fp-val-plain fp-val-copies">
+            {asking.map((q, i) => (
+              <li key={i}>
+                <p>{q.title ?? (q.item_id === null ? "Not about one item" : "An item that is no longer on the checklist")}<span className="fp-val-seen">Copied in after check {q.after_check}</span></p>
+                <Said by="copied">{nameText(q.words)}</Said>
+                {q.answer === null ? <p className="fp-val-note">You did not answer this in words.</p> : <Said by="partner">{q.answer}</Said>}
+              </li>
+            ))}
+          </ul>
+        </Fold>
+      ) : null}
       <Fold part="files" title="Your files" count={`${many(m.files.length, "file")}, ${megabytes(size)}`} changed={changed} open>
         <ul className="fp-val-plain">{m.files.map((f) => <li key={f.file_id}>{nameText(f.name)} <span className="fp-val-note">{FILE_NAME[f.kind]}, {megabytes(f.size_bytes)}</span></li>)}</ul>
       </Fold>
@@ -199,7 +217,7 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
               {(i.unanswered ?? []).map((id) => <span className="fp-val-seen" key={id}>You did not answer: {questionOf(id)}</span>)}
               {i.evidence.map((e, n) => (
                 <span className="fp-val-seen" key={n}>
-                  {EVIDENCE_FROM[e.source]} {EVIDENCE_SAYS[e.answer]}
+                  {EVIDENCE_FROM[e.source]} {EVIDENCE_SAYS[e.answer]}{fromCheck(e.from_check)}
                   {e.file_id && ` (${nameOf(e.file_id)})`}
                   {e.moments.length > 0 && `, at ${timesOf(e.moments)}`}.
                 </span>
@@ -223,7 +241,7 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
       {told.length > 0 || changed.includes("told") ? (
         <Fold part="told" title="What you told us" count={many(told.length, "item")} changed={changed}>
           <p className="fp-val-note">You told us this. Databricks will check it.</p>
-          {told.map((i) => <div key={i.item_id}><p>{i.title}</p><Said by="partner">{i.claim}</Said></div>)}
+          {told.map((i) => <div key={i.item_id}><p>{i.title}{fromCheck(i.claim_from_check)}</p><Said by="partner">{i.claim}</Said></div>)}
         </Fold>
       ) : null}
       {m.removed_files.length > 0 || changed.includes("withdrawn") ? (
@@ -266,7 +284,7 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
         <details className="fp-val-fold">
           <summary>Ids of the items and questions</summary>
           <dl className="fp-val-facts">
-            {earlier.flatMap((e) => e.items).filter((i, n, all) => !m.items.some((now) => now.item_id === i.item_id) && all.findIndex((x) => x.item_id === i.item_id) === n)
+            {[...earlier.flatMap((e) => e.items), ...asking.flatMap((q) => (q.item_id === null ? [] : [{ item_id: q.item_id, title: q.title }]))].filter((i, n, all) => !m.items.some((now) => now.item_id === i.item_id) && all.findIndex((x) => x.item_id === i.item_id) === n)
               .map((i) => <Fragment key={i.item_id}><dt>{i.title ?? "An item of an earlier checklist"}</dt><dd className="fp-val-mono">{i.item_id}</dd></Fragment>)}
             {m.items.map((i) => <Fragment key={i.item_id}><dt>{i.title}</dt><dd className="fp-val-mono">{i.item_id}</dd></Fragment>)}
             {m.facts.map((f) => <Fragment key={f.fact_id}><dt>{facts.find((q) => q.fact_id === f.fact_id)?.question ?? "Question"}</dt><dd className="fp-val-mono">{f.fact_id}</dd></Fragment>)}

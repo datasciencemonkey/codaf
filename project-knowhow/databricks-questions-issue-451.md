@@ -67,3 +67,12 @@ Code: `_start_again`, `_carry_answers` and `add_questions` in `backend/codaf/val
 - **It goes on to the next check until a package was sent with it**, whatever opens that check. It keeps the checklist it was
   asked about, so its item has a title after a change of type.
 - **A question can be added while a check is open**, also to a yearly one: a page may not have heard of that one yet.
+
+## On the page
+- **`last_sent_check` says when a question can be copied in.** `sent_at` is only about the newest check, and a check that is open
+  can be the one after a send too.
+- **Without a change there is a package at once** in a new check, with its own number. Tests that expect a new check to start
+  empty have to change something first. The fake drops the code's answers too, as if there was a newer commit.
+- **What was pasted is kept in the tab until it is saved** (`useDraft`), also when the server refuses it.
+- **A new step takes the focus only if the old control is gone.** It used to take it from any control in the box, so a send that
+  was begun right after the approval stepped back when the step was read. It showed as an unstable Chrome test.

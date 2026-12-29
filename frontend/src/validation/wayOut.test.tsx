@@ -88,9 +88,13 @@ it("clears a contradicting commit with Check my latest code, the main action", a
   expect(desk().getByText("Start a new check of the newest commit in acme/vault?")).toBeTruthy();
   expect(main()).toEqual(["Start a new check"]);
   await press("Start a new check");
+  // It stands until the newest commit was read, and nobody is asked to fix it again meanwhile
+  await heading(/^Your evidence is being compared with the checklist\.$/);
+  expect(await contradictions(api, "fixCode")).toEqual([]);
+  await act(async () => api.fake.advance(1000));
   await heading(/^Show more for this item/);
   expect(v.cycle).toBe(2);
-  expect(await contradictions(api, "fixCode")).toMatchObject([{ check_number: 1, source: "repo", commit_sha: "4f1c2a90b7de3318c05a6f2e9d714b8860aa3c55", why: "A new check was started after this." }]);
+  expect(await contradictions(api, "fixCode")).toMatchObject([{ check_number: 1, source: "repo", commit_sha: "4f1c2a90b7de3318c05a6f2e9d714b8860aa3c55", why: "That code is no longer the code under review." }]);
 });
 
 it("says that the same repository is saved already, and offers the new check there", async () => {

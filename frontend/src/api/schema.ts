@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:d93aafa12e340ef68ade78668e5a0545919458d9932183610e1d72347e55e7b9
+// shared/openapi.json sha256:621076502c94dd096f14d84d3b0bb5c6287e0971cf0757ee3c3ffb2334b55eb3
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -4521,7 +4521,10 @@ export interface paths {
         put?: never;
         post: {
             parameters: {
-                query?: never;
+                query?: {
+                    /** @description Compare all evidence again, also what did not change */
+                    everything?: boolean;
+                };
                 header?: never;
                 path: {
                     validation_id: string;
@@ -4587,6 +4590,246 @@ export interface paths {
             };
         };
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/validations/{validation_id}/questions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["CopiedQuestionsBody"];
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/validations/{validation_id}/questions/{question_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                    question_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["QuestionAnswerBody"];
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        post?: never;
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                    question_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
         options?: never;
         head?: never;
         patch?: never;
@@ -6544,6 +6787,61 @@ export interface components {
             /** In Flight Turn Id */
             in_flight_turn_id: string | null;
         };
+        /** CopiedQuestionBody */
+        CopiedQuestionBody: {
+            /**
+             * Words
+             * @description As the partner pasted it. At most 4000 characters
+             */
+            words: string;
+            /**
+             * Item Id
+             * @description Left out: not about one item
+             */
+            item_id?: string | null;
+        };
+        /**
+         * CopiedQuestionView
+         * @description What the partner pasted as a question from Databricks. The app has no link to Databricks, so
+         *     it cannot know if it is one.
+         */
+        CopiedQuestionView: {
+            /** Question Id */
+            question_id: string;
+            /**
+             * Item Id
+             * @description Null: not about one item
+             */
+            item_id: string | null;
+            /**
+             * Title
+             * @description Of the item, as its own checklist has it: the partner type may be another now
+             */
+            title: string | null;
+            /**
+             * Words
+             * @description Untrusted: pasted
+             */
+            words: string;
+            /**
+             * Answer
+             * @description The partner's own words. Null: not answered yet
+             */
+            answer: string | null;
+            /**
+             * After Check
+             * @description The last check that was sent before it was copied in
+             */
+            after_check: number;
+        };
+        /** CopiedQuestionsBody */
+        CopiedQuestionsBody: {
+            /**
+             * Questions
+             * @description At most 20 for one check
+             */
+            questions: components["schemas"]["CopiedQuestionBody"][];
+        };
         /** CreateTerminalRequest */
         CreateTerminalRequest: {
             /** Ssh Command */
@@ -6749,6 +7047,11 @@ export interface components {
              * @description partner: the claim. Databricks will check it
              */
             words: string | null;
+            /**
+             * From Check
+             * @description The check that first gave this answer, when it was brought along from there
+             */
+            from_check: number | null;
             /**
              * Reasoning
              * @description repo
@@ -7112,7 +7415,7 @@ export interface components {
              * @description check_again: a check failed or never ran, and only the owner's Check starts it
              * @enum {string}
              */
-            code: "describe_expectations" | "upload_demo" | "upload_diagram" | "wait_for_files" | "wait_for_demo" | "confirm_points" | "confirm_track" | "fix_item" | "prove_item" | "wait_for_checks" | "check_again" | "review_facts" | "review_package" | "send_package" | "wait_for_databricks" | "answer_question";
+            code: "describe_expectations" | "upload_demo" | "upload_diagram" | "wait_for_files" | "wait_for_demo" | "confirm_points" | "confirm_track" | "fix_item" | "prove_item" | "wait_for_checks" | "check_again" | "review_facts" | "review_package" | "send_package" | "wait_for_databricks" | "answer_question" | "answer_databricks";
             /** Text */
             text: string;
             /**
@@ -7123,7 +7426,7 @@ export interface components {
             who: "you" | "app" | "databricks";
             /**
              * Item Id
-             * @description The checklist item, for fix_item, prove_item and answer_question
+             * @description The checklist item, for fix_item, prove_item and answer_question. For answer_databricks too, unless the question is about no item, or one that is gone
              */
             item_id: string | null;
             /**
@@ -7131,6 +7434,11 @@ export interface components {
              * @description The question to answer, for answer_question. item_id applies only if it is yes
              */
             fact_id: string | null;
+            /**
+             * Question Id
+             * @description For answer_databricks: which of the validation's questions
+             */
+            question_id: string | null;
         };
         /**
          * NotComparedView
@@ -7289,6 +7597,11 @@ export interface components {
             file_id: string | null;
             /** Moments */
             moments: components["schemas"]["PackageMomentView"][];
+            /**
+             * From Check
+             * @description The earlier check that found it, if this one did not look again. Null: it did
+             */
+            from_check: number | null;
         };
         /** PackageFactView */
         PackageFactView: {
@@ -7343,6 +7656,11 @@ export interface components {
              * @description The partner's words. Databricks will check it
              */
             claim: string | null;
+            /**
+             * Claim From Check
+             * @description The earlier check in which they said it. Null: in this one
+             */
+            claim_from_check: number | null;
             /** Evidence */
             evidence: components["schemas"]["PackageEvidenceView"][];
             /**
@@ -7445,6 +7763,11 @@ export interface components {
              * @description Null: a package from before it said so
              */
             left_out_points: components["schemas"]["PackageLeftOutPointView"][] | null;
+            /**
+             * Questions
+             * @description Questions from Databricks, as the partner copied them in. Null: there are none
+             */
+            questions: components["schemas"]["PackageQuestionView"][] | null;
             /** Facts */
             facts: components["schemas"]["PackageFactView"][];
             /** Items */
@@ -7534,6 +7857,34 @@ export interface components {
             start_s: number | null;
         };
         /**
+         * PackageQuestionView
+         * @description The partner's own copy of a question from Databricks, which this check answers.
+         */
+        PackageQuestionView: {
+            /**
+             * After Check
+             * @description The last check that was sent before it was copied in
+             */
+            after_check: number;
+            /**
+             * Item Id
+             * @description Null: not about one item
+             */
+            item_id: string | null;
+            /** Title */
+            title: string | null;
+            /**
+             * Words
+             * @description Untrusted: pasted by the partner
+             */
+            words: string;
+            /**
+             * Answer
+             * @description The partner's own words. Null: they gave none
+             */
+            answer: string | null;
+        };
+        /**
          * PackageView
          * @description The package as it would be sent now.
          */
@@ -7552,7 +7903,7 @@ export interface components {
             /** Can Send */
             can_send: boolean;
             /** Stops */
-            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent" | "question_unanswered" | "points_not_confirmed")[];
+            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent" | "question_unanswered" | "points_not_confirmed" | "still_checking")[];
             /** @description Only for a draft that the owner approved before it changed */
             approval_ended: components["schemas"]["PackageApprovalEndedView"] | null;
             /**
@@ -7801,6 +8152,14 @@ export interface components {
             WARN: number;
             /** Skip */
             SKIP: number;
+        };
+        /** QuestionAnswerBody */
+        QuestionAnswerBody: {
+            /**
+             * Answer
+             * @description At most 4000 characters
+             */
+            answer: string;
         };
         /** RejectCommandRequest */
         RejectCommandRequest: {
@@ -8763,7 +9122,7 @@ export interface components {
              * @description Only with cannot_send: everything that keeps can_send false
              * @default []
              */
-            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent" | "question_unanswered" | "points_not_confirmed")[];
+            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent" | "question_unanswered" | "points_not_confirmed" | "still_checking")[];
         };
         /**
          * ValidationErrorView
@@ -8939,7 +9298,7 @@ export interface components {
              * Stops
              * @description Everything that keeps can_send false
              */
-            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent" | "question_unanswered" | "points_not_confirmed")[];
+            stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent" | "question_unanswered" | "points_not_confirmed" | "still_checking")[];
             /** @description Null when nothing is being compared. It changes with every answer */
             comparison: components["schemas"]["ComparisonView"] | null;
             /**
@@ -8962,6 +9321,16 @@ export interface components {
             facts: components["schemas"]["FactView"][];
             /** Points */
             points: components["schemas"]["PointView"][];
+            /**
+             * Questions
+             * @description What the partner copied in for this check to answer, oldest first
+             */
+            questions: components["schemas"]["CopiedQuestionView"][] | null;
+            /**
+             * Last Sent Check
+             * @description The number of the last check that was sent. Null: none was, so there is nothing for Databricks to ask about yet
+             */
+            last_sent_check: number | null;
             /** Files */
             files: components["schemas"]["FileView"][];
             /**

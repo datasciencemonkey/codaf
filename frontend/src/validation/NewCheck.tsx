@@ -3,21 +3,35 @@ import { usePage } from "./page";
 import { Go, Outcome, Panel } from "./parts";
 import { useDoing } from "./useValidation";
 
+/** What a new check brings along, and what it looks at again. */
+export function Kept() {
+  const { view } = usePage();
+  const code = view.cycle.repo !== null || view.cycle.source_file_id !== null;
+  const logs = view.items.some((i) => i.evidence.some((e) => e.source === "log"));
+  const what = [code && "your newest code", logs && "your logs"].filter(Boolean).join(" and ");
+  return (
+    <>
+      Your description, files, points, answers and what you told us in words stay, and so does what we already compared.
+      {what && ` We look at ${what} again first. Until that is done, what was found there before still counts, and you cannot approve a package.`}
+    </>
+  );
+}
+
 /**
  * A new round of checking (#379): for newer code, or for changes after sending. It cannot be taken
- * back, so it says first what stays and what is asked again. `primary`: it is the next step.
+ * back, so it says first what stays and what is looked at again. `primary`: it is the next step.
  */
 export function NewCheck({ primary = false }: { primary?: boolean }) {
   const { view, write } = usePage();
   const [asking, setAsking] = useState(false);
   const { busy, error, run } = useDoing();
+  const [all, setAll] = useState(false);
   const cancel = useRef<HTMLButtonElement>(null);
   const opener = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (asking) cancel.current?.focus();
   }, [asking]);
   const { repo } = view.cycle;
-  const told = view.items.filter((i) => i.evidence.some((e) => e.source === "partner")).length;
   if (!asking) {
     const open = repo ? "Check my latest code" : "Start a new check";
     return (
@@ -30,19 +44,24 @@ export function NewCheck({ primary = false }: { primary?: boolean }) {
     setAsking(false);
     window.setTimeout(() => opener.current?.querySelector("button")?.focus(), 0);
   };
+  const start = (everything: boolean) => {
+    setAll(everything);
+    void run(() => write((api, id) => api.startNewCheck(id, everything))).then((ok) => ok && setAsking(false));
+  };
   return (
     <div className="fp-val-confirm" role="group" aria-label="Start a new check" onKeyDown={(e) => e.key === "Escape" && !busy && close()}>
       <p className="fp-val-ask-title">Start a new check{repo ? ` of the newest commit in ${repo}` : ""}?</p>
       <p className="fp-val-note">
-        Your description, files, confirmed points and answers stay. Every item is checked again, so the score starts over.
-        {told > 0 && ` What you told us in words about ${told} ${told === 1 ? "item" : "items"} does not carry over: copy it first if you need it.`}
+        <Kept />
         {view.next_step.code === "send_package" && " The package you approved is not sent."}
         {view.sent_at && " The package in your outbox stays as it is."}
       </p>
       <div className="fp-val-row fp-val-actions">
         <button ref={cancel} type="button" className="fp-text-btn" disabled={busy} onClick={close}>Cancel</button>
-        <Go type="button" primary={primary} busy={busy} busyLabel="Starting" onClick={() => void run(() => write((api, id) => api.startNewCheck(id))).then((ok) => ok && setAsking(false))}>Start a new check</Go>
+        <Go type="button" primary={primary} busy={busy} busyLabel={all ? "Start a new check" : "Starting"} onClick={() => start(false)}>Start a new check</Go>
+        <button type="button" className="fp-val-quiet" disabled={busy} onClick={() => start(true)}>{busy && all ? "Starting" : "Check everything again"}</button>
       </div>
+      <p className="fp-val-note">“Check everything again” also compares again what did not change. It takes longer. What was found before counts until it is compared again.</p>
       <Outcome error={error} />
     </div>
   );

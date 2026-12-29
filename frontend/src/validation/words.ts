@@ -154,6 +154,7 @@ export const STOP: Readonly<Record<Stop, string>> = {
   question_unanswered: "Something you showed speaks against an item that may not apply. Its question needs your answer first.",
   points_not_confirmed: "A moment of your demo still needs your answer: yes, other words, or leave it out.",
   score_too_low: "The score is under 60.",
+  still_checking: "Your logs or your code are still being looked at again in this check.",
   already_sent: "The package of this check is already in your outbox.",
 };
 
@@ -174,6 +175,9 @@ export function secondsOf(text: string): number | null {
 }
 
 export const megabytes = (bytes: number) => (bytes < 100_000 ? "under 0.1 MB" : `${(bytes / 1_000_000).toFixed(bytes < 10_000_000 ? 1 : 0)} MB`);
+
+/** What this check did not look at again, because it is the same as then (#451). */
+export const fromCheck = (check: number | null) => (check === null ? "" : `, from check ${check}`);
 
 /** Evidence that has no file name of its own to be called by. */
 export const NOT_A_FILE: Readonly<Record<ProofSource | "partner", string>> = {
