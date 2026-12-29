@@ -4,12 +4,16 @@ import { describe, expect, it } from "vitest";
 import builder from "../../../backend/codaf/validation/package.py?raw";
 import readable from "../../../backend/codaf/validation/readable.py?raw";
 import compared from "../../../backend/codaf/validation/compared.py?raw";
-import routes from "../../../backend/codaf/api/validations.py?raw";
+import api from "../../../backend/codaf/api/validations.py?raw";
 import type { Manifest, ValidationView } from "../api/validations";
 import { changedParts, PackageContents } from "./PackageContents";
 import { IF_REAL } from "./SeenSecrets";
 import { asksToCheck, SIGNED_OUT, SUBJECT } from "./waits";
 import { SENT } from "./words";
+
+// The server's words for the next step, in the routes or in a module of their own (#513)
+const step = import.meta.glob<string>("../../../backend/codaf/validation/next_step.py", { query: "?raw", import: "default", eager: true });
+const routes = [api, ...Object.values(step)].join("\n");
 
 // The owner approves the exact contents (#379), so the page is held to what the server's builder
 // writes. In node, because only there may a test read a file outside frontend/.
