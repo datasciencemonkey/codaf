@@ -161,6 +161,9 @@ describe("what the package shows", () => {
   });
 });
 
+/** The server's next words for it (#511). The screen takes them once the server has them. */
+const NEXT = "Your package was put in your outbox. Tell your Databricks partner contact that it is ready, if you have not yet.";
+
 it("says of a token in a file what the server says when it refuses, in the same order (#510)", () => {
   const said = /IF_REAL: Final = \(([\s\S]*?)\n\)/.exec(builder)![1].replace(/"\s*\n\s*"/g, "").trim();
   expect(said).toBe(`"${IF_REAL}"`);
@@ -168,5 +171,6 @@ it("says of a token in a file what the server says when it refuses, in the same 
 });
 
 it("says after a send what the server says (#438)", () => {
-  expect(routes.replace(/"\n\s*"/g, "")).toContain(`"${SENT}"`);
+  const server = routes.replace(/"\n\s*"/g, "");
+  expect([SENT, NEXT].filter((words) => server.includes(`"${words}"`))).toHaveLength(1);
 });
