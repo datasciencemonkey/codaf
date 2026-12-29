@@ -122,6 +122,7 @@ DELETE /api/validations/{validation_id}/files/{file_id}
 GET /api/validations/{validation_id}/files/{file_id}/content
 POST /api/validations/{validation_id}/items/{item_id}/claim
 GET /api/validations/{validation_id}/package
+GET /api/validations/{validation_id}/package/content
 POST /api/validations/{validation_id}/package/approve
 PUT /api/validations/{validation_id}/package/seen-secret
 POST /api/validations/{validation_id}/package/send
