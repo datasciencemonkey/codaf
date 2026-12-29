@@ -30,6 +30,10 @@ export type PackageView = Schemas["PackageView"];
 export type SeenSecret = Schemas["SeenSecretView"];
 /** One line of "We did not see these in your demo" (#567). */
 export type UnseenLine = NonNullable<ValidationView["unseen"]>[number];
+/** The card of the interview (#568): what the partner accepts with one press. */
+export type InterviewCard = Schemas["InterviewView"];
+export type InterviewLine = Schemas["InterviewLineView"];
+export type InterviewChoice = NonNullable<Schemas["InterviewCardBody"]["choices"]>[string];
 export type NotCompared = NonNullable<ValidationView["not_compared"]>[number];
 export type Work = ValidationView["work"][number];
 export type Stop = ValidationView["stops"][number];
@@ -41,6 +45,9 @@ export const NOT_READY = "not_available_yet";
 /** Refused, because this code is the one that is reviewed already. */
 export const SAME_SOURCE = "source_unchanged";
 
+/** Refused, because another card is there now than the one that was on screen. */
+export const CARD_CHANGED = "card_changed";
+
 /** Refused, because another package of this check already went out. */
 export const ALREADY_SENT = "no_open_cycle";
 
@@ -51,8 +58,12 @@ export interface ValidationsApi {
   getSettings(): Promise<ValidationSettings>;
   putSettings(body: Schemas["ValidationSettingsBody"]): Promise<ValidationSettings>;
   setExpectations(id: string, text: string): Promise<ValidationView>;
-  setTrack(id: string, track: PartnerType): Promise<ValidationView>;
   setUserAgent(id: string, product: string): Promise<ValidationView>;
+  getInterview(id: string): Promise<InterviewCard>;
+  /** Counts for nothing until it is confirmed. Refused (`card_changed`) unless `digest` is of the card as it is now. */
+  saveInterview(id: string, body: Schemas["InterviewCardBody"]): Promise<InterviewCard>;
+  /** The partner accepts the card with this digest: all of it is stored, or nothing (`card_changed`). The same press again changes nothing. */
+  confirmInterview(id: string, body: Schemas["InterviewConfirmBody"]): Promise<ValidationView>;
   /** A no needs a reason. */
   setFact(id: string, factId: string, value: boolean, reason?: string): Promise<ValidationView>;
   addPoint(id: string, body: Schemas["PointBody"]): Promise<ValidationView>;
@@ -172,8 +183,10 @@ export function createValidationsApi(http: Http, session: SessionApi): Validatio
     getSettings: () => read("/api/validations/settings"),
     putSettings: (body) => write("PUT", "/api/validations/settings", body),
     setExpectations: (id, text) => write("PUT", at(id, "/expectations"), { text }),
-    setTrack: (id, track) => write("PUT", at(id, "/track"), { track }),
     setUserAgent: (id, product) => write("PUT", at(id, "/user-agent"), { product }),
+    getInterview: (id) => read(at(id, "/interview")),
+    saveInterview: (id, body) => write("PUT", at(id, "/interview"), body),
+    confirmInterview: (id, body) => write("POST", at(id, "/interview/confirm"), body),
     setFact: (id, factId, value, reason) => write("PUT", at(id, `/facts/${enc(factId)}`), { value, reason: reason ?? null }),
     addPoint: (id, body) => write("POST", at(id, "/points"), body),
     answerPoint: (id, pointId, body) => write("PUT", at(id, `/points/${enc(pointId)}`), body),

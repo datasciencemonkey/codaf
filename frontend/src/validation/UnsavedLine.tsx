@@ -12,7 +12,7 @@ function aboutOf(left: Left, view: ValidationView): { what: string; open: boolea
       return { what: item ? `“${item.title}”` : "an item that is no longer on the checklist", open: item !== undefined && !["not_applicable", "databricks"].includes(item.status) };
     }
     case "describe":
-      return { what: "your description", open: true };
+      return { what: "what your product does", open: true };
     case "share":
       return { what: place.way === "repo" ? "your code" : "your logs", open: place.way === "log" || view.cycle.repo === null };
     case "answer":
@@ -38,6 +38,7 @@ export function UnsavedLine({ left, onGo }: { left: readonly Left[]; onGo(left: 
   const [{ chose }] = left;
   const said = left.length > 1
     ? `You did not save what you wrote or chose for ${abouts.slice(0, 2).map((a) => a.what).join(left.length > 2 ? ", " : " and ")}${left.length > 2 ? ` and ${left.length - 2} more` : ""}.`
+    : left[0].place?.kind === "describe" ? "You changed what your product does and did not accept it yet."
     : chose ? `You chose ${chose.value ? "Yes" : "No"} for ${abouts[0].what} and did not save it.`
     : `You wrote something for ${abouts[0].what} and did not save it.`;
   return (

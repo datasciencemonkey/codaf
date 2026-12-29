@@ -8,7 +8,6 @@ import { PageContext, usePage, type Page } from "./page";
 import { Copy, Outcome, Panel, StageTrack } from "./parts";
 import { SentPanel } from "./PackageDesk";
 import { Stops } from "./PackageContents";
-import { PartnerTypePanel } from "./PartnerType";
 import { DemoPanel, TakeBack } from "./Points";
 import { ReviewedAgainst } from "./ReviewedAgainst";
 import { focusIsFree, goToStep, useStepCard } from "./StepCard";
@@ -125,7 +124,10 @@ function Body() {
   } else if (held && !unsaved) setHeld(null);
   // The line led to a form, and what was in it is saved or given up: back to the step, which is far above it
   const [back, setBack] = useState<string | null>(null);
-  const show = (stage: Stage) => {
+  // The card opens its fields for whoever comes from a press that asks for them
+  const [opened, setOpened] = useState(0);
+  const show = (stage: Stage, open = 0) => {
+    setOpened(open);
     setBack(null);
     setHeld(null);
     setPicked(stage);
@@ -162,6 +164,11 @@ function Body() {
     setFull(true);
     setAsked({ at });
   };
+  const toCard = () => show("describe", opened + 1);
+  const accepted = () => {
+    setPicked(null);
+    goToStep();
+  };
   const step = view.next_step.code;
   // Below a package, or it would push Approve down
   const packing = step === "review_package" || step === "send_package";
@@ -174,19 +181,18 @@ function Body() {
         {(step === "describe_expectations" || step === "upload_demo") && <ReviewedAgainst type={view.track} />}
       </header>
       <Alerts />
-      <StageTrack stage={stage} shown={shown} sent={view.sent_at !== null} onShow={show} />
+      <StageTrack stage={stage} shown={shown} sent={view.sent_at !== null} onShow={(stage) => show(stage)} />
       <UnsavedLine left={left} onGo={goTo} />
       {!packing && <TakeBack />}
-      <NextStepDesk onShowMore={showMore} />
+      <NextStepDesk onShowMore={showMore} onCard={toCard} />
       {packing && <TakeBack />}
-      {shown === "describe" && step !== "describe_expectations" && <DescribePanel />}
+      {shown === "describe" && step !== "describe_expectations" && step !== "confirm_track" && <DescribePanel opened={opened} onAccepted={accepted} />}
       {shown === "show" && (
         <>
           {/* While points are confirmed, the demo plays in the step above */}
           <DemoPanel player={step !== "confirm_points"} />
           <ChecksPanel part="show" />
-          <PartnerTypePanel />
-          {step !== "upload_demo" && <RecordMore />}
+          {step !== "upload_demo" && <RecordMore onCard={toCard} />}
           <FilesPanel />
           {view.files.every((f) => f.state === "removed") && step !== "upload_demo" && <Panel title="Your demo" note="Your demo and your diagram go here, once you have described what they show." />}
         </>
