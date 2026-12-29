@@ -81,6 +81,8 @@ describe("what the package shows", () => {
   it("names only the description when its change marks answers of the same evidence (#514)", () => {
     const old = { ...manifest, expectations: "Expect Y", items: manifest.items.map((i) => ({ ...i, evidence: i.evidence.map((e) => ({ ...e, found_before_rewording: null })) })) };
     expect(changedParts(old, manifest)).toEqual(["description"]);
+    // With the same description it is a change of its own, as the server says: the answers were compared again
+    expect(changedParts({ ...old, expectations: manifest.expectations }, manifest)).toEqual(["items"]);
     expect(textOf(old)).not.toContain("before the description was changed");
   });
 

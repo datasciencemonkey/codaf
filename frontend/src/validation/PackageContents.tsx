@@ -26,15 +26,18 @@ const partsOf = (m: Manifest): Record<Part, unknown> => ({
   facts: m.facts,
   uncompared: m.not_compared ?? [],
   earlier: m.earlier_contradictions ?? [],
-  // Which answers are from before a change of the description is no news of its own: the description is named
-  items: [m.score, m.items.map(({ claim: _, claim_from_check: _from, ...i }) => ({ ...i, evidence: i.evidence.map(({ found_before_rewording: _old, ...e }) => e) }))],
+  items: [m.score, m.items.map(({ claim: _, claim_from_check: _from, ...i }) => i)],
   told: m.items.map((i) => [i.claim, i.claim_from_check]),
   withdrawn: m.removed_files,
   details: [m.validation_id, m.cycle_id, m.origin, m.format_version, m.cycle_number, m.checklist, m.checklist_sha256, m.commit_sha, m.app_version],
 });
 
+/** Without which answers are from before a change of the description. */
+const unmarked = (m: Manifest): Manifest => ({ ...m, items: m.items.map((i) => ({ ...i, evidence: i.evidence.map((e) => ({ ...e, found_before_rewording: null })) })) });
+
 export function changedParts(before: Manifest, after: Manifest): Part[] {
-  const [a, b] = [partsOf(before), partsOf(after)];
+  // A changed description marks answers, and then only it is named. The server has the same rule (`package.changes`)
+  const [a, b] = (before.expectations === after.expectations ? [before, after] : [unmarked(before), unmarked(after)]).map(partsOf);
   return (Object.keys(a) as Part[]).filter((p) => JSON.stringify(a[p]) !== JSON.stringify(b[p]));
 }
 
