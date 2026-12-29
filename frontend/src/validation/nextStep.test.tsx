@@ -209,24 +209,28 @@ describe("something that is not saved, when the check moves on by itself", () =>
     await waitFor(() => expect(document.activeElement!.id).toBe("val-next"));
   });
 
-  it("leaves the focus in an empty field that was chosen while the save was on its way", async () => {
+  it.each([["with text in it", "how do I"], ["still empty", ""]])("leaves the focus in the chat box while a slow save is answered: %s", async (_how, words) => {
     const { api, v } = open("prove", "validations");
     await writeInStep();
     const { items, next_step } = await api.validations.get("prove");
     const item = items.find((i) => i.item_id === next_step.item_id)!.item_id;
     await movesOn(allShown(v, (await ITEMS(api)).filter((i) => i !== item)));
     await screen.findByRole("button", { name: "Approve this package" });
-    await press("Go to it", line()!);
-    const save = await screen.findByRole("button", { name: "Save what you said" });
-    const other = screen.getByRole("main").appendChild(document.createElement("textarea"));
-    await act(async () => {
-      fireEvent.click(save);
-      other.focus();
+    let answer = () => {};
+    const save = api.validations.claim;
+    vi.spyOn(api.validations, "claim").mockImplementationOnce(async (...a) => {
+      await new Promise<void>((done) => (answer = done));
+      return save(...a);
     });
+    await press("Go to it", line()!);
+    await click(await screen.findByRole("button", { name: "Save what you said" }));
+    const chat = screen.getByPlaceholderText<HTMLTextAreaElement>("Ask the agent…");
+    act(() => chat.focus());
+    if (words) type(chat, words);
+    await act(async () => answer());
     await waitFor(() => expect(screen.queryByLabelText("In your own words")).toBeNull());
     await act(async () => new Promise((over) => setTimeout(over, 20)));
-    expect(document.activeElement).toBe(other);
-    other.remove();
+    expect([document.activeElement, chat.value]).toEqual([chat, words]);
   });
 
   it("holds the stage for a text from before a reload that nobody has touched since", async () => {

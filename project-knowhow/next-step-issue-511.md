@@ -13,7 +13,8 @@ description: The next step (#511) - where a refused first file is said, how the 
 - **A form that opens takes its text over**, before the page is drawn, so the line and the form are never there together. That is why these are
   layout effects.
 - **A reload runs no clean-up**, so `pagehide` writes what is in the forms to the list, and a form that opens with a kept text counts as touched.
-- **After a save that the line led to, the page goes back to the step**, once nothing else is unsaved. Not while the focus is in an empty field.
+- **After a save that the line led to, the page goes back to the step**, once nothing else is unsaved. Only while the focus is free (`focusIsFree`): whoever
+  went on to another field or button, also the chat, stays there.
 - **A text cannot hold the stage without a form.** The first version did, and the page then stayed at Prove for good, also after a send.
 - **A yes or no goes on in the next form with its question**, with its reason, when its form goes without a save. "Skip these" gives it up. It lasts
   as long as the page; a text lasts as long as the tab.

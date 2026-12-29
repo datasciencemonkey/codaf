@@ -15,6 +15,7 @@ import { UploadBox } from "./UploadBox";
 import { WhatToRecord } from "./WhatToRecord";
 import { AskAdmin, ComparisonBar } from "./Waits";
 import { asksToCheck, atAbout, comparisonPaused, SIGNED_OUT, stepRetriesAt, waitsOf } from "./waits";
+import { focusIsFree } from "./StepCard";
 import { InStep } from "./unsaved";
 import { againstOf, WayOut } from "./WayOut";
 import { refusedWords, SENT, TURN } from "./words";
@@ -42,7 +43,7 @@ export function NextStepDesk({ onShowAnswers, onShowMore }: { onShowAnswers(): v
   useEffect(() => {
     if (last.current === key) return;
     last.current = key;
-    if (acted.current && document.activeElement === document.body) {
+    if (acted.current && focusIsFree()) {
       title.current?.focus({ preventScroll: true });
       desk.current?.scrollIntoView?.({ block: "nearest" });
     }

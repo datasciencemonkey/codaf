@@ -18,6 +18,9 @@ function envelopeOf(product: string, stage: string, step: string): A2UIEnvelope 
   };
 }
 
+/** What had the focus is gone, and nobody has gone on to something else: only then may the page move it. */
+export const focusIsFree = () => !document.activeElement || document.activeElement === document.body || !document.activeElement.isConnected;
+
 /** To the next step on the page, once the panel is out of its way. */
 export function goToStep() {
   window.setTimeout(() => {
