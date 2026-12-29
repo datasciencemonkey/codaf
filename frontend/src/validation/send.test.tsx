@@ -528,6 +528,38 @@ describe("after a send", () => {
     expect(within(desk()).queryByRole("alert")).toBeNull();
   });
 
+  const WAY_ON = /^You can also take it from your outbox yourself/;
+  it.each<[string, unknown, RegExp, boolean]>([
+    ["the proxy gave up", { status: 504, body: "Gateway Timeout" }, /did not get through.*try again in a few minutes/, true],
+    ["the server's own reason", { status: 503, body: { detail: { code: "copy_not_stored", message: "Its disk may be full." } } }, /^Its disk may be full\.$/, true],
+    ["too many at once", { status: 409, body: { detail: { code: "download_busy", message: "2 downloads are still running." } } }, /^2 downloads/, false],
+    ["a changed file", { status: 409, body: { detail: { code: "package_altered", message: "Do not hand it over." } } }, /^Do not/, false],
+  ])("names another way to the file only when the file is not at fault: %s", async (_what, answer, words, wayOn) => {
+    const api = createFakeApi("validations");
+    open(api, "sent");
+    await sent();
+    api.fake.world.failures["GET /api/validations/sent/package/content"] = answer as { status: number; body: unknown };
+    await press("Download the package");
+    expect((await within(desk()).findByRole("alert")).textContent).toMatch(words);
+    expect(within(desk()).queryAllByText(WAY_ON)).toHaveLength(wayOn ? 1 : 0);
+    // Where it sends the partner is on the page, with the path
+    expect(within(screen.getByRole("region", { name: "What is in your package" })).getByText(/^\/Volumes\//)).toBeTruthy();
+  });
+
+  it("says that the line broke, and not that the page is out of reach", async () => {
+    const api = createFakeApi("validations");
+    const { fetch } = api.fake.transport;
+    api.fake.transport.fetch = async (input, init) => {
+      if (input.includes("/package/content")) throw new DOMException("too long", "TimeoutError");
+      return fetch(input, init);
+    };
+    open(api, "sent");
+    await sent();
+    await press("Download the package");
+    expect((await within(desk()).findByRole("alert")).textContent).toMatch(/did not get through/);
+    expect(within(desk()).getByText(WAY_ON)).toBeTruthy();
+  });
+
   it("says that half a file is not the package", async () => {
     const files = downloads();
     const api = createFakeApi("validations");

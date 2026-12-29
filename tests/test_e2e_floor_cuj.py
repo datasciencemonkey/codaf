@@ -2809,6 +2809,13 @@ def _check_validation_screens_379(
             _shot("sent-altered")
             seen.console.remove(_REFUSED)  # Chrome logs a refusal; any other error still fails
             files_api.files[outbox_path] = in_outbox
+            # The volume does not answer: the file may be fine, and there is another way to it
+            files_api.answer = 503
+            page.get_by_role("button", name="Download the package").click()
+            page.get_by_text("You can also take it from your outbox yourself").wait_for()
+            _shot("sent-no-answer")
+            seen.console.remove(_REFUSED.replace("409 (Conflict)", "503 (Service Unavailable)"))
+            files_api.answer = None
             with page.expect_download():
                 page.get_by_role("button", name="Download the package").click()
             page.get_by_text("is not the package you approved any more").wait_for(state="detached")
