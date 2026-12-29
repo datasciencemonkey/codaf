@@ -235,7 +235,7 @@ def still_counts(now: Snapshot, kind: str, given: Mapping[str, Any]) -> bool:
         return given.get("user_agent") in (None, now.basis.user_agent_product)
     if kind == "propose_track":
         return now.cycle["checklist"] is None  # nobody needs a suggestion once the type is there
-    return kind == "check_file" or given.get("file_id") in (None, *now.basis.checked_files)
+    return True  # what reads a file: ``goes_on`` has looked at that
 
 
 def live_rows(now: Snapshot) -> list[Row]:

@@ -17,6 +17,8 @@ import psycopg
 import pytest
 
 from codaf.api.validations import (
+    _also_paused,
+    _asked_otherwise,
     _check_again,
     _given_up,
     _never_compared,
@@ -67,12 +69,15 @@ CHANGES: dict[str, tuple[str, set[str]]] = {
     "User-Agent": ("UPDATE codaf.validations SET user_agent_product = 'Other'", {"logs"}),
     "repository": (_CYCLE + "repo = 'acme/other', source_file_id = NULL",
                    {"code", "newest code", "bundle"}),
+    "bundle": (_CYCLE + "repo = NULL, source_file_id = 'document'",
+               {"code", "newest code", "bundle"}),
     "commit": (_CYCLE + f"commit_sha = '{NEW}'", {"code", "newest code", "bundle"}),
     "checklist": (_CYCLE + "checklist = 'built_on@1'", set(WITH_ITEMS)),
 }
 # The runner lets these end: what they still find is stored, and counts for nothing
 MAY_END = {("User-Agent", "logs"), ("repository", "code"), ("repository", "newest code"),
-           ("repository", "bundle"), ("commit", "code"), ("commit", "newest code"),
+           ("repository", "bundle"), ("bundle", "code"), ("bundle", "newest code"),
+           ("bundle", "bundle"), ("commit", "code"), ("commit", "newest code"),
            ("commit", "bundle")}
 
 
@@ -138,6 +143,9 @@ async def test_everybody_says_the_same_about_a_row_after_a_change(
             said[who, change, name] = says
             right[who, change, name] = counts
         now = await record.get_validation(db_conn, vid, owner=OWNER)
+        if name in SOURCES:  # a search for an older name may end; a review of other code may not
+            said["reader", change, name] = bool(compared.owed(now, kind, given, "w"))
+            right["reader", change, name] = counts or (change, name) == ("User-Agent", "logs")
         said["guard", change, name] = await _live(db_conn)
         said["its twin", change, name] = compared.goes_on(now, now.work[0]["input"])
         right["guard", change, name] = right["its twin", change, name] = (
@@ -283,6 +291,9 @@ async def test_a_failed_review_of_an_older_commit_does_not_settle_changed_words(
     await _row(db_conn, vid, "w1", "repo_review", "failed", **CODE, **asked)
     now = await record.get_validation(db_conn, vid, owner=OWNER)
     assert compared.could_differ(now) == {SET_BY}  # it was the older commit
+    # And while such a review still runs, the owner is asked all the same
+    await _row(db_conn, vid, "w0", "repo_review", "running", **CODE)
+    assert _asked_otherwise(await record.get_validation(db_conn, vid, owner=OWNER))
     await _row(db_conn, vid, "w2", "repo_review", "failed", **{**CODE, "commit_sha": NEW}, **asked)
     now = await record.get_validation(db_conn, vid, owner=OWNER)
     assert compared.could_differ(now) == set()
@@ -421,3 +432,52 @@ async def test_the_agent_leaves_out_work_that_no_longer_counts(
     now = await told()  # a later search took over, but that the first one ended is news
     assert len(now["running" if running else "not_started"]) == 1 and not now["did_not_finish"]
     assert len(now["finished_since_last_message"]) == 1
+
+
+async def test_a_paused_comparison_is_told_while_only_an_outdated_one_runs(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    vid = await _ready(db_conn)
+    await db_conn.execute("DELETE FROM codaf.validation_work")
+    await _row(db_conn, vid, "w1", "log_check", "waiting", user_agent=AGENT, item_ids=[FORMAT])
+    await db_conn.execute("UPDATE codaf.validation_work SET error_code = 'http_401'")
+    await _row(db_conn, vid, "w2", "repo_review", "running", **CODE)
+    now = await record.get_validation(db_conn, vid, owner=OWNER)
+    step = stage_and_next_step(now)[1]
+    assert "sign-in" in _also_paused(now, step.model_copy(update={"text": "Wait."})).text
+
+
+async def test_a_cancelled_row_takes_nothing_over(db_conn: psycopg.AsyncConnection) -> None:
+    vid = await _ready(db_conn)
+    await db_conn.execute("DELETE FROM codaf.validation_work")
+    await _row(db_conn, vid, "w1", "log_check", "failed", user_agent=AGENT)
+    await _row(db_conn, vid, "w2", "log_check", "cancelled", user_agent=AGENT)
+    now = await record.get_validation(db_conn, vid, owner=OWNER)
+    assert [w["work_id"] for w in compared.newest_rows(now)] == ["w1"]
+
+
+async def test_nothing_found_in_a_removed_file_asks_for_no_new_evidence(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    vid = await _ready(db_conn)
+    await db_conn.execute("DELETE FROM codaf.validation_observations")
+    await _observe(db_conn, vid, "connected.docs", "document", "doc1", "not_found")
+
+    async def in_vain() -> bool:
+        now = await record.get_validation(db_conn, vid, owner=OWNER)
+        return runner._looked_for_in_vain(
+            now, next(r for r in now.results if r.item.id == "connected.docs"))
+
+    assert await in_vain()
+    await record.remove_file(db_conn, vid, "doc1", owner=OWNER)
+    assert not await in_vain()
+
+
+async def test_a_search_for_an_older_version_of_the_checklist_owes_nothing(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """The next version can have the same items."""
+    now = await record.get_validation(db_conn, await _ready(db_conn), owner=OWNER)
+    given = ROWS["logs"][1]
+    assert compared.owed(now, "log_check", given, "w") == [FORMAT]
+    assert compared.owed(now, "log_check", {**given, "checklist": "connected_isv@0"}, "w") == []
