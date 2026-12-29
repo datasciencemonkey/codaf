@@ -75,6 +75,7 @@ frontend/               # React + TypeScript + Vite + Vitest SPA (@a2ui/react, x
 skills/codaf/           # Packaged Path A Omnigent skill (SKILL.md)
 skills/partner/         # Vendored Partner AI Dev-Kit skills, pinned (VENDORED.md); per-track worker skills
 skills/databricks/      # Vendored Databricks agent skills, pinned (VENDORED.md); every worker gets them
+skills/validation/      # Our own skill for each partner type, for the validation agent's turn only (#568); never in a Sandbox
 scripts/                # Phase 0 spikes, Marketplace build audit, lockfile rewriter, contract export + compat check, lane check
 GOALS.md                # What the project is for: goal, tenets, non-goals, current priority (read first)
 project-knowhow/        # Durable Markdown learnings captured before EVERY PR (project harness)
