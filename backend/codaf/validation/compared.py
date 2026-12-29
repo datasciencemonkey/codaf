@@ -539,19 +539,29 @@ def answered_against(now: Snapshot) -> list[Row]:
     ]
 
 
+def from_older_code(now: Snapshot) -> bool:
+    """Whether what counts about the code is from the last commit that was read, because the newest
+    one is not known (``record._commit_in_use``)."""
+    return now.basis.commit_sha is not None and not now.basis.commit_is_known
+
+
 def unfinished(now: Snapshot) -> list[Row]:
     """The search of the logs and the review of the code that a check after the first still owes.
     Until each was made once, what is known about them is from an earlier check, so nothing may be
-    approved or sent.
+    approved or sent. The first check owes one too: the look-up of the newest commit, once the
+    partner went back to code that it had read (#552).
 
     One that failed for good, that found no rows yet and looks again later, or that had no
     warehouse to run on was made: a check that can never work holds nobody up (#480).
     """
-    if now.cycle["number"] == 1 or not now.is_open:
+    kinds = ("log_check", "repo_review")
+    if now.cycle["number"] == 1:
+        kinds = ("repo_review",) if from_older_code(now) else ()
+    if not now.is_open:
         return []
     rows: dict[str, list[Row]] = {}
     for w in now.work:  # oldest first
-        if w["kind"] not in ("log_check", "repo_review") or w["state"] == "cancelled":
+        if w["kind"] not in kinds or w["state"] == "cancelled":
             continue
         # A newest commit that could not be looked up was a look too, also once another row did
         commit = w["input"].get("commit_sha") or now.cycle["commit_sha"]
