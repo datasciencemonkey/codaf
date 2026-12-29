@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import html
 import io
 import json
 import logging
@@ -316,6 +317,14 @@ async def test_a_file_leaves_only_in_the_package_the_owner_approved(
         assert changed.is_set()
     assert (written["state"], written["manifest"]) == ("written", draft["manifest"])
     assert written["pages"] == approved["pages"] == draft["pages"]
+    # And the summary on the approval page is the one on top of the first of them (#508)
+    assert written["summary"] == approved["summary"] == draft["summary"]
+    top = draft["pages"][0]["html"].split("<h2>In short</h2>")[1].split("</section>")[0]
+    shown_first = [
+        part["text"] for row in draft["summary"] for line in row["lines"]
+        for part in [{"text": row["title"]}, *line["parts"], *sum(line["under"], [])]
+    ]
+    assert len(shown_first) > 20 and all(html.escape(text) in top for text in shown_first)
     assert written["written_at"] and written["stops"] == ["already_sent"]
     assert not written["can_send"]
     # Where it is, so that the partner can tell their Databricks contact (#438)
@@ -592,8 +601,8 @@ async def test_an_approval_for_another_outbox_does_not_read_as_approved(
     before = package.__version__
     monkeypatch.setattr(package, "__version__", "98.0.0")
     monkeypatch.setitem(
-        readable.LAYOUTS, 2, lambda manifest, asked: {"read-first.html": "Other words"})
-    monkeypatch.setattr(readable, "LAYOUT", 2)
+        readable.LAYOUTS, 99, lambda manifest, terms: {"read-first.html": "Other words"})
+    monkeypatch.setattr(readable, "LAYOUT", 99)
     assert await owner.refused("POST", "/package/send") == (409, "outbox_changed")
     now = await owner.ok("GET", "/package")
     assert (now["state"], now["approval_ended"]) == (

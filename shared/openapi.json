@@ -9966,6 +9966,97 @@
         "title": "PackageQuestionView",
         "description": "The partner's own copy of a question from Databricks, which this check answers."
       },
+      "PackageSummaryLineView": {
+        "properties": {
+          "parts": {
+            "items": {
+              "$ref": "#/components/schemas/PackageSummaryPartView"
+            },
+            "type": "array",
+            "title": "Parts",
+            "description": "A sentence. Empty: only the list"
+          },
+          "under": {
+            "items": {
+              "items": {
+                "$ref": "#/components/schemas/PackageSummaryPartView"
+              },
+              "type": "array"
+            },
+            "type": "array",
+            "title": "Under",
+            "description": "The list under it"
+          },
+          "fold": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fold",
+            "description": "The words on the fold that has the list. Null: no fold"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "parts",
+          "under",
+          "fold"
+        ],
+        "title": "PackageSummaryLineView"
+      },
+      "PackageSummaryPartView": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "text",
+              "name",
+              "strong"
+            ],
+            "title": "Kind",
+            "description": "name: untrusted, a name or somebody's words within the sentence"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "text",
+          "kind"
+        ],
+        "title": "PackageSummaryPartView"
+      },
+      "PackageSummaryRowView": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/PackageSummaryLineView"
+            },
+            "type": "array",
+            "title": "Lines"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title",
+          "lines"
+        ],
+        "title": "PackageSummaryRowView",
+        "description": "One row of the summary that is on top of the first page, word for word (#508)."
+      },
       "PackageView": {
         "properties": {
           "state": {
@@ -10035,6 +10126,21 @@
             "title": "Pages",
             "description": "The pages a Databricks engineer reads, in the order to read them. Null: a package from before it had any, or one whose pages this version cannot make again"
           },
+          "summary": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PackageSummaryRowView"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary",
+            "description": "What a Databricks engineer reads first: the summary on the first page, from the same manifest. Null: a package whose first page has none"
+          },
           "approved_at": {
             "anyOf": [
               {
@@ -10080,6 +10186,7 @@
           "stops",
           "approval_ended",
           "pages",
+          "summary",
           "approved_at",
           "written_at",
           "package_path"

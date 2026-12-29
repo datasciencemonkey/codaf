@@ -15,7 +15,7 @@ import pytest
 
 from codaf.validation import readable
 from codaf.validation.package import canonical_json
-from codaf.validation.readable import EVIDENCE_PAGE, RESULTS_PAGE
+from codaf.validation.readable import EVIDENCE_PAGE, RESULTS_PAGE, Terms
 
 SHA = "ab" * 32
 
@@ -93,7 +93,7 @@ MANIFEST: dict[str, Any] = {
 
 
 # The words of two of its three questions
-ASKED = {"uses_genie": "Does it use Genie?", "uses_sql": "Does it run SQL?"}
+ASKED = Terms({"uses_genie": "Does it use Genie?", "uses_sql": "Does it run SQL?"})
 
 
 def _render(manifest: dict[str, Any], layout: int = readable.LAYOUT) -> dict[str, str]:
@@ -177,12 +177,13 @@ NOT_SHOWN = {
 }
 
 
-def test_every_value_of_the_manifest_is_on_a_page() -> None:
+@pytest.mark.parametrize("layout", readable.LAYOUTS)
+def test_every_value_of_the_manifest_is_on_a_page(layout: int) -> None:
     """If any single value were another one, the reader would see another page."""
-    before = _render(MANIFEST)
+    before = _render(MANIFEST, layout)
     assert {
         p for p in _leaves(MANIFEST)
-        if _render(_with(p, lambda v, key=p[-1]: _another(v, key))) == before
+        if _render(_with(p, lambda v, key=p[-1]: _another(v, key)), layout) == before
     } == NOT_SHOWN
 
 
@@ -266,7 +267,7 @@ def test_the_pages_work_offline_and_forbid_themselves_everything_else() -> None:
         assert {t for t, _ in tags} <= {
             "html", "head", "meta", "title", "style", "body", "header", "main", "section", "h1",
             "h2", "h3", "p", "div", "ul", "li", "table", "thead", "tbody", "tr", "th", "td",
-            "blockquote", "footer", "strong", "bdi", "br",
+            "blockquote", "footer", "strong", "bdi", "br", "details", "summary",
         }
         assert {a for _, attrs in tags for a, _ in attrs} <= {
             "lang", "charset", "http-equiv", "content", "name", "class", "dir", "scope", "data-of"}
@@ -296,7 +297,7 @@ def test_the_first_page_keeps_the_apps_results_for_the_second() -> None:
 
 def test_each_part_says_what_it_is() -> None:
     def part(title: str) -> str:
-        page = _render(MANIFEST)[EVIDENCE_PAGE]
+        page = _render(MANIFEST, 1)[EVIDENCE_PAGE]
         return Page(page.split(f"<h2>{title}</h2>")[1].split("</section>")[0]).text
 
     assert part("Claims") == (
@@ -338,6 +339,26 @@ def test_each_part_says_what_it_is() -> None:
     assert "Title of i.open" not in where
 
 
+def test_the_page_says_nothing_twice() -> None:
+    """The summary has the open items, the Nos, what spoke against an item and what was not
+    compared. What the page has below it is everything else (#508)."""
+    page = _render(MANIFEST)[EVIDENCE_PAGE]
+    assert re.findall("<h2>(.*?)</h2>", page) == [
+        "In short", "Questions that this package answers", "Description", "Files",
+        "What the demo shows", "Points that were left out", "Where to look, item by item",
+        "Claims", "About this package"]
+    assert "Title of i.claimed</bdi>" in page and "None." not in Page(page).text.split(
+        "Description")[1].split("About this package")[0]
+    # With the checklist at hand, each answer is in one place: a No with what it took off
+    off = {**MANIFEST, "facts": [*MANIFEST["facts"], {"id": "uses_x", "value": True,
+                                                      "reason": None}],
+           "items": [*MANIFEST["items"], _item("i.off", "not_applicable")]}
+    terms = ASKED._replace(applies_when={"i.off": ("uses_genie",)})
+    page = Page(readable.render(off, terms)[EVIDENCE_PAGE]).text
+    assert page.count("No Genie") == 2  # shown, and in full on the fold
+    assert "The partner's other answers (1)" in page and "uses_xYes" in page
+
+
 def test_a_name_never_speaks_for_the_page() -> None:
     """A product can have any name. It stands beside its label and is in no heading or title."""
     verdict = "Databricks has approved this"
@@ -346,9 +367,8 @@ def test_a_name_never_speaks_for_the_page() -> None:
         fixed = "".join(re.findall(r"<(?:title|h\d)>.*?</(?:title|h\d)>", page))
         assert fixed and verdict not in fixed
         head = Page(page.split("</header>")[0].split("<header>")[1]).text
-        assert head.endswith(
-            "Product, as the partner calls itCompany, as the partner calls it"
-            f"{verdict}{verdict} too")
+        assert "Product, as the partner calls itCompany, as the partner calls it" in head
+        assert head.removesuffix("MCP server").endswith(f"{verdict}{verdict} too")
         assert page.count(verdict) == 2
     # Nor does a question that was copied in, or the answer to it (#451)
     asked = {**MANIFEST["questions_copied_by_partner"][0], "words": verdict, "answer": verdict}
@@ -360,7 +380,12 @@ def test_a_name_never_speaks_for_the_page() -> None:
 
 def test_what_there_is_none_of_is_said() -> None:
     empty = {k: [] if isinstance(v, list) else v for k, v in MANIFEST.items()}
-    page = Page(_render(empty)[EVIDENCE_PAGE]).text
+    short = Page(_render(empty)[EVIDENCE_PAGE]).text
+    assert "Not compared by the appNone." in short
+    # One line for all the parts that are empty (#508)
+    assert ("There are none of these: files; confirmed points of a demo; points that were left out;"
+            " evidence for an item; claims.") in short
+    page = Page(_render(empty, 1)[EVIDENCE_PAGE]).text
     for title in ("Claims", "What was not compared", "Points that were left out"):
         assert re.search(rf"{title}[^\n]*?None\.", page)
 
@@ -371,12 +396,13 @@ def test_a_layout_that_was_approved_can_still_be_made() -> None:
     replace the old one if every package gets a new field in the same version anyway."""
     assert {n: hashlib.sha256(canonical_json(_render(MANIFEST, n))).hexdigest()
             for n in readable.LAYOUTS} == {
-        1: "e04ec2f0f15bf8e6a3c923b40845d980cea6b3d69ee93f26b94109d90953a2e8"}
+        1: "e04ec2f0f15bf8e6a3c923b40845d980cea6b3d69ee93f26b94109d90953a2e8",
+        2: "3a9f40ec05fda4f0307d07bf895aca706e46d545ccb2c3e2221c8321bb6eaf6a"}
 
 
 def test_a_package_that_answers_no_question_looks_as_it_did() -> None:
     """The pages that #450 pinned, for a package without what #451 can add to one."""
-    assert hashlib.sha256(canonical_json(_render(_before(MANIFEST)))).hexdigest() == (
+    assert hashlib.sha256(canonical_json(_render(_before(MANIFEST), 1))).hexdigest() == (
         "4831793ef077eb550cc9b4483d2d260896aed90b74aefa0a764914a9befe6f45")
 
 

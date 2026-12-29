@@ -1670,6 +1670,26 @@ class PackagePageView(View):
     )
 
 
+class PackageSummaryPartView(View):
+    text: str
+    kind: Literal["text", "name", "strong"] = Field(
+        description="name: untrusted, a name or somebody's words within the sentence"
+    )
+
+
+class PackageSummaryLineView(View):
+    parts: list[PackageSummaryPartView] = Field(description="A sentence. Empty: only the list")
+    under: list[list[PackageSummaryPartView]] = Field(description="The list under it")
+    fold: str | None = Field(description="The words on the fold that has the list. Null: no fold")
+
+
+class PackageSummaryRowView(View):
+    """One row of the summary that is on top of the first page, word for word (#508)."""
+
+    title: str
+    lines: list[PackageSummaryLineView]
+
+
 class PackageView(View):
     """The package as it would be sent now."""
 
@@ -1684,6 +1704,10 @@ class PackageView(View):
     pages: list[PackagePageView] | None = Field(
         description="The pages a Databricks engineer reads, in the order to read them. Null: a"
         " package from before it had any, or one whose pages this version cannot make again"
+    )
+    summary: list[PackageSummaryRowView] | None = Field(
+        description="What a Databricks engineer reads first: the summary on the first page, from"
+        " the same manifest. Null: a package whose first page has none"
     )
     approved_at: str | None
     written_at: str | None
