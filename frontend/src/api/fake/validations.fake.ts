@@ -11,6 +11,7 @@ import { CONNECTED_FACTS, CONNECTED_ITEMS, type FakeItem } from "./checklist.fak
 interface Answer {
   status: number;
   body?: unknown;
+  zip?: string;
 }
 type Body = Record<string, unknown>;
 
@@ -317,12 +318,14 @@ const outboxPath = (v: FakeValidation) => `${VOLUMES.outbox_volume}/${hex(`${v.i
 
 function sentOne(): FakeValidation {
   const v = ready("sent", "Acme Classic");
-  v.sent = { ...packageView(v), state: "written", can_send: false, stops: ["already_sent"], approved_at: "2026-12-20T09:58:00Z", written_at: "2026-12-20T10:00:00Z", package_path: outboxPath(v) };
+  v.sent = { ...packageView(v), state: "written", can_send: false, stops: ["already_sent"], approved_at: "2026-12-20T09:58:00Z", written_at: "2026-12-20T10:00:00Z", package_path: outboxPath(v), package_sha256: hex(ZIP) };
   v.sentAt = "2026-12-20T10:00:00Z";
   v.lastSent = 1;
   return v;
 }
 
+/** What stands for the zip in the outbox: these are the bytes that the fingerprint is of. */
+export const ZIP = "the package that was sent";
 const hex = (text: string) => [...sha256Bytes(new TextEncoder().encode(text))].map((b) => b.toString(16).padStart(2, "0")).join("");
 
 const REMOVED = "The file was removed.";
@@ -416,7 +419,7 @@ function packageView(v: FakeValidation): PackageView {
   const approved = isApproved(v, sha);
   return {
     state: approved ? "approved" : "draft", manifest, manifest_sha256: sha, can_send: view.can_send, stops: view.stops,
-    approved_at: approved ? AT : null, written_at: null, package_path: null,
+    approved_at: approved ? AT : null, written_at: null, package_path: null, package_sha256: null,
     approval_ended: approved ? null : v.ended ?? null, pages: pagesOf(manifest), seen_secrets: seenIn(v), summary: summaryOf(manifest),
   };
 }
@@ -566,7 +569,7 @@ export function validationView(v: FakeValidation): ValidationView {
     points: v.points.map(({ neverAnswered, ownLook, ...p }) => ({
       ...p, answered: p.state !== "proposed" && !neverAnswered, clip_withdrawn: isGone(v, p.file_id), own_look: p.state === "proposed" && ownLook === true,
     })),
-    items, facts, questions: v.questions, last_sent_check: v.lastSent, files: v.files, demo_limit_s: DEMO_LIMIT, demo_left_s: demoLeft(v), work: v.work, alerts: v.alerts, package_path: v.sent?.package_path ?? null, told_databricks_at: v.toldAt, outbox_leftover: v.leftover,
+    items, facts, questions: v.questions, last_sent_check: v.lastSent, files: v.files, demo_limit_s: DEMO_LIMIT, demo_left_s: demoLeft(v), work: v.work, alerts: v.alerts, package_path: v.sent?.package_path ?? null, package_sha256: v.sent?.package_sha256 ?? null, told_databricks_at: v.toldAt, outbox_leftover: v.leftover,
   };
 }
 
@@ -776,13 +779,20 @@ export function validationRoutes(world: ValidationsWorld, changed: (id: string) 
       const secret = told ? null : refuseSeen(v);
       if (secret) return secret;
       if (!told || told.anyway) {
-        v.sent = { ...now, seen_secrets: null, state: "written", can_send: false, stops: ["already_sent"], written_at: AT, package_path: outboxPath(v) };
+        v.sent = { ...now, seen_secrets: null, state: "written", can_send: false, stops: ["already_sent"], written_at: AT, package_path: outboxPath(v), package_sha256: hex(ZIP) };
         v.sentAt = AT;
         v.lastSent = v.cycle;
         changed(v.id);
       }
       if (told) return { status: told.status, body: { detail: { code: told.code, message: told.message, ...(told.stops ? { stops: told.stops } : {}) } } };
       return { status: 200, body: v.sent };
+    }],
+    ["GET", on("/package/content"), (m, _body, query) => {
+      const v = world.list.find((x) => x.id === decodeURIComponent(m[1]));
+      if (!v) return GONE;
+      if (!v.sent) return refuse(409, "nothing_to_download", "No package of this check is in your outbox, so there is nothing to download. Reload the page.");
+      if (query.get("sha256") !== v.sent.package_sha256) return refuse(409, "not_the_last_sent", "This page is not about the last package that was put in your outbox. Reload it.");
+      return { status: 200, zip: ZIP };
     }],
     ["DELETE", on("/files/([^/]+)"), write((v, m) => {
       const found = v.files.find((f) => f.file_id === m[2]);

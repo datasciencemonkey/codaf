@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:27f8b9e04fe98d682732f0e1d35c04834cebf37125a4f4a61641cf0b7ebe4c9c
+// shared/openapi.json sha256:c2bf73dc73e24b482a56662840cac398d6dbce096b37bacfdb869f94619ccb08
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -6206,6 +6206,91 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/validations/{validation_id}/package/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query: {
+                    /** @description package_sha256 of the page. It only refuses: what is read is the package of this validation's newest check */
+                    sha256: string;
+                };
+                header?: never;
+                path: {
+                    validation_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/zip": string;
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/validations/{validation_id}/package/seen-secret": {
         parameters: {
             query?: never;
@@ -8247,6 +8332,11 @@ export interface components {
              * @description As in ValidationView; null unless written
              */
             package_path: string | null;
+            /**
+             * Package Sha256
+             * @description As in ValidationView; null unless written
+             */
+            package_sha256: string | null;
         };
         /** PointAnswerBody */
         PointAnswerBody: {
@@ -9795,6 +9885,11 @@ export interface components {
              * @description The full path of the package that was sent, in the partner's own outbox. Databricks is not told of it. Null: not sent
              */
             package_path: string | null;
+            /**
+             * Package Sha256
+             * @description The fingerprint (SHA-256) of the file at package_path, as it was written. The download of it is refused unless the file still has it. Null: not sent
+             */
+            package_sha256: string | null;
             /**
              * Told Databricks At
              * @description When the partner said that they told Databricks of it. Their own word, which they can take back; the app cannot see if it is so. Null: they did not say it

@@ -1474,6 +1474,10 @@ class ValidationView(ValidationProgress):
         description="The full path of the package that was sent, in the partner's own outbox."
         " Databricks is not told of it. Null: not sent"
     )
+    package_sha256: str | None = Field(
+        description="The fingerprint (SHA-256) of the file at package_path, as it was written. The"
+        " download of it is refused unless the file still has it. Null: not sent"
+    )
     told_databricks_at: str | None = Field(
         description="When the partner said that they told Databricks of it. Their own word, which"
         " they can take back; the app cannot see if it is so. Null: they did not say it"
@@ -1774,6 +1778,7 @@ class PackageView(View):
     approved_at: str | None
     written_at: str | None
     package_path: str | None = Field(description="As in ValidationView; null unless written")
+    package_sha256: str | None = Field(description="As in ValidationView; null unless written")
 
 
 class ValidationChangedView(View):

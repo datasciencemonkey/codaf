@@ -70,12 +70,11 @@ describe("a refused first file", () => {
 it("takes the partner's word that they told Databricks, and gives it back", async () => {
   const { v } = open("sent", "validations");
   await heading(SENT);
-  const path = v.sent!.package_path!;
   const press = async (name: string) => click(await desk().findByRole("button", { name }));
   await press("I told them");
   await heading(/^You said that you told Databricks/);
   expect(desk().getByText("Nothing needs you now")).toBeTruthy();
-  expect(desk().getByText(path)).toBeTruthy();
+  expect(desk().getByRole("button", { name: "Download the package" })).toBeTruthy();
   expect(document.querySelector(".fp-val-desk .fp-next-action")).toBeNull(); // nothing to do, so no Lava
   expect(document.body.textContent).not.toMatch(/Databricks (has|is reviewing|received)|waiting for Databricks/i);
   await go("#validations");

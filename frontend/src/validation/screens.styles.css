@@ -1814,7 +1814,8 @@ span.fp-val-time {
   padding: 0 0 var(--space-4) 24px;
 }
 
-.fp-val-part-body .fp-val-mono {
+.fp-val-part-body .fp-val-mono,
+.fp-val-note.fp-val-mono {
   overflow-wrap: anywhere;
 }
 
