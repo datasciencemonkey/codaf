@@ -40,6 +40,8 @@ export function InterviewCard({ primary, opened = 0, onSummary, onAccepted }: { 
   const { view } = usePage();
   const { card, error, read, again, save } = useInterview();
   const { typed, change, put, done } = useTyped();
+  // What another tab changed while the fields were open here: facts and texts that are not as the fields had them
+  const [theirs, setTheirs] = useState<ReadonlySet<string>>(new Set());
   const heading = useRef<HTMLHeadingElement>(null);
   const toHeading = () => void window.setTimeout(() => {
     heading.current?.focus({ preventScroll: true });
@@ -71,15 +73,15 @@ export function InterviewCard({ primary, opened = 0, onSummary, onAccepted }: { 
       {/* The first time the page has just said so, right above */}
       {(!editing || !primary || typed.was) && <h4 className="fp-val-ask-title" tabIndex={-1} ref={heading}>{nameText(card.product_name)}, by {nameText(card.partner_name)}</h4>}
       {editing
-        ? <Fields card={card} typed={typed} primary={primary} change={change} save={save} onDone={(saved) => { if (saved) put({ pending: true }); else done(); toHeading(); }} />
-        : <Summary card={card} primary={primary} again={again} heading={heading} pending={typed.pending === true} onChange={open} onAccepted={(there) => { done(); if (there) onAccepted?.(); }} key={view.validation_id} />}
+        ? <Fields card={card} typed={typed} primary={primary} change={change} save={save} onDone={(saved, theirs) => { setTheirs(theirs); if (saved) put({ pending: true }); else done(); toHeading(); }} />
+        : <Summary card={card} theirs={theirs} primary={primary} again={again} heading={heading} pending={typed.pending === true} onChange={open} onAccepted={(there) => { done(); if (there) onAccepted?.(); }} key={view.validation_id} />}
     </div>
   );
 }
 
 type Save = ReturnType<typeof useInterview>["save"];
 
-function Fields({ card, typed, primary, change, save, onDone }: { card: Card; typed: Typed; primary: boolean; change(next: Typed): void; save: Save; onDone(saved: boolean): void }) {
+function Fields({ card, typed, primary, change, save, onDone }: { card: Card; typed: Typed; primary: boolean; change(next: Typed): void; save: Save; onDone(saved: boolean, theirs: ReadonlySet<string>): void }) {
   const { view } = usePage();
   const id = useId();
   const saving = useDoing();
@@ -115,24 +117,33 @@ function Fields({ card, typed, primary, change, save, onDone }: { card: Card; ty
   useEffect(() => {
     if (!saving.busy && saving.error && focusIsFree()) focused.current?.focus();
   }, [saving.busy, saving.error]);
+  const body = (now: Card) => {
+    const choices: Record<string, InterviewChoice> = {};
+    for (const l of [...now.does, ...now.not_clear, ...now.does_not]) {
+      const value = stands(l, now);
+      // A yes is one to the first only: the other comes back as a line of its own
+      for (const f of value === "yes" ? l.fact_ids.slice(0, 1) : l.fact_ids) choices[f] = value;
+    }
+    const agent = typed.user_agent?.trim() ? typed.user_agent : undefined;
+    return {
+      choices, track: track!, ...(agent && { user_agent: agent }),
+      partner_name: typed.partner_name ?? now.partner_name, product_name: typed.product_name ?? now.product_name, description: typed.description ?? now.description ?? "",
+    };
+  };
   const show = () => saving.run(async () => {
-    await save((now) => {
-      const choices: Record<string, InterviewChoice> = {};
-      for (const l of [...now.does, ...now.not_clear, ...now.does_not]) {
-        const value = stands(l, now);
-        // A yes is one to the first only: the other comes back as a line of its own
-        for (const f of value === "yes" ? l.fact_ids.slice(0, 1) : l.fact_ids) choices[f] = value;
-      }
-      return {
-        choices, track: track!, partner_name: text("partner_name"), product_name: text("product_name"), description: text("description"),
-        ...(typed.user_agent?.trim() && { user_agent: typed.user_agent }),
-      };
-    });
-    onDone(true);
+    const here = body(card);
+    let sent = here;
+    const next = await save((now) => (sent = body(now)));
+    const theirs = new Set<string>([
+      ...Object.keys(sent.choices).filter((f) => sent.choices[f] !== here.choices[f]),
+      ...(["partner_name", "product_name", "description"] as const).filter((n) => sent[n] !== here[n]),
+      ...(!here.user_agent && next.user_agent !== card.user_agent ? ["user_agent"] : []),
+    ]);
+    onDone(true, theirs);
   });
   const cancel = () => saving.run(async () => {
     if (card.track !== typed.was) await save(() => ({ track: typed.was! }));
-    onDone(false);
+    onDone(false, new Set());
   });
   const compared = view.items.some((i) => i.evidence.some((e) => e.source !== "partner"));
   const left = MOST - text("description").length;
@@ -161,7 +172,7 @@ function Fields({ card, typed, primary, change, save, onDone }: { card: Card; ty
                 : "Three or four sentences do: who signs in, what it reads and writes, and what the customer gets."}
           </p>
         </div>
-        {card.track === null && view.proposed_track && (
+        {view.track === null && view.proposed_track && (
           <div className="fp-val-suggest">
             <p className="fp-val-lede">From your demo, this looks like: {typeName(view.proposed_track)}.</p>
             {view.proposed_track_reason && <Said by="agent">{view.proposed_track_reason}</Said>}
@@ -254,31 +265,40 @@ function Source({ line: { quote, source, at_s }, no = false }: { line: Interview
 }
 
 const lineKey = (l: InterviewLine) => JSON.stringify([l.fact_ids, l.words, l.quote, l.at_s]);
+type Text = "partner_name" | "product_name" | "description" | "track" | "user_agent";
 const LISTS = ["does", "does_not", "not_clear"] as const;
 
-function Summary({ card, primary, again, heading, pending, onChange, onAccepted }: { card: Card; primary: boolean; again(): Promise<Card>; heading: RefObject<HTMLHeadingElement | null>; pending: boolean; onChange(): void; onAccepted(pressed: boolean): void }) {
+function Summary({ card, theirs, primary, again, heading, pending, onChange, onAccepted }: { card: Card; theirs: ReadonlySet<string>; primary: boolean; again(): Promise<Card>; heading: RefObject<HTMLHeadingElement | null>; pending: boolean; onChange(): void; onAccepted(pressed: boolean): void }) {
   const { write, editable } = usePage();
   const id = useId();
   const { busy, error, run, clear } = useDoing();
   const open = card.changes.length > 0 && (editable || card.state === "ready");
-  // The card that the partner reads. What is on screen follows the server, but the press is only ever for this one: it is refused
-  // when the card is another one by then, however short before the press it came. As in `UnseenList`
-  const [begun, setBegun] = useState(card);
+  // The card that the partner reads. What is on screen follows the server, but the press is only ever for a card that was in sight
+  // for a moment, with the note and "New" at what is another now. As in `UnseenList`. So a double click on "Show the summary"
+  // accepts nothing, and a press that was on its way when the card changed is for the one before, and is refused
+  const [begun, setBegun] = useState<Card | null>(null);
   const [before, setBefore] = useState<Card | null>(null);
-  const [told, setTold] = useState<string | null>(null);
-  const changed = begun.digest !== card.digest;
+  const changed = begun !== null && begun.digest !== card.digest;
   // Nothing to press for: whatever comes can be read
   if (changed && !open) setBegun(card);
   useEffect(() => {
-    if (told === null || told !== card.digest) return;
-    const soon = window.setTimeout(() => {
-      setTold(null);
-      if (!changed) return;
-      setBefore(begun);
-      setBegun(card);
-    }, ON_ITS_WAY_MS);
-    return () => window.clearTimeout(soon);
-  }, [told, card, changed, begun]);
+    if (begun?.digest === card.digest) return;
+    let soon = 0;
+    const count = () => {
+      window.clearTimeout(soon);
+      if (document.visibilityState !== "visible") return;
+      soon = window.setTimeout(() => {
+        setBefore((b) => b ?? begun);
+        setBegun(card);
+      }, ON_ITS_WAY_MS);
+    };
+    count();
+    document.addEventListener("visibilitychange", count);
+    return () => {
+      window.clearTimeout(soon);
+      document.removeEventListener("visibilitychange", count);
+    };
+  }, [begun, card]);
   // It was accepted in another tab, or the reply to this press got lost and it is stored all the same
   const gone = !open && (pending || error !== null);
   useEffect(() => {
@@ -287,22 +307,24 @@ function Summary({ card, primary, again, heading, pending, onChange, onAccepted 
     onAccepted(error !== null);
   }, [gone]);
 
-  const known = changed ? begun : before;
-  const isNew = (list: (typeof LISTS)[number], l: InterviewLine) => known !== null && !known[list].some((k) => lineKey(k) === lineKey(l));
-  const isNewText = (name: "description" | "track" | "user_agent") => (known !== null && known[name] !== card[name] ? NEW : null);
+  const known = before ?? (changed ? begun : null);
+  const isNew = (list: (typeof LISTS)[number], l: InterviewLine) => l.fact_ids.some((f) => theirs.has(f)) || (known !== null && !known[list].some((k) => lineKey(k) === lineKey(l)));
+  const isNewText = (...names: Text[]) => (names.some((n) => theirs.has(n) || (known !== null && known[n] !== card[n])) ? NEW : null);
   // Whoever accepted a card before reads only what is another now
   const some = open && card.confirmed_at !== null;
   const touched = (l: InterviewLine) => l.fact_ids.some((f) => card.changes.includes(f));
   // What nobody accepted is no answer, and after a send there is no press for it
   const lines = (list: (typeof LISTS)[number]) => card[list].filter((l) => (some ? touched(l) : open || !touched(l)));
   const says = (name: string) => !some || card.changes.includes(name);
-  const accept = () => run(async () => {
+  // The heading has the names: here only when they are what is another now
+  const renamed = isNewText("product_name", "partner_name") !== null || (some && (says("product_name") || says("partner_name")));
+  const accept = () => begun && run(async () => {
     try {
       await write((api, v) => api.confirmInterview(v, { digest: begun.digest, new_check: !editable }));
       onAccepted(true);
     } catch (err) {
       if (err instanceof ApiError && err.code === CARD_CHANGED) {
-        await again().then((next) => setTold(next.digest), () => {});
+        await again().catch(() => {});
         window.setTimeout(() => {
           heading.current?.focus({ preventScroll: true });
           heading.current?.scrollIntoView?.({ block: "start" });
@@ -326,8 +348,9 @@ function Summary({ card, primary, again, heading, pending, onChange, onAccepted 
     <>
       <Outcome error={error} />
       {some && <p className="fp-val-note">This is what you changed. All the rest stays as you accepted it.</p>}
-      {(says("track") || says("description") || (card.user_agent && says("user_agent"))) && (
+      {(renamed || says("track") || says("description") || (card.user_agent && says("user_agent"))) && (
         <dl className="fp-val-facts">
+          {renamed && <><dt>Your names</dt><dd>{nameText(card.product_name)}, by {nameText(card.partner_name)}{isNewText("product_name", "partner_name")}</dd></>}
           {says("track") && <><dt>Type</dt><dd>{typeName(card.track)}{isNewText("track")}</dd></>}
           {says("description") && <><dt>In your words</dt><dd className="fp-val-card-words">{card.description}{isNewText("description")}</dd></>}
           {card.user_agent && says("user_agent") && <><dt>User-Agent</dt><dd className="fp-val-mono">{card.user_agent}{isNewText("user_agent")}</dd></>}
@@ -336,7 +359,7 @@ function Summary({ card, primary, again, heading, pending, onChange, onAccepted 
       {list("does", "What it does")}
       {list("does_not", !open ? "What it does not do" : nos.length === 1 ? "Just confirming: your app does not do this" : JUST_CONFIRMING)}
       {list("not_clear", "Not clear yet", "This stays open. You can say it later.")}
-      {changed && error?.code !== CARD_CHANGED && <p className="fp-val-note" role="status">This summary changed while you were here. Look at it again.</p>}
+      {(known !== null || theirs.size > 0) && error?.code !== CARD_CHANGED && <p className="fp-val-note" role="status">This summary changed while you were here. Look at it again.</p>}
       <div className="fp-val-row fp-val-actions">
         {open && <Go type="button" primary={primary} busy={busy} busyLabel="Saving" onClick={() => void accept()}>{editable ? ACCEPT : ACCEPT_AFTER_A_SEND}</Go>}
         <button type="button" className="fp-val-quiet" disabled={busy} onClick={onChange}>Change something</button>

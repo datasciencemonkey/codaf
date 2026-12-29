@@ -8,6 +8,7 @@ import { ApiError } from "../api/views";
 import { FloorShell } from "../floor/FloorShell";
 import { choose, useChoices } from "./unsaved";
 import { SENT } from "./words";
+import { ON_ITS_WAY_MS } from "./UnseenList";
 
 // Where the next step let the partner down (#511): a refused first file, a send that nobody can take
 // off the list, and answers that went when the check moved on by itself.
@@ -257,6 +258,8 @@ describe("something that is not saved, when the check moves on by itself", () =>
     await click(screen.getByRole("radio", { name: /^MCP server/ }));
     await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Show the summary" }).disabled).toBe(false));
     await press("Show the summary");
+    await screen.findByRole("button", { name: "Accept" });
+    await act(async () => new Promise((done) => setTimeout(done, ON_ITS_WAY_MS + 50))); // in sight long enough to count as read
     await press("Accept");
     await heading(/^Upload a recording/); // from the signal, not from the reply
     expect(line()).toBeNull();

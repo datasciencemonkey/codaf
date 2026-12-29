@@ -407,7 +407,7 @@ function summaryOf(m: Manifest): PackageView["summary"] {
     ["Something speaks against:", ["failed", "conflict"]],
     ["There is only the partner's word for:", ["claimed"]],
     ["There is something, but not every kind of proof that is asked for:", ["partly", "shown"]],
-    ["The partner said nothing about these, and the app found nothing that shows them:", ["open", "unclear"]],
+    ["The partner has not said yes to these, and the app found nothing that shows them:", ["open", "unclear"]],
     ["The app cannot check these, only Databricks can:", ["databricks"]],
   ] as const).map(([text, statuses]) => line(text, must(...statuses))).filter((l) => l.under.length > 0);
   return [

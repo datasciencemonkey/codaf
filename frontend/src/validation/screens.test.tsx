@@ -5,6 +5,7 @@ import { createFakeApi, type FakeApi } from "../api/fake";
 import { noEvidence } from "../api/fake/validations.fake";
 import { FloorShell } from "../floor/FloorShell";
 import { ONLY_READ } from "./Item";
+import { ON_ITS_WAY_MS } from "./UnseenList";
 
 // The validation screens (#379) on the fake backend, through the real client.
 
@@ -63,6 +64,8 @@ describe("from nothing to a demo", () => {
     type("The User-Agent your product sends (optional)", "SomeDriver/3 (Acme_Sync/1.2)");
     expect(screen.getByText(/We will look for Acme_Sync/)).toBeTruthy();
     await press("Show the summary");
+    await screen.findByRole("button", { name: "Accept" });
+    await act(async () => new Promise((done) => setTimeout(done, ON_ITS_WAY_MS + 50))); // in sight long enough to count as read
     await press("Accept");
     const title = await next(/^Upload a recording/);
     expect(world(api, id)).toMatchObject({ userAgent: "Acme_Sync", expectations: "A person signs in and queries tables." });

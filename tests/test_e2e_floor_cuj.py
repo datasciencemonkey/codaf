@@ -2650,6 +2650,7 @@ def _the_card_comes_first(page: Any, pg_dsn: str, shot: Callable[[str], None]) -
     show.press("Enter")
     desk.get_by_role("region", name="Not clear yet").get_by_text("Use Lakebase").wait_for()
     assert no.get_by_role("listitem").count() == 21
+    page.wait_for_timeout(500)  # a summary counts as read once it was in sight for a moment
     desk.get_by_role("button", name="Accept").press("Enter")
     page.wait_for_function(_HAS_FOCUS, arg=upload)
     stored = _facts(pg_dsn, "Second")
@@ -2691,6 +2692,7 @@ def _the_card_comes_first(page: Any, pg_dsn: str, shot: Callable[[str], None]) -
     show.click()
     desk.get_by_role("region", name="What it does").get_by_text("Act as an AI agent").wait_for()
     shot("card-built-on")
+    page.wait_for_timeout(500)  # a summary counts as read once it was in sight for a moment
     desk.get_by_role("button", name="Accept").click()
     page.get_by_role("heading", name=upload, level=3).wait_for()
     assert {f: v for f, (v, _) in _facts(pg_dsn, "Third").items()} == {
@@ -2712,6 +2714,7 @@ def _the_card_comes_first(page: Any, pg_dsn: str, shot: Callable[[str], None]) -
     signs_in = card.get_by_role("listitem").filter(has_text="Let people sign in to Databricks")
     assert "You said: Only a service signs in." in signs_in.inner_text()
     shot("card-old")
+    page.wait_for_timeout(500)  # a summary counts as read once it was in sight for a moment
     card.get_by_role("button", name="Accept").click()
     page.wait_for_function(_HAS_FOCUS, arg=upload)
     stored = _facts(pg_dsn, "Fourth")

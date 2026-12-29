@@ -4,6 +4,7 @@ import { ApiProvider } from "../api/context";
 import { createFakeApi, type FakeApi } from "../api/fake";
 import { FloorShell } from "../floor/FloorShell";
 import { FRAMEWORK, FRAMEWORK_PAGE, reviewedAgainst, REVIEWS_PAGE } from "./framework";
+import { ON_ITS_WAY_MS } from "./UnseenList";
 
 
 describe("before the first upload", () => {
@@ -59,6 +60,8 @@ describe("before the first upload", () => {
     await press("Say what it does");
     fireEvent.click(await screen.findByRole("checkbox", { name: /^Show answers from Genie/ }));
     await press("Show the summary");
+    await screen.findByRole("button", { name: "Accept" });
+    await act(async () => new Promise((done) => setTimeout(done, ON_ITS_WAY_MS + 50))); // in sight long enough to count as read
     await press("Accept");
     expect(await desk().findByRole("heading", { name: "Genie and agents" })).toBeTruthy();
     expect(desk().getByText(/open the link\.$/).textContent).toContain("Only a recording can show this.");
@@ -78,6 +81,8 @@ describe("before the first upload", () => {
     await act(async () => void fireEvent.click(type));
     await screen.findByRole("checkbox", { name: "Use Lakebase" });
     await press("Show the summary");
+    await screen.findByRole("button", { name: "Accept" });
+    await act(async () => new Promise((done) => setTimeout(done, ON_ITS_WAY_MS + 50))); // in sight long enough to count as read
     await press("Accept");
     expect(await desk().findByRole("heading", { name: "Connect it to Databricks" })).toBeTruthy();
     expect(desk().queryByText("Use it the way a customer would.")).toBeNull();

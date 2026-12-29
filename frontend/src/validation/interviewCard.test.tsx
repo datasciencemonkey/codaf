@@ -30,6 +30,12 @@ const press = async (name: string | RegExp) => {
   const found = await screen.findByRole("button", { name });
   await act(async () => void fireEvent.click(found));
 };
+/** Once the summary was in sight long enough to count as read. */
+const accept = async () => {
+  await screen.findByRole("button", { name: "Accept" });
+  await act(async () => new Promise((done) => setTimeout(done, ON_ITS_WAY_MS + 50)));
+  await press("Accept");
+};
 /** On a page that has the list after the demo too. */
 const changeIt = async () => {
   const found = await within(await screen.findByRole("region", { name: "What your product does" })).findByRole("button", { name: "Change something" });
@@ -92,7 +98,7 @@ describe("a new validation", () => {
     // Exactly two ways on, and the first promises only what it does
     expect(within(document.querySelector<HTMLElement>(".fp-val-desk")!).getAllByRole("button").map((b) => b.textContent)).toEqual(["Accept", "Change something"]);
 
-    await press("Accept");
+    await accept();
     expect(document.activeElement).toBe(await screen.findByRole("heading", { level: 3, name: /^Upload a recording/ }));
     expect(stage()).toBe("Show");
     expect(v).toMatchObject({ track: "connected_isv", expectations: "It cleans rows." });
@@ -117,7 +123,7 @@ describe("a new validation", () => {
     await press("Show the summary");
     expect(lines(await list("Not clear yet"))).toEqual(["Use Lakebase"]);
     expect(lines(await list())).not.toContain("Use Lakebase");
-    await press("Accept");
+    await accept();
     await screen.findByRole("heading", { level: 3, name: /^Upload a recording/ });
     expect(v.facts.uses_lakebase).toBeUndefined();
     expect(v.facts.uses_sql.value).toBe(true);
@@ -130,7 +136,7 @@ describe("a new validation", () => {
     await waitFor(() => expect(button("Show the summary").disabled).toBe(false));
     expect(screen.queryAllByRole("checkbox")).toHaveLength(count);
     await press("Show the summary");
-    await press("Accept");
+    await accept();
     await screen.findByRole("heading", { level: 3, name: /^Upload a recording/ });
     expect([v.track, Object.keys(v.facts).length]).toEqual([track, count]);
   });
@@ -191,13 +197,14 @@ describe("nothing typed gets lost", () => {
     await pick(/^Connected product/);
     await tick("Use Lakebase");
     // Not heard of here: the save itself is refused first
-    const { digest } = await api.validations.getInterview("describe");
-    const get = api.validations.getInterview;
-    const reads = vi.spyOn(api.validations, "getInterview");
-    reads.mockImplementationOnce(async () => ({ ...(await get("describe")), digest }));
-    await act(async () => void (await api.validations.saveInterview("describe", { digest, product_name: "Acme Sync 2", choices: { is_bi: "yes" } })));
+    const stale = await api.validations.getInterview("describe");
+    vi.spyOn(api.validations, "getInterview").mockResolvedValueOnce(stale);
+    await act(async () => void (await api.validations.saveInterview("describe", { digest: stale.digest, product_name: "Acme Sync 2", choices: { is_bi: "yes" } })));
     await press("Show the summary");
-    expect(lines(await list("What it does"))).toEqual(["Show dashboards or reports (BI)", "Use Lakebase"]);
+    // Not as it was in the fields here: so it is marked, and what the partner chose is not
+    expect(lines(await list("What it does"))).toEqual(["Show dashboards or reports (BI) New", "Use Lakebase"]);
+    expect(screen.getByText("This summary changed while you were here. Look at it again.")).toBeTruthy();
+    expect(screen.getByText(/^Acme Sync 2, by Acme/, { selector: "dd" }).textContent).toBe("Acme Sync 2, by Acme New");
     expect(screen.getByRole("heading", { level: 4, name: "Acme Sync 2, by Acme" })).toBeTruthy();
     expect(screen.getByText("It cleans rows.")).toBeTruthy();
   });
@@ -229,22 +236,45 @@ describe("the press is for the card that was read", () => {
     await api.validations.saveInterview("describe", { digest, choices: { is_bi: "yes" } });
   };
 
-  it("stores nothing when the card changed on screen, shows what is new from its heading on, and takes the next press", async () => {
+  const NOTE = "This summary changed while you were here. Look at it again.";
+
+  it("stores nothing for a press on its way when the card changed, shows what is new from its heading on, and takes the next press", async () => {
     const { api, v } = await filledIn();
+    await settle(ON_ITS_WAY_MS + 50);
     await elsewhere(change(api));
-    await screen.findByText("This summary changed while you were here. Look at it again.");
+    await screen.findByText(NOTE);
     await press("Accept");
     await screen.findByText(CHANGED);
     expect(v.facts).toEqual({});
     await settle();
     expect(document.activeElement).toBe(screen.getByRole("heading", { level: 4, name: "Acme Sync, by Acme" }));
     expect(lines(await list("What it does"))).toContain("Show dashboards or reports (BI) New");
-    await press("Accept"); // on its way already when the new one came on screen
-    expect(v.facts).toEqual({});
-    await settle(ON_ITS_WAY_MS + 50);
-    await press("Accept");
+    await accept();
     await screen.findByRole("heading", { level: 3, name: /^Upload a recording/ });
     expect(v.facts.is_bi.value).toBe(true);
+  });
+
+  it("takes the first press for a changed card that was in sight, but none behind another window, nor a double click", async () => {
+    const { api, v } = await filledIn();
+    await press("Accept"); // the second click of "Show the summary"
+    expect(v.facts).toEqual({});
+    await settle(ON_ITS_WAY_MS + 50);
+    const sight = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    await elsewhere(change(api));
+    await screen.findByText(NOTE);
+    await accept();
+    await screen.findByText(CHANGED);
+    expect(v.facts).toEqual({});
+    sight.mockRestore();
+    await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+    await settle(ON_ITS_WAY_MS + 50);
+    await elsewhere(async () => {
+      const { digest } = await api.validations.getInterview("describe");
+      await api.validations.saveInterview("describe", { digest, choices: { uses_jdbc: "yes" } });
+    });
+    await accept(); // no refusal in between this time
+    await screen.findByRole("heading", { level: 3, name: /^Upload a recording/ });
+    expect([v.facts.is_bi.value, v.facts.uses_jdbc.value]).toEqual([true, true]);
   });
 
   it("goes on after a press whose reply was lost", async () => {
@@ -256,7 +286,7 @@ describe("the press is for the card that was read", () => {
       await confirm(...a);
       throw new ApiError(504, "Gateway timeout");
     });
-    await press("Accept");
+    await accept();
     await waitFor(() => expect(stage()).toBe("Review"));
     expect(v.facts.is_bi.value).toBe(false);
   });
@@ -277,7 +307,7 @@ describe("a validation that has answers", () => {
     await press("Show the summary");
     await list();
     expect(v.facts.uses_lakebase.value).toBe(false);
-    await press("Accept");
+    await accept();
     await waitFor(() => expect(stage()).toBe("Review"));
     expect(v.facts.uses_lakebase.value).toBe(true);
     expect(v.facts.is_bi.reason).toBe("We only read.");
@@ -314,18 +344,18 @@ describe("a validation that has answers", () => {
     await press(/^Describe/);
     const line = within(await list()).getByText(/^Show answers from Genie/).closest("li")!;
     expect(line.textContent).toBe("Show answers from Genie, or use Genie OneYour video seems to show this at 2:14.");
-    await press("Accept");
+    await accept();
     await waitFor(() => expect(v.facts.uses_genie?.value).toBe(false));
   });
 
   it("confirms the type of one that was described before, from the suggestion of its demo", async () => {
     const { v } = open("type");
     expect((await screen.findByRole<HTMLInputElement>("radio", { name: /^Connected product/ })).checked).toBe(true);
-    expect(screen.getByText("From your demo, this looks like: Connected product.")).toBeTruthy();
     expect((await screen.findByLabelText<HTMLTextAreaElement>(says)).value).toBe(v.expectations);
     await tick("Run SQL on Databricks");
+    expect(screen.getByText("From your demo, this looks like: Connected product.")).toBeTruthy(); // stays, though the type is on the card by now
     await press("Show the summary");
-    await press("Accept");
+    await accept();
     await screen.findByRole("heading", { level: 3, name: /^Read exactly/ });
     expect(v.track).toBe("connected_isv");
   });
@@ -338,6 +368,7 @@ describe("a validation that has answers", () => {
     await changeIt();
     fireEvent.click(within(await screen.findByRole("radiogroup", { name: /^Use Lakebase/ })).getByRole("radio", { name: "Does it" }));
     await press("Show the summary");
+    await settle(ON_ITS_WAY_MS + 50);
     await press("Start a new check with this answer");
     await waitFor(() => expect([v.cycle, v.sentAt, v.facts.uses_lakebase.value]).toEqual([2, null, true]));
   });
