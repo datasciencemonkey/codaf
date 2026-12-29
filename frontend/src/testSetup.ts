@@ -1,4 +1,9 @@
+import { configure } from "@testing-library/react";
 import { beforeEach, vi } from "vitest";
+
+// The first full render of a file takes 1.3 to 1.5 s on a busy machine, and `findBy` and `waitFor` give up after 1 s (#515).
+// Stay under Vitest's own 5 s: then what fails says which element was missing, and not only that the time was over.
+configure({ asyncUtilTimeout: 3000 });
 
 // The app opens in the validation view (#378). Nearly every shell test is about the developer
 // view, so each test starts with that choice stored, as the browser tests do (tests/cuj_matrix.py

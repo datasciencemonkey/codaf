@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:dfd210ec83429982192b70acd53fe595837d9ed1fd065698440a72a17273e60f
+// shared/openapi.json sha256:f82950ee5c7e0aac28124b0e2bb247ef994918b4a17bc84d0475be6b3c090f14
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -5634,7 +5634,77 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        put?: never;
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["PointAnswersBody"];
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
         post: {
             parameters: {
                 query?: never;
@@ -6079,6 +6149,91 @@ export interface paths {
                     };
                     content: {
                         "application/json": components["schemas"]["PackageView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/validations/{validation_id}/package/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query: {
+                    /** @description package_sha256 of the page. It only refuses: what is read is the package of this validation's newest check */
+                    sha256: string;
+                };
+                header?: never;
+                path: {
+                    validation_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/zip": string;
                     };
                 };
                 /** @description Not Found */
@@ -7781,6 +7936,11 @@ export interface components {
              * @description The earlier check that found it, if this one did not look again. Null: it did
              */
             from_check: number | null;
+            /**
+             * Found Before Rewording
+             * @description True: the description was changed after this was found, and it was not compared again. Null: not so, or not known
+             */
+            found_before_rewording: boolean | null;
         };
         /** PackageFactView */
         PackageFactView: {
@@ -8177,6 +8337,11 @@ export interface components {
              * @description As in ValidationView; null unless written
              */
             package_path: string | null;
+            /**
+             * Package Sha256
+             * @description As in ValidationView; null unless written
+             */
+            package_sha256: string | null;
         };
         /** PointAnswerBody */
         PointAnswerBody: {
@@ -8195,6 +8360,20 @@ export interface components {
              * @description Left out: unchanged, but a new title for what a demo shows also replaces the longer text of the demo's reader
              */
             detail?: string | null;
+        };
+        /**
+         * PointAnswersBody
+         * @description The points that were on the screen and had no answer. All of them are saved, or none.
+         */
+        PointAnswersBody: {
+            /**
+             * State
+             * @description proposed: take it back, for those not answered otherwise since
+             * @enum {string}
+             */
+            state: "confirmed" | "proposed";
+            /** Point Ids */
+            point_ids: string[];
         };
         /** PointBody */
         PointBody: {
@@ -8265,6 +8444,21 @@ export interface components {
              * @description Untrusted: all that the demo's reader wrote, once the point is answered. Null: there is none, or it was not kept
              */
             read_as: string | null;
+            /**
+             * Answered
+             * @description False while it is proposed, and for one whose clip was removed first. Null: it is not known which of the two
+             */
+            answered: boolean | null;
+            /**
+             * Clip Withdrawn
+             * @description Its clip was removed, in this check or an earlier one. Null: not known
+             */
+            clip_withdrawn: boolean | null;
+            /**
+             * Own Look
+             * @description Still to be answered, and what looks like a password or a token was seen there, so it is not confirmed together with others
+             */
+            own_look: boolean | null;
         };
         /**
          * PrUpdatedView
@@ -9696,6 +9890,11 @@ export interface components {
              * @description The full path of the package that was sent, in the partner's own outbox. Databricks is not told of it. Null: not sent
              */
             package_path: string | null;
+            /**
+             * Package Sha256
+             * @description The fingerprint (SHA-256) of the file at package_path, as it was written. The download of it is refused unless the file still has it. Null: not sent
+             */
+            package_sha256: string | null;
             /**
              * Told Databricks At
              * @description When the partner said that they told Databricks of it. Their own word, which they can take back; the app cannot see if it is so. Null: they did not say it

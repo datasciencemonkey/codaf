@@ -265,7 +265,10 @@ async def _alert_on_changes(
             if was is None or was in ("failed", "conflict") or result.unanswered:
                 continue
             kind = "no_longer_compliant"
-        elif was == "verified" and not busy and _looked_for_in_vain(now, result):
+        elif (
+            was == "verified" and not busy and not _demo_to_come(now)
+            and _looked_for_in_vain(now, result)
+        ):
             if item_id in unsettled:
                 continue
             kind = "needs_new_evidence"
@@ -273,6 +276,14 @@ async def _alert_on_changes(
             continue
         raised |= await record.raise_alert(tx, now.cycle["cycle_id"], kind, item_id)
     return raised
+
+
+def _demo_to_come(now: record.Snapshot) -> bool:
+    """Whether the demo is still to be uploaded, or its points to be answered. The logs and the
+    code are looked at before that, and what they do not show the demo may (#531)."""
+    return not any(
+        f["state"] == "checked" and compared.source_of(f) == "demo" for f in now.files
+    ) or any(p["state"] == "proposed" for p in now.points)
 
 
 def _unsettled_items(now: record.Snapshot) -> set[str]:

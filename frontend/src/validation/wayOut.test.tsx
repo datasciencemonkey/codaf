@@ -1,4 +1,4 @@
-import { act, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi, type FakeApi } from "../api/fake";
@@ -8,7 +8,6 @@ import { waysToShow } from "./checklistModel";
 import { againstOf } from "./WayOut";
 
 // How a partner clears what speaks against a must-have, from inside the step (#439)
-configure({ asyncUtilTimeout: 3000 });
 
 const TABLES = "connected.uc.managed_tables";
 const open = (id: string, change: (v: FakeValidation) => void = () => {}) => {

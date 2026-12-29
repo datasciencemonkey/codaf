@@ -45,6 +45,7 @@ EXPECTED_TABLES: frozenset[str] = frozenset(
         "validation_volume_roles",
         "validation_questions",
         "validation_not_real",
+        "validation_wordings",
     }
 )
 
@@ -1360,6 +1361,24 @@ MIGRATION_V216_SQL: tuple[str, ...] = (
     """,
 )
 
+MIGRATION_V217_SQL: tuple[str, ...] = (
+    # #514: descriptions that were replaced, because an answer keeps only the hash of the one it was
+    # given with (`compared.text_key`). Only as long as an answer that counts was given with it:
+    # after that `words` is empty, and a row without verdicts is gone.
+    # `verdicts`: by a later text and the judge (`compared.verdict_key`), what that one said of the
+    # change from this text to that one, so that nobody asks twice.
+    f"""
+    CREATE TABLE IF NOT EXISTS codaf.validation_wordings (
+        validation_id TEXT NOT NULL REFERENCES codaf.validations (validation_id),
+        {_OWNED},
+        sha256 TEXT NOT NULL CHECK (sha256 ~ '^[0-9a-f]{{64}}$'),
+        words TEXT NOT NULL CHECK (char_length(words) <= 8000),
+        verdicts JSONB NOT NULL DEFAULT '{{}}' CHECK (jsonb_typeof(verdicts) = 'object'),
+        PRIMARY KEY (validation_id, sha256)
+    )
+    """,
+)
+
 # --- Migration numbering (PartyFact spec §18, #137) -------------------------------------------
 # Versions 1..LEGACY_MAX_VERSION predate PartyFact and are frozen: never add another one there.
 # PartyFact build-plan issue N (the §18 build-plan number, NOT the GitHub issue number) appends
@@ -1450,6 +1469,7 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     (214, "validation_questions", MIGRATION_V214_SQL),
     (215, "validation_not_real", MIGRATION_V215_SQL),
     (216, "validation_told_databricks", MIGRATION_V216_SQL),
+    (217, "validation_wordings", MIGRATION_V217_SQL),
 )
 
 

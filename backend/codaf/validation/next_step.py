@@ -404,7 +404,7 @@ def _log_items_failed(now: Snapshot) -> bool:
     )
 
 
-def _check_note(now: Snapshot) -> str | None:
+def check_note(now: Snapshot) -> str | None:
     would = record.check_would(now) if now.observations else None
     if would is None or would - {"log_check"} or _log_items_failed(now):
         return None
@@ -413,6 +413,12 @@ def _check_note(now: Snapshot) -> str | None:
         " again." if would else
         "Nothing changed since the last check, so checking again would give the same answers."
     ) + " Upload another file, correct a moment or change an answer first."
+
+
+def asks_for_check(step: NextStepView) -> bool:
+    """Whether the step's own words ask for "Check again". Then the page has to offer it, whatever
+    step it is (#531): a note in its place would leave the partner with nothing to press."""
+    return re.search(r"\bcheck again\b", step.text, re.IGNORECASE) is not None
 
 
 _KIND_WORDS = {
@@ -450,9 +456,10 @@ def _never_compared(now: Snapshot) -> NextStepView | None:
         return _check_again(failed, _SENDS_WITHOUT)
     what = [words for source, words in _KIND_WORDS.items()
             if any(m["source"] == source for m in again)]
+    one = len(what) == 1 and what != [_KIND_WORDS["log"]]
     items = len({m["item_id"] for m in again})
     return _step("check_again", words=("you", (
-        f"{' and '.join(what).capitalize()} {'was' if len(what) == 1 else 'were'} not compared"
+        f"{' and '.join(what).capitalize()} {'was' if one else 'were'} not compared"
         f" with {items} checklist item{'s' if items != 1 else ''}. Check again. If that does not"
         " help, you can still send, and the package says what was not compared."
     )))

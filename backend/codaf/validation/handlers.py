@@ -453,4 +453,5 @@ async def _observe(
     evidence = storable(answer[1])
     if now is not None:
         evidence["asked_with"] = compared.asked_with(now, source, subject)
+        evidence["said"] = compared.said_with(now, source, subject)
     await store.observe(item_id, source, subject, answer[0], evidence)

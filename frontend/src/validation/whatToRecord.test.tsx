@@ -1,11 +1,10 @@
-import { act, configure, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi, type FakeApi } from "../api/fake";
 import { FloorShell } from "../floor/FloorShell";
 import { FRAMEWORK, FRAMEWORK_PAGE, reviewedAgainst, REVIEWS_PAGE } from "./framework";
 
-configure({ asyncUtilTimeout: 3000 });
 
 describe("before the first upload", () => {
   const open = (api: FakeApi, path: string) => {

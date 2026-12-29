@@ -100,6 +100,19 @@ it.each([
   expect(document.querySelector(".fp-val-package > details > summary .fp-val-part-count")!.textContent).toBe(said);
 });
 
+it("says what a change of the description does, only where there is something to lose (#514)", async () => {
+  open("review");
+  await click(await screen.findByRole("button", { name: /^Describe/ }));
+  const note = /^After a change you may be asked/;
+  await click(await screen.findByRole("button", { name: "Change it" }));
+  expect(screen.getByText(note)).toBeTruthy();
+  expect(screen.queryByText(/^Three or four sentences do/)).toBeNull(); // in its place
+  cleanup();
+  open("describe");
+  expect(await screen.findByText(/^Three or four sentences do/)).toBeTruthy();
+  expect(screen.queryByText(note)).toBeNull();
+});
+
 it("has the button first once it is approved, and the contents behind one line", async () => {
   open("approved");
   const hold = await screen.findByRole("button", { name: "Hold to send" });

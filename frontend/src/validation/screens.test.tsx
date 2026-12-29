@@ -1,13 +1,10 @@
-import { act, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi, type FakeApi } from "../api/fake";
 import { FloorShell } from "../floor/FloorShell";
 
 // The validation screens (#379) on the fake backend, through the real client.
-
-// These are the largest pages here: under load, looking them through by role can take a second
-configure({ asyncUtilTimeout: 3000 });
 
 const app = (api: FakeApi, path = "") => {
   window.history.replaceState(null, "", `#validations${path}`);
@@ -390,16 +387,17 @@ describe("one validation", () => {
     expect(button("Choose a document")).toBeTruthy();
   });
 
-  it("says every alert in words, and never why a check is repeated", async () => {
+  it("says every alert in words, and calls the yearly check that, never a renewal", async () => {
     const api = createFakeApi("validations");
     const kinds = ["new_check_started", "no_longer_compliant", "needs_new_evidence", "time_to_check_again"] as const;
     world(api, "prove").alerts = kinds.map((kind, n) => ({ alert_id: n + 1, kind, item_id: null, created_at: "2026-12-20T10:00:00Z" }));
     app(api, "/prove");
-    await screen.findByText("It is time to check this again.");
+    await screen.findByText("It is time for the yearly check.");
     const said = [...document.querySelectorAll(".fp-val-toast > span")].map((e) => e.textContent!.trim());
     expect(said).toHaveLength(4);
     expect(said.every((words) => words.length > 10)).toBe(true);
-    expect(said.join(" ")).not.toMatch(/renew|lapse|year/i);
+    expect(said[0]).toMatch(/yearly check.*needs your recording and your diagram again/);
+    expect(said.join(" ")).not.toMatch(/renew|lapse|expire/i);
   });
 
   it("says when a clip could not be heard, and nothing when the server does not say", async () => {

@@ -375,7 +375,8 @@ def test_the_view_has_the_path_of_a_sent_package_only(state: str, shown: bool) -
     """From the row, so a package sent before #438 has it, also under its older name."""
     path = f"{OUTBOX}/c.zip"  # a send that failed leaves its path on the approved row
     now = dataclasses.replace(
-        _snapshot(answers=MUST, sent=shown), package={"state": state, "outbox_path": path}
+        _snapshot(answers=MUST, sent=shown),
+        package={"state": state, "outbox_path": path, "zip_sha256": "f" * 64},
     )
     now.validation.update(
         proposed_track=None, proposed_track_reason=None, expectations="x",
@@ -383,7 +384,8 @@ def test_the_view_has_the_path_of_a_sent_package_only(state: str, shown: bool) -
     )
     now.cycle.update(origin="first", started_at=NOW)
     now = dataclasses.replace(now, files=[], work=[], observations=[])
-    assert validations.validation_view(now).package_path == (path if shown else None)
+    view = validations.validation_view(now)
+    assert (view.package_path, view.package_sha256) == ((path, "f" * 64) if shown else (None, None))
 
 
 def _paused(seconds: int, *, since: int = 0) -> dict[str, Any]:
@@ -670,7 +672,7 @@ def test_the_note_never_hides_a_check_that_could_help(
     now = dataclasses.replace(now, observations=[
         {**o, "evidence": {"asked_with": compared.asked_with(now, o["source"], o["subject"])}}
         for o in now.observations])
-    note = next_step._check_note(now)
+    note = next_step.check_note(now)
     assert note is None if says is None else says in (note or "")
     assert bool(record.check_would(now)) is (says != "Nothing changed since the last check")
 
@@ -735,6 +737,7 @@ OF_ONE: list[tuple[str, str, Any]] = [
     ("GET", "/files/{file_id}/content", None),
     ("POST", "/points", {"title": "Reads a table"}),
     ("PUT", "/points/{point_id}", {"state": "confirmed"}),
+    ("PUT", "/points", {"state": "confirmed", "point_ids": ["p1"]}),
     ("PUT", "/source", {"repo": "acme/sync"}),
     ("POST", "/items/{item_id}/claim", {"words": "We do"}),
     ("POST", "/questions", {"questions": [{"words": "How?", "item_id": "connected.docs"}]}),
@@ -743,6 +746,7 @@ OF_ONE: list[tuple[str, str, Any]] = [
     ("PUT", "/told", {"check": 1, "told": True}),
     ("POST", "/check", None),
     ("GET", "/package", None),
+    ("GET", f"/package/content?sha256={'0' * 64}", None),
     ("POST", "/package/approve", {"manifest_sha256": "a" * 64}),
     ("POST", "/package/send", {"manifest_sha256": "a" * 64}),
     ("PUT", "/package/seen-secret", {"file_id": "demo1", "start_s": 1, "page": None,
@@ -754,10 +758,11 @@ WITH_VOLUMES = {"/files", "/package/approve", "/package/send", "/package/seen-se
 
 @pytest.fixture(autouse=True)
 def empty_volumes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """There is no workspace here to list an outbox (#445): test_validation_file_routes_w7.py."""
-    async def check_outbox(_volume: str, **_access: str) -> None: ...
+    """There is no workspace here to list a volume (#445): test_validation_file_routes_w7.py."""
+    async def looked(_volume: str, **_access: str) -> None: ...
 
-    monkeypatch.setattr(validations.volumes, "check_outbox", check_outbox)
+    monkeypatch.setattr(validations.volumes, "check_outbox", looked)
+    monkeypatch.setattr(validations.volumes, "check_private", looked)
 
 
 def _app(db: psycopg.AsyncConnection) -> Any:
@@ -884,7 +889,7 @@ async def test_the_owner_takes_a_validation_through_every_working_route(
         assert _item(view, "connected.jdbc.driver")["status"] == "not_applicable"
         assert await _ok(client, "GET", at) == view
 
-        # The yearly check opens the next one, and nothing in the reply says that it did
+        # The yearly check opens the next one. The page calls it that, and never a renewal (#531)
         cycle = view["cycle"]["cycle_id"]
         assert await record.mark_sent(db_conn, cycle, owner=OWNER)
         await db_conn.execute("UPDATE codaf.validations SET next_check_at = NOW()")
@@ -892,11 +897,11 @@ async def test_the_owner_takes_a_validation_through_every_working_route(
         view = await _ok(client, "GET", at)
         assert (view["cycle"]["number"], view["cycle"]["origin"]) == (3, "repeated")
         assert [a["kind"] for a in view["alerts"]] == ["new_check_started"]
-        # Nor, a month later, that the one that was sent has run out
+        # A month later the one that was sent has run out. That was told already
         await db_conn.execute("UPDATE codaf.validations SET valid_until = NOW()")
         assert await record.raise_alert(db_conn, view["cycle"]["cycle_id"], "lapsed")
         reply = json.dumps(view := await _ok(client, "GET", at)).lower()
-        assert [a["kind"] for a in view["alerts"]] == ["new_check_started", "time_to_check_again"]
+        assert [a["kind"] for a in view["alerts"]] == ["new_check_started"]
         for word in ("renewal", "resubmit", "lapsed", "expire", "valid_until"):
             assert word not in reply
 
@@ -1286,7 +1291,10 @@ async def test_an_open_page_gets_a_frame_after_every_write_and_no_other(
     await record.add_questions(db_conn, vid, [{"words": "Why?"}], owner=OWNER)
     await _upload(db_conn, vid, "demo1")
     point = await record.add_point(db_conn, vid, title="Reads", owner=OWNER)
+    await record.mark_file_checked(db_conn, "demo1", media_type="video/mp4")
+    await record.propose_points(db_conn, "demo1", [{"start_s": 1, "what": "Lists"}])
     snap = await record.get_validation(db_conn, vid, owner=OWNER)
+    proposed = next(p["point_id"] for p in snap.points if p["state"] == "proposed")
     await record.raise_alert(db_conn, snap.cycle["cycle_id"], "lapsed")
     alert = (await record.get_validation(db_conn, vid, owner=OWNER)).alerts[0]["alert_id"]
     ids = {"file_id": "demo1", "point_id": point, "alert_id": alert,
@@ -1295,8 +1303,10 @@ async def test_an_open_page_gets_a_frame_after_every_write_and_no_other(
     changed = ("changed", {"validation_id": vid})
     writes = [w for w in OF_ONE
               if w[0] != "GET" and w[1].partition("?")[0] not in WITH_VOLUMES]
-    # Last: the ids are of the first cycle, and only of a sent one was anybody told
-    writes.sort(key=lambda w: {"/cycles": 1, "/told": 2}.get(w[1], 0))
+    # Last: the ids are of the first cycle, and only of a sent one was anybody told. First: the
+    # points of a clip that is still here
+    writes.sort(key=lambda w: {"/cycles": 1, "/told": 2}.get(
+        w[1], -1 if w[:2] == ("PUT", "/points") else 0))
     async with _client(app) as client, _open_page(app, vid) as page, _open_page(app, other) as idle:
         assert await page.frame() == changed  # connecting counts as a change
         await idle.frame()
@@ -1305,6 +1315,8 @@ async def test_an_open_page_gets_a_frame_after_every_write_and_no_other(
                 cycle = (await record.get_validation(db_conn, vid, owner=OWNER)).cycle
                 await record.mark_sent(db_conn, cycle["cycle_id"], owner=OWNER)
                 body = {**body, "check": cycle["number"]}
+            elif body and "point_ids" in body:
+                body = {**body, "point_ids": [proposed]}
             reply = await client.request(method, f"{ROOT}/{vid}{path.format(**ids)}", json=body)
             assert reply.is_success, reply.text
             assert await page.frame() == changed, path
