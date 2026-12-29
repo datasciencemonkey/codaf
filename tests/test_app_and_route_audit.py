@@ -126,6 +126,7 @@ POST /api/validations/{validation_id}/package/approve
 PUT /api/validations/{validation_id}/package/seen-secret
 POST /api/validations/{validation_id}/package/send
 POST /api/validations/{validation_id}/points
+PUT /api/validations/{validation_id}/points
 PUT /api/validations/{validation_id}/points/{point_id}
 POST /api/validations/{validation_id}/questions
 DELETE /api/validations/{validation_id}/questions/{question_id}

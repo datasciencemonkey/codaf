@@ -734,6 +734,7 @@ OF_ONE: list[tuple[str, str, Any]] = [
     ("GET", "/files/{file_id}/content", None),
     ("POST", "/points", {"title": "Reads a table"}),
     ("PUT", "/points/{point_id}", {"state": "confirmed"}),
+    ("PUT", "/points", {"state": "confirmed", "point_ids": ["p1"]}),
     ("PUT", "/source", {"repo": "acme/sync"}),
     ("POST", "/items/{item_id}/claim", {"words": "We do"}),
     ("POST", "/questions", {"questions": [{"words": "How?", "item_id": "connected.docs"}]}),
@@ -1285,7 +1286,10 @@ async def test_an_open_page_gets_a_frame_after_every_write_and_no_other(
     await record.add_questions(db_conn, vid, [{"words": "Why?"}], owner=OWNER)
     await _upload(db_conn, vid, "demo1")
     point = await record.add_point(db_conn, vid, title="Reads", owner=OWNER)
+    await record.mark_file_checked(db_conn, "demo1", media_type="video/mp4")
+    await record.propose_points(db_conn, "demo1", [{"start_s": 1, "what": "Lists"}])
     snap = await record.get_validation(db_conn, vid, owner=OWNER)
+    proposed = next(p["point_id"] for p in snap.points if p["state"] == "proposed")
     await record.raise_alert(db_conn, snap.cycle["cycle_id"], "lapsed")
     alert = (await record.get_validation(db_conn, vid, owner=OWNER)).alerts[0]["alert_id"]
     ids = {"file_id": "demo1", "point_id": point, "alert_id": alert,
@@ -1294,8 +1298,10 @@ async def test_an_open_page_gets_a_frame_after_every_write_and_no_other(
     changed = ("changed", {"validation_id": vid})
     writes = [w for w in OF_ONE
               if w[0] != "GET" and w[1].partition("?")[0] not in WITH_VOLUMES]
-    # Last: the ids are of the first cycle, and only of a sent one was anybody told
-    writes.sort(key=lambda w: {"/cycles": 1, "/told": 2}.get(w[1], 0))
+    # Last: the ids are of the first cycle, and only of a sent one was anybody told. First: the
+    # points of a clip that is still here
+    writes.sort(key=lambda w: {"/cycles": 1, "/told": 2}.get(
+        w[1], -1 if w[:2] == ("PUT", "/points") else 0))
     async with _client(app) as client, _open_page(app, vid) as page, _open_page(app, other) as idle:
         assert await page.frame() == changed  # connecting counts as a change
         await idle.frame()
@@ -1304,6 +1310,8 @@ async def test_an_open_page_gets_a_frame_after_every_write_and_no_other(
                 cycle = (await record.get_validation(db_conn, vid, owner=OWNER)).cycle
                 await record.mark_sent(db_conn, cycle["cycle_id"], owner=OWNER)
                 body = {**body, "check": cycle["number"]}
+            elif body and "point_ids" in body:
+                body = {**body, "point_ids": [proposed]}
             reply = await client.request(method, f"{ROOT}/{vid}{path.format(**ids)}", json=body)
             assert reply.is_success, reply.text
             assert await page.frame() == changed, path

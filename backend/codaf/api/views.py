@@ -1333,6 +1333,17 @@ class PointView(View):
         description="Untrusted: all that the demo's reader wrote, once the point is answered."
         " Null: there is none, or it was not kept"
     )
+    answered: bool | None = Field(
+        description="False while it is proposed, and for one whose clip was removed first. Null:"
+        " it is not known which of the two"
+    )
+    clip_withdrawn: bool | None = Field(
+        description="Its clip was removed, in this check or an earlier one. Null: not known"
+    )
+    own_look: bool | None = Field(
+        description="Still to be answered, and what looks like a password or a token was seen"
+        " there, so it is not confirmed together with others"
+    )
 
 
 class FileView(View):
