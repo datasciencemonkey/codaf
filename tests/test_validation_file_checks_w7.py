@@ -356,6 +356,9 @@ ORDINARY = [
     "help-desk-Ticket-2026-0042-Customer-Export", "highs_" + "0123456789abcdef" * 2,
     "my_github_pat_rotation_2026_schedule", "test_github_pat_is_refused_in_version_2",
     "MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQAPILSRVGDG" + "AK" + "IA" + "LPDAQFEVVHSLAKWKR",
+    "task-CustomerOnboardingWithSharedTables2026FinalVersion.pdf",
+    "task-proj-Q3-2026-Report-Final-v2",
+    "MFRGGZDFMZTWQ2LKNNWG23TPOB" + "AK" + "IA" + "OJ2XG5DVOZ3XQ6LZ" + "MFRGG",  # base32
     "overdose_" + "0123456789abcdef" * 2, "task-" + "-" * 60 + "1",
     "KEY_" + "da" + "pi" + "0" * 32, "MY_" + "AK" + "IA" + "IOSFODNN7EXAMPLE_KEY",
     "Acme_dapi_connector_2026/1.0",
