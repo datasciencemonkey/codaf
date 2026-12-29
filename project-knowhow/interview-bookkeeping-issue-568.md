@@ -29,6 +29,8 @@ Code: `interview.py` (`take`, `summary`, `next_question`, `with_doubts`) and `in
 - A hint is wide on purpose, but each one can cost a question. "Unity Catalog" is no hint for a catalog product, and "SQL
   connector" none for a list of connectors.
 - A new question in a checklist needs its words, its hints and a group: a test fails until it has them.
+- **The User-Agent is asked only for a type with a log search that uses it** (`CHECKS` with `tables`): today Connected and
+  Built-On. OpenSharing is searched by the names of its shares, and MCP has no search. A new search changes this by itself.
 
 ## Accepted limits
 Only English. "Don't use SQL and use Genie" reads as a no to both, and irony is not seen. The second reader and the

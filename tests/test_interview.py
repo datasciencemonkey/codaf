@@ -377,6 +377,22 @@ def test_what_settles_the_most_must_haves_is_asked_first() -> None:
     assert next_question(replace(settled, asked=(Asked("t0", (USER_AGENT,)),)), CONNECTED) == ()
 
 
+@pytest.mark.parametrize(
+    ("track", "asks"),
+    [("connected_isv", True), ("built_on", True), ("delta_sharing", False), ("mcpm", False),
+     (None, False)],
+)
+def test_the_user_agent_is_asked_only_where_a_log_search_uses_it(
+    track: str | None, asks: bool
+) -> None:
+    """Built-On: its cost tags are looked for on the product's own queries. OpenSharing has
+    searches too, but by the names of the shares."""
+    checklist = CHECKLISTS[track] if track else None
+    settled = (TYPE, *(f.id for f in checklist.facts)) if checklist else (TYPE,)
+    talk = Talk(Draft(track=track), asked=(Asked("t0", settled),))
+    assert next_question(talk, checklist) == ((USER_AGENT,) if asks else ())
+
+
 def test_a_turn_without_a_note_counts_as_a_question_too() -> None:
     first = tuple(Heard(f"t{i}", "Hello.") for i in range(MOST_QUESTIONS))
     assert next_question(Talk(_draft(), first), CONNECTED)

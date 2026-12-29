@@ -29,6 +29,7 @@ from codaf.validation.interview_words import (
     only_maybe,
     plain,
 )
+from codaf.validation.log_checks import CHECKS
 
 Row = Mapping[str, Any]
 Value = Literal["yes", "no", "unclear"]
@@ -361,6 +362,12 @@ def summary(talk: Talk, checklist: Checklist | None) -> Summary:
     )
 
 
+def _searches_for_it(checklist: Checklist) -> bool:
+    """A log search for one of its items looks for the User-Agent. A check that names no tables
+    does not (``log_checks.Check``)."""
+    return any(i.id in CHECKS and CHECKS[i.id].tables for i in checklist.items)
+
+
 def next_question(talk: Talk, checklist: Checklist | None) -> tuple[str, ...]:
     """What to ask about now: ``TYPE``, fact ids that one question can settle, or ``USER_AGENT``.
     Empty: the talk is over."""
@@ -370,16 +377,19 @@ def next_question(talk: Talk, checklist: Checklist | None) -> tuple[str, ...]:
     asked = {point for a in talk.asked for point in a.about}
     if talk.draft.track is None and TYPE not in asked:
         return (TYPE,)
-    if checklist:
-        books = _books(talk, checklist)
-        grouped = {f for group in books.undecided for f in group}
-        points = [*books.undecided, *((f,) for f in books.facts if f not in grouped)]
-        left = [
-            about for point in points
-            if (about := tuple(f for f in point if f in books.open and f not in asked))]
-        if left:
-            return min(left, key=lambda about: _rank(about, checklist, books.facts))
-    return () if talk.draft.user_agent or USER_AGENT in asked else (USER_AGENT,)
+    if checklist is None:
+        return ()
+    books = _books(talk, checklist)
+    grouped = {f for group in books.undecided for f in group}
+    points = [*books.undecided, *((f,) for f in books.facts if f not in grouped)]
+    left = [
+        about for point in points
+        if (about := tuple(f for f in point if f in books.open and f not in asked))]
+    if left:
+        return min(left, key=lambda about: _rank(about, checklist, books.facts))
+    if talk.draft.user_agent or USER_AGENT in asked or not _searches_for_it(checklist):
+        return ()
+    return (USER_AGENT,)
 
 
 def with_doubts(draft: Draft, doubts: Collection[str], *, may_ask: bool, at: str) -> Draft:
