@@ -11,7 +11,7 @@ import { answerFirst } from "./questions";
 import { UploadBox } from "./UploadBox";
 import { focusField, InStep, useArrive } from "./unsaved";
 import { useDoing, useDraft } from "./useValidation";
-import { atAbout, waitsOf, whyUnchecked } from "./waits";
+import { atAbout, logsAgainst, logsHeldFor, waitsOf, whyUnchecked } from "./waits";
 import { clock, either, EVIDENCE_FROM, EVIDENCE_SAYS, fromCheck, MAY_NOT_APPLY, nameText, SOURCE, STATUS, WHO } from "./words";
 
 // --- What was found ------------------------------------------------------------------------------
@@ -219,15 +219,15 @@ function Ask({ item, onNote }: { item: ChecklistItem; onNote(): void }) {
 
 function Logs({ item, primary }: { item: ChecklistItem; primary: boolean }) {
   const { view } = usePage();
-  const { logsAt, logsHeld } = waitsOf(view, "prove");
   // Some searches need no User-Agent, and what one of those found is cleared by another search
-  const found = item.evidence.some((e) => e.source === "log" && e.answer === "contradicts");
+  const found = logsAgainst(item);
+  const logsAt = found ? null : waitsOf(view, "prove").logsAt;
   if (!view.user_agent_product && !found) return <UserAgentForm item={item.item_id} primary={primary} />;
   return (
     <>
       {view.user_agent_product && <p className="fp-val-note">We look for <span className="fp-val-mono">{view.user_agent_product}</span>. {logsAt ? `There is nothing from it in the logs yet. The app looks again ${atAbout(logsAt)}.` : "New log lines can take a few hours to arrive."}</p>}
       {/* The server keeps the time it has set: a press before it would search nothing */}
-      {!logsHeld && <CheckAgain primary={primary} label="Check my logs" />}
+      {!logsHeldFor(view, item) && <CheckAgain primary={primary} label="Check my logs" />}
     </>
   );
 }
@@ -239,8 +239,7 @@ function Logs({ item, primary }: { item: ChecklistItem; primary: boolean }) {
 export function waysFor(view: ValidationView, item: ChecklistItem): Way[] {
   const ways = waysToShow(item);
   const last = view.work.filter((w) => w.kind === "log_check" && w.state !== "cancelled").slice(-2);
-  const against = item.evidence.some((e) => e.source === "log" && e.answer === "contradicts");
-  if (against || last.length < 2 || last.some((w) => w.state !== "failed") || !ways.includes("log")) return ways;
+  if (logsAgainst(item) || last.length < 2 || last.some((w) => w.state !== "failed") || !ways.includes("log")) return ways;
   const others = ways.filter((w) => w !== "log" && w !== "tell");
   return [...others, "log", ...ways.filter((w) => w === "tell")];
 }
@@ -274,7 +273,7 @@ export function Ways({ item, primary, startOpen }: { item: ChecklistItem; primar
   });
   if (ways.length === 0) return null;
   // Until the logs are searched again there is nothing to press there, so nothing to choose "or" from
-  const waiting = way === "log" && view.user_agent_product !== null && waitsOf(view, "prove").logsHeld;
+  const waiting = way === "log" && view.user_agent_product !== null && logsHeldFor(view, item);
   return (
     <div className="fp-val-ways" ref={box}>
       {way === "demo" && <UploadBox key="demo" kind="demo" primary={primary} />}
