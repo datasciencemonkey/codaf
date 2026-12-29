@@ -4,6 +4,7 @@ import { ApiProvider } from "../api/context";
 import { createFakeApi } from "../api/fake";
 import type { SeenSecret } from "../api/validations";
 import { FloorShell } from "../floor/FloorShell";
+import { IF_REAL } from "./SeenSecrets";
 
 // A token that a reader saw in a file, at the package (#510), through the real client on the fake.
 
@@ -33,31 +34,46 @@ describe("a token in a file of the package", () => {
   it("stops the approval, names the file and the place, and each word of the partner frees one place", async () => {
     const v = open("review", place(), place({ file_id: "diagram1", name: "architecture.png", start_s: null, looks_like: "a password" }));
     const said = (await box()).textContent!;
-    expect(said).toContain("2 places in your files look like a password or a token. This package cannot be approved or sent like this.");
+    expect(said).toContain("2 places in your files look like a password or a token, so this package cannot be approved or sent.");
     expect(said).toContain("acme-sync-demo.mp4 at 1:12 looks like a Databricks token.");
     expect(said).toContain("architecture.png looks like a password.");
-    expect(said).toMatch(/hide it, remove the file here and upload the new one.*make the token or password invalid.*does not take it out/);
+    expect(said).toContain(IF_REAL);
+    expect(screen.getByRole("heading", { level: 3, name: /^One of your files seems to show/ })).toBeTruthy();
     expect(approve().disabled).toBe(true);
-    expect(screen.getByText(/^First remove the file, or say that it is not a real one/)).toBeTruthy();
+    expect(screen.getByText(/^First answer for each place/)).toBeTruthy();
 
     await press("I looked, it is not a real one: acme-sync-demo.mp4 at 1:12");
-    // The same button takes it back, and the keyboard is still on it
+    // The same button takes it back, the keyboard is still on it, and Remove comes after it, never in its place
     const back = await screen.findByRole("button", { name: "Take that back: acme-sync-demo.mp4 at 1:12" });
     expect(document.activeElement).toBe(back);
+    for (const row of (await box()).querySelectorAll("li .fp-val-row")) expect(row.firstElementChild!.textContent).toMatch(/^(Take that back|I looked)/);
+    // What is above the button is the same with either answer
+    expect(back.closest("li")!.firstElementChild!.textContent).toBe("acme-sync-demo.mp4 at 1:12 looks like a Databricks token.");
+    expect(back.nextElementSibling!.textContent).toBe("You said that it is not a real one.");
     // Their own answer is no surprise: the page has the new package, with the part marked
     expect(screen.queryByText(/Something changed since you opened this/)).toBeNull();
-    expect(document.querySelector('[data-part="files"]')!.textContent).toContain("You said that it is not a real one: what at 1:12 looks like a Databricks token.");
+    expect(document.querySelector('[data-part="files"]')!.textContent).toContain("What at 1:12 looks like a Databricks token: you said that it is not a real one.");
     expect((await box()).textContent).toContain("One place in your files looks");
     expect(approve().disabled).toBe(true);
     await press(/^I looked, .*architecture.png$/);
     await waitFor(() => expect(approve().disabled).toBe(false));
-    expect((await box()).textContent).toContain("You looked at every place");
+    expect((await box()).textContent).toContain("You said that what the app found in your files is not a real password or token.");
     await press("Approve this package");
     await screen.findByRole("button", { name: "Hold to send" });
 
     await press(/^Take that back: acme/);
     await waitFor(() => expect(approve().disabled).toBe(true));
     expect(v.seen!.map((s) => s.not_real)).toEqual([false, true]);
+  });
+
+  it("is one line for each place, with the fourth and on folded, in the same order after an answer", async () => {
+    open("review", ...[1, 2, 3, 4, 5].map((n) => place({ start_s: n })));
+    const rows = async () => [...(await box()).querySelectorAll("li strong")].map((s) => s.parentElement!.textContent!.replace(/.* at (\S+) .*/, "$1"));
+    const fold = (await box()).querySelector("details")!;
+    expect([fold.open, fold.querySelectorAll("li").length, fold.querySelector("summary")!.textContent]).toEqual([false, 2, "and 2 more, 2 without your answer"]);
+    await press(/^I looked, .* at 0:02$/);
+    await screen.findByRole("button", { name: /^Take that back/ });
+    expect(await rows()).toEqual(["0:01", "0:02", "0:03", "0:04", "0:05"]);
   });
 
   it("goes with its file", async () => {
@@ -72,7 +88,7 @@ describe("a token in a file of the package", () => {
   it("holds back a package that was approved before the app looked, and says so", async () => {
     open("approved", place({ start_s: null, page: 3 }));
     expect((await box()).textContent).toContain("acme-sync-demo.mp4, on or near page 3, looks like a Databricks token.");
-    expect(screen.getByText(/^You approved this before we found that/)).toBeTruthy();
+    expect(screen.getByText(/^You approved this before the app found that/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Hold to send" })).toBeNull();
     await press(/^I looked/);
     await waitFor(() => expect(approve().disabled).toBe(false));

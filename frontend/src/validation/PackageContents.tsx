@@ -134,7 +134,7 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
           <li key={f.file_id}>
             {nameText(f.name)} <span className="fp-val-note">{FILE_NAME[f.kind]}, {megabytes(f.size_bytes)}</span>
             {(m.not_real ?? []).filter((n) => n.file_id === f.file_id).map((n) => (
-              <span className="fp-val-seen" key={`${n.start_s}:${n.page}`}>You said that it is not a real one: what{placeIn(n)} looks like {looksLike(n.kinds)}.</span>
+              <span className="fp-val-seen" key={`${n.start_s}:${n.page}`}>What{placeIn(n)} looks like {looksLike(n.kinds)}: you said that it is not a real one.</span>
             ))}
           </li>
         ))}</ul>

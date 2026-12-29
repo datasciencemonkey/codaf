@@ -195,17 +195,17 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
       )}
       {!late && !stale && !approved && (
         <p className="fp-val-note">
-          First look through your pictures, PDFs and videos for visible passwords or tokens. The app only finds what its reader wrote down from them, and cannot find every password.
+          First look through your pictures, PDFs and videos for visible passwords or tokens. The app’s AI model reads them for your evidence, not to find passwords, so it can miss one.
         </p>
       )}
       {!late && !stale && !approved && <MissingProof manifest={shown.manifest} onShowMore={onShowMore} />}
       {!late && !stale && !approved && (
         <div className="fp-val-row fp-val-actions">
           <Go type="button" primary busy={approving.busy} busyLabel="Approving" disabled={!now?.can_send || stopped} onClick={approve}>Approve this package</Go>
-          <p className="fp-val-note">{stopped ? "First remove the file, or say that it is not a real one, at each place that is named at the top." : "Approving does not send it. That is the next step."}</p>
+          <p className="fp-val-note">{stopped ? "First answer for each place that is named at the top." : "Approving does not send it. That is the next step."}</p>
         </div>
       )}
-      {!late && approved && stopped && <p className="fp-val-note">You approved this before we found that. It can be sent once each place at the top is answered and you approve it again.</p>}
+      {!late && approved && stopped && <p className="fp-val-note">You approved this before the app found that. Answer for each place at the top, then approve it again.</p>}
       {!late && approved && !stopped && (
         <div className="fp-val-send">
           <p className="fp-val-note" id="val-send-what">

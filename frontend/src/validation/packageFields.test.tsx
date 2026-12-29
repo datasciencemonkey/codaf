@@ -7,6 +7,7 @@ import compared from "../../../backend/codaf/validation/compared.py?raw";
 import routes from "../../../backend/codaf/api/validations.py?raw";
 import type { Manifest, ValidationView } from "../api/validations";
 import { changedParts, PackageContents } from "./PackageContents";
+import { IF_REAL } from "./SeenSecrets";
 import { asksToCheck, SIGNED_OUT, SUBJECT } from "./waits";
 import { SENT } from "./words";
 
@@ -44,7 +45,7 @@ describe("what the package shows", () => {
     edited: "You changed the words here", read_as: "Read X", left_out_points: "You left these out", clip_withdrawn: "in a clip that you withdrew", answered: "You withdrew the clip before you answered these", unanswered: "You did not answer: fact.open.x",
     questions_copied_by_partner: "Questions you copied in", from_check: ", from check 40", after_check: "Copied in after check 41", answer: "Reply X",
     pages: "page-x.html", layout: "Layout 71",
-    partner_says_not_real: "You said that it is not a real one: what at 1:06 looks like", page: "on or near page 7", kinds: "a Databricks token and a GitHub token",
+    partner_says_not_real: "you said that it is not a real one", page: "on or near page 7", kinds: "a Databricks token and a GitHub token",
   };
   const file = { file_id: "fid-1", kind: "demo" as const, name: "file-x.mp4", size_bytes: 7_700_000, sha256: "sha-of-file" };
   const manifest = {
@@ -158,6 +159,12 @@ describe("what the package shows", () => {
     expect(shown).toContain("Repeated check");
     expect(shown).not.toMatch(/renew|resubmit|year/i);
   });
+});
+
+it("says of a token in a file what the server says when it refuses, in the same order (#510)", () => {
+  const said = /IF_REAL: Final = \(([\s\S]*?)\n\)/.exec(builder)![1].replace(/"\s*\n\s*"/g, "").trim();
+  expect(said).toBe(`"${IF_REAL}"`);
+  expect(IF_REAL).toMatch(/make it invalid first.*Then hide it, upload the file again and remove the old one/);
 });
 
 it("says after a send what the server says (#438)", () => {

@@ -24,13 +24,15 @@ export const partsSince = (ended: PackageView["approval_ended"]): Part[] =>
  * blamed for what the server knows that an update did.
  */
 export function ApprovalEnded({ ended, version }: { ended: Ended; version: string }) {
-  const names = (byUpdate: boolean) => [...new Set(ended.changes.filter((c) => c.by_update === byUpdate).map((c) => partOf(c.field)[1]))];
+  const names = (byUpdate: boolean) => [...new Set(ended.changes.filter((c) => c.by_update === byUpdate && !c.hides_secret).map((c) => partOf(c.field)[1]))];
+  const hidden = [...new Set(ended.changes.filter((c) => c.hides_secret).map((c) => partOf(c.field)[1]))];
   const [updated, other] = [names(true), names(false)];
   return (
     <div className="fp-val-ended" role="status">
       <p>You approved this package before, and it was not sent. {ended.changes.length > 0 ? "It is different now, so it" : "It"} needs your approval again.</p>
       {ended.outbox_changed && <p className="fp-val-note">The volume for approved packages is another one now, and the last try to send may have left the package in the old one.{ended.changes.length === 0 && " What is in the package is the same."}</p>}
       {updated.length > 0 && <p className="fp-val-note">An update of the app changed what these parts hold. You changed nothing there: {updated.join(", ")}.</p>}
+      {hidden.length > 0 && <p className="fp-val-note">The app now hides what looks like a password or a token in the words it had written itself, under {hidden.join(", ")}. You changed nothing there.</p>}
       {other.length > 0 && (
         <p className="fp-val-note">
           Not as you approved it: {other.join(", ")}.

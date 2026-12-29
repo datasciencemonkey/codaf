@@ -323,6 +323,7 @@ function takeAway(v: FakeValidation, why: string, gone: (e: Evidence) => boolean
   v.evidence = Object.fromEntries(Object.entries(v.evidence).map(([id, all]) => [id, all.filter((e) => !gone(e))]));
 }
 
+const LOOK_FIRST: [NextStep["who"], string] = ["you", "One of your files seems to show a password or a token. Look at it, then approve the package."];
 /** `package.seen_secrets`: only of files that are in the package. */
 const seenIn = (v: FakeValidation) => (v.seen ?? []).filter((s) => v.files.some((f) => f.file_id === s.file_id && f.state === "checked"));
 const refuseSeen = (v: FakeValidation) =>
@@ -507,12 +508,14 @@ export function validationView(v: FakeValidation): ValidationView {
     : copied ? ["prove", "answer_databricks", items.find((i) => i.item_id === copied.item_id)]
     : stops.includes("still_checking") ? [stops.length > 1 ? "prove" : "review", "wait_for_checks"]
     : stops.length ? (asked ? ["prove", "answer_question", asked] : bad ? ["prove", "fix_item", bad] : busy ? ["prove", "wait_for_checks"] : unproven ? ["prove", open(unproven) ? "answer_question" : "prove_item", unproven] : ["prove", "review_facts"])
+    : seenIn(v).some((s) => !s.not_real) ? ["review", "review_package"]
     : v.approved !== null && isApproved(v, hex(JSON.stringify(manifestOf(v, { items, score } as ValidationView)))) ? ["send", "send_package"]
     : ["review", "review_package"];
   const code = v.code ?? worked;
   const question = code === "answer_question" ? open(about) : undefined;
   const done = v.comparison && code === "wait_for_checks" ? ` ${v.comparison.items_compared} of ${v.comparison.items_to_compare} items done.` : "";
-  const [who, text] = v.says ?? [TEXT[code][0], (code === "fix_item" && about ? fixWords(about) : code === "answer_databricks" && !copied?.title ? TEXT[code][1].split(" It is about")[0] : TEXT[code][1]) + done];
+  const look = code === "review_package" && seenIn(v).some((s) => !s.not_real);
+  const [who, text] = v.says ?? (look ? LOOK_FIRST : null) ?? [TEXT[code][0], (code === "fix_item" && about ? fixWords(about) : code === "answer_databricks" && !copied?.title ? TEXT[code][1].split(" It is about")[0] : TEXT[code][1]) + done];
   const facts: Fact[] = (v.track === "connected_isv" ? CONNECTED_FACTS : []).map((f) => {
     const said = v.facts[f.id];
     return { fact_id: f.id, question: f.question, value: said?.value ?? null, reason: said?.reason ?? null, answered_at: said?.at ?? null };
