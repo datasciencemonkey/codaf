@@ -400,6 +400,20 @@ async def test_two_presses_at_the_same_moment_are_one(pool: Any) -> None:  # noq
     assert (await store.read(pool, vid, owner=OWNER)).plan_number == 1
 
 
+@pytest.mark.parametrize("does", [{"has_users"}, {"uses_jdbc", "writes_data"}])
+async def test_the_same_edit_again_is_no_error(db_conn: Conn, does: set[str]) -> None:
+    """A double click, or the reply was lost. Also where a yes made another unticked line a yes."""
+    vid = await _new(db_conn)
+    old = (await store.read(db_conn, vid, owner=OWNER)).digest
+    card = _filled(does=does, description=f"It syncs {TOKEN}", user_agent="Acme_Sync/1.2")
+    saved = await store.edit(db_conn, vid, old, card, owner=OWNER)
+    assert saved.digest != old
+    assert await store.edit(db_conn, vid, old, card, owner=OWNER) == saved
+    for other in (replace(card, description="Other"), replace(card, choices={"is_bi": "yes"})):
+        await _refused("card_changed", store.edit(db_conn, vid, old, other, owner=OWNER))
+    assert await store.read(db_conn, vid, owner=OWNER) == saved
+
+
 async def test_an_old_card_is_refused(db_conn: Conn, monkeypatch: pytest.MonkeyPatch) -> None:
     vid = await _new(db_conn)
     await _upload(db_conn, vid, "demo1")
@@ -408,8 +422,8 @@ async def test_an_old_card_is_refused(db_conn: Conn, monkeypatch: pytest.MonkeyP
     async def refused() -> None:
         nonlocal seen
         before = await _dump(db_conn)
-        for call in (store.confirm(db_conn, vid, seen.digest, owner=OWNER),
-                     store.edit(db_conn, vid, seen.digest, Card(), owner=OWNER)):
+        for call in (store.confirm(db_conn, vid, seen.digest, owner=OWNER), store.edit(
+                db_conn, vid, seen.digest, Card(description="Other words"), owner=OWNER)):
             await _refused("card_changed", call)
         assert await _dump(db_conn) == before
         new = await store.read(db_conn, vid, owner=OWNER)

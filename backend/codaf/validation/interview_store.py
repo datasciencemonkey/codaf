@@ -373,13 +373,17 @@ async def edit(
     db: DbTarget, validation_id: str, digest: str, card: Card, *, owner: str
 ) -> Interview:
     """The partner changed the card. Nothing is stored: they see the card again and press then.
-    ``card_changed`` if it is another card than the one they changed."""
+    ``card_changed`` if it is another card than the one they changed, unless it has all of this
+    already: they pressed twice, or the reply was lost."""
     async with record._tx(db) as conn:
         found = await _open(conn, validation_id, owner)
         before = found.interview
+        edited = _edited(before, card)
         if digest != before.digest:
+            if edited == before.talk:
+                return before
             raise RecordError("card_changed")
-        await _save(conn, found.now, _edited(before, card), state="ready")
+        await _save(conn, found.now, edited, state="ready")
         return (await _open(conn, validation_id, owner)).interview
 
 
@@ -417,7 +421,9 @@ def _edited(before: Interview, card: Card) -> Talk:
     for fact, other in FOLLOWS_YES.items():
         # Who loads data touches data, though only the first was ticked
         if fact in answers and answers[fact].value == "yes" and card.choices.get(other) == "no":
-            answers[other] = Answer("yes", "card", None, None, None, at)
+            kept = draft.answers.get(other)
+            answers[other] = kept if kept is not None and kept.value == "yes" else Answer(
+                "yes", "card", None, None, None, at)
     return replace(
         talk, draft=replace(draft, **fields, answers=answers, hints=hints),
         described=fields.get("description", talk.described))

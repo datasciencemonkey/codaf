@@ -16,6 +16,7 @@ What counts as a yes or a no is in [`interview-bookkeeping-issue-568.md`](interv
   "stored"), so the row keeps `confirmed_digest`. A change of an answer or the type clears it (`plan_number.answers_changed`), and
   after a change of a name, the description or the User-Agent elsewhere it no longer counts (`base` is another one).
   After "start" or an edit it is a new press, also of an equal card: only a press ends the talk.
+- **An edit with an old digest is no error if the card has all of its values already** (a double click, a lost reply).
 - **New names with a new type are stored in one statement** (`confirm_track(names=)`), as another validation can have either pair in between.
 - **A name with a token is refused at the press** (`secret_found`), not replaced by the words of the mask.
 - **What was changed elsewhere wins over the draft.** `base` is what was stored when the draft was saved last. A
