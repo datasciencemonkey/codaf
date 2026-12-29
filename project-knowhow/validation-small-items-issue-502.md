@@ -16,10 +16,16 @@ Tests: `tests/test_validation_log_search_502.py`, `tests/test_validation_yearly_
   page for Databricks does not explain them yet: that needs its next layout (#465).
 - **The yearly date stays if no look at all succeeded** (`Snapshot.never_looked_at`, #507). It counts from the oldest
   answer that was brought along, so the next yearly check opens at once. One answer of this check is enough to move it.
+  A check that the date itself opened brings no yes along, so without any look it has nothing to send. What the last read
+  code said against an item (#552) is brought along, so it is no look either.
 - **A token is told as soon as its file was read** (#525): beside the file (`FileView.seen_secrets`) and before the words
   of whatever the next step is. It goes in front, because the page looks at how a step's words end.
 - **A second read replaces the points that nobody answered.** The second and the kinds of a token in them stay in the
   `input` of the row that read the demo (`seen_before`), by the file's contents like the rest. Never its text.
 - **The page never shows the value**, also not in what a reader wrote about points, moments, labels or code. It names the
   place, and the partner has the file.
-- **"It ran out" is seen once the yearly check starts** (`raise_alert`, #549), because both say the same.
+- **The same for the chat agent and for a later question to a model:** `file_checks.without_secrets` on every text of a
+  reader that leaves the record, before it is cut. The reason of a suggested partner type and the confirmed moments are
+  the two that went there unmasked. It is not in `package.py`, because the agent may not import that.
+- **"It ran out" is seen once the yearly check starts, or once its date falls into an open check** (`raise_alert`, #549),
+  because each says the same.

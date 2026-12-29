@@ -44,6 +44,9 @@ class Basis:
     checked_files: frozenset[str]
     commit_sha: str | None
     user_agent_product: str | None
+    # False: the newest commit was not looked up yet, and ``commit_sha`` is the last one that was
+    # read (``record._commit_in_use``)
+    commit_is_known: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,7 +90,13 @@ def counting(observations: Iterable[Observation], basis: Basis) -> list[Observat
     for obs in sorted(observations, key=lambda o: o.observation_id):
         if _is_current(obs, basis):
             newest[obs.item_id, obs.source, "" if obs.source == "log" else obs.subject] = obs
-    return list(newest.values())
+    # The partner went back to this code, and its newest commit is not known. What the check itself
+    # had found against an item stands, but an old yes proves nothing about a newer commit (#552)
+    return [
+        obs for obs in newest.values()
+        if basis.commit_is_known or obs.source != "repo" or obs.observation == "contradicts"
+        or obs.evidence.get("from_check")
+    ]
 
 
 def _answers(observations: Iterable[Observation], basis: Basis) -> dict[str, dict[str, set[str]]]:

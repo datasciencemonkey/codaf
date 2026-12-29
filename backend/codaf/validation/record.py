@@ -696,14 +696,28 @@ async def _bring_back(
 
 
 async def _bring_back_code(conn: psycopg.AsyncConnection, validation: Row) -> None:
-    """The open check reads a commit that an earlier check read too: what was last found against an
-    item there counts again, also if that check went on to other code before it ended. Otherwise
-    two changes of the code and a review that fails would clear it. It is asked again, but not of
-    a bundle, which is an upload of the same bytes (``_take_over``). Not what spoke for an item:
-    an old yes proves nothing, in the yearly check least of all. Call it as soon as the commit is
-    stored."""
+    """What was last found against an item in the code of the open check counts again, also if an
+    earlier check went on to other code before it ended. Otherwise two changes of the code and a
+    review that fails would clear it. It is asked again, but not of a bundle, which is an upload of
+    the same bytes (``_take_over``). Not what spoke for an item: an old yes proves nothing, in the
+    yearly check least of all. Call it as soon as the commit is stored, and when a look-up of the
+    newest one begins: until that works, the last commit that was read stands for it (#552)."""
     now = (await _snapshots(conn, [validation], evidence=False))[0]
     commit = now.cycle["commit_sha"]
+    if commit is None:
+        last = await _one(
+            conn,
+            "SELECT o.subject FROM codaf.validation_observations o"
+            " JOIN codaf.validation_cycles c USING (cycle_id)"
+            " JOIN codaf.validation_work w ON w.work_id = o.work_id"
+            " LEFT JOIN codaf.validation_files f ON f.file_id = w.input ->> 'file_id'"
+            " WHERE c.validation_id = %s AND o.source = 'repo' AND o.observation <> 'unusable'"
+            " AND lower(COALESCE(w.input ->> 'repo', f.sha256)) = %s"
+            " ORDER BY o.observed_at DESC, o.observation_id DESC LIMIT 1",
+            validation["validation_id"], _code_of(now.cycle, now.files))
+        if last is None:
+            return
+        commit = last["subject"]
     yearly = await _last_yearly(conn, validation["validation_id"])
     here = {o["item_id"] for o in now.observations if o["source"] == "repo"
             and o["subject"] == commit and o["observation"] != "unusable"}
@@ -713,7 +727,7 @@ async def _bring_back_code(conn: psycopg.AsyncConnection, validation: Row) -> No
         " JOIN codaf.validation_cycles c USING (cycle_id) WHERE c.validation_id = %s"
         " AND c.cycle_id <> %s AND o.source = 'repo' AND o.subject = %s"
         " AND o.observation <> 'unusable' AND o.item_id = ANY(%s)"
-        " ORDER BY o.item_id, o.observation_id DESC",
+        " ORDER BY o.item_id, o.observed_at DESC, o.observation_id DESC",
         validation["validation_id"], now.cycle["cycle_id"], commit,
         [r.item.id for r in now.results if r.item.id not in here],
     ):
@@ -822,19 +836,37 @@ async def _take_moments(
     return changed
 
 
-def _code_of(cycle: Row, files: Sequence[Row]) -> str | None:
-    """Which code a check looks at, by a name that stays the same in the next check."""
-    return cycle["repo"] or next(
-        (f["sha256"] for f in files if f["file_id"] == cycle["source_file_id"]), None)
+def _code_of(source: Row, files: Sequence[Row]) -> str | None:
+    """Which code a check looks at, by a name that stays the same in the next check. GitHub takes a
+    name in capitals for the same repository."""
+    if source["repo"]:
+        return str(source["repo"]).lower()
+    return next((f["sha256"] for f in files if f["file_id"] == source["source_file_id"]), None)
 
 
-def _commit_in_use(cycle: Row, files: Sequence[Row], observations: Sequence[Row]) -> str | None:
-    """The commit under review. Until this check has looked up the newest one, the commit that the
-    answers it brought along are about: what the code said stands until it is read again."""
+def _commit_in_use(
+    cycle: Row, files: Sequence[Row], observations: Sequence[Row], work: Sequence[Row]
+) -> str | None:
+    """The commit under review. Until this check has looked up the newest one, the last commit of
+    this code that was read, if an answer about it still counts (``status.counting``): what the
+    code said stands until it is read again, also if it was read in this same check (#552)."""
     code = _code_of(cycle, files)
-    return cycle["commit_sha"] or next(
-        (o["subject"] for o in observations if code is not None and o["source"] == "repo"
-         and o["evidence"].get("from_check") and o["evidence"].get("code_of") == code), None)
+    if cycle["commit_sha"] or code is None:
+        return cycle["commit_sha"]
+    read = {w["work_id"]: _code_of(
+        {"repo": w["input"].get("repo"), "source_file_id": w["input"].get("file_id")}, files)
+        for w in work if w["kind"] == "repo_review"}
+    about = [
+        o for o in observations if o["source"] == "repo" and (
+            (o["evidence"].get("code_of") or "").lower() == code if o["evidence"].get("from_check")
+            else read.get(o["work_id"]) == code and o["observation"] != "unusable")
+    ]
+    if not about:
+        return None
+    commit = max(about, key=lambda o: (o["observed_at"], o["observation_id"]))["subject"]
+    stands = any(o["subject"] == commit and (
+        o["evidence"].get("from_check") or o["observation"] == "contradicts") for o in about)
+    return str(commit) if stands else None
 
 
 # --- What Databricks asked, as the partner copied it in (#451) --------------------------------
@@ -1018,6 +1050,7 @@ async def confirm_track(db: DbTarget, validation_id: str, track: str, *, owner: 
                 (cycle_id, [f.id for f in checklist.facts]),
             )
             await _bring_back(conn, validation, cycle_id, track)
+            await _bring_back_code(conn, validation)
             await _forget_wordings(conn, validation_id)
             await create_work_for(conn, "track_confirmed", cycle_id=cycle_id)
             return cycle_id
@@ -1200,8 +1233,7 @@ async def set_source(
             (repo, commit_sha, file_id, cycle_id),
         )
         await _cancel(conn, cycle_id, kinds=("repo_review",))
-        if commit_sha is not None:
-            await _bring_back_code(conn, validation)
+        await _bring_back_code(conn, validation)
         await _forget_wordings(conn, validation_id)
         await create_work_for(conn, "source_set", cycle_id=cycle_id)
         return True
@@ -1793,8 +1825,9 @@ def _snapshot(
     basis = Basis(
         facts={f["fact_id"]: f["value"] for f in facts},
         checked_files=frozenset(f["file_id"] for f in checked),
-        commit_sha=_commit_in_use(cycle, files, observations),
+        commit_sha=_commit_in_use(cycle, files, observations, work),
         user_agent_product=validation["user_agent_product"],
+        commit_is_known=cycle["commit_sha"] is not None,
     )
     results = evaluate(
         checklist.items if checklist else (),
@@ -2281,6 +2314,7 @@ async def open_renewal(db: DbTarget, validation_id: str) -> str | None:
     waits for the partner's new demo, but the logs are searched by themselves, as in every check:
     nothing else would ever start that, because the partner type and the User-Agent are there
     already (#531). The newest commit is reviewed with the partner's first upload, or Check.
+    Until it is, what was last found against an item in the code counts (#552).
     """
     async with _tx(db) as conn:
         validation = await _lock(conn, validation_id, _RUNNER)
@@ -2306,6 +2340,7 @@ async def open_renewal(db: DbTarget, validation_id: str) -> str | None:
             conn, validation, previous, origin="renewal", checklist=checklist.ref,
             checklist_sha256=sha256,
         )
+        await _bring_back_code(conn, validation)
         await _forget_wordings(conn, validation_id)
         await raise_alert(conn, cycle_id, "renewal_started")
         await create_work_for(conn, "cycle_copied", cycle_id=cycle_id)
@@ -2567,9 +2602,9 @@ async def raise_alert(
     """Raise an alert once per cycle and item. False when it was raised before.
 
     The two about a date say the same to the partner, so they are told once for each package that
-    was sent (#531): a second one is stored as seen. ``mark_sent`` closes what is still open. The
-    start of the yearly check also says what an open "it ran out" of the package before it says
-    (#549), so that one is seen then.
+    was sent (#531): a second one is stored as seen. ``mark_sent`` closes what is still open. A
+    new one also says what an open "it ran out" of the package before it says (#549), so that one
+    is seen then: the yearly check starts, or its date falls into a check that is open.
     """
     async with _tx(db) as conn:
         told = kind in _DATES and await _one(
@@ -2582,19 +2617,20 @@ async def raise_alert(
             " AND s.sent_at IS NOT NULL) LIMIT 1",
             list(_DATES), cycle_id,
         ) is not None
+        key = f"{cycle_id}:{kind}:{item_id or ''}"
         done = await conn.execute(
             "INSERT INTO codaf.validation_alerts (alert_key, validation_id, cycle_id, team_id,"
             " launched_by, factory_id, kind, item_id, seen_at)"
             " SELECT %s, validation_id, cycle_id, team_id, launched_by, factory_id, %s, %s,"
             " CASE WHEN %s THEN NOW() END"
             " FROM codaf.validation_cycles WHERE cycle_id = %s ON CONFLICT (alert_key) DO NOTHING",
-            (f"{cycle_id}:{kind}:{item_id or ''}", kind, item_id, told, cycle_id),
+            (key, kind, item_id, told, cycle_id),
         )
-        if done.rowcount and kind == "renewal_started" and not told:
+        if done.rowcount and kind in _DATES and not told:
             await conn.execute(
                 "UPDATE codaf.validation_alerts SET seen_at = NOW() WHERE kind = 'lapsed'"
-                " AND seen_at IS NULL AND validation_id = (SELECT validation_id"
-                " FROM codaf.validation_cycles WHERE cycle_id = %s)", (cycle_id,))
+                " AND seen_at IS NULL AND alert_key <> %s AND validation_id = (SELECT validation_id"
+                " FROM codaf.validation_cycles WHERE cycle_id = %s)", (key, cycle_id))
         return done.rowcount == 1
 
 

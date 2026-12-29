@@ -64,6 +64,7 @@ class World:
         self.names: dict[str, str] = {}  # path in the volume -> what is in it
         self.points = 1
         self.during: Callable[[str, str], Awaitable[None]] | None = None
+        self.no_head: str | None = None  # why the newest commit cannot be looked up
 
         async def answer(item: Any, read: str, words: str = "") -> tuple[str, dict[str, Any]]:
             self.calls += not read.startswith("log ")  # calls of a model
@@ -83,8 +84,10 @@ class World:
         async def track(*_: Any, **__: Any) -> Any:
             return "delta_sharing", "It shares"
 
-        async def head(source: str) -> str:
-            return _commit(source)
+        async def head(source: str | Path) -> str:
+            if self.no_head is not None:
+                raise repo_source.RepoSourceError(self.no_head)
+            return _commit(source if isinstance(source, str) else source.read_text())
 
         @contextlib.asynccontextmanager
         async def tree(source: str, commit: str) -> AsyncIterator[str]:
@@ -127,7 +130,8 @@ class World:
         self.names[path] = what
         await record.receive_file(
             self.case.db, self.case.vid, file_id=fid, kind="other" if kind == "clip" else kind,
-            name=f"{name}.mp4" if kind in CLIPS else f"{name}.png", media_type=None, size_bytes=1,
+            name=f"{name}.mp4" if kind in CLIPS else f"{name}.png", media_type=None,
+            size_bytes=len(what),
             sha256=hashlib.sha256(what.encode()).hexdigest(), volume_path=path, owner=OWNER)
         return fid
 
@@ -216,7 +220,7 @@ class World:
                  if o["observation"] != "unusable"}
         first = {key: o for key, o in first.items() if "from_file" in o["evidence"]}
         for f in now.files:
-            if f["state"] == "checked":
+            if f["state"] == "checked" and f["kind"] != "repo_bundle":
                 source = "demo" if f["name"].endswith(".mp4") else record.FILE_SOURCE[f["kind"]]
                 what = self.names[f["volume_path"]]
                 read.append((source, f["file_id"], _watched(what, [
@@ -257,6 +261,8 @@ class World:
                 for o in now.observations if o["observation"] != "unusable"
                 # A search of the check before counts, and is made again
                 and not (o["source"] == "log" and o["evidence"].get("from_check"))
+                # Nor is a look at a commit an answer about the newest one, which is not known
+                and not (o["source"] == "repo" and now.cycle["commit_sha"] is None)
                 and not o["evidence"].get("ask_again")}
         due = {r.item.id for r in now.results if r.status != "not_applicable"}
         proof = {r.item.id: r.item.proof for r in now.results}
@@ -338,6 +344,8 @@ class World:
         manifest, _ = build_manifest(now)
         mine = {i["id"] for i in manifest["items"]}
         shas = {f["sha256"] for f in now.files if f["state"] == "checked"}
+        # Also while its newest commit is not known (#552). Here each repository has only one
+        commit = _commit(now.cycle["repo"]) if now.cycle["repo"] else now.basis.commit_sha
         # A search for another User-Agent is no later look at this one's logs
         agent = now.basis.user_agent_product or ""
         looks = await self.case.sql(
@@ -364,7 +372,7 @@ class World:
                 if item["id"] not in mine or e["why"] == compared._OTHER_AGENT:
                     continue
                 if e["sha256"] and e["sha256"] not in shas or e["commit_sha"] and (
-                    e["commit_sha"] != now.basis.commit_sha
+                    e["commit_sha"] != commit
                 ):
                     continue
                 about = e["sha256"] or e["commit_sha"] or ""
@@ -1068,6 +1076,7 @@ async def test_any_order_ends_like_comparing_everything_at_once(
             case.db, partner_name="Acme", product_name=f"P{seed}", launched_by=OWNER)
         did: list[str] = []
         small = roll.random() < 0.5
+        gone = random.Random(-1 - seed)  # noqa: S311 - so that the other changes stay as they were
 
         async def change(
             when: str = "between", what: str | None = None, roll: random.Random = roll,
@@ -1158,6 +1167,7 @@ async def test_any_order_ends_like_comparing_everything_at_once(
         world.during = between
         try:
             for _ in range(6):
+                world.no_head = "private_or_missing" if gone.random() < 0.3 else None
                 await change()
                 await world.known(await case.now())  # also before anything was looked at again
                 await world.offered()
@@ -1165,6 +1175,19 @@ async def test_any_order_ends_like_comparing_everything_at_once(
                     await world.settle()
                     await world.known(await case.now())
                     await world.offered()
+            # Chance seldom goes back to code that is gone by then (#552)
+            first, second = gone.sample(("acme/a", "acme/b"), 2)
+            back = ((first, None), (second, None), (first, "private_or_missing"))
+            for repo, world.no_head in back if gone.random() < 0.4 else ():
+                did.append(repo)
+                await record.set_source(case.db, case.vid, repo=repo, owner=OWNER)
+                await world.settle()
+                await change()
+                await world.settle()
+                now = await case.now()
+                await world.known(now)
+                await world.offered()
+                done["an older commit counts"] += compared.from_older_code(now)
             # Seldom one after the other above, and each order can leave a point without a state
             await world.settle()
             steps = ("points at once", "remove", "taken back", "another set",
@@ -1180,7 +1203,7 @@ async def test_any_order_ends_like_comparing_everything_at_once(
         await world.settle()
         await world.confirm_points()
         await world.settle()
-        world.during = None
+        world.during = world.no_head = None
         try:
             now = await world.check(some_failed=True)
             missed = compared.not_compared(now)
@@ -1226,7 +1249,7 @@ async def test_any_order_ends_like_comparing_everything_at_once(
             assert world.calls == before
         except AssertionError as error:
             raise AssertionError(f"seed {seed}: {did}\n{error}") from error
-    assert len(done) == 34 and min(done.values()) >= 1, done  # each change, at both times
+    assert len(done) == 35 and min(done.values()) >= 1, done  # each change, at both times
 
 
 async def test_no_order_clears_a_finding_by_uploading_the_same_bytes_again(

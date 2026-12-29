@@ -272,8 +272,7 @@ async def test_an_approval_that_ends_because_the_app_now_hides_a_token_says_so(
     await owner.prove()
     with monkeypatch.context() as before:
         old = tuple(s for s in file_checks.SECRET_SHAPES if s[0] != "labelled_token")
-        for module in (file_checks, package):
-            before.setattr(module, "SECRET_SHAPES", old)
+        before.setattr(file_checks, "SECRET_SHAPES", old)
         assert (await _approve(owner))[0] == 200
     view = await owner.ok("GET", "/package")
     assert view["approval_ended"]["changes"] == [

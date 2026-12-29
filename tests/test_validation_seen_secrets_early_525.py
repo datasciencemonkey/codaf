@@ -110,6 +110,24 @@ async def test_no_text_of_a_reader_brings_the_token_onto_the_page(
     assert [p["edited"] for p in view["points"]] == [False]
 
 
+@pytest.mark.parametrize("before", [0, 170])
+async def test_the_agent_gets_no_token_with_the_partner_type_that_was_suggested(
+    owner: Owner, before: int  # noqa: F811
+) -> None:
+    """The reason is told only until the partner confirms a type. Cut at 200 characters, half a
+    token would not be known as one."""
+    await owner.pool_run("UPDATE codaf.validations SET proposed_track = 'connected_isv',"
+                         " proposed_track_reason = %s", f"{'x ' * (before // 2)}It shows {TOKEN}")
+    async with owner.pool.connection() as conn:
+        agent = await agent_state.read_state(
+            conn, owner=OWNER, settings=owner.app.state.settings, running=True)
+    assert agent.told is not None
+    said = agent.told["suggested_partner_type"]["reason"]["untrusted"]
+    assert "It shows [a pass" in said and TOKEN[:6] not in str(agent.told)
+    assert (await owner.ok("GET", ""))["track"] is None
+    await _told(owner)
+
+
 @pytest.mark.parametrize("then", [[], [CLEAN]])
 async def test_a_second_read_forgets_no_token_that_nobody_answered(
     owner: Owner, then: list[dict[str, Any]]  # noqa: F811
