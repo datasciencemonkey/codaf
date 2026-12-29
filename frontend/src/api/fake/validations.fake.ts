@@ -45,6 +45,8 @@ export interface FakeValidation {
   questions: CopiedQuestion[];
   lastSent: number | null;
   sentAt: string | null;
+  /** When the partner said that they told Databricks of it (#511). */
+  toldAt: string | null;
   cycle: number;
   commit: string | null;
   /** The hash the owner approved. It counts only while the package still has it. */
@@ -109,7 +111,7 @@ const EXPECTATIONS =
 
 const blank = (id: string, product: string, over: Partial<FakeValidation> = {}): FakeValidation => ({
   id, partner: "Acme", product, createdAt: AT, track: null, proposed: null, expectations: null, userAgent: null, repo: null,
-  facts: {}, points: [], files: [], evidence: {}, earlier: [], work: [], alerts: [], questions: [], lastSent: null, sentAt: null, cycle: 1, commit: null, approved: null, sent: null, leftover: null, comparison: null, notCompared: [], checkNote: null, says: null, code: null, ...over,
+  facts: {}, points: [], files: [], evidence: {}, earlier: [], work: [], alerts: [], questions: [], lastSent: null, sentAt: null, toldAt: null, cycle: 1, commit: null, approved: null, sent: null, leftover: null, comparison: null, notCompared: [], checkNote: null, says: null, code: null, ...over,
   // Its own copy: an answer is written into it
   ...(over.facts && { facts: { ...over.facts } }),
 });
@@ -208,6 +210,9 @@ export function everyWait(now: number): FakeValidation[] {
   const failed = logs.map((item_id, i) => ({ item_id, error_code: ["permission_denied", "statement_timeout", "http_500"][i % 3] }));
   return [
     ...everyWayOut(),
+    // The first file was refused (#511)
+    blank("refused", "Acme Clips", { expectations: EXPECTATIONS, track: "connected_isv", files: [file("bad", "demo", "acme-first-take.mov", { state: "rejected", reject_code: "no_duration", duration_s: null })] }),
+    blank("refusedDiagram", "Acme Lines", { expectations: EXPECTATIONS, files: [base.files[0], file("bad", "diagram", "plan.pdf", { state: "rejected", reject_code: "pdf_locked" })], points: points("confirmed") }),
     // Nobody said whether the item applies, and a clip speaks against it (#455)
     one("question", "Acme Asked", { evidence: { ...PROVED, ...against } }),
     one("comparing", "Acme Compare", { work: [work("match_evidence", "running", "demo1")], comparison: { items_compared: 3, items_to_compare: 8 } }),
@@ -431,8 +436,15 @@ const TEXT: Record<NextStep["code"], [NextStep["who"], string]> = {
   review_facts: ["you", "Your answers rule out every item, so nothing can be checked. Go over them again."],
   review_package: ["you", "Read exactly what will be sent, then approve it."],
   send_package: ["you", "Send the package you approved."],
-  wait_for_databricks: ["you", "Databricks does not have your package yet. Tell your Databricks partner contact, often your partner engineer, that it is ready."],
+  wait_for_databricks: ["you", "Your package is in your outbox. Tell your Databricks partner contact that it is ready, if you have not yet."],
 };
+
+/** `_upload`: in place of the step's own words while a refused file is all there is. */
+const REFUSED = {
+  upload_demo: "Your recording could not be used. Upload another one that shows the product working with Databricks.",
+  upload_diagram: "Your diagram could not be used. Upload another one of the integration's architecture.",
+};
+const TOLD = "You said that you told Databricks about your package. There is nothing more to do here for now.";
 
 /** `_fix` in `api/validations.py`: what clears the item depends on what speaks against it. */
 function fixWords(item: ChecklistItem): string {
@@ -492,14 +504,16 @@ export function validationView(v: FakeValidation): ValidationView {
   const code = v.code ?? worked;
   const question = code === "answer_question" ? open(about) : undefined;
   const done = v.comparison && code === "wait_for_checks" ? ` ${v.comparison.items_compared} of ${v.comparison.items_to_compare} items done.` : "";
-  const [who, text] = v.says ?? [TEXT[code][0], (code === "fix_item" && about ? fixWords(about) : code === "answer_databricks" && !copied?.title ? TEXT[code][1].split(" It is about")[0] : TEXT[code][1]) + done];
+  const refused = code === "upload_demo" || code === "upload_diagram" ? v.files.filter((f) => f.kind === code.slice(7) && f.state === "rejected").at(-1) : undefined;
+  const [who, text] = v.says ?? (refused ? ["you", REFUSED[code as keyof typeof REFUSED]] : code === "wait_for_databricks" && v.toldAt ? ["databricks", TOLD] : null) ?? [TEXT[code][0], (code === "fix_item" && about ? fixWords(about) : code === "answer_databricks" && !copied?.title ? TEXT[code][1].split(" It is about")[0] : TEXT[code][1]) + done];
   const facts: Fact[] = (v.track === "connected_isv" ? CONNECTED_FACTS : []).map((f) => {
     const said = v.facts[f.id];
     return { fact_id: f.id, question: f.question, value: said?.value ?? null, reason: said?.reason ?? null, answered_at: said?.at ?? null };
   });
   return {
     validation_id: v.id, partner_name: v.partner, product_name: v.product, created_at: v.createdAt, track: v.track, stage,
-    next_step: { code, who, text: text.replace("{title}", about?.title ?? "").replace("{question}", question?.question ?? ""), item_id: v.code ? null : (about?.item_id ?? null), fact_id: question?.id ?? null, question_id: code === "answer_databricks" ? (copied?.question_id ?? null) : null },
+    next_step: { code, who, text: text.replace("{title}", about?.title ?? "").replace("{question}", question?.question ?? ""), item_id: v.code ? null : (about?.item_id ?? null), fact_id: question?.id ?? null, question_id: code === "answer_databricks" ? (copied?.question_id ?? null) : null,
+      refused_file: refused ? { file_id: refused.file_id, name: refused.name, reject_code: refused.reject_code } : null },
     score, can_send: stops.length === 0, items_verified: counted.filter((i) => i.status === "verified").length, items_total: counted.length,
     cycle_number: v.cycle, sent_at: v.sentAt, track_confirmed_at: v.track ? AT : null, proposed_track: v.proposed?.[0] ?? null,
     proposed_track_reason: v.proposed?.[1] ?? null, expectations: v.expectations, expectations_confirmed_at: v.expectations ? AT : null,
@@ -508,7 +522,7 @@ export function validationView(v: FakeValidation): ValidationView {
       cycle_id: `${v.id}-c${v.cycle}`, number: v.cycle, origin: v.cycle > 1 ? "repeated" : "first", is_open: !v.sentAt, started_at: AT, checklist: v.track ? `${v.track}@1` : null,
       checklist_status: v.track ? "draft" : null, checklist_changed: false, repo: v.repo, source_file_id: null, commit_sha: v.commit,
     },
-    items, facts, points: v.points, questions: v.questions, last_sent_check: v.lastSent, files: v.files, demo_limit_s: DEMO_LIMIT, demo_left_s: demoLeft(v), work: v.work, alerts: v.alerts, package_path: v.sent?.package_path ?? null, outbox_leftover: v.leftover,
+    items, facts, points: v.points, questions: v.questions, last_sent_check: v.lastSent, files: v.files, demo_limit_s: DEMO_LIMIT, demo_left_s: demoLeft(v), work: v.work, alerts: v.alerts, package_path: v.sent?.package_path ?? null, told_databricks_at: v.toldAt, outbox_leftover: v.leftover,
   };
 }
 
@@ -532,7 +546,7 @@ function startAgain(v: FakeValidation, everything = false) {
   const again = [...(everything ? [work("match_evidence", "running", "demo1")] : []), ...(v.repo ? [work("repo_review", "running", null)] : []), ...(has("log") ? [work("log_check", "running", null)] : [])];
   const evidence = Object.fromEntries(Object.entries(v.evidence).map(([id, all]) => [id, all.map((e) => ({ ...e, from_check: e.from_check ?? v.cycle }))]));
   Object.assign(v, {
-    cycle: v.cycle + 1, questions: v.sentAt ? [] : v.questions, sentAt: null, sent: null, approved: null, commit: null, evidence, work: again,
+    cycle: v.cycle + 1, questions: v.sentAt ? [] : v.questions, sentAt: null, toldAt: null, sent: null, approved: null, commit: null, evidence, work: again,
     files: v.files.filter((f) => f.state === "checked"), points: v.points.filter((p) => p.state === "confirmed" || p.source === "demo"),
   });
 }
@@ -663,6 +677,14 @@ export function validationRoutes(world: ValidationsWorld, changed: (id: string) 
       v.questions = v.questions.map((q) => (q.question_id === m[2] ? { ...q, answer: String(body.answer).trim() } : q));
     })],
     ["DELETE", on("/questions/([^/]+)"), write((v, m) => void (v.questions = v.questions.filter((q) => q.question_id !== m[2])))],
+    ["PUT", on("/told"), (m, body) => {
+      const v = world.list.find((x) => x.id === decodeURIComponent(m[1]));
+      if (!v) return GONE;
+      if (!v.sentAt || v.cycle !== body.check) return refuse(409, "not_the_last_sent", "This page is not about the last package that was put in your outbox. Reload it.");
+      v.toldAt = body.told ? (v.toldAt ?? AT) : null;
+      changed(v.id);
+      return { status: 200, body: validationView(v) };
+    }],
     ["GET", on("/package"), (m) => {
       const v = world.list.find((x) => x.id === decodeURIComponent(m[1]));
       return !v ? GONE : world.soon ? SOON : { status: 200, body: packageView(v) };

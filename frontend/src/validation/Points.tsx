@@ -3,7 +3,8 @@ import type { Point, ValidationFile, ValidationView } from "../api/validations";
 import { DemoPlayer, type Cue, type RulerMark } from "./DemoPlayer";
 import { usePage } from "./page";
 import { Go, Outcome, Panel, Said } from "./parts";
-import { useDoing } from "./useValidation";
+import { useUnsaved } from "./unsaved";
+import { useDoing, useDraft } from "./useValidation";
 import { clock, nameText, secondsOf } from "./words";
 
 export const demosOf = (view: ValidationView): ValidationFile[] => view.files.filter((f) => f.kind === "demo" && f.state === "checked");
@@ -45,7 +46,13 @@ export function PointReview() {
   const waiting = read.filter((p) => p.state === "proposed");
   const [picked, setPicked] = useState<string | null>(null);
   const point = waiting.find((p) => p.point_id === picked) ?? waiting[0];
-  const [edited, setEdited] = useState<{ id: string; text: string } | null>(null);
+  // Kept with its point: another clip that is being read takes the step away for a while
+  const [draft, setDraft, saved] = useDraft(`${validation}:reword`, "", false);
+  const edited = draft ? (JSON.parse(draft) as { id: string; text: string }) : null;
+  const setEdited = (next: typeof edited) => {
+    setDraft(next ? JSON.stringify(next) : "");
+    if (!next) saved();
+  };
   const [replay, setReplay] = useState<Cue | null>(null);
   const { busy, error, run } = useDoing();
   const field = useId();
@@ -118,6 +125,7 @@ function AddPoint({ file, now, onDone }: { file: ValidationFile | undefined; now
   const [title, setTitle] = useState("");
   const [when, setWhen] = useState(() => (file && now() > 0 ? clock(now()) : ""));
   const { busy, error, run } = useDoing();
+  const { touch } = useUnsaved();
   const id = useId();
   const start = when.trim() ? secondsOf(when) : null;
   const wrong = when.trim() !== "" && (start === null || (file?.duration_s != null && start > file.duration_s));
@@ -132,12 +140,12 @@ function AddPoint({ file, now, onDone }: { file: ValidationFile | undefined; now
     >
       <div className="fp-val-field">
         <label htmlFor={`${id}-what`}>What your product does with Databricks</label>
-        <input id={`${id}-what`} className="fp-val-input" value={title} maxLength={200} autoFocus onChange={(e) => setTitle(e.target.value)} />
+        <input id={`${id}-what`} className="fp-val-input" value={title} maxLength={200} autoFocus onChange={(e) => { touch(); setTitle(e.target.value); }} />
       </div>
       {file && (
         <div className="fp-val-field">
           <label htmlFor={`${id}-when`}>Where the demo shows it, as minutes:seconds</label>
-          <input id={`${id}-when`} className="fp-val-input fp-val-mono fp-val-short" value={when} placeholder="1:12" inputMode="numeric" aria-invalid={wrong} aria-describedby={`${id}-note`} onChange={(e) => setWhen(e.target.value)} />
+          <input id={`${id}-when`} className="fp-val-input fp-val-mono fp-val-short" value={when} placeholder="1:12" inputMode="numeric" aria-invalid={wrong} aria-describedby={`${id}-note`} onChange={(e) => { touch(); setWhen(e.target.value); }} />
           <p className="fp-val-note" id={`${id}-note`} data-tone={wrong ? "warn" : undefined}>
             {wrong ? `Use a time inside the clip, such as ${clock((file.duration_s ?? 60) / 2)}.` : "Leave it empty if the demo does not show it. You can add a clip later."}
           </p>

@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { PartnerType } from "../api/validations";
 import { usePage } from "./page";
 import { Go, Outcome, Panel, Said } from "./parts";
-import { useDoing } from "./useValidation";
-import { PARTNER_TYPES, typeName } from "./words";
+import { useDoing, useDraft } from "./useValidation";
+import { isPartnerType, PARTNER_TYPES, typeName } from "./words";
 
 export function TypeOptions({ name, value, unsure, onChange }: { name: string; value: PartnerType | null; unsure?: string; onChange(value: PartnerType | null): void }) {
   const options = [...PARTNER_TYPES, ...(unsure ? [{ id: null, name: "Not sure yet", what: unsure }] : [])];
@@ -22,13 +22,15 @@ export function TypeOptions({ name, value, unsure, onChange }: { name: string; v
 
 /** Confirm the partner type. The app may suggest one from the demo; only the partner sets it. */
 export function PartnerTypeForm({ primary, startHere = false, onDone }: { primary: boolean; startHere?: boolean; onDone?(): void }) {
-  const { view, write } = usePage();
+  const { id: validation, view, write } = usePage();
   const form = useRef<HTMLFormElement>(null);
   // The button that opened it is gone: the keyboard goes on in the form
   useEffect(() => {
     if (startHere) form.current?.querySelector<HTMLInputElement>("input:checked, input")?.focus();
   }, [startHere]);
-  const [pick, setPick] = useState<PartnerType | null>(view.track ?? view.proposed_track);
+  const [first] = useState(view.track ?? view.proposed_track);
+  const [picked, setPicked, saved] = useDraft(`${validation}:type`, "", false);
+  const pick = isPartnerType(picked) ? picked : first;
   const { busy, error, run } = useDoing();
   return (
     <form
@@ -36,7 +38,11 @@ export function PartnerTypeForm({ primary, startHere = false, onDone }: { primar
       className="fp-val-form"
       onSubmit={(e) => {
         e.preventDefault();
-        if (pick) void run(() => write((api, id) => api.setTrack(id, pick))).then((ok) => ok && onDone?.());
+        if (pick) void run(() => write((api, id) => api.setTrack(id, pick))).then((ok) => {
+          if (!ok) return;
+          saved();
+          onDone?.();
+        });
       }}
     >
       {!view.track && view.proposed_track && (
@@ -47,7 +53,7 @@ export function PartnerTypeForm({ primary, startHere = false, onDone }: { primar
       )}
       <fieldset className="fp-val-fieldset">
         <legend className="fp-visually-hidden">Partner type</legend>
-        <TypeOptions name="partner-type" value={pick} onChange={setPick} />
+        <TypeOptions name="partner-type" value={pick} onChange={(type) => setPicked(type ?? "")} />
       </fieldset>
       {view.track && pick !== view.track && (
         <p className="fp-val-note" data-tone="warn">
@@ -58,7 +64,7 @@ export function PartnerTypeForm({ primary, startHere = false, onDone }: { primar
         <Go primary={primary} busy={busy} busyLabel="Saving" disabled={!pick || pick === view.track}>
           {pick ? `Confirm ${typeName(pick)}` : "Choose one"}
         </Go>
-        {onDone && <button type="button" className="fp-text-btn" onClick={onDone}>Cancel</button>}
+        {onDone && <button type="button" className="fp-text-btn" onClick={() => { saved(); onDone(); }}>Cancel</button>}
       </div>
       <Outcome error={error} />
     </form>

@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:621076502c94dd096f14d84d3b0bb5c6287e0971cf0757ee3c3ffb2334b55eb3
+// shared/openapi.json sha256:0e1b316362be652193c5e688bf7816763b6699be978a69354ae95f9cc5d6e9eb
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -4835,6 +4835,92 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/validations/{validation_id}/told": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["ToldBody"];
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/validations/{validation_id}/alerts/{alert_id}/seen": {
         parameters: {
             query?: never;
@@ -7420,7 +7506,7 @@ export interface components {
             text: string;
             /**
              * Who
-             * @description Who acts next
+             * @description Who acts next. databricks: nobody here does, by the partner's own word that they told Databricks. Not that Databricks has the package
              * @enum {string}
              */
             who: "you" | "app" | "databricks";
@@ -7439,6 +7525,8 @@ export interface components {
              * @description For answer_databricks: which of the validation's questions
              */
             question_id: string | null;
+            /** @description For upload_demo and upload_diagram: the newest file sent for it, if it was refused and there is no other. text never has its name */
+            refused_file: components["schemas"]["RefusedFileView"] | null;
         };
         /**
          * NotComparedView
@@ -8160,6 +8248,21 @@ export interface components {
              * @description At most 4000 characters
              */
             answer: string;
+        };
+        /**
+         * RefusedFileView
+         * @description The file that the partner sent for this step, and that could not be used.
+         */
+        RefusedFileView: {
+            /** File Id */
+            file_id: string;
+            /**
+             * Name
+             * @description Untrusted
+             */
+            name: string;
+            /** Reject Code */
+            reject_code: string | null;
         };
         /** RejectCommandRequest */
         RejectCommandRequest: {
@@ -8895,6 +8998,19 @@ export interface components {
              */
             expires_at: string;
         };
+        /** ToldBody */
+        ToldBody: {
+            /**
+             * Check
+             * @description cycle_number of the validation on the screen
+             */
+            check: number;
+            /**
+             * Told
+             * @description False takes it back
+             */
+            told: boolean;
+        };
         /**
          * Track
          * @description The four validation tracks (spec §10). Values match the frontend ``Track`` ids.
@@ -9348,6 +9464,11 @@ export interface components {
              * @description The full path of the package that was sent, in the partner's own outbox. Databricks is not told of it. Null: not sent
              */
             package_path: string | null;
+            /**
+             * Told Databricks At
+             * @description When the partner said that they told Databricks of it. Their own word, which they can take back; the app cannot see if it is so. Null: they did not say it
+             */
+            told_databricks_at: string | null;
             /**
              * Outbox Leftover
              * @description A failed send may have left this package in the outbox, and it is no longer what was approved. The app tries to remove it after every change and send, and shows it here until it is sure that it is gone for good; it can be deleted by hand too. Null: nothing is left

@@ -15,8 +15,9 @@ import { UploadBox } from "./UploadBox";
 import { WhatToRecord } from "./WhatToRecord";
 import { AskAdmin, ComparisonBar } from "./Waits";
 import { asksToCheck, atAbout, comparisonPaused, SIGNED_OUT, stepRetriesAt, waitsOf } from "./waits";
+import { InStep } from "./unsaved";
 import { againstOf, WayOut } from "./WayOut";
-import { SENT, TURN } from "./words";
+import { refusedWords, SENT, TURN } from "./words";
 
 /** How the server says how far the comparison is. */
 const COUNT = / \d+ of \d+ items? done\./;
@@ -57,7 +58,8 @@ export function NextStepDesk({ onShowAnswers, onShowMore }: { onShowAnswers(): v
   const [who, text] = sent ? (["you", SENT] as const) : [step.who, step.text];
   const mine = who === "you";
   // Read out when the step changes, not at every item that is counted: the bar has the count
-  const said = text.replace(COUNT, "");
+  const refused = refusedWords(step, view.demo_limit_s);
+  const said = [text.replace(COUNT, ""), refused].filter(Boolean).join(" ");
   return (
     <section className="fp-val-desk" ref={desk} aria-labelledby="val-next" data-who={who} onClickCapture={() => (acted.current = true)} onKeyDownCapture={() => (acted.current = true)}>
       <p className="fp-val-desk-who">
@@ -68,8 +70,11 @@ export function NextStepDesk({ onShowAnswers, onShowMore }: { onShowAnswers(): v
         {text}
       </h3>
       <p className="fp-visually-hidden" role="status">{said}</p>
+      {refused && <p className="fp-val-error">{refused}</p>}
       {/* Approving and sending are about one package: what was on screen stays there between them */}
-      <Task key={packing ? `package:${view.cycle_number}` : key} step={step} onShowAnswers={onShowAnswers} onShowMore={onShowMore} sent={sent} onSent={setOut} onLate={(error) => setLate({ check: view.cycle_number, error })} />
+      <InStep value={true}>
+        <Task key={packing ? `package:${view.cycle_number}` : key} step={step} onShowAnswers={onShowAnswers} onShowMore={onShowMore} sent={sent} onSent={setOut} onLate={(error) => setLate({ check: view.cycle_number, error })} />
+      </InStep>
       {late?.check === view.cycle_number && <Outcome error={late.error} />}
     </section>
   );

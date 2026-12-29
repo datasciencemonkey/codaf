@@ -29,8 +29,8 @@ function UserAgentField({ value, onChange, inputRef }: { value: string; onChange
 
 /** The User-Agent alone, for an item that needs it. */
 export function UserAgentForm({ primary, onDone }: { primary: boolean; onDone?(): void }) {
-  const { view, write } = usePage();
-  const [text, setText] = useState(view.user_agent_product ?? "");
+  const { id: validation, view, write } = usePage();
+  const [text, setText, saved] = useDraft(`${validation}:agent`, view.user_agent_product ?? "");
   const { busy, error, run } = useDoing();
   const read = readUserAgent(text);
   const product = read && "product" in read ? read.product : null;
@@ -39,7 +39,11 @@ export function UserAgentForm({ primary, onDone }: { primary: boolean; onDone?()
       className="fp-val-form"
       onSubmit={(e) => {
         e.preventDefault();
-        if (product) void run(() => write((api, id) => api.setUserAgent(id, product))).then((ok) => ok && onDone?.());
+        if (product) void run(() => write((api, id) => api.setUserAgent(id, product))).then((ok) => {
+          if (!ok) return;
+          saved();
+          onDone?.();
+        });
       }}
     >
       <UserAgentField value={text} onChange={setText} />
@@ -56,8 +60,8 @@ export function UserAgentForm({ primary, onDone }: { primary: boolean; onDone?()
 /** Stage one: what the integration should do, in the partner's words, and its User-Agent. */
 export function DescribeForm({ primary, onDone }: { primary: boolean; onDone?(): void }) {
   const { id: validation, view, write } = usePage();
-  const [text, setText, saved] = useDraft(`${validation}:expectations`, view.expectations ?? "");
-  const [agent, setAgent] = useState(view.user_agent_product ?? "");
+  const [text, setText, saved] = useDraft(`${validation}:expectations`, view.expectations ?? "", false);
+  const [agent, setAgent, savedAgent] = useDraft(`${validation}:agent`, view.user_agent_product ?? "", false);
   const { busy, error, run } = useDoing();
   const agentInput = useRef<HTMLInputElement>(null);
   const id = useId();
@@ -74,6 +78,7 @@ export function DescribeForm({ primary, onDone }: { primary: boolean; onDone?():
           if (read && read.product !== view.user_agent_product) await write((api, v) => api.setUserAgent(v, read.product));
           await write((api, v) => api.setExpectations(v, text));
           saved();
+          savedAgent();
           onDone?.();
         });
       }}
@@ -94,7 +99,7 @@ export function DescribeForm({ primary, onDone }: { primary: boolean; onDone?():
           Save the description
         </Go>
         {onDone && (
-          <button type="button" className="fp-text-btn" onClick={() => { saved(); onDone(); }}>
+          <button type="button" className="fp-text-btn" onClick={() => { saved(); savedAgent(); onDone(); }}>
             Cancel
           </button>
         )}

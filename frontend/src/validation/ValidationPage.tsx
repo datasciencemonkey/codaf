@@ -17,6 +17,7 @@ import { ReviewedAgainst } from "./ReviewedAgainst";
 import { useStepCard } from "./StepCard";
 import { ChecksPanel } from "./Waits";
 import { RecordMore } from "./WhatToRecord";
+import { forgetLeft, useAnyUnsaved } from "./unsaved";
 import { useDoing, useSettings, useValidation } from "./useValidation";
 import { ALERT, nameText, typeName } from "./words";
 
@@ -102,17 +103,27 @@ function Alerts() {
 }
 
 function Body() {
-  const { view } = usePage();
+  const { id, view } = usePage();
   const [picked, setPicked] = useState<ValidationStage | null>(null);
+  // While something is not saved, the stage it is in stays (#511). Only the step above moves on
+  const [held, setHeld] = useState<ValidationStage | null>(null);
+  useState(() => forgetLeft(id, true)); // what another visit left
   const [answers, setAnswers] = useState(false);
   // Moving on shows the new stage. Not in an effect: that runs after the page is on screen, and
   // took back a stage pressed in between
   const [last, setLast] = useState(view.stage);
+  const shown = picked ?? held ?? last;
+  const unsaved = useAnyUnsaved(id, view.facts, shown === "prove");
   if (last !== view.stage) {
     setLast(view.stage);
     setPicked(null);
-  }
-  const shown = picked ?? view.stage;
+    setHeld(unsaved ? shown : null);
+  } else if (held && !unsaved) setHeld(null);
+  const show = (stage: ValidationStage) => {
+    forgetLeft(id);
+    setHeld(null);
+    setPicked(stage);
+  };
   // "Show more first" is far above what it opens, so the reader is taken there. Each press counts
   const checklist = useRef<HTMLElement>(null);
   const [asked, setAsked] = useState(0);
@@ -130,8 +141,8 @@ function Body() {
         {(step === "describe_expectations" || step === "upload_demo") && <ReviewedAgainst type={view.track} />}
       </header>
       <Alerts />
-      <StageTrack stage={view.stage} shown={shown} sent={view.sent_at !== null} onShow={setPicked} />
-      <NextStepDesk onShowAnswers={() => { setPicked("prove"); setAnswers(true); }} onShowMore={() => { setPicked("prove"); setAsked((n) => n + 1); }} />
+      <StageTrack stage={view.stage} shown={shown} sent={view.sent_at !== null} onShow={show} />
+      <NextStepDesk onShowAnswers={() => { show("prove"); setAnswers(true); }} onShowMore={() => { show("prove"); setAsked((n) => n + 1); }} />
       {shown === "describe" && step !== "describe_expectations" && <DescribePanel />}
       {shown === "show" && (
         <>

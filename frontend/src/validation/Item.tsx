@@ -135,12 +135,12 @@ export function CheckAgain({ primary, label = CHECK_AGAIN }: { primary: boolean;
 }
 
 function Repo({ primary }: { primary: boolean }) {
-  const { view, write } = usePage();
-  const [repo, setRepo] = useState(view.cycle.repo ?? "");
+  const { id: validation, view, write } = usePage();
+  const [repo, setRepo, saved] = useDraft(`${validation}:repo`, view.cycle.repo ?? "");
   const { busy, error, run } = useDoing();
   const id = useId();
   return (
-    <form className="fp-val-form" onSubmit={(e) => { e.preventDefault(); if (repo.trim()) void run(() => write((api, v) => api.setRepo(v, repo.trim()))); }}>
+    <form className="fp-val-form" onSubmit={(e) => { e.preventDefault(); if (repo.trim()) void run(() => write((api, v) => api.setRepo(v, repo.trim()))).then((ok) => ok && saved()); }}>
       <div className="fp-val-field">
         <label htmlFor={id}>A public GitHub repository</label>
         <input id={id} className="fp-val-input fp-val-mono" value={repo} placeholder="owner/name" autoComplete="off" autoCapitalize="none" spellCheck={false} onChange={(e) => setRepo(e.target.value)} />
@@ -160,7 +160,7 @@ function Tell({ item, primary, onDone }: { item: ChecklistItem; primary: boolean
   const before = splitSupplier(item.evidence.find((e) => e.source === "partner")?.words ?? "");
   // Kept while a check that finishes moves the page on to another item
   const [words, setWords, saved] = useDraft(`${validation}:${item.item_id}`, before.words);
-  const [from, setFrom] = useState(before.from);
+  const [from, setFrom, savedFrom] = useDraft(`${validation}:${item.item_id}:from`, before.from);
   const { busy, error, run } = useDoing();
   const id = useId();
   const text = withSupplier(words, from);
@@ -173,6 +173,7 @@ function Tell({ item, primary, onDone }: { item: ChecklistItem; primary: boolean
         void run(() => write((api, v) => api.claim(v, item.item_id, text))).then((ok) => {
           if (!ok) return;
           saved();
+          savedFrom();
           onDone();
         });
       }}

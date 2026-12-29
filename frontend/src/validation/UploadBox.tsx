@@ -3,6 +3,7 @@ import { Go, Outcome } from "./parts";
 import { usePage } from "./page";
 import { SetupVolumes } from "./SetupVolumes";
 import { clipTime, UPLOADS, uploadProblem, type UploadKind } from "./uploads";
+import { useUnsaved } from "./unsaved";
 import { useDoing } from "./useValidation";
 import { megabytes, nameText } from "./words";
 
@@ -14,6 +15,8 @@ import { megabytes, nameText } from "./words";
 export function UploadBox({ kind, primary }: { kind: UploadKind; primary: boolean }) {
   const { view, write, settings, settingsError, readSettings } = usePage();
   const { busy, error, run, clear } = useDoing();
+  // An upload under way is not saved either, and this box has its progress and what comes of it
+  const { touch, clear: done } = useUnsaved();
   const [problem, setProblem] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [part, setPart] = useState(0);
@@ -53,7 +56,8 @@ export function UploadBox({ kind, primary }: { kind: UploadKind; primary: boolea
     setPart(0);
     const controller = new AbortController();
     stop.current = controller;
-    void run(() => write((api, id) => api.upload(id, kind, file, { onProgress: setPart, signal: controller.signal })));
+    touch();
+    void run(() => write((api, id) => api.upload(id, kind, file, { onProgress: setPart, signal: controller.signal }))).then(done);
   };
   const drag = (on: boolean) => (e: DragEvent) => {
     e.preventDefault();

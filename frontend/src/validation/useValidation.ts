@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useApi } from "../api/context";
 import type { ValidationsApi, ValidationView } from "../api/validations";
 import { ApiError } from "../api/views";
+import { useUnsaved } from "./unsaved";
 
 /**
  * Live state for the validation screens (#379). No timers: a page reads when it opens, when the
@@ -176,8 +177,22 @@ export function useDoing(): Doing {
   return { busy, error, run, clear };
 }
 
-/** Text the owner is typing, kept in this tab until it is saved: a reload or a detour loses nothing. */
-export function useDraft(key: string, saved: string) {
+/**
+ * Text the owner is typing, kept in this tab until it is saved: a reload or a detour loses nothing. While it is not saved the
+ * page keeps its stage. `elsewhere`: a form for the same text is also below the step, under Prove.
+ */
+export function useDraft(key: string, saved: string, elsewhere = true) {
+  const [text, set, done] = useKept(key, saved);
+  const { touch, clear } = useUnsaved(key, elsewhere);
+  return [
+    text,
+    useCallback((next: string) => { touch(); set(next); }, [touch, set]),
+    useCallback(() => { done(); clear(); }, [done, clear]),
+  ] as const;
+}
+
+/** A text that this tab remembers, and that is nothing to save. */
+export function useKept(key: string, saved: string) {
   const name = `pf-val-draft:${key}`;
   const [text, setText] = useState(() => {
     try {
