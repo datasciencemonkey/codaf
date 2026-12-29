@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from codaf.api.validations import stage_and_next_step, validation_view
-from codaf.validation import compared, log_checks, record
+from codaf.validation import compared, handlers, log_checks, record
 from codaf.validation.gateway import GatewayError, PermanentFailure, TemporaryFailure
 from codaf.validation.log_checks import NeedsGrant, NoRowsYet
 from codaf.validation.package import build_manifest
@@ -195,6 +195,49 @@ async def test_a_check_for_a_question_still_asks_no_model(
     await world.settle()
     assert world.calls == calls and stage_and_next_step(await case.now())[1].code == (
         "answer_databricks")
+
+
+@pytest.mark.parametrize("works", ["nothing", "gives no usable answer", "one look", "the logs"])
+async def test_the_date_is_held_only_if_no_look_at_all_could_be_made(
+    case: Case, monkeypatch: pytest.MonkeyPatch, works: str  # noqa: F811
+) -> None:
+    """#507: the app's access was taken away for that time, so all that is sent is from before.
+    Then the next date counts from that. One look that was made is enough for a new year."""
+    world = await _sent(case, monkeypatch, "delta_sharing")
+    logs = Logs(world, monkeypatch)
+    logs.how = "no warehouse"
+    await record.open_resubmit(case.db, case.vid, owner=OWNER)
+    await world.settle()
+    await case.sql("UPDATE codaf.validation_observations SET observed_at = NOW()"
+                   " - INTERVAL '340 days'")
+    await case.sql("UPDATE codaf.validations SET valid_until = NOW() + INTERVAL '20 days'")
+    logs.how = "work" if works == "the logs" else "no warehouse"
+    one = [r.item.id for r in (await case.now()).results if ("demo",) in r.item.proof][0]
+    if works == "gives no usable answer":
+        world.says = lambda *_: "unusable"
+    elif works == "one look":
+        world.says = lambda item, _: "supports" if item == one else "unusable"
+    else:
+        async def no_access(*_: Any) -> Any:
+            raise PermanentFailure("permission_denied")
+        monkeypatch.setattr(handlers._Handlers, "_open", no_access)
+    await case.sql("UPDATE codaf.validations SET next_check_at = NOW()")
+    await world.settle()
+    await world.settle()
+    now = await case.now()
+    assert (now.cycle["number"], now.cycle["origin"], now.can_send) == (2, "resubmit", True)
+    assert compared.not_compared(now)
+    assert await record.mark_sent(case.db, now.cycle["cycle_id"], owner=OWNER)
+    held = works in ("nothing", "gives no usable answer")
+    ((due, later),) = await case.sql("SELECT next_check_at <= NOW(), next_check_at > NOW() +"
+                                     " INTERVAL '330 days' FROM codaf.validations")
+    assert (due, later) == (held, not held)
+    # So the next one opens by itself, and the date starts no review and asks no model (#531)
+    calls = world.calls
+    await world.settle()
+    await world.settle()
+    now = await case.now()
+    assert (now.cycle["number"], world.calls) == (3 if held else 2, calls)
 
 
 # --- What the partner is told --------------------------------------------------------------------

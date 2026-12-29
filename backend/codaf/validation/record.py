@@ -114,7 +114,12 @@ class Snapshot:
     @property
     def never_looked_at(self) -> list[Row]:
         """Of ``brought_along``, those that this check did not even try to look at again. One that
-        it tried in vain is as if the check had started from nothing: the package says so."""
+        it tried in vain is as if the check had started from nothing: the package says so. But if
+        no look at all succeeded, there is nothing newer than what was brought along (#507)."""
+        out = {r.item.id for r in self.results if r.status == "not_applicable"}
+        if not any(o["source"] != "partner" and not o["evidence"].get("from_check")
+                   and o["item_id"] not in out for o in compared.counting(self)):
+            return self.brought_along
         tried = compared.tried_in_vain(self)
         return [o for o in self.brought_along if (
             o["item_id"], o["source"],
@@ -906,7 +911,7 @@ async def mark_sent(db: DbTarget, cycle_id: str, *, owner: str) -> bool:
     Not ``NOW()``: that is when the transaction began, before a write that can take minutes.
     The dates count from when everything was looked at: with answers of an earlier check that this
     one did not try to look at again, from the oldest of those. So such a check never puts off the
-    yearly one.
+    yearly one. Neither does one in which every look failed.
     """
     async with _tx(db) as conn:
         validation, _ = await _lock_cycle(conn, cycle_id, owner)
