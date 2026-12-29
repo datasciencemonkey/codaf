@@ -19,8 +19,16 @@ Code: `no_longer_counts` in `backend/codaf/validation/compared.py`, `_earlier_co
   new ids, so an id is not enough.
 - **A removed file can be here under another name (#509).** Compare bytes, not ids or names: `file_id` of an earlier
   entry is then the file in this package while `name` is the old one, and the page links the two with both answers. Such
-  a file is not in `withdrawn_files`. One changed byte makes it another file: that way around is open. The reader is still
-  asked again for the same bytes; if you keep the first answer one day, the reader's version must be the same too.
+  a file is not in `withdrawn_files`. One changed byte makes it another file: that way around is open.
+- **The same bytes keep their first answer (#533).** `record._take_over` runs before work is planned and copies the
+  answers of an earlier upload to the new file (`compared.from_same_bytes`). `from_file` in the evidence says so. After
+  that the file is like any other: only other words, another reader or "Check everything again" ask once more.
+  - A demo gets its moments back too, with what the partner said to each. If they have to be read again,
+    `moments_to_come` holds the answer until they are confirmed: the first moments are no new question, a later change is.
+  - A yearly check looks back no further than its own start.
+  - A finding stays also when the new kind of file cannot prove the item. Then nothing asks again; only removing it helps.
+  - Removing a file deletes no answer and no object in the volume: the file stops counting. So nothing extra is stored.
+  - To test it, use a reader that says no once and then yes (`Fickle`). One that always says the same cannot show the fault.
 - **A type changed and changed back can leave no check of the other type.** `confirm_track` uses a check without
   answers again. So the reason comes from `track_confirmed_at`, not from the checklists of the checks.
 - **An item keeps the title of the checklist it was judged by**, because this check's list may not have it.

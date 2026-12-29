@@ -1,8 +1,13 @@
-"""The same bytes, removed and uploaded again, are the same file for a package's reader (#509)."""
+"""The same bytes, removed and uploaded again, are the same file for a package's reader (#509).
+
+Since #533 such a file keeps its first answer and is not asked about again. The records here are
+from before that, and their packages must go on saying what they said.
+"""
 
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import AsyncMock
 
 import psycopg
 import pytest
@@ -21,6 +26,7 @@ SPOKE = ("Before, and it no longer counts: Document: <sign-in.pdf> spoke against
 @pytest.fixture(autouse=True)
 def same_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
     """Files whose id starts with "same" have the same contents."""
+    monkeypatch.setattr(record, "_take_over", AsyncMock(return_value=False))
     plain = w7._bytes
     monkeypatch.setattr(
         w7, "_bytes", lambda file_id: plain("same" if file_id.startswith("same") else file_id))

@@ -16,7 +16,9 @@ A small change of the description (``rewording.py``, #514) is as if the partner 
 what is settled. Each answer keeps the hash of the text it was given with (``said``), and the new
 text is judged against that one.
 
-If all three are the same, asking again would only cost a model call.
+If all three are the same, asking again would only cost a model call. That goes for the same bytes
+too, whatever they are called or uploaded as: an upload takes over what is known about its bytes
+(``from_same_bytes``, #533).
 
 Pure functions over a ``record.Snapshot``. The planner, the readers, the progress, the next step and
 the package all ask here, so they cannot disagree.
@@ -341,6 +343,71 @@ def answered(
         o["item_id"] for o in vain
         if times[o["item_id"]] >= MAX_UNUSABLE or work_id and o.get("work_id") == work_id
     }
+
+
+def _same_words(now: Snapshot, answer: Row) -> bool:
+    """Whether an answer was asked for with the description of now. Not known, so not said, of one
+    from before the app kept that (#514). The moments of a clip do not count: those of a new upload
+    are the reader's again, and would be a new try."""
+    said = answer["evidence"].get("said") or ""
+    return bool(said.partition(":")[0] == text_key(now.validation.get("expectations")))
+
+
+def from_same_bytes(now: Snapshot, known: Iterable[Row]) -> list[tuple[Row, str, str, Row]]:
+    """What the checked files take over from earlier uploads of the same bytes (#533): the answer,
+    then the file, the source and the evidence it counts for from now on.
+
+    ``known``: the usable answers about files since the last yearly check, oldest first, each with
+    the file's ``sha256`` and its ``check``. A file with no answer about an item takes the newest to
+    the description of now, or else the newest to any. After that the file is like any other: with
+    other words, or by another reader, the answer counts until it is asked again.
+    """
+    found = []
+    by_item: dict[tuple[str, str], list[Row]] = {}
+    for o in known:
+        by_item.setdefault((o["sha256"], o["item_id"]), []).append(o)
+    for file in now.files:
+        source = source_of(file) if file["state"] == "checked" else None
+        if source is None:
+            continue
+        for r in now.results:
+            its = by_item.get((file["sha256"], r.item.id), [])
+            if not its or any(o["subject"] == file["file_id"] for o in its):
+                continue
+            answer = ([o for o in its if _same_words(now, o)] or its)[-1]
+            # Of an item that this kind of file cannot prove, only what speaks against it
+            if answer["observation"] == "contradicts" or any(
+                source in group for group in r.item.proof
+            ):
+                found.append((answer, file["file_id"], source,
+                              _taken_over(now, source, file, answer)))
+    return found
+
+
+def _taken_over(now: Snapshot, source: str, file: Row, answer: Row) -> Row:
+    """The evidence of an answer about the same bytes, as if it had been given about ``file``."""
+    evidence = {**answer["evidence"], "from_file": answer["subject"]}
+    if answer["check"] != now.cycle["number"]:
+        evidence.setdefault("from_check", answer["check"])
+    if asked := evidence.get("asked_with"):
+        own, words, _ = asked_with(now, source, file["file_id"]).split(":")
+        _, had_words, reader = asked.split(":")
+        if not _same_words(now, answer):
+            words = had_words
+        evidence["asked_with"] = f"{own}:{words}:{reader}"
+    if said := evidence.get("said"):
+        by_hand = said_with(now, source, file["file_id"]).partition(":")[2]
+        evidence["said"] = f"{said.partition(':')[0]}:{by_hand}"
+    evidence.pop("moments_to_come", None)
+    if file["kind"] == "demo" and not moments_settled(now, file["file_id"]):
+        evidence["moments_to_come"] = True
+    return evidence
+
+
+def moments_settled(now: Snapshot, file_id: str) -> bool:
+    """The reader's moments of a demo are there, and the partner answered them all."""
+    states = {p["state"] for p in now.points if p["file_id"] == file_id and p["source"] == "demo"}
+    return bool(states) and "proposed" not in states
 
 
 def goes_on(now: Snapshot, given: Mapping[str, Any]) -> bool:
