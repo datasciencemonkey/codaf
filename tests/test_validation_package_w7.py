@@ -689,25 +689,34 @@ async def test_what_was_answered_before_the_app_kept_the_readers_text_is_unknown
 async def test_a_secret_the_reader_copied_never_leaves_and_never_locks_the_partner_out(
     pool: AsyncConnectionPool, name: str
 ) -> None:
-    """#444: a point that stands is refused. Rewording it or leaving it out is the way on, so the
-    reader's text has fixed words there. The partner's own text is still refused."""
+    """#510: other words do not take it out of the clip, so the clip is named whatever the partner
+    makes of the point. If they say it is not a real one, it goes, and the words hide it (#444)."""
     vid, volumes, secret = await _ready(pool), Volumes(), SECRETS[name]
     hidden = "Tr0ub4dor" if "Tr0ub4dor" in secret else secret[-12:]
-    first, second = await _read_points(pool, vid, f"Shows {secret} here", f"Types {secret} there")
+    kept, first, second = await _read_points(
+        pool, vid, f"Reads {secret} too", f"Shows {secret} here", f"Types {secret} there")
+    await _answer(pool, vid, kept)
     await _answer(pool, vid, first)
     await _answer(pool, vid, second, title="Signs in")
-    error = await _refused("secret_found", _approve(pool, vid))
-    assert isinstance(error, package.SecretFound)
-    assert error.words.startswith("The point at 0:01") and "Leave that point out" in error.words
     await _answer(pool, vid, first, "dismissed")
+    for at in (1, 2, 3):
+        error = await _refused("secret_found", _approve(pool, vid))
+        assert isinstance(error, package.SecretFound)
+        assert f"demo1.bin\u201d at 0:0{at} shows" in error.words and hidden not in error.words
+        await package.answer_seen(
+            pool, vid, file_id="demo1", start_s=at, page=None, kinds=[name], not_real=True,
+            owner=OWNER)
     await _approve(pool, vid)
     await volumes.send(pool, vid)
     with zipfile.ZipFile(io.BytesIO(volumes.writes[0][1])) as archive:
         text = archive.read("manifest.json").decode()
     sent = json.loads(text)
     assert hidden not in text
-    for told, begins in ((sent["points"][0], "Types "), (sent["left_out_points"][0], "Shows ")):
-        assert told["read_as"].startswith(begins) and package.TAKEN_OUT in told["read_as"]
+    for told in (sent["points"][0]["title"], sent["points"][1]["read_as"],
+                 sent["left_out_points"][0]["read_as"]):
+        assert told.split()[0] in ("Reads", "Types", "Shows") and package.TAKEN_OUT in told
+    assert sent["partner_says_not_real"] == [
+        {"file_id": "demo1", "start_s": at, "page": None, "kinds": [name]} for at in (1, 2, 3)]
 
 
 async def test_the_partners_words_with_a_token_are_refused_also_when_they_reworded_a_point(
@@ -716,11 +725,14 @@ async def test_the_partners_words_with_a_token_are_refused_also_when_they_reword
     vid = await _ready(pool)
     (point,) = await _read_points(pool, vid, "Signs in")
     await _answer(pool, vid, point, title=f"Uses {SECRETS['databricks_pat']}")
-    await _refused("secret_found", _approve(pool, vid))
-    # Answered before the app kept the reader's text: these words cannot be changed any more
+    error = await _refused("secret_found", _approve(pool, vid))
+    assert isinstance(error, package.SecretFound)
+    assert "Change your words" in error.words and "does not take it out" in error.words
+    # Answered before the app kept the reader's text: these can be the reader's, so the clip is
+    # named, and these words cannot be changed any more
     await _run(pool, "UPDATE codaf.validation_points SET state = 'dismissed', reader_title = NULL")
     assert (await _told(pool, vid))[1] == [(f"Uses {package.TAKEN_OUT}", None, 1.0)]
-    await _approve(pool, vid)
+    assert isinstance(await _refused("secret_found", _approve(pool, vid)), package.SecretSeen)
 
 
 def test_all_of_a_secret_is_removed_and_the_words_around_it_stay() -> None:
@@ -1097,7 +1109,7 @@ TYPED: dict[str, tuple[Callable[[Any, str, str], Awaitable[Any]], str]] = {
     "points.title": (
         lambda db, vid, t: record.add_point(
             db, vid, title=t, file_id="demo1", start_s=72.4, owner=OWNER),
-        "The point at 1:12 in your demo"),
+        "What you wrote for the point at 1:12 in your demo"),
     "points.detail": (
         lambda db, vid, t: record.add_point(db, vid, title="Writes", detail=t, owner=OWNER),
         "A point that is not in a demo"),
@@ -1221,10 +1233,10 @@ async def test_an_update_of_the_app_takes_back_no_approval(
 
     monkeypatch.setattr(package, "__version__", "99.0.0")
     monkeypatch.setitem(
-        readable.LAYOUTS, 2, lambda manifest, asked: {"read-first.html": "Other words"})
-    monkeypatch.setattr(readable, "LAYOUT", 2)
+        readable.LAYOUTS, 99, lambda manifest, terms: {"read-first.html": "Other words"})
+    monkeypatch.setattr(readable, "LAYOUT", 99)
     now = (await _manifest(pool, vid))[0]
-    assert (now["app_version"], now["pages"]["layout"]) == ("99.0.0", 2)  # what is new says so
+    assert (now["app_version"], now["pages"]["layout"]) == ("99.0.0", 99)  # what is new says so
     assert await _stands(pool, vid)
     assert await package.approve(pool, vid, sha256, owner=OWNER) == package_id
     volumes.on_write = None
@@ -1263,8 +1275,8 @@ async def test_an_approval_of_other_pages_is_asked_for_again(
             before.setattr(package, "build_manifest", without_pages)
         await _approve(pool, vid)
     if approved_before == "the layout was dropped":
-        monkeypatch.setattr(readable, "LAYOUTS", {2: lambda manifest, asked: {"a.html": "Other"}})
-        monkeypatch.setattr(readable, "LAYOUT", 2)
+        monkeypatch.setattr(readable, "LAYOUTS", {99: lambda manifest, terms: {"a.html": "Other"}})
+        monkeypatch.setattr(readable, "LAYOUT", 99)
     now = await _snap(pool, vid)
     approved = await package.approved_manifest(pool, now)
     assert approved is not None and not await _stands(pool, vid)
@@ -1282,7 +1294,7 @@ async def test_pages_that_are_not_the_approved_ones_are_never_written(
 
     async def later(*args: Any) -> None:
         monkeypatch.setitem(
-            readable.LAYOUTS, 1, lambda manifest, asked: {"read-first.html": "Other"})
+            readable.LAYOUTS, readable.LAYOUT, lambda manifest, terms: {"read-first.html": "Other"})
         await build(*args)
 
     monkeypatch.setattr(package, "_build_zip", later)

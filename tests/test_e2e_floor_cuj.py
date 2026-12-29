@@ -2195,6 +2195,7 @@ def _answer_what_databricks_asked(
     desk.get_by_role("button", name="Save the answer").click()
     # The logs are searched again before anything can be approved
     page.get_by_role("button", name="Approve this package").wait_for()
+    page.get_by_text("Your checklist, files and answers").click()
     page.locator("[data-part=asked] > summary").click()
     told = page.locator("[data-part=asked]").inner_text()
     assert "With OAuth, at 0:06." in told and "Copied in after check 1" in told
@@ -2202,9 +2203,9 @@ def _answer_what_databricks_asked(
     page.locator("[data-part=items] > summary").click()
     page.locator("[data-part=items]").get_by_text(", from check 1").first.wait_for()
     first_page = page.frame_locator("iframe[title^='To read first']")
-    first_page.get_by_role("heading", name="Questions that this package answers").wait_for()
-    first_page.get_by_text("With OAuth, at 0:06.").wait_for()
-    first_page.get_by_text("(from check 1)").first.wait_for()
+    # A phone has no look at it here, only the button that opens it
+    for text in ("Questions that this package answers", "With OAuth, at 0:06.", "(from check 1)"):
+        first_page.get_by_text(text).first.wait_for(state="attached")
     page.locator("[data-part=items] > summary").click()
     shot("asked-package")
     # The page itself is not drawn as one of the papers in it
@@ -2274,14 +2275,46 @@ def _long_name_fits_the_step_card(page: Any, pg_dsn: str) -> None:
     page.set_viewport_size(before)
 
 
-def _within_two_screens(page: Any, button: Any) -> None:
+def _within_two_screens(page: Any, button: Any, screens: int = 2) -> None:
     """On a phone, from the top of the page (#512). At a desktop's width it is made one for this."""
     before = page.viewport_size
     page.set_viewport_size({"width": 390, "height": 844})
     box = button.bounding_box()
     end = box["y"] + box["height"] + page.evaluate("scrollY")
-    assert end <= 2 * 844, end
+    assert end <= screens * 844, end
     page.set_viewport_size(before)
+
+
+def _the_fullest_review_fits(page: Any, pg_dsn: str, shot: Any) -> None:
+    """Evidence that was not compared, must-haves with nothing, questions without an answer, a text
+    that is not saved, and what looked like a token: all of it above Approve, on a phone (#512)."""
+    token = "da" + "pi" + "0123456789abcdef" * 2
+    with psycopg.connect(pg_dsn, autocommit=True) as db:
+        ((point, words),) = db.execute(
+            "SELECT point_id, evidence_text FROM codaf.validation_points WHERE start_s = 21"
+        ).fetchall()
+        put = "UPDATE codaf.validation_points SET evidence_text = %s WHERE point_id = %s"
+        db.execute(put, (f"Token {token}", point))
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        found = page.get_by_role("region", name="Passwords or tokens in your files")
+        say = found.get_by_role("button", name=re.compile("^I looked, it is not a real one"))
+        say.wait_for()
+        page.get_by_text("You wrote something for “").wait_for()
+        _within_two_screens(page, say, screens=1)  # it stops the package, so it is seen first
+        shot("full-open")
+        say.click()
+        found.get_by_role("button", name=re.compile("^Take that back")).wait_for()
+        approve = page.get_by_role("button", name="Approve this package")
+        page.reload()  # what is answered is folded for whoever comes to it anew
+        approve.wait_for()
+        assert not found.get_by_role("button", name=re.compile("^Take that back")).is_visible()
+        _within_two_screens(page, approve)
+        shot("full")
+        db.execute(put, (words, point))
+        db.execute("DELETE FROM codaf.validation_not_real")
+    page.reload()
+    approve.wait_for()
+    assert found.count() == 0
 
 
 def _long_file_names_wrap(page: Any) -> None:
@@ -2360,6 +2393,43 @@ def _what_to_record_comes_first(page: Any, pg_dsn: str, shot: Callable[[str], No
         db.execute("DELETE FROM codaf.validation_cycles WHERE cycle_id = ANY(%s)", (gone,))
         db.execute("DELETE FROM codaf.validations WHERE product_name = 'Second'")
     page.goto(before)
+
+
+def _a_token_in_the_demo_is_named(page: Any, pg_dsn: str, shot: Any) -> None:
+    """A reader wrote down what looks like a token (#510): the clip and the time are named, never
+    the token, and nothing can be approved until the partner says what it is."""
+    token = "da" + "pi" + "0123456789abcdef" * 2
+    with psycopg.connect(pg_dsn, autocommit=True) as db:
+        db.execute("UPDATE codaf.validation_points SET evidence_text = %s"
+                   " WHERE start_s = 21", (f"Token {token}",))
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    found = page.get_by_role("region", name="Passwords or tokens in your files")
+    found.wait_for()
+    assert ".mp4 at 0:21 looks like a Databricks token." in found.inner_text()
+    assert token not in page.content()
+    # The step says it too. "Take that back" is where the press was, never "Remove this file"
+    page.get_by_role("heading", name=re.compile("^One of your files seems to show")).wait_for()
+    approve = page.get_by_role("button", name="Approve this package")
+    assert approve.is_disabled()
+    found.scroll_into_view_if_needed()
+    shot("token-seen")
+    say = found.get_by_role("button", name=re.compile("^I looked, it is not a real one"))
+    before = say.bounding_box()
+    say.press("Enter")
+    back = found.get_by_role("button", name=re.compile("^Take that back"))
+    back.wait_for()
+    after = back.bounding_box()
+    assert (before["x"], before["width"]) == (after["x"], after["width"])
+    assert found.get_by_role("button", name=re.compile("^Remove")).count() == 0
+    assert page.evaluate("document.activeElement.innerText") == "Take that back"
+    told = page.locator("[data-part=files]").text_content()
+    assert "you said that it is not a real one" in told
+    assert page.get_by_text("Something changed since you opened this").count() == 0
+    # What Databricks reads first says whose word it is
+    first = page.get_by_role("region", name="What Databricks reads first")
+    assert "The partner says that it is not a real one" in first.text_content()
+    assert approve.is_enabled()
+    shot("token-answered")
 
 
 def _check_validation_screens_379(
@@ -2535,11 +2605,11 @@ def _check_validation_screens_379(
             page.wait_for_function("() => document.activeElement.value === 'See page 3.'")
             assert unsaved.count() == 0
             _shot("unsaved-back")
+            page.reload()  # the form is gone, so what was in it is named
+            unsaved.wait_for()
             page.get_by_role("button", name=re.compile("^Review")).click()
             unsaved.wait_for()
             _shot("unsaved-line")
-            page.get_by_role("button", name="Leave it").click()
-            unsaved.wait_for(state="detached")
             gaps = page.get_by_role("region", name="Your checks")
             assert "The reader looked at it and gave no usable answer." in gaps.inner_text()
             assert "demo_customer_walkthrough" in gaps.inner_text()
@@ -2548,10 +2618,16 @@ def _check_validation_screens_379(
             _step("Read exactly what will be sent, then approve it.")
             page.get_by_role("button", name="Approve this package").wait_for()
             page.get_by_text("for visible passwords or tokens").wait_for()
+            _the_fullest_review_fits(page, pg_dsn, _shot)
+            page.get_by_role("button", name="Leave it").click()
+            unsaved.wait_for(state="detached")
+            # What was not compared, and what spoke against an item, is named by the summary
+            named = page.get_by_role("region", name="What Databricks reads first")
+            assert "demo_customer_walkthrough" in named.inner_text()
+            page.get_by_text("Your checklist, files and answers").click()
             missing = page.locator("[data-part=uncompared]")
+            missing.locator("summary").first.click()
             assert "demo_customer_walkthrough" in missing.inner_text()
-            # What spoke against an item is there to read before the approval, and stops nothing
-            _within_two_screens(page, page.get_by_role("button", name="Approve this package"))
             # Each folded part has a line that names it (#512), and is a press away
             before = page.locator("[data-part=earlier]")
             assert "1 item" in before.locator("summary").inner_text()
@@ -2589,6 +2665,7 @@ def _check_validation_screens_379(
             assert "nothing now" in missing.inner_text()
             _long_file_names_wrap(page)
             _shot("review")
+            _a_token_in_the_demo_is_named(page, pg_dsn, _shot)
             # Another tab changes it: this one never swaps what is being read, or approves it unseen
             other = ctx.new_page()
             other.goto(page.url)
@@ -2600,8 +2677,21 @@ def _check_validation_screens_379(
             # The very pages that Databricks gets are read before the approval (#450)
             pages = page.get_by_role("region", name="The pages Databricks reads")
             first = pages.frame_locator("iframe").first
-            first.get_by_text("Read this page and open the files first.").wait_for()
-            assert "Changed." in first.locator("blockquote").first.inner_text()
+            # A phone has no look at its start here, only the button that opens it
+            first.get_by_text("Read this page and open the files first.").wait_for(state="attached")
+            assert "Changed." in first.locator("blockquote").first.text_content()
+            # What matters is on top of Review, in the very words of that page (#508)
+            words = "all => all.map(e => e.textContent)"
+            here = page.get_by_role("region", name="What Databricks reads first")
+            assert here.locator("dt").evaluate_all(words) == first.locator(
+                ".row > h3").evaluate_all(words)
+            told = here.locator("dd").evaluate_all(words)
+            assert told == first.locator(".row > div").evaluate_all(words)
+            assert here.locator("dd q").evaluate_all(words) == first.locator(
+                ".row q").evaluate_all(words)
+            assert "is a draft" in str(told) and "only a service signs in." in str(told).lower()
+            here.scroll_into_view_if_needed()
+            _shot("summary")
             assert first.locator("body").evaluate("() => origin") == "null"  # cut off from the app
             pages.scroll_into_view_if_needed()
             _shot("pages")
@@ -2633,7 +2723,7 @@ def _check_validation_screens_379(
             assert page.locator("main iframe").count() == 0
             line = page.get_by_text("You approved this package. See what is in it")
             line.click()
-            page.locator("main iframe").wait_for()
+            page.get_by_role("button", name="Read the whole page").wait_for()
             _shot("approved-open")
             line.click()
             page.locator("main iframe").wait_for(state="detached")
@@ -2665,6 +2755,8 @@ def _check_validation_screens_379(
             with zipfile.ZipFile(io.BytesIO(sent)) as package:
                 manifest = json.loads(package.read("manifest.json"))
                 assert manifest["expectations"] == "Changed."
+                (word,) = manifest["partner_says_not_real"]
+                assert (word["start_s"], word["kinds"]) == (21, ["databricks_pat"])
                 (earlier,) = manifest["earlier_contradictions"]
                 assert [i["id"] for i in earlier["items"]] == ["connected.diagram"]
                 (signs_in,) = [

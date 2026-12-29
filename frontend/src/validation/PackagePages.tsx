@@ -34,7 +34,7 @@ function Sheet({ page, first }: { page: Page; first: boolean }) {
         <span className="fp-val-part-title">{titleOf(page)}</span>
       </summary>
       {open && (
-        <div className="fp-val-sheet">
+        <div className="fp-val-sheet" data-first={first || undefined}>
           {/* Only to look at: a press in the moment of a scroll would land in it, and not on Approve */}
           <Paper page={page} glimpse />
           <div className="fp-val-row">

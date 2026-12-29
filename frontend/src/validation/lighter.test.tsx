@@ -1,9 +1,10 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi } from "../api/fake";
 import { noEvidence, type FakeValidation } from "../api/fake/validations.fake";
 import { FloorShell } from "../floor/FloorShell";
+import { PackageContents } from "./PackageContents";
 
 // The ending says each thing once (#512): what is folded has a line that names it, and only what is
 // missing or changed is open besides the real page.
@@ -44,15 +45,17 @@ it("names on one line each what a partner must know before approving, and says n
   });
   await screen.findByRole("button", { name: "Approve this package" });
   const lines = [...document.querySelectorAll(".fp-val-package > details")].map((d) => [d.querySelector("summary")!.textContent, d.hasAttribute("open")]);
-  expect(lines).toEqual([
-    ["Questions you copied in1 question", false],
-    ["What was not compared", true],
-    ["What spoke against an item before1 item", false],
-    ["What your demo shows4 points, 1 reworded, 1 left out", false],
-    [expect.stringMatching(/^The checklist44 items, score \d+$/), false],
-    ["Files you withdrew1 name", false],
-    ["Your description, files and answers1 item by your word only, 1 more answer in your words, technical details", false],
-  ]);
+  expect(lines).toEqual([["Your checklist, files and answers4 demo points, 1 reworded, 1 item by your word only, 1 more item in your words, technical details", false]]);
+  // The summary above has the rest: each row on one line, and a press away
+  const summary = within(screen.getByRole("region", { name: "What Databricks reads first" }));
+  const row = (name: string) => summary.getByText(name).closest("dl > div")!;
+  expect(read(row("Not compared by the app"))).toContain("acme-sync-demo.mp4");
+  const must = row("Open must-haves");
+  expect(must.querySelector("p")!.dataset.count).toBe(String(must.querySelectorAll("li").length));
+  expect(read(must)).not.toContain(must.querySelector("li")!.textContent!);
+  await click(summary.getByRole("button", { name: "Open must-haves" }));
+  expect(read(must)).toContain(must.querySelector("li")!.textContent!);
+  await click(summary.getByRole("button", { name: "Open must-haves" }));
   expect(document.querySelectorAll("iframe")).toHaveLength(1);
   expect(twice()).toEqual([]);
 });
@@ -65,6 +68,38 @@ it.each(["review", "approved", "sent", "record"])("says no sentence twice: %s", 
   expect(twice()).toEqual([]);
 });
 
+it("has a line of its own for each part when the package has no summary, as one from before it", async () => {
+  const api = open("gapPackage", "validationWaits");
+  const get = api.validations.getPackage;
+  vi.spyOn(api.validations, "getPackage").mockImplementation(async (id) => ({ ...(await get.call(api.validations, id)), summary: null }));
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  cleanup();
+  render(<ApiProvider api={api}><FloorShell /></ApiProvider>);
+  await screen.findByRole("button", { name: "Approve this package" });
+  const lines = [...document.querySelectorAll(".fp-val-package > details")].map((d) => [d.querySelector("summary")!.textContent, d.hasAttribute("open")]);
+  expect(lines).toEqual([
+    ["What was not compared", true],
+    ["What spoke against an item before1 item", false],
+    ["What your demo shows4 points, 1 reworded, 1 left out", false],
+    [expect.stringMatching(/^The checklist44 items, score \d+$/), false],
+    ["Files you withdrew1 name", false],
+    [expect.stringMatching(/^Your description, files and answers/), false],
+  ]);
+});
+
+it.each([
+  [0, 0, "technical details"],
+  [0, 1, "1 item in your words, technical details"],
+  [1, 0, "1 item by your word only, technical details"],
+  [2, 3, "2 items by your word only, 3 more items in your words, technical details"],
+])("counts what is in the partner's words: %i only that, %i more", async (only, more, said) => {
+  const api = createFakeApi("validations");
+  const { manifest, summary } = await api.validations.getPackage("review");
+  const items = manifest.items.map((i, n) => ({ ...i, claim: n < only + more ? "We do." : null, status: n < only ? ("claimed" as const) : ("verified" as const) }));
+  render(<PackageContents manifest={{ ...manifest, points: [], items }} facts={[]} summed={summary !== null} />);
+  expect(document.querySelector(".fp-val-package > details > summary .fp-val-part-count")!.textContent).toBe(said);
+});
+
 it("has the button first once it is approved, and the contents behind one line", async () => {
   open("approved");
   const hold = await screen.findByRole("button", { name: "Hold to send" });
@@ -72,7 +107,7 @@ it("has the button first once it is approved, and the contents behind one line",
   expect(hold.compareDocumentPosition(line)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   expect(document.querySelector("iframe")).toBeNull();
   await click(line);
-  expect(main()).toContain("What spoke against an item before");
+  expect(main()).toContain("What Databricks reads first");
   expect(document.querySelectorAll("iframe")).toHaveLength(1);
   await click(line);
   expect(document.querySelector("iframe")).toBeNull();

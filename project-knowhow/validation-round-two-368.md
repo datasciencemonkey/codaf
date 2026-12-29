@@ -1,15 +1,15 @@
 ---
-description: Lessons from round two of the validation app (#368), waves 1 and 2 - approvals and updates, the four states of an answer, unstable tests, limits and refusals, databases and installs, changes that break each other, and what is still not tested with a real model or workspace
+description: Lessons from round two of the validation app (#368) - approvals and updates, the four states of an answer, unstable tests, limits and refusals, databases and installs, changes that break each other, carried-over answers, what the second expert panel found, and what is still not tested with a real model or workspace
 ---
-# Lessons from round two of the validation app (#368), waves 1 and 2
+# Lessons from round two of the validation app (#368)
 
-From pull requests #458 to #489, merged on 2026-12-28. It follows `validation-round-one-368.md`.
+From pull requests #458 to #506, merged on 2026-12-28 and 2026-12-29. It follows `validation-round-one-368.md`.
 Details are in the note of each issue.
 
 ## Approvals and updates
-- **An update must not change what a partner approved.** The approved hash covers the whole manifest, and
-  `app_version` is in it. So each new version of the app takes back every approval that was not sent yet.
-  **Still open** (#485). To test it: approve a package, raise the version, send it.
+- **An update must not change what a partner approved.** The approved hash covers the whole manifest, and the
+  app version was in it, so each new version took back every approval that was not sent yet. Now the version
+  and the page layout stay as they were at the approval (#495, #496).
 - **A new field in the package does the same.** After #469 and #487, a package that was approved but not
   sent has to be approved again. Say so.
 - **Never edit a checklist file that is in use.** Its hash is in the package. Add a new version, as #461
@@ -58,13 +58,38 @@ Details are in the note of each issue.
 - **A split also changes which stylesheets are loaded, and their order.** Compare computed styles in a build,
   not in the dev server (#474).
 
-## Not tested yet with a real model or workspace (2026-12-28)
+## Carried-over answers, waits in tests, names in styles
+- **When answers are carried over, ask what they can hide and what they can stand in for.** A new check first
+  cleared a known failure before the logs were searched again, and could pass for the yearly check (#505).
+- **State the rule, and test it in random order.** Reviews had closed the same gap in several places. Then the
+  rule "a known failure never turns into can send without a new look" went into the random-order test, and it
+  found one more: the partner type changed there and back (#505).
+- **Test a hold with a row that waits, not only with one that failed** (#498).
+- **A wait that makes a journey pass is a finding.** A pause of 300 ms hid that a closed frame took the press on
+  Approve (#497). Explain a wait with evidence, or fix the page.
+- **When a screenshot looks wrong, compare it with a run of `main` before you say who caused it.** One class name
+  was used for a frame and for the whole page, and the dark theme turned white (#497). A style test now refuses it.
+- **A partner's own text is never a heading.** A product can be called "Databricks has approved this" (#496).
+
+## What the second expert panel and the critic found (2026-12-29, on f81e8310)
+Nothing critical, and nothing below is fixed yet.
+- **Many honest details are not yet a clear picture.** An honest package and one that tries to look better both
+  score 100. Say first what matters (#508).
+- **Cleaning the words does not clean the source.** A token was removed from the text, and the video that shows it
+  was sent (#510).
+- **A sentence must stay true for as long as it is shown.** "Databricks does not have your package yet" is true
+  only at first (#511).
+- **A round that adds must also take away.** Approve moved far down a phone screen (#512).
+- **A rule that is written in at least eight places will disagree with itself.** When you find a gap in one of
+  them, list all, and give them one function (#513).
+
+## Not tested yet with a real model or workspace (2026-12-29)
 The pull requests name tests with fake readers, a fake Files API and a local Postgres. Still open:
 - **Demo times (#453):** a 2 minute and a 15 minute clip, read 10 times each, every time within 2 seconds.
 - **Asking several items per video call (#447):** not merged. Clips with sound at 15 minutes and real screen
   recordings are not measured.
-- **Installs and upgrades (#459):** the health check, the switch between versions, and the way back for the
-  owner of an old record.
+- **Installs and upgrades (#459):** the health check was seen to pass on a real deploy. Not seen: that it holds
+  back a failed upgrade, and the way back for the owner of an old record.
 - **The outbox check (#483):** a real listing has the form that the check expects (#484). Not seen yet: the
   same with the app's own sign-in.
 - **A sleeping database (#473):** whether it goes to sleep while the app keeps two idle connections open.

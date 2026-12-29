@@ -171,6 +171,74 @@ describe("something that is not saved, when the check moves on by itself", () =>
     await press("Save what you said");
     await waitFor(() => expect(screen.queryByLabelText("In your own words")).toBeNull());
     expect([line(), stage()]).toEqual([null, "Prove"]); // where they went themselves
+    await waitFor(() => expect(document.activeElement!.id).toBe("val-next")); // the way on is far above
+  });
+
+  it("goes back to the step after a save that the line led to, and never while something else is being written", async () => {
+    const { api, v } = open("prove", "validations", (v) => delete v.facts.uses_jdbc);
+    await writeInStep();
+    const { items, next_step } = await api.validations.get("prove");
+    const item = items.find((i) => i.item_id === next_step.item_id)!.item_id;
+    await movesOn(allShown(v, (await ITEMS(api)).filter((i) => i !== item)));
+    await screen.findByRole("button", { name: "Approve this package" });
+    await press("Go to it", line()!);
+    await screen.findByLabelText("In your own words");
+    fireEvent.click((await screen.findAllByRole("radio", { name: "No" }))[0]);
+    const why = screen.getByLabelText<HTMLInputElement>(/^Why not/);
+    await press("Save what you said");
+    act(() => why.focus());
+    await waitFor(() => expect(screen.queryByLabelText("In your own words")).toBeNull());
+    await act(async () => new Promise((over) => setTimeout(over, 20)));
+    expect(document.activeElement).toBe(why);
+    type(why, "It only reads.");
+    const save = within(why.closest("form")!).getByRole("button", { name: /^Save/ });
+    act(() => save.focus());
+    await click(save);
+    await waitFor(() => expect(document.activeElement!.id).toBe("val-next"));
+  });
+
+  it("leaves the focus in an empty field that was chosen while the save was on its way", async () => {
+    const { api, v } = open("prove", "validations");
+    await writeInStep();
+    const { items, next_step } = await api.validations.get("prove");
+    const item = items.find((i) => i.item_id === next_step.item_id)!.item_id;
+    await movesOn(allShown(v, (await ITEMS(api)).filter((i) => i !== item)));
+    await screen.findByRole("button", { name: "Approve this package" });
+    await press("Go to it", line()!);
+    const save = await screen.findByRole("button", { name: "Save what you said" });
+    const other = screen.getByRole("main").appendChild(document.createElement("textarea"));
+    await act(async () => {
+      fireEvent.click(save);
+      other.focus();
+    });
+    await waitFor(() => expect(screen.queryByLabelText("In your own words")).toBeNull());
+    await act(async () => new Promise((over) => setTimeout(over, 20)));
+    expect(document.activeElement).toBe(other);
+    other.remove();
+  });
+
+  it("holds the stage for a text from before a reload that nobody has touched since", async () => {
+    window.sessionStorage.setItem("pf-val-draft:type:expectations", "It writes tables too.");
+    const { v } = open("type", "validations");
+    await screen.findByRole("region", { name: "Your demo" });
+    await click(screen.getByRole("button", { name: /^Describe/ }));
+    const panel = () => within(screen.getByRole("region", { name: "Your description" }));
+    await click(panel().getByRole("button", { name: "Change it" }));
+    expect(screen.getByLabelText<HTMLTextAreaElement>("What it does with Databricks").value).toBe("It writes tables too.");
+    await movesOn(() => (v.track = "connected_isv"));
+    await waitFor(() => expect(document.querySelector(".fp-val-station-btn[aria-current=step]")!.textContent).toMatch(/^Prove/));
+    expect(stage()).toBe("Describe");
+    await click(screen.getByRole("button", { name: /^Prove/ }));
+    expect(line()!.textContent).toContain("You wrote something for your description");
+  });
+
+  it("puts what is in a form on the list of the page that comes after a reload", async () => {
+    open("prove", "validations");
+    await writeInStep();
+    window.dispatchEvent(new Event("pagehide"));
+    const listed = JSON.parse(window.sessionStorage.getItem("pf-val-left:prove")!) as { name: string; place: { kind: string } }[];
+    expect(listed.map((k) => k.place.kind)).toEqual(["item", "item"]); // the words, and who supplied them
+    expect(line()).toBeNull(); // this page still has the form
   });
 
   it.each([

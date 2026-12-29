@@ -28,9 +28,10 @@ from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Final
 
 from codaf.interfaces.main_agent import DEFAULT_MAIN_AGENT_MODEL
+from codaf.validation import status
 from codaf.validation.gateway import EVIDENCE_MODEL
 from codaf.validation.log_checks import CHECKS
-from codaf.validation.status import Observation, _is_current
+from codaf.validation.status import Observation
 
 if TYPE_CHECKING:
     from codaf.validation.record import Snapshot
@@ -48,16 +49,16 @@ FILE_SOURCE = {"demo": "demo", "diagram": "diagram", "other": "document"}
 # In place of what a model was asked with: a search ran over its whole window and found no rows. It
 # replaces what an earlier search said, but its row goes on looking, because logs come late
 NO_ROWS_YET: Final = "no_rows_yet"
+# The codes of ``log_checks`` for logs that nobody searched. The only list of them: the runner hands
+# it to its SQL, and a test holds the page's own copy to it
 NO_WAREHOUSE: Final = ("no_running_warehouse", "warehouse_not_running")
 _WHY: Final[dict[str, str]] = {
     "needs_grant": "The check needs access that the app did not have.",
     "permission_denied": "The check needs access that the app did not have.",
     "document_too_long": "It is too long for the reader.",
     "file_changed": "The stored file is not the one that was uploaded.",
-    "no_running_warehouse": "No SQL warehouse was running.",
-    "warehouse_not_running": "No SQL warehouse was running.",
+    **dict.fromkeys(NO_WAREHOUSE, "No SQL warehouse was running."),
 }
-_NO_WAREHOUSE = ("no_running_warehouse", "warehouse_not_running")
 _UNUSABLE = "The reader looked at it and gave no usable answer."
 _FAILED = "The check did not finish because of an error."
 _NO_ROWS = "Nothing was found in the logs so far."
@@ -65,6 +66,7 @@ _UNREACHABLE = "The service that reads it could not be reached."
 _NOT_YET = "It was not compared yet."
 # Why a contradiction no longer counts. The partner and Databricks both read these
 _REMOVED = "The file was removed."
+_UPLOADED_AGAIN = "The file was removed, and the same file was uploaded again."
 _REWORDED = (
     "It was compared again after the description or a moment was changed, and the answer was"
     " another one."
@@ -200,21 +202,71 @@ def answered(
     }
 
 
+def goes_on(now: Snapshot, given: Mapping[str, Any]) -> bool:
+    """The part of ``still_counts`` that the runner also asks the database, before a row starts and
+    at each of its writes (``runner._LIVE``; a test holds the two together). A row of another
+    checklist or of a file that is gone ends there. One that reads an older name or source may
+    end: what it finds is stored, and counts again if the partner goes back."""
+    gone = {f["file_id"] for f in now.files if f["state"] in ("removed", "rejected")}
+    return given.get("checklist") in (None, now.cycle["checklist"]) and (
+        given.get("file_id") not in gone)
+
+
+def same_code(cycle: Mapping[str, Any], given: Mapping[str, Any]) -> bool:
+    """Whether a review reads the code of this check. One without a commit is for the newest, so
+    it is another one as soon as the check has a commit."""
+    return (given.get("repo"), given.get("file_id"), given.get("commit_sha")) == (
+        cycle["repo"], cycle["source_file_id"], cycle["commit_sha"])
+
+
+def still_counts(now: Snapshot, kind: str, given: Mapping[str, Any]) -> bool:
+    """Whether a background row (its kind and ``input``) is about what is there now: the
+    checklist, the file, the repository, the commit and the User-Agent. The one place that decides
+    it, for the step, the agent, the runner and the package. A row that failed, waits or runs for
+    anything else owes nothing, and nobody is told about it.
+
+    What a row does not name says nothing against it: a search for no User-Agent reads what exists
+    in the workspace, whatever the name is. Only the commit is another matter (``same_code``).
+    """
+    if not goes_on(now, given):
+        return False
+    if kind == "repo_review":
+        return same_code(now.cycle, given)
+    if kind == "log_check":
+        return given.get("user_agent") in (None, now.basis.user_agent_product)
+    if kind == "propose_track":
+        return now.cycle["checklist"] is None  # nobody needs a suggestion once the type is there
+    return True  # what reads a file: ``goes_on`` has looked at that
+
+
+def live_rows(now: Snapshot) -> list[Row]:
+    """The rows that still count, whatever their state, oldest first. One that ends for a removed
+    file, or for an older name or source, holds nobody up."""
+    return [w for w in now.work if still_counts(now, w["kind"], w["input"])]
+
+
+def newest_rows(now: Snapshot) -> list[Row]:
+    """Of the rows that still count, the newest for each piece of work. It took over from the ones
+    before it, whatever became of them."""
+    newest = {
+        (w["kind"], w["input"].get("file_id")): w for w in live_rows(now)
+        if w["state"] != "cancelled"
+    }
+    return list(newest.values())
+
+
 def _reads(now: Snapshot, kind: str, given: Mapping[str, Any]) -> tuple[str, str | None] | None:
     """The source and subject of a row, or None if what it reads no longer counts."""
-    if given.get("checklist") not in (None, now.cycle["checklist"]):
+    if kind == "log_check":  # one for an older name may end, as ``goes_on`` says
+        return ("log", None) if goes_on(now, given) else None
+    if not still_counts(now, kind, given):
         return None
-    if kind == "log_check":
-        return "log", None
     if kind == "repo_review":
-        code = (given.get("repo"), given.get("file_id"))
-        if code != (now.cycle["repo"], now.cycle["source_file_id"]):
-            return None
         return "repo", now.cycle["commit_sha"]
     if kind not in ("match_evidence", "read_diagram"):
         return None
     for file in now.files:
-        if file["file_id"] == given.get("file_id") and file["state"] == "checked":
+        if file["file_id"] == given.get("file_id"):
             source = source_of(file)
             return (source, file["file_id"]) if source else None
     return None
@@ -234,15 +286,10 @@ def owed(
 
 
 def counting(now: Snapshot) -> list[Row]:
-    """The answers that count: the newest about each subject, as ``status.py`` picks them. A log
-    answer replaces the one before it whatever its window."""
-    newest: dict[tuple[str, str, str], Row] = {}
-    for o in now.observations:  # oldest first
-        seen = Observation(o["observation_id"], o["item_id"], o["source"], o["subject"],
-                           o["observation"], o["evidence"])
-        if _is_current(seen, now.basis):
-            newest[o["item_id"], o["source"], "" if o["source"] == "log" else o["subject"]] = o
-    return list(newest.values())
+    """The stored rows of the answers that count, as ``status.counting`` picks them."""
+    rows = {o["observation_id"]: o for o in now.observations}
+    return [rows[o.observation_id]
+            for o in status.counting(map(Observation.of, now.observations), now.basis)]
 
 
 def unfinished(now: Snapshot) -> list[Row]:
@@ -257,13 +304,11 @@ def unfinished(now: Snapshot) -> list[Row]:
         return []
     rows: dict[str, list[Row]] = {}
     for w in now.work:  # oldest first
-        given = w["input"]
-        if (
-            w["kind"] in ("log_check", "repo_review") and w["state"] != "cancelled"
-            and _reads(now, w["kind"], given) is not None
-            and given.get("user_agent") in (None, now.validation["user_agent_product"])
-            and given.get("commit_sha") in (None, now.cycle["commit_sha"])
-        ):
+        if w["kind"] not in ("log_check", "repo_review") or w["state"] == "cancelled":
+            continue
+        # A newest commit that could not be looked up was a look too, also once another row did
+        commit = w["input"].get("commit_sha") or now.cycle["commit_sha"]
+        if still_counts(now, w["kind"], {**w["input"], "commit_sha": commit}):
             rows.setdefault(w["kind"], []).append(w)
     owed = []
     for its in rows.values():
@@ -331,9 +376,8 @@ def not_compared(now: Snapshot) -> list[Row]:
         rows = [
             w for w in now.work
             if w["state"] != "cancelled"
+            and still_counts(now, w["kind"], w["input"])
             and _reads(now, w["kind"], w["input"]) == (source, subject)
-            # A search of the logs for an older name says nothing about this one
-            and w["input"].get("user_agent") in (None, now.validation["user_agent_product"])
         ]
         for r in now.results:
             item_id = r.item.id
@@ -435,7 +479,7 @@ def _replaced(now: Snapshot, row: Row, later: Row | None) -> str | None:
     about the same evidence that came next in the same check."""
     source = row["source"]
     if source in FILE_SOURCE.values() and row["file_state"] != "checked":
-        return _REMOVED
+        return _removed(now, row)
     if later is not None:
         if source == "log":
             return _LATER_LOGS if later["evidence"].get("row_count") != 0 else _QUIET_LOGS
@@ -456,6 +500,26 @@ def _replaced(now: Snapshot, row: Row, later: Row | None) -> str | None:
     return _OTHER_TYPE if confirmed and confirmed >= row["closed_at"] else _NEXT_CHECK
 
 
+def _removed(now: Snapshot, row: Row) -> str:
+    """Why a removed file does not count. Its name is no proof that it is gone: the same bytes can
+    be here under another one (#509)."""
+    sha256 = row["file_sha256"]
+    if not any(
+        f["sha256"] == sha256 and f["kind"] in FILE_SOURCE and f["state"] == "checked"
+        for f in now.files
+    ):
+        return _REMOVED
+    # In every check. The copy that a new check makes is a file of its own, removed or not
+    removed = {
+        o["subject"] for o in [*now.earlier, *_all_answers(now)]
+        if o["file_sha256"] == sha256 and o["file_state"] == "removed"
+        and o["observation"] == "contradicts"
+    }
+    return _UPLOADED_AGAIN + (
+        f" It spoke against an item and was removed {len(removed)} times."
+        if len(removed) > 1 else "")
+
+
 def log_can_tell(now: Snapshot, item_id: str) -> bool:
     """Whether a query can decide an item. Without a User-Agent: only what is not found by it."""
     check = CHECKS.get(item_id)
@@ -471,5 +535,5 @@ def _why(row: Row | None, item_id: str, source: str, unusable: bool) -> str:
         return _WHY.get(code, _FAILED)
     if row is not None and source == "log":
         # With no warehouse nothing was looked for. The same words as once the tries are used up
-        return _WHY[code] if (code := row["error_code"]) in _NO_WAREHOUSE else _NO_ROWS
+        return _WHY[code] if (code := row["error_code"]) in NO_WAREHOUSE else _NO_ROWS
     return _UNUSABLE if unusable else _NOT_YET

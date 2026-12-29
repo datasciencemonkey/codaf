@@ -20,7 +20,12 @@ from urllib.parse import quote, urlencode
 
 import psycopg
 
-from codaf.api.validations import _package_approved, sent_path, stage_and_next_step
+from codaf.api.validations import (
+    _package_approved,
+    has_open_place,
+    sent_path,
+    stage_and_next_step,
+)
 from codaf.db.pool import DbTarget, acquire_connection
 from codaf.security.untrusted_text import clip
 from codaf.validation import compared, record
@@ -104,7 +109,6 @@ _STATUS: Final[dict[str, str]] = {
 # In place of the first two, while nobody said whether the item applies at all (#455)
 _MAY_NOT_APPLY = "may not apply, so nothing counts against it yet"
 _ANSWERS = {"supports": "shown", "contradicts": "spoken_against", "not_found": "not_found"}
-_NO_WAREHOUSE = ("no_running_warehouse", "warehouse_not_running")
 _ALERTS: Final[dict[str, str]] = {
     "renewal_started": "It is time to check this again.",
     "no_longer_compliant": "Something shown before no longer holds.",
@@ -174,8 +178,13 @@ async def read_state(
             (now, await _is_approved(conn, now, owner, settings))
             for now in (main, *others[:MAX_OTHERS])
         ]
-    def is_news(work: Row) -> bool:
+    def is_news(now: Snapshot, work: Row) -> bool:
         if work["state"] not in _ENDED:
+            return False
+        # What failed for a removed file or an older source asks nothing of the owner
+        if work["state"] == "failed" and not compared.still_counts(
+            now, work["kind"], work["input"]
+        ):
             return False
         if told_before is not None:
             return work["work_id"] not in told_before
@@ -186,7 +195,7 @@ async def read_state(
     told["other_validations"] = [
         {
             **_in_short(now, approved, running=running, host=host),
-            "finished_not_told_yet": sum(map(is_news, now.work)),
+            "finished_not_told_yet": sum(is_news(now, w) for w in now.work),
         }
         for now, approved in shown[1:]
     ]
@@ -194,10 +203,10 @@ async def read_state(
         told["other_validations_not_listed"] = len(others) - MAX_OTHERS
     told = _fit(told)
     # A row that is only counted, or that did not fit, stays news
-    listed = _newest(main.work, is_news)[: len(told["finished_since_last_message"])]
-    ended = [w for now in found for w in now.work if w["state"] in _ENDED]
+    listed = _newest(main, is_news)[: len(told["finished_since_last_message"])]
     return State(told, frozenset(
-        w["work_id"] for w in ended if w in listed or not is_news(w)
+        w["work_id"] for now in found for w in now.work
+        if w["state"] in _ENDED and (w in listed or not is_news(now, w))
     ))
 
 
@@ -262,24 +271,26 @@ def _in_full(
     said = now.validation
     files = {f["file_id"]: f for f in now.files}
     proven, counted = now.progress
+    work = compared.live_rows(now)
     told = {
         **_in_short(now, approved, running=running, host=host),
         "partner": untrusted(said["partner_name"]),
         "reviewed_against": reviewed_against(said["track"]),
-        "finished_since_last_message": [_ended(w, now, files) for w in _newest(now.work, is_news)],
+        "finished_since_last_message": [_ended(w, now, files) for w in _newest(now, is_news)],
         "running": [
-            _work(w, files) for w in now.work
+            _work(w, files) for w in work
             if running and w["state"] in ("ready", "running")
         ],
         "waiting": [
-            {**_work(w, files), "why": _why(w)} for w in now.work if w["state"] == "waiting"
+            {**_work(w, files), "why": _why(w)} for w in work if w["state"] == "waiting"
         ],
         "not_started": [
-            _work(w, files) for w in now.work
+            _work(w, files) for w in work
             if not running and w["state"] in ("ready", "running")
         ],
         "did_not_finish": [
-            {**_work(w, files), "why": _failure(w)} for w in _stuck(now.work)
+            {**_work(w, files), "why": _failure(w)}
+            for w in compared.newest_rows(now) if w["state"] == "failed"
         ],
         "alerts": [
             {"what": _ALERTS.get(a["kind"], ""), "item_id": a["item_id"]} for a in now.alerts
@@ -300,7 +311,7 @@ def _in_full(
         ],
         "questions_copied_from_databricks": list(_questions(now)),
         "questions_open": sum(q["answer"] is None for q in now.questions),
-        "may_be_sent": now.can_send and now.is_open,
+        "may_be_sent": now.can_send and now.is_open and not has_open_place(now),
         "package": _package(now),
     }
     if said["proposed_track"] and not said["track"]:
@@ -341,14 +352,9 @@ def _questions(now: Snapshot) -> Iterator[dict[str, Any]]:
         }
 
 
-def _newest(work: list[Row], keep: Any) -> list[Row]:
-    return sorted(filter(keep, work), key=lambda w: w["updated_at"], reverse=True)[:MAX_ROWS]
-
-
-def _stuck(work: list[Row]) -> list[Row]:
-    """The failed rows that no later row of the same kind, for the same thing, took over."""
-    last = {(w["kind"], w["input"].get("target")): w for w in work}  # oldest first
-    return [w for w in last.values() if w["state"] == "failed"]
+def _newest(now: Snapshot, is_news: Any) -> list[Row]:
+    news = [w for w in now.work if is_news(now, w)]
+    return sorted(news, key=lambda w: w["updated_at"], reverse=True)[:MAX_ROWS]
 
 
 def _work(work: Row, files: Mapping[str, Row]) -> dict[str, Any]:
@@ -374,7 +380,7 @@ def _ended(work: Row, now: Snapshot, files: Mapping[str, Row]) -> dict[str, Any]
 def _why(work: Row) -> str:
     if work["waiting_for"] == "owner":
         return "It needs a new sign-in. Reloading the page is enough."
-    if work["error_code"] in _NO_WAREHOUSE:
+    if work["error_code"] in compared.NO_WAREHOUSE:
         return (
             "No SQL warehouse is running, so the logs were not searched. The owner can start one."
         )
@@ -387,7 +393,7 @@ def _why(work: Row) -> str:
 def _failure(work: Row) -> str:
     if work["error_code"] == "needs_grant":
         return "It has no access to something it must read. An admin may have to grant it."
-    if work["error_code"] in _NO_WAREHOUSE:
+    if work["error_code"] in compared.NO_WAREHOUSE:
         return (
             "No SQL warehouse was running, so the logs were not searched. The owner can start one"
             " and check again, or go on without it."

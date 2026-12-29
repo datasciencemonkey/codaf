@@ -598,6 +598,22 @@ select.fp-val-input {
   min-width: 0;
 }
 
+.fp-val-places {
+  gap: var(--space-3);
+}
+
+.fp-val-places > li {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* As wide with either answer, so that what is beside it does not come under the pointer */
+.fp-val-place-say {
+  min-width: 14.5rem;
+}
+
 .fp-val-short {
   max-width: 120px;
 }
@@ -1465,6 +1481,121 @@ span.fp-val-time {
   gap: 0 var(--space-3);
 }
 
+/* On top of Review: the first thing on the first page of the package, in the same words */
+.fp-val-first {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.fp-val-first > dl {
+  margin: var(--space-2) 0 0;
+}
+
+.fp-val-first > dl > div {
+  display: grid;
+  grid-template-columns: 11rem minmax(0, 1fr);
+  gap: 0 var(--space-4);
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--rule);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.fp-val-first q {
+  padding: 0 0.25em;
+  border: 1px solid var(--ink-muted);
+  border-radius: 3px;
+  color: var(--ink);
+  quotes: none;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.fp-val-first dt {
+  padding-left: 18px;
+  font-weight: 500;
+}
+
+.fp-val-first [hidden] {
+  display: none;
+}
+
+/* The row's own name opens it. While it is closed the whole row takes the press */
+.fp-val-first dt > button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.fp-val-first dt > button::before {
+  content: "";
+  position: absolute;
+  top: 14px;
+  left: 2px;
+  width: 6px;
+  height: 6px;
+  border-right: 1.25px solid var(--ink-muted);
+  border-bottom: 1.25px solid var(--ink-muted);
+  transform: rotate(-45deg);
+}
+
+.fp-val-first dt > button[aria-expanded="true"]::before {
+  transform: rotate(45deg);
+}
+
+.fp-val-first > dl > div {
+  position: relative;
+}
+
+.fp-val-first [data-closed] dt > button::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+/* One line each: the start of the words, and the number of what is listed under them */
+.fp-val-first [data-closed] dd > p {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.fp-val-first [data-closed] dd > p[hidden] {
+  display: none;
+}
+
+.fp-val-first [data-closed] dd > p > span {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
+}
+
+.fp-val-first dd > p[data-count]::after {
+  content: attr(data-count);
+  flex: none;
+  font-weight: 500;
+}
+
+.fp-val-first dd,
+.fp-val-first dd > p {
+  margin: 0;
+}
+
+@media (max-width: 640px) {
+  .fp-val-first > dl > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .fp-val-package {
   border-top: 1px solid var(--rule);
 }
@@ -1540,6 +1671,58 @@ span.fp-val-time {
 @media (max-width: 640px), (pointer: coarse) {
   .fp-val-sheet .fp-val-paper {
     height: 144px;
+  }
+}
+
+/* Approve has to be near on a phone: two lines are as high as a finger, and need no more room (#512) */
+@media (max-width: 640px) {
+  .fp-val-review {
+    gap: var(--space-2);
+  }
+
+  .fp-val-review > .fp-val-confirm {
+    padding: var(--space-3);
+    gap: var(--space-2);
+  }
+
+  .fp-val-review > .fp-val-confirm > .fp-val-fold > summary {
+    padding: 4px 0;
+  }
+}
+
+/* What such a box has to say is on the line of its fold */
+.fp-val-confirm > .fp-val-fold > summary {
+  color: var(--ink);
+}
+
+/* On a phone the summary above says what a look at the page's start would show */
+@media (max-width: 640px) {
+  .fp-val-first + .fp-val-package + section .fp-val-sheet[data-first] > .fp-val-paper,
+  .fp-val-first + .fp-val-package + section > .fp-val-part:has([data-first]) > summary,
+  .fp-val-first + .fp-val-package + section .fp-val-sheet[data-first] .fp-val-row > .fp-val-note {
+    display: none;
+  }
+
+  .fp-val-first > dl > div {
+    padding: 6px 0;
+  }
+
+  .fp-val-first > dl > div > dd {
+    padding-left: 18px;
+  }
+
+  /* The start of the words beside the row's name, unless it has more than one list to name */
+  .fp-val-first > dl > [data-beside] {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-3);
+  }
+
+  .fp-val-first > dl > [data-beside] > dd {
+    flex: 1 1 0;
+    min-width: 3.5rem;
+    padding-left: 0;
+    color: var(--ink-secondary);
   }
 }
 

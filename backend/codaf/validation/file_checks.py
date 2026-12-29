@@ -69,6 +69,7 @@ SECRET_WORDS = {
     "signed_token": "a sign-in token",
     "url_password": "a web or database address with a password in it",
     "labelled_password": "a password or a secret key",
+    "labelled_token": "a token or a secret",
 }
 
 # What is wrong, then what the partner can do about it.
@@ -225,6 +226,12 @@ def _text(media_type: str) -> Callable[[bytes], CheckedFile]:
 
 # --- passwords and tokens in text (#444) -----------------------------------------------------
 
+# Before "token": not where a list goes on, nor what guards a form. Those are made up for each
+# request. Only in one name (page_token, page-token, pageToken): "Settings page token" is a token
+_NOT_FOR_A_REQUEST = "".join(
+    rf"(?<!{word}[_-])(?!(?<={word})(?-i:To))"
+    for word in ("page", "next", "cursor", "continuation", "csrf", "xsrf")
+)
 # Every pattern is written so that no text makes it slow: what repeats has a limit, or can only
 # start where the run of its letters does.
 SECRET_SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -239,9 +246,19 @@ SECRET_SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
     # Shape says nothing about a password, so only what is called one, and has a letter and a digit
     ("labelled_password", re.compile(
         r"(?i:passw(?:or)?d|passphrase|client[ _-]?secret|secret[ _-]?(?:access[ _-]?)?key"
-        r"|api[ _-]?key)[\"'`]?\s{0,5}[:=]{1,2}[*_]{0,2}\s{0,5}[\"'`]?"
+        r"|api[ _-]?key|(?<![a-z])pwd)[\"'`]?\s{0,5}[:=]{1,2}[*_]{0,2}\s{0,5}[\"'`]?"
         r"(?P<value>[^\s\"'`,;]{8,200})"
     )),
+    # Labels that are also ordinary words (#510): what follows may not look like words either
+    ("labelled_token", re.compile(
+        rf"(?i:(?:{_NOT_FOR_A_REQUEST}token|secret|account[ _-]?key|shared[ _-]?access[ _-]?key)"
+        r"[\"'`]?\s{0,5}[:=]{1,2}[*_]{0,2}\s{0,5}[\"'`]?|bearer\s{1,5})"
+        r"(?P<value>[A-Za-z0-9+/=_.~-]{8,200})"
+    )),
+)
+# One part of a name: "OAuth2", "prod1", "k8s", "2026". A random text has digits in more places
+_WORDISH = re.compile(
+    r"(?:(?:[a-z]+)?(?:[A-Z]{1,3}[a-z]{2,})*|[A-Z]+)[0-9]{0,4}(?:[a-z]*|[A-Z]*)"
 )
 _NOT_A_VALUE = re.compile(
     r"[$<{\[(%*/]"  # a variable, or <your-password>
@@ -273,6 +290,21 @@ def secret_in(text: str) -> str | None:
     return None
 
 
+def kinds_in(text: str) -> list[str]:
+    """Every kind of secret in a short ``text``, such as a reader's. One secret is one kind: the
+    first of ``SECRET_SHAPES`` that it fits."""
+    spans: list[tuple[int, int]] = []
+    kinds: list[str] = []
+    for name, pattern in SECRET_SHAPES:
+        for match in pattern.finditer(text):
+            start, end = match.span()
+            if _is_placeholder(name, match) or any(start < e and s < end for s, e in spans):
+                continue
+            spans.append((start, end))
+            kinds.append(name)
+    return list(dict.fromkeys(kinds))
+
+
 def is_text(name: str) -> bool:
     """Whether ``check_file`` reads a file with this name as text."""
     return os.path.splitext(name)[1].lower() in (".md", ".txt")
@@ -288,6 +320,11 @@ def _is_placeholder(name: str, match: re.Match[str]) -> bool:
     if name == "signed_token":  # so long that any four letters turn up in a real one
         return False
     if _PLACEHOLDER.search(found):
+        return True
+    if name == "labelled_token" and (
+        match.string[match.end():match.end() + 1] in tuple("([{<$")  # code, or a longer form
+        or all(_WORDISH.fullmatch(part) for part in re.split(r"[-_./+=~]", found))
+    ):
         return True
     has_digit = any(c.isdigit() for c in found)
     if value is None:  # an AWS key can be all letters; the others are too long to have no digit

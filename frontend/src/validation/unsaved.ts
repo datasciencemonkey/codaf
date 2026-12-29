@@ -19,7 +19,6 @@ export type Place =
 export interface Choice {
   value: boolean;
   by: string;
-  inStep: boolean;
   reason?: string;
   /** As in `Kept`. */
   saving?: boolean;
@@ -37,8 +36,8 @@ interface Kept {
 export const InStep = createContext(false);
 
 const choices = new Map<string, Choices>();
-/** The forms on screen with something typed. */
-const forms = new Map<string, Map<object, { inStep: boolean }>>();
+/** The forms on screen with something typed, each with what would be kept of it. */
+const forms = new Map<string, Map<object, () => Omit<Kept, "saving"> | null>>();
 /** The kept texts with no form on screen. Remembered like the texts themselves: a reload loses neither. */
 const texts = new Map<string, readonly Kept[]>();
 /** Saves without an answer yet. */
@@ -101,6 +100,15 @@ function textsOf(id: string): readonly Kept[] {
   return texts.get(id)!;
 }
 
+/** A reload takes the forms away without a word: what is in them is on the list of the page that comes. */
+globalThis.addEventListener?.("pagehide", () =>
+  forms.forEach((mine, id) => {
+    const kept = [...mine.values()].flatMap((of) => of() ?? []);
+    const others = textsOf(id).filter((t) => !kept.some((k) => k.name === t.name));
+    if (kept.length > 0) session((s) => s.setItem(listKey(id), JSON.stringify([...others, ...kept])), undefined);
+  })
+);
+
 function putTexts(id: string, next: readonly Kept[]) {
   texts.set(id, next);
   session((s) => (next.length ? s.setItem(listKey(id), JSON.stringify(next)) : s.removeItem(listKey(id))), undefined);
@@ -114,7 +122,7 @@ function put(id: string, next: Choices) {
   tell();
 }
 
-export const choose = (id: string, factId: string, value: boolean, by: string, inStep: boolean) => put(id, { ...choicesOf(id), [factId]: { value, by, inStep } });
+export const choose = (id: string, factId: string, value: boolean, by: string) => put(id, { ...choicesOf(id), [factId]: { value, by } });
 
 /** Takes away the choice for a question, if it is still the one made in this form, or in none since. */
 export function drop(id: string, factId: string, by: string) {
@@ -127,11 +135,11 @@ export function drop(id: string, factId: string, by: string) {
 /** The form with this choice is gone, and nobody saved it or gave it up. */
 export function leave(id: string, factId: string, by: string, reason: string) {
   const choice = choicesOf(id)[factId];
-  if (choice?.by === by) put(id, { ...choicesOf(id), [factId]: { value: choice.value, by: "", inStep: false, reason, saving: isSaving(id) } });
+  if (choice?.by === by) put(id, { ...choicesOf(id), [factId]: { value: choice.value, by: "", reason, saving: isSaving(id) } });
 }
 
-export function takeOver(id: string, factIds: readonly string[], by: string, inStep: boolean) {
-  put(id, Object.fromEntries(Object.entries(choicesOf(id)).map(([f, c]) => [f, factIds.includes(f) ? { ...c, by, inStep, saving: false } : c])));
+export function takeOver(id: string, factIds: readonly string[], by: string) {
+  put(id, Object.fromEntries(Object.entries(choicesOf(id)).map(([f, c]) => [f, factIds.includes(f) ? { ...c, by, saving: false } : c])));
 }
 
 export function useChoices(id: string): Choices {
@@ -145,13 +153,12 @@ export const forgetChoices = (id: string) => void choices.delete(id);
 const stillAsked = (facts: readonly Fact[], factId: string) => facts.some((f) => f.fact_id === factId && f.value === null);
 
 /**
- * True while a form below the step has something that is not saved. One in the step does not hold the stage: it goes with the
- * step. Under Prove a yes or no goes on in the questions there, so that one does.
+ * True while a form has something that is not saved. One in the step goes with the step, so it does not hold the stage for long.
+ * Under Prove a yes or no goes on in the questions there, so that one does.
  */
 export function useHolds(id: string, facts: readonly Fact[], prove: boolean): boolean {
   useAll();
-  return [...(forms.get(id)?.values() ?? [])].some((f) => !f.inStep)
-    || Object.entries(choicesOf(id)).some(([f, { by, inStep }]) => (by !== "" && !inStep) || (prove && stillAsked(facts, f)));
+  return (forms.get(id)?.size ?? 0) > 0 || Object.entries(choicesOf(id)).some(([f, { by }]) => by !== "" || (prove && stillAsked(facts, f)));
 }
 
 export interface Left {
@@ -196,29 +203,29 @@ export function useLeft(id: string, view: ValidationView): Left[] {
  */
 export function useUnsaved(name = "", place: Place | null = null, filled = true) {
   const { id } = usePage();
-  const inStep = useContext(InStep);
   const form = useRef({});
-  const now = useRef({ place, filled });
-  now.current = { place, filled };
+  const now = useRef<() => Omit<Kept, "saving"> | null>(() => null);
+  now.current = () => (name && place && filled ? { name, place } : null);
   // Before the page is drawn: a text is in a form or in the line, and never in both or in neither
   useLayoutEffect(() => {
     const me = form.current;
     const mine = () => forms.get(id) ?? forms.set(id, new Map()).get(id)!;
-    if (name && textsOf(id).some((t) => t.name === name)) {
-      mine().set(me, { inStep });
-      putTexts(id, textsOf(id).filter((t) => t.name !== name));
-    }
+    const left = name !== "" && textsOf(id).some((t) => t.name === name);
+    // Also with a text from before a reload, which nobody has touched since
+    if (left || (name && filled)) mine().set(me, () => now.current());
+    if (left) putTexts(id, textsOf(id).filter((t) => t.name !== name));
+    else if (mine().has(me)) tell();
     return () => {
       if (!mine().delete(me)) return;
-      const { place, filled } = now.current;
-      if (name && place && filled) putTexts(id, [...textsOf(id).filter((t) => t.name !== name), { name, place, saving: isSaving(id) }]);
+      const kept = now.current();
+      if (kept) putTexts(id, [...textsOf(id).filter((t) => t.name !== name), { ...kept, saving: isSaving(id) }]);
       else tell();
     };
-  }, [id, inStep, name]);
+  }, [id, name]);
   return useMemo(() => ({
     touch() {
       if (forms.get(id)?.has(form.current)) return;
-      forms.set(id, (forms.get(id) ?? new Map()).set(form.current, { inStep }));
+      forms.set(id, (forms.get(id) ?? new Map()).set(form.current, () => now.current()));
       tell();
     },
     clear() {
@@ -227,7 +234,7 @@ export function useUnsaved(name = "", place: Place | null = null, filled = true)
       if (name && textsOf(id).some((t) => t.name === name)) putTexts(id, textsOf(id).filter((t) => t.name !== name));
       tell();
     },
-  }), [id, inStep, name]);
+  }), [id, name]);
 }
 
 /** A press on the line: the form that has the text next opens itself, and calls `done`. */

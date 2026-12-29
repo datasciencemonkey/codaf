@@ -5623,6 +5623,97 @@
         }
       }
     },
+    "/api/validations/{validation_id}/package/seen-secret": {
+      "put": {
+        "tags": [
+          "validations"
+        ],
+        "parameters": [
+          {
+            "name": "validation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,128}$",
+              "title": "Validation Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SeenSecretBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PackageView"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
     "/api/validations/{validation_id}/package/approve": {
       "post": {
         "tags": [
@@ -9063,14 +9154,27 @@
           "by_update": {
             "type": "boolean",
             "title": "By Update",
-            "description": "An update of the app added or dropped something in it, and no value is different. False: a value is different, whoever changed it"
+            "description": "An update of the app added or dropped something in it, and no value is different, or only what hides_secret says. False: a value is different, whoever changed it"
+          },
+          "hides_secret": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hides Secret",
+            "description": "All that is different: the app now hides what looks like a token in its reader's words"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "field",
-          "by_update"
+          "by_update",
+          "hides_secret"
         ],
         "title": "PackageChangeView"
       },
@@ -9739,6 +9843,21 @@
             "title": "Questions",
             "description": "Questions from Databricks, as the partner copied them in. Null: there are none"
           },
+          "not_real": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PackageNotRealView"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Not Real",
+            "description": "partner_says_not_real in the manifest. Null: the partner said it of nothing"
+          },
           "facts": {
             "items": {
               "$ref": "#/components/schemas/PackageFactView"
@@ -9803,6 +9922,7 @@
           "points",
           "left_out_points",
           "questions",
+          "not_real",
           "facts",
           "items",
           "pages",
@@ -9837,6 +9957,56 @@
           "end_s"
         ],
         "title": "PackageMomentView"
+      },
+      "PackageNotRealView": {
+        "properties": {
+          "file_id": {
+            "type": "string",
+            "title": "File Id"
+          },
+          "start_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start S",
+            "description": "The second of a clip"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page",
+            "description": "On or near this page of a pdf"
+          },
+          "kinds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Kinds",
+            "description": "What it looks like, by the app's names for it"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "file_id",
+          "start_s",
+          "page",
+          "kinds"
+        ],
+        "title": "PackageNotRealView",
+        "description": "Where a reader saw what looks like a password or a token, and the partner says that it is\nnot a real one. Never what it was."
       },
       "PackagePageHashView": {
         "properties": {
@@ -10069,6 +10239,98 @@
         "title": "PackageQuestionView",
         "description": "The partner's own copy of a question from Databricks, which this check answers."
       },
+      "PackageSummaryLineView": {
+        "properties": {
+          "parts": {
+            "items": {
+              "$ref": "#/components/schemas/PackageSummaryPartView"
+            },
+            "type": "array",
+            "title": "Parts",
+            "description": "A sentence. Empty: only the list"
+          },
+          "under": {
+            "items": {
+              "items": {
+                "$ref": "#/components/schemas/PackageSummaryPartView"
+              },
+              "type": "array"
+            },
+            "type": "array",
+            "title": "Under",
+            "description": "The list under it"
+          },
+          "fold": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fold",
+            "description": "The words on the fold that has the list. Null: no fold"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "parts",
+          "under",
+          "fold"
+        ],
+        "title": "PackageSummaryLineView"
+      },
+      "PackageSummaryPartView": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "text",
+              "name",
+              "said",
+              "strong"
+            ],
+            "title": "Kind",
+            "description": "said: untrusted, the partner's words or the name of a file. Show it so that it cannot read as the app's words. name: from the checklist or the record"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "text",
+          "kind"
+        ],
+        "title": "PackageSummaryPartView"
+      },
+      "PackageSummaryRowView": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/PackageSummaryLineView"
+            },
+            "type": "array",
+            "title": "Lines"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title",
+          "lines"
+        ],
+        "title": "PackageSummaryRowView",
+        "description": "One row of the summary that is on top of the first page, word for word (#508)."
+      },
       "PackageView": {
         "properties": {
           "state": {
@@ -10123,6 +10385,21 @@
             ],
             "description": "Only for a draft that the owner approved before it changed"
           },
+          "seen_secrets": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SeenSecretView"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seen Secrets",
+            "description": "Places in the files that look like a password or a token. Null once sent"
+          },
           "pages": {
             "anyOf": [
               {
@@ -10137,6 +10414,21 @@
             ],
             "title": "Pages",
             "description": "The pages a Databricks engineer reads, in the order to read them. Null: a package from before it had any, or one whose pages this version cannot make again"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PackageSummaryRowView"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary",
+            "description": "What a Databricks engineer reads first: the summary on the first page, from the same manifest. Null: a package whose first page has none"
           },
           "approved_at": {
             "anyOf": [
@@ -10182,7 +10474,9 @@
           "can_send",
           "stops",
           "approval_ended",
+          "seen_secrets",
           "pages",
+          "summary",
           "approved_at",
           "written_at",
           "package_path"
@@ -12080,6 +12374,135 @@
           "confirmation_code"
         ],
         "title": "SecureCodeConfirmRequest"
+      },
+      "SeenSecretBody": {
+        "properties": {
+          "file_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._-]{1,128}$",
+            "title": "File Id"
+          },
+          "start_s": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start S"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page"
+          },
+          "kinds": {
+            "items": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "type": "array",
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Kinds"
+          },
+          "not_real": {
+            "type": "boolean",
+            "title": "Not Real",
+            "description": "False takes it back"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "file_id",
+          "start_s",
+          "page",
+          "kinds",
+          "not_real"
+        ],
+        "title": "SeenSecretBody",
+        "description": "One row of ``seen_secrets``, as it was shown, and what the partner says about it."
+      },
+      "SeenSecretView": {
+        "properties": {
+          "file_id": {
+            "type": "string",
+            "title": "File Id"
+          },
+          "start_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start S",
+            "description": "The second of a clip"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page",
+            "description": "On or near this page of a pdf"
+          },
+          "kinds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Kinds",
+            "description": "What it looks like, by the app's names for it"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "Untrusted: the file's name"
+          },
+          "looks_like": {
+            "type": "string",
+            "title": "Looks Like",
+            "description": "The kinds in plain words, such as: a Databricks token"
+          },
+          "not_real": {
+            "type": "boolean",
+            "title": "Not Real",
+            "description": "The partner looked, and says that it is not a real one"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "file_id",
+          "start_s",
+          "page",
+          "kinds",
+          "name",
+          "looks_like",
+          "not_real"
+        ],
+        "title": "SeenSecretView",
+        "description": "The same for each place that a reader wrote down, also one the partner did not answer yet.\nWithout the partner's word it stops the approval and the send."
       },
       "SendPackageBody": {
         "properties": {

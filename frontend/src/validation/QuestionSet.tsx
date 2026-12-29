@@ -1,9 +1,9 @@
-import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { ChecklistItem, Fact } from "../api/validations";
 import { usePage } from "./page";
 import { Go, Outcome, Panel } from "./parts";
 import { answerFirst, becauseOf, GROUP, itemsBehind, itemsLeft, mention, questionsFor } from "./questions";
-import { choose, drop, focusField, InStep, leave, takeOver, useArrive, useChoices } from "./unsaved";
+import { choose, drop, focusField, leave, takeOver, useArrive, useChoices } from "./unsaved";
 import { useDoing } from "./useValidation";
 
 // The choices are shared (`unsaved.ts`): a question can be on the page twice, in an open row and in the list, and both show the
@@ -64,7 +64,6 @@ function useHeld(next: readonly Fact[], elsewhere: ReadonlySet<string>) {
 export function Group({ facts, because, primary = false, note = "Not sure about one? Leave it empty: its items stay on your list.", onTouch, onSaved }: { facts: readonly Fact[]; primary?: boolean; note?: string; because?: Readonly<Record<string, string>>; onTouch?(): void; onSaved?(tookOff: number): void }) {
   const { id: validation, view, write } = usePage();
   const form = useId();
-  const inStep = useContext(InStep);
   const choices = useChoices(validation);
   const mine = (f: Fact) => choices[f.fact_id]?.by === form;
   const answers: Readonly<Record<string, boolean>> = Object.fromEntries(facts.flatMap((f) => {
@@ -102,7 +101,7 @@ export function Group({ facts, because, primary = false, note = "Not sure about 
     const why = left.map((f) => choices[f].reason).find(Boolean);
     if (left.length === 0 || (why && reason && why !== reason)) return;
     onTouch?.();
-    takeOver(validation, left, form, inStep);
+    takeOver(validation, left, form);
     if (!why || reason) return;
     setReason(why);
     setReasonFor(left);
@@ -141,7 +140,7 @@ export function Group({ facts, because, primary = false, note = "Not sure about 
         {facts.map((f) => (
           <YesNo key={f.fact_id} fact={f} value={answers[f.fact_id]} because={because?.[f.fact_id]} elsewhere={choices[f.fact_id] !== undefined && !mine(f)} said={primary} saved={partly && !changed.includes(f) && answers[f.fact_id] !== undefined} busy={busy} onChange={(v) => {
             onTouch?.();
-            choose(validation, f.fact_id, v, form, inStep);
+            choose(validation, f.fact_id, v, form);
           }} onGone={() => (f.value === null ? leave(validation, f.fact_id, form, reason) : drop(validation, f.fact_id, form))} />
         ))}
       </div>

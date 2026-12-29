@@ -14,7 +14,7 @@ import { PartnerTypePanel } from "./PartnerType";
 import { DemoPanel } from "./Points";
 import { QuestionsPanel } from "./QuestionSet";
 import { ReviewedAgainst } from "./ReviewedAgainst";
-import { useStepCard } from "./StepCard";
+import { goToStep, useStepCard } from "./StepCard";
 import { ChecksPanel } from "./Waits";
 import { RecordMore } from "./WhatToRecord";
 import { forgetChoices, GoingTo, useHolds, useLeft, type Left } from "./unsaved";
@@ -120,7 +120,10 @@ function Body() {
     setPicked(null);
     setHeld(unsaved ? shown : null);
   } else if (held && !unsaved) setHeld(null);
+  // The line led to a form, and what was in it is saved or given up: back to the step, which is far above it
+  const [back, setBack] = useState<string | null>(null);
   const show = (stage: ValidationStage) => {
+    setBack(null);
     setHeld(null);
     setPicked(stage);
   };
@@ -140,7 +143,16 @@ function Body() {
     const inStep = place?.kind === "item" && place.item === view.next_step.item_id && ["fix_item", "prove_item"].includes(view.next_step.code);
     if (!inStep) show(place?.kind === "describe" ? "describe" : "prove");
     setTo({ left: l, inStep });
+    setBack(inStep ? null : l.key);
   };
+  const done = back !== null && !to && !unsaved && !left.some((l) => l.key === back);
+  useEffect(() => {
+    if (!done) return;
+    setBack(null);
+    // Somebody who is about to write in another field, which is still empty, stays there
+    const at = document.activeElement;
+    if (!at?.matches("textarea, select, input") || (at as HTMLInputElement).value !== "") goToStep();
+  }, [done]);
   // "Show more first" is far above what it opens, so the reader is taken there. Each press counts
   const checklist = useRef<HTMLElement>(null);
   const [asked, setAsked] = useState(0);

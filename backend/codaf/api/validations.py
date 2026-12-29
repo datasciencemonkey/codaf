@@ -73,6 +73,7 @@ from codaf.api.views import (
     PackageItemView,
     PackageLeftOutPointView,
     PackageManifestView,
+    PackageNotRealView,
     PackagePagesView,
     PackagePageView,
     PackagePointView,
@@ -80,6 +81,7 @@ from codaf.api.views import (
     PackageView,
     PointView,
     RefusedFileView,
+    SeenSecretView,
     Track,
     ValidationChangedView,
     ValidationCycleView,
@@ -184,8 +186,7 @@ _WHY_FAILED: Final = {
     "needs_grant": (
         "you", "A check needs access that you do not have. Ask an admin for it, then check again."
     ),
-    "no_running_warehouse": _NO_WAREHOUSE,
-    "warehouse_not_running": _NO_WAREHOUSE,
+    **dict.fromkeys(compared.NO_WAREHOUSE, _NO_WAREHOUSE),
 }
 
 
@@ -351,32 +352,13 @@ def _comparing(now: Snapshot) -> tuple[Any, str] | None:
     return who, f"{text} {done} of {total} item{'s' if total != 1 else ''} done."
 
 
+_READERS = ("read_demo", *record.EVIDENCE_KINDS)
+
+
 def _readers(now: Snapshot, state: str) -> list[Row]:
     """The reader rows in this state that have no newer row, and read what counts now."""
-    cycle = now.cycle
-    checked = {f["file_id"] for f in now.files if f["state"] == "checked"}
-    latest: dict[tuple[str, str | None], Row] = {}
-    for w in now.work:  # oldest first
-        given = w["input"]
-        if w["kind"] == "repo_review":
-            current = all(
-                given.get(k) == cycle[c]
-                for k, c in (("repo", "repo"), ("file_id", "source_file_id"),
-                             ("commit_sha", "commit_sha"), ("checklist", "checklist"))
-            )
-        elif w["kind"] == "log_check":
-            current = (given.get("user_agent"), given.get("checklist")) == (
-                now.validation["user_agent_product"], cycle["checklist"]
-            )
-        elif w["kind"] in ("match_evidence", "read_diagram"):
-            current = given.get("file_id") in checked and (
-                given.get("checklist") == cycle["checklist"]
-            )
-        else:
-            current = w["kind"] == "read_demo" and given.get("file_id") in checked
-        if current:
-            latest[w["kind"], given.get("file_id")] = w
-    return [w for w in latest.values() if w["state"] == state]
+    return [w for w in compared.newest_rows(now)
+            if w["state"] == state and w["kind"] in _READERS]
 
 
 def _missed(now: Snapshot, rows: list[Row]) -> list[tuple[Row, str, str]]:
@@ -402,7 +384,7 @@ _ANOTHER_WAY = (
 )
 # A pause without a warehouse lasts up to 21 minutes, and the owner may have none to start. So it
 # never holds the step: the owner is told, and goes on
-_WAREHOUSE = frozenset({"no_running_warehouse", "warehouse_not_running"})
+_WAREHOUSE = frozenset(compared.NO_WAREHOUSE)
 _LOGS_OR_ANOTHER_WAY = (
     "you", "Your logs were not searched, because no SQL warehouse is running. Start one, then"
     " check your logs, or show this item another way: {title}."
@@ -429,19 +411,16 @@ def _check_again(failed: list[Row], or_else: str = "") -> NextStepView:
     return _step("check_again", words=(why[0], why[1] + or_else) if why else None)
 
 
-_READS = ("file_id", "repo", "commit_sha", "user_agent", "checklist")
-
-
 def _given_up(now: Snapshot, work: Row, item_id: str) -> bool:
     """Whether the step goes on without this look at the item: no warehouse runs, or two tries in a
     row failed. The owner asked for the second one, and the check may never work."""
     if work["error_code"] in _WAREHOUSE:
         return True
     tries = 0
-    for w in reversed(now.work):  # newest first
+    for w in reversed(compared.live_rows(now)):  # newest first
         if (
             w["kind"] != work["kind"] or w["state"] == "cancelled"
-            or any(w["input"].get(k) != work["input"].get(k) for k in _READS)
+            or w["input"].get("file_id") != work["input"].get("file_id")
             or item_id not in (w["input"].get("item_ids") or ())
         ):
             continue
@@ -482,6 +461,17 @@ def _next_to_show(now: Snapshot, unproven: list[ItemResult], rows: list[Row]) ->
         "Every check that can show this item failed: {title}. What can help:"
         f" {', or '.join(dict.fromkeys(helps))}."
     )))
+
+
+def has_open_place(now: Snapshot) -> bool:
+    """A file seems to show a password or a token, and the partner said nothing about it (#510)."""
+    return bool(package.open_places(now))
+
+
+_LOOK_FIRST: Final = (
+    "you", "One of your files seems to show a password or a token. Look at it, then approve the"
+    " package.",
+)
 
 
 def _review(now: Snapshot) -> NextStepView:
@@ -572,7 +562,7 @@ def _asked_otherwise(now: Snapshot) -> NextStepView | None:
     comparison goes on, or waits to."""
     if any(w["kind"] in record.EVIDENCE_KINDS and (
         w["state"] in ("ready", "running") or w["state"] == "waiting" and w["error_code"]
-    ) for w in now.work):
+    ) for w in compared.live_rows(now)):
         return None
     items = len(compared.could_differ(now))
     return _step("check_again", words=("you", (
@@ -615,7 +605,8 @@ def _also_paused(now: Snapshot, step: NextStepView) -> NextStepView:
     rows = [w for w in _readers(now, "waiting")
             if w["error_code"] and w["kind"] in record.EVIDENCE_KINDS]
     if not rows or any(
-        w["state"] in ("ready", "running") and w["kind"] in record.EVIDENCE_KINDS for w in now.work
+        w["state"] in ("ready", "running") and w["kind"] in record.EVIDENCE_KINDS
+        for w in compared.live_rows(now)
     ):
         return step
     signed_out = any(w.get("waiting_for") == "owner" for w in rows)
@@ -648,14 +639,15 @@ def stage_and_next_step(
     for kind in ("demo", "diagram"):
         if not states.get(kind, set()) & {"received", "checked"}:
             return "show", _upload(now, kind)
+    work = compared.live_rows(now)
     # Work that waits for a time can wait for hours, so only this holds the owner up
     # Another try without a warehouse is over in seconds, and must not take away what is on the page
-    busy = {w["kind"] for w in now.work
+    busy = {w["kind"] for w in work
             if w["state"] in ("ready", "running") and w["error_code"] not in _WAREHOUSE}
     # Work that waits for a sign-in goes on only when the owner does something
-    signed_out = {w["kind"] for w in now.work if w.get("waiting_for") == "owner"}
+    signed_out = {w["kind"] for w in work if w.get("waiting_for") == "owner"}
     being_checked = {
-        w["input"].get("file_id"): w for w in now.work
+        w["input"].get("file_id"): w for w in work
         if w["kind"] == "check_file" and w["state"] in ("ready", "running", "waiting")
     }
     unchecked = [kind for kind in ("demo", "diagram") if "checked" not in states[kind]]
@@ -663,7 +655,7 @@ def stage_and_next_step(
         if not any(f["file_id"] in being_checked for f in now.files
                    if f["kind"] == kind and f["state"] == "received"):
             return "show", _check_again([
-                w for w in now.work if w["kind"] == "check_file" and w["state"] == "failed"
+                w for w in work if w["kind"] == "check_file" and w["state"] == "failed"
             ][-1:])
     if unchecked:
         if "check_file" in signed_out:
@@ -750,11 +742,12 @@ def stage_and_next_step(
         return "review", _also_paused(now, _step("wait_for_checks", words=_comparing(now)))
     if step := _looking_again(now):
         return "review", step
+    look = ("review", _step("review_package", words=_LOOK_FIRST)) if has_open_place(now) else None
     if package_approved:
-        return "send", _step("send_package")
+        return look or ("send", _step("send_package"))
     if step := _never_compared(now) or _asked_otherwise(now):
         return "review", step
-    return "review", _review(now)
+    return look or ("review", _review(now))
 
 
 def sent_path(now: Snapshot) -> str | None:
@@ -1027,6 +1020,9 @@ def _manifest_view(manifest: dict[str, Any]) -> PackageManifestView:
         questions=[
             PackageQuestionView(**q) for q in manifest["questions_copied_by_partner"]
         ] if "questions_copied_by_partner" in manifest else None,
+        not_real=[
+            PackageNotRealView(**r) for r in manifest["partner_says_not_real"]
+        ] if "partner_says_not_real" in manifest else None,
         pages=PackagePagesView(**manifest["pages"]) if "pages" in manifest else None,
         facts=[
             PackageFactView(fact_id=f["id"], value=f["value"], reason=f["reason"])
@@ -1413,6 +1409,16 @@ class ToldBody(_Body):
 
 class ApprovePackageBody(_Body):
     manifest_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class SeenSecretBody(_Body):
+    """One row of ``seen_secrets``, as it was shown, and what the partner says about it."""
+
+    file_id: str = Field(pattern=_ID)
+    start_s: int | None = Field(ge=0, le=2**31 - 1)
+    page: int | None = Field(ge=1, le=2**31 - 1)
+    kinds: list[Annotated[str, Field(max_length=64)]] = Field(min_length=1, max_length=50)
+    not_real: bool = Field(description="False takes it back")
 
 
 class SendPackageBody(_Body):
@@ -1923,7 +1929,9 @@ async def _package_view(db: DbTarget, validation_id: str, request: Request) -> P
             if changed or moved:
                 ended = PackageApprovalEndedView(
                     app_version=approved["app_version"], outbox_changed=moved,
-                    changes=[PackageChangeView(**change) for change in changed],
+                    changes=[
+                        PackageChangeView(**{"hides_secret": False, **change}) for change in changed
+                    ],
                 )
     settled = row if row is not None and state != "draft" else {}
     return PackageView(
@@ -1933,8 +1941,12 @@ async def _package_view(db: DbTarget, validation_id: str, request: Request) -> P
         can_send=now.can_send and now.is_open,
         stops=_stops(now),
         approval_ended=ended,
+        seen_secrets=None if state == "written" else [
+            SeenSecretView(**seen) for seen in package.seen_secrets(now)
+        ],
         pages=[PackagePageView(entry=name, html=page) for name, page in pages.items()]
         if (pages := package.pages_of(manifest)) is not None else None,
+        summary=package.summary_of(manifest),  # type: ignore[arg-type]
         approved_at=_at(settled.get("approved_at")),
         # On an approved row it is when a write began that did not end well
         written_at=_at(settled.get("written_at")) if state == "written" else None,
@@ -1942,9 +1954,12 @@ async def _package_view(db: DbTarget, validation_id: str, request: Request) -> P
     )
 
 
-async def _after_package(validation_id: str, event: str, request: Request) -> PackageView:
+async def _after_package(
+    validation_id: str, event: str, request: Request, **details: str
+) -> PackageView:
     await _changed(request, validation_id)
-    emit_security_audit(event, actor=_owner(request), details={"validation_id": validation_id})
+    emit_security_audit(
+        event, actor=_owner(request), details={"validation_id": validation_id, **details})
     async with request_db_connection(request) as conn:
         assert conn is not None
         return await _package_view(conn, validation_id, request)
@@ -1955,6 +1970,26 @@ async def get_package(validation_id: Id, request: Request) -> PackageView:
     async with request_db_connection(request) as conn:
         assert conn is not None
         return await _package_view(conn, validation_id, request)
+
+
+@router.put(
+    "/{validation_id}/package/seen-secret", response_model=PackageView,
+    dependencies=[Depends(_owned)],
+)
+async def answer_seen_secret(
+    validation_id: Id, body: SeenSecretBody, request: Request
+) -> PackageView:
+    """The partner looked at what reads like a token in a file, and says it is not a real one. The
+    package says that they did. For this file and this place only."""
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        await package.answer_seen(
+            conn, validation_id, **body.model_dump(), owner=_owner(request), **_deploy(request)
+        )
+    return await _after_package(
+        validation_id, "validation_seen_secret_answered", request, file_id=body.file_id,
+        answer="not_real" if body.not_real else "taken_back",
+    )
 
 
 @router.post(

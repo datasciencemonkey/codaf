@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:377b01ac4fcb19a26976392dca966c9596a7d19895caf351af1ff127b19b173b
+// shared/openapi.json sha256:dfd210ec83429982192b70acd53fe595837d9ed1fd065698440a72a17273e60f
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -6136,6 +6136,92 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/validations/{validation_id}/package/seen-secret": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["SeenSecretBody"];
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PackageView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/validations/{validation_id}/package/approve": {
         parameters: {
             query?: never;
@@ -7602,9 +7688,14 @@ export interface components {
             field: string;
             /**
              * By Update
-             * @description An update of the app added or dropped something in it, and no value is different. False: a value is different, whoever changed it
+             * @description An update of the app added or dropped something in it, and no value is different, or only what hides_secret says. False: a value is different, whoever changed it
              */
             by_update: boolean;
+            /**
+             * Hides Secret
+             * @description All that is different: the app now hides what looks like a token in its reader's words
+             */
+            hides_secret: boolean | null;
         };
         /** PackageEarlierItemView */
         PackageEarlierItemView: {
@@ -7856,6 +7947,11 @@ export interface components {
              * @description Questions from Databricks, as the partner copied them in. Null: there are none
              */
             questions: components["schemas"]["PackageQuestionView"][] | null;
+            /**
+             * Not Real
+             * @description partner_says_not_real in the manifest. Null: the partner said it of nothing
+             */
+            not_real: components["schemas"]["PackageNotRealView"][] | null;
             /** Facts */
             facts: components["schemas"]["PackageFactView"][];
             /** Items */
@@ -7876,6 +7972,30 @@ export interface components {
             start_s: number;
             /** End S */
             end_s: number | null;
+        };
+        /**
+         * PackageNotRealView
+         * @description Where a reader saw what looks like a password or a token, and the partner says that it is
+         *     not a real one. Never what it was.
+         */
+        PackageNotRealView: {
+            /** File Id */
+            file_id: string;
+            /**
+             * Start S
+             * @description The second of a clip
+             */
+            start_s: number | null;
+            /**
+             * Page
+             * @description On or near this page of a pdf
+             */
+            page: number | null;
+            /**
+             * Kinds
+             * @description What it looks like, by the app's names for it
+             */
+            kinds: string[];
         };
         /** PackagePageHashView */
         PackagePageHashView: {
@@ -7972,6 +8092,45 @@ export interface components {
              */
             answer: string | null;
         };
+        /** PackageSummaryLineView */
+        PackageSummaryLineView: {
+            /**
+             * Parts
+             * @description A sentence. Empty: only the list
+             */
+            parts: components["schemas"]["PackageSummaryPartView"][];
+            /**
+             * Under
+             * @description The list under it
+             */
+            under: components["schemas"]["PackageSummaryPartView"][][];
+            /**
+             * Fold
+             * @description The words on the fold that has the list. Null: no fold
+             */
+            fold: string | null;
+        };
+        /** PackageSummaryPartView */
+        PackageSummaryPartView: {
+            /** Text */
+            text: string;
+            /**
+             * Kind
+             * @description said: untrusted, the partner's words or the name of a file. Show it so that it cannot read as the app's words. name: from the checklist or the record
+             * @enum {string}
+             */
+            kind: "text" | "name" | "said" | "strong";
+        };
+        /**
+         * PackageSummaryRowView
+         * @description One row of the summary that is on top of the first page, word for word (#508).
+         */
+        PackageSummaryRowView: {
+            /** Title */
+            title: string;
+            /** Lines */
+            lines: components["schemas"]["PackageSummaryLineView"][];
+        };
         /**
          * PackageView
          * @description The package as it would be sent now.
@@ -7995,10 +8154,20 @@ export interface components {
             /** @description Only for a draft that the owner approved before it changed */
             approval_ended: components["schemas"]["PackageApprovalEndedView"] | null;
             /**
+             * Seen Secrets
+             * @description Places in the files that look like a password or a token. Null once sent
+             */
+            seen_secrets: components["schemas"]["SeenSecretView"][] | null;
+            /**
              * Pages
              * @description The pages a Databricks engineer reads, in the order to read them. Null: a package from before it had any, or one whose pages this version cannot make again
              */
             pages: components["schemas"]["PackagePageView"][] | null;
+            /**
+             * Summary
+             * @description What a Databricks engineer reads first: the summary on the first page, from the same manifest. Null: a package whose first page has none
+             */
+            summary: components["schemas"]["PackageSummaryRowView"][] | null;
             /** Approved At */
             approved_at: string | null;
             /** Written At */
@@ -8796,6 +8965,64 @@ export interface components {
             flow_id: string;
             /** Confirmation Code */
             confirmation_code: string;
+        };
+        /**
+         * SeenSecretBody
+         * @description One row of ``seen_secrets``, as it was shown, and what the partner says about it.
+         */
+        SeenSecretBody: {
+            /** File Id */
+            file_id: string;
+            /** Start S */
+            start_s: number | null;
+            /** Page */
+            page: number | null;
+            /** Kinds */
+            kinds: string[];
+            /**
+             * Not Real
+             * @description False takes it back
+             */
+            not_real: boolean;
+        };
+        /**
+         * SeenSecretView
+         * @description The same for each place that a reader wrote down, also one the partner did not answer yet.
+         *     Without the partner's word it stops the approval and the send.
+         */
+        SeenSecretView: {
+            /** File Id */
+            file_id: string;
+            /**
+             * Start S
+             * @description The second of a clip
+             */
+            start_s: number | null;
+            /**
+             * Page
+             * @description On or near this page of a pdf
+             */
+            page: number | null;
+            /**
+             * Kinds
+             * @description What it looks like, by the app's names for it
+             */
+            kinds: string[];
+            /**
+             * Name
+             * @description Untrusted: the file's name
+             */
+            name: string;
+            /**
+             * Looks Like
+             * @description The kinds in plain words, such as: a Databricks token
+             */
+            looks_like: string;
+            /**
+             * Not Real
+             * @description The partner looked, and says that it is not a real one
+             */
+            not_real: boolean;
         };
         /** SendPackageBody */
         SendPackageBody: {

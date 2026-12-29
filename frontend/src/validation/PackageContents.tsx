@@ -1,7 +1,7 @@
 import { Fragment, type ReactNode } from "react";
 import type { Fact, Manifest, Stop } from "../api/validations";
 import { Said } from "./parts";
-import { clock, EVIDENCE_FROM, EVIDENCE_SAYS, FILE_NAME, fromCheck, megabytes, nameText, NOT_A_FILE, STATUS, STOP, titlesOf, typeName } from "./words";
+import { clock, EVIDENCE_FROM, EVIDENCE_SAYS, FILE_NAME, fromCheck, looksLike, megabytes, nameText, NOT_A_FILE, placeIn, STATUS, STOP, titlesOf, typeName } from "./words";
 
 /** Every reason nothing can be sent yet, in words. A code this build does not know is left out. */
 export function Stops({ stops }: { stops: readonly string[] }) {
@@ -21,7 +21,7 @@ export type Part = "description" | "asked" | "files" | "points" | "facts" | "unc
 const partsOf = (m: Manifest): Record<Part, unknown> => ({
   description: [m.partner_name, m.product_name, m.track, m.expectations],
   asked: m.questions ?? [],
-  files: m.files,
+  files: [m.files, m.not_real ?? []],
   points: [m.points, m.left_out_points ?? []],
   facts: m.facts,
   uncompared: m.not_compared ?? [],
@@ -39,6 +39,8 @@ export function changedParts(before: Manifest, after: Manifest): Part[] {
 
 /** The parts that share one line while nothing in them changed. */
 const REST: readonly Part[] = ["description", "files", "facts", "told", "details"];
+/** Those that the summary names, so that they need no line of their own under it. */
+const NAMED: readonly Part[] = ["asked", "uncompared", "earlier", "points", "items", "withdrawn"];
 
 type SentPoint = Manifest["points"][number];
 
@@ -93,9 +95,10 @@ export const many = (n: number, one: string, more = `${one}s`) => `${n} ${n === 
 
 /**
  * What a package holds, in plain words, part by part. The pages below it say most of this again, so only what is missing is
- * open, and what changed. The line of each other part says what is in it (#512).
+ * open, and what changed. The line of each other part says what is in it (#512). `summed`: the summary stands above, and
+ * says that already.
  */
-export function PackageContents({ manifest: m, facts, changed = [] }: { manifest: Manifest; facts: readonly Fact[]; changed?: readonly Part[] }) {
+export function PackageContents({ manifest: m, facts, summed = false, changed = [] }: { manifest: Manifest; facts: readonly Fact[]; summed?: boolean; changed?: readonly Part[] }) {
   // Every file something came from is named, and one that is not sent with it is said to be missing
   const nameOf = (id: string) => {
     const gone = m.removed_files.find((f) => f.file_id === id);
@@ -117,143 +120,158 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
   const unanswered = asking.filter((q) => q.answer === null).length;
   const found = m.items.flatMap((i) => i.evidence);
   const size = m.files.reduce((sum, f) => sum + f.size_bytes, 0);
+  const askedPart = asking.length > 0 || changed.includes("asked") ? (
+    <Fold part="asked" title="Questions you copied in" count={asking.length === 0 ? "nothing now" : [many(asking.length, "question"), unanswered > 0 && `${unanswered} without an answer`].filter(Boolean).join(", ")} changed={changed}>
+      <p className="fp-val-note">From Databricks, as you got them. PartyFact has no link to Databricks, so the package calls them your copy.</p>
+      <ul className="fp-val-plain fp-val-copies">
+        {asking.map((q, i) => (
+          <li key={i}>
+            <p>{q.title ?? (q.item_id === null ? "Not about one item" : "An item that is no longer on the checklist")}<span className="fp-val-seen">Copied in after check {q.after_check}</span></p>
+            <Said by="copied">{nameText(q.words)}</Said>
+            {q.answer === null ? <p className="fp-val-note">You did not answer this in words.</p> : <Said by="partner">{q.answer}</Said>}
+          </li>
+        ))}
+      </ul>
+    </Fold>
+  ) : null;
+  const uncomparedPart = uncompared.length > 0 || changed.includes("uncompared") ? (
+    <Fold part="uncompared" title="What was not compared" count={uncompared.length === 0 ? "nothing now" : undefined} changed={changed} open={!summed}>
+      <p className="fp-val-note">This could speak for or against the items under it, but it was not compared with them.</p>
+      <ul className="fp-val-plain">
+        {uncompared.map((n) => (
+          <li key={`${n.source}:${n.file_id}:${n.why}`}>
+            <strong>{n.file_id ? nameOf(n.file_id) : NOT_A_FILE[n.source]}.</strong> {n.why}
+            <Titles titles={titlesOf(n.item_ids, m.items)} brief />
+          </li>
+        ))}
+      </ul>
+    </Fold>
+  ) : null;
+  const earlierPart = earlier.length > 0 || changed.includes("earlier") ? (
+    <Fold part="earlier" title="What spoke against an item before" count={earlier.length === 0 ? "nothing now" : many(new Set(earlier.flatMap((e) => e.items.map((i) => i.item_id))).size, "item")} changed={changed}>
+      <p className="fp-val-note">This spoke against the items under it, and no longer counts.</p>
+      <ul className="fp-val-plain">
+        {earlier.map((e, i) => (
+          <li key={i}>
+            <strong>{earlierName(e)}</strong>
+            {e.name && !m.files.some((f) => f.file_id === e.file_id) && " (not in this package)"}, in check {e.check_number}. {e.why}
+            <Titles titles={e.items.map((item) => `${item.title ?? "An item that is no longer on the checklist"}${item.must_pass ? " (must have)" : ""}${item.moments.length > 0 ? `, at ${timesOf(item.moments)}` : ""}`)} />
+          </li>
+        ))}
+      </ul>
+    </Fold>
+  ) : null;
+  const itemsPart = (
+    <Fold part="items" title="The checklist" count={`${many(m.items.length, "item")}, score ${m.score}`} changed={changed}>
+      <p className="fp-val-note">For each item: where the evidence came from and what it says. For a demo, also the times. Not the reasoning.</p>
+      <ul className="fp-val-plain">
+        {m.items.map((i) => (
+          <li key={i.item_id}>
+            {i.title}{i.must_pass && <strong> Must have</strong>}
+            <span className="fp-val-seen">{STATUS[i.status].word}</span>
+            {(i.unanswered ?? []).map((id) => <span className="fp-val-seen" key={id}>You did not answer: {questionOf(id)}</span>)}
+            {i.evidence.map((e, n) => (
+              <span className="fp-val-seen" key={n}>
+                {EVIDENCE_FROM[e.source]} {EVIDENCE_SAYS[e.answer]}{fromCheck(e.from_check)}
+                {e.file_id && ` (${nameOf(e.file_id)})`}
+                {e.moments.length > 0 && `, at ${timesOf(e.moments)}`}.
+              </span>
+            ))}
+          </li>
+        ))}
+      </ul>
+    </Fold>
+  );
+  const withdrawnPart = m.removed_files.length > 0 || changed.includes("withdrawn") ? (
+    <Fold part="withdrawn" title="Files you withdrew" count={many(m.removed_files.length, "name")} changed={changed}>
+      <p className="fp-val-note">Only their names and fingerprints are sent, not the files. They are listed because something in them spoke against an item.</p>
+      <ul className="fp-val-plain">{m.removed_files.map((f) => (
+        <li key={f.file_id}>
+          {nameText(f.name)} <span className="fp-val-note">{FILE_NAME[f.kind]}, {megabytes(f.size_bytes)}</span>
+          {(f.contradicted ?? []).length > 0 && (
+            <span className="fp-val-seen">It spoke against: {titlesOf(f.contradicted!, m.items).join(", ")}</span>
+          )}
+        </li>
+      ))}</ul>
+    </Fold>
+  ) : null;
+  const pointsPart = (
+    <Fold part="points" title="What your demo shows" changed={changed}
+      count={[many(m.points.length, "point"), edited.length > 0 && `${edited.length} reworded`, leftOut.length > asked && `${leftOut.length - asked} left out`, asked > 0 && `${asked} not answered`].filter(Boolean).join(", ")}
+    >
+      {(["agent", "partner", "either"] as const).map((author) => by(author).length > 0 && (
+        <Fragment key={author}>
+          {author === "either" && <p className="fp-val-note">We did not keep what we first wrote for these, so we cannot say if you changed the words.</p>}
+          <Said by={author}>
+            <ul className="fp-val-plain">
+              {by(author).map((p, i) => <li key={i}>{p.title}{p.detail && <span className="fp-val-seen">{p.detail}</span>}{at(p)}</li>)}
+            </ul>
+          </Said>
+        </Fragment>
+      ))}
+      {edited.length > 0 && (
+        <>
+          <p className="fp-val-note">You changed the words here. Databricks gets yours, and under them what we had written.</p>
+          <ul className="fp-val-plain fp-val-pairs">
+            {edited.map((p, i) => (
+              <li key={i}>
+                <Said by="partner"><p>{p.title}{p.detail && <span className="fp-val-seen">{p.detail}</span>}{at(p)}</p></Said>
+                <Said by="agent"><p className="fp-val-seen">{p.read_as}</p></Said>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {leftOut.length > 0 && (
+        <>
+          {LEFT_OUT.map(([answered, note]) => {
+            const some = leftOut.filter((p) => p.answered === answered);
+            return some.length > 0 && (
+              <Fragment key={String(answered)}>
+                <p className="fp-val-note">{note}</p>
+                {some.some((p) => p.read_as === null) && <p className="fp-val-note">For some we did not keep our own text, so the words can be ours or yours.</p>}
+                {[true, false].map((ours) => {
+                  const these = some.filter((p) => (p.read_as !== null) === ours);
+                  return these.length > 0 && (
+                    <Said by={ours ? "agent" : "either"} key={String(ours)}>
+                      <ul className="fp-val-plain">{these.map((p, i) => <li key={i}>{p.read_as ?? p.title}{at(p)}</li>)}</ul>
+                    </Said>
+                  );
+                })}
+              </Fragment>
+            );
+          })}
+        </>
+      )}
+    </Fold>
+  );
   return (
     <div className="fp-val-package">
       {found.length > 0 && found.every((e) => e.from_check !== null) && <p className="fp-val-note">In this check nothing was compared again: all evidence here was found by an earlier one. The package says so too.</p>}
-      {asking.length > 0 || changed.includes("asked") ? (
-        <Fold part="asked" title="Questions you copied in" count={asking.length === 0 ? "nothing now" : [many(asking.length, "question"), unanswered > 0 && `${unanswered} without an answer`].filter(Boolean).join(", ")} changed={changed}>
-          <p className="fp-val-note">From Databricks, as you got them. PartyFact has no link to Databricks, so the package calls them your copy.</p>
-          <ul className="fp-val-plain fp-val-copies">
-            {asking.map((q, i) => (
-              <li key={i}>
-                <p>{q.title ?? (q.item_id === null ? "Not about one item" : "An item that is no longer on the checklist")}<span className="fp-val-seen">Copied in after check {q.after_check}</span></p>
-                <Said by="copied">{nameText(q.words)}</Said>
-                {q.answer === null ? <p className="fp-val-note">You did not answer this in words.</p> : <Said by="partner">{q.answer}</Said>}
-              </li>
-            ))}
-          </ul>
-        </Fold>
-      ) : null}
-      {uncompared.length > 0 || changed.includes("uncompared") ? (
-        <Fold part="uncompared" title="What was not compared" count={uncompared.length === 0 ? "nothing now" : undefined} changed={changed} open>
-          <p className="fp-val-note">This could speak for or against the items under it, but it was not compared with them.</p>
-          <ul className="fp-val-plain">
-            {uncompared.map((n) => (
-              <li key={`${n.source}:${n.file_id}:${n.why}`}>
-                <strong>{n.file_id ? nameOf(n.file_id) : NOT_A_FILE[n.source]}.</strong> {n.why}
-                <Titles titles={titlesOf(n.item_ids, m.items)} brief />
-              </li>
-            ))}
-          </ul>
-        </Fold>
-      ) : null}
-      {earlier.length > 0 || changed.includes("earlier") ? (
-        <Fold part="earlier" title="What spoke against an item before" count={earlier.length === 0 ? "nothing now" : many(new Set(earlier.flatMap((e) => e.items.map((i) => i.item_id))).size, "item")} changed={changed}>
-          <p className="fp-val-note">This spoke against the items under it, and no longer counts.</p>
-          <ul className="fp-val-plain">
-            {earlier.map((e, i) => (
-              <li key={i}>
-                <strong>{earlierName(e)}</strong>
-                {e.name && !m.files.some((f) => f.file_id === e.file_id) && " (not in this package)"}, in check {e.check_number}. {e.why}
-                <Titles titles={e.items.map((item) => `${item.title ?? "An item that is no longer on the checklist"}${item.must_pass ? " (must have)" : ""}${item.moments.length > 0 ? `, at ${timesOf(item.moments)}` : ""}`)} />
-              </li>
-            ))}
-          </ul>
-        </Fold>
-      ) : null}
-      <Fold part="points" title="What your demo shows" changed={changed}
-        count={[many(m.points.length, "point"), edited.length > 0 && `${edited.length} reworded`, leftOut.length > asked && `${leftOut.length - asked} left out`, asked > 0 && `${asked} not answered`].filter(Boolean).join(", ")}
-      >
-        {(["agent", "partner", "either"] as const).map((author) => by(author).length > 0 && (
-          <Fragment key={author}>
-            {author === "either" && <p className="fp-val-note">We did not keep what we first wrote for these, so we cannot say if you changed the words.</p>}
-            <Said by={author}>
-              <ul className="fp-val-plain">
-                {by(author).map((p, i) => <li key={i}>{p.title}{p.detail && <span className="fp-val-seen">{p.detail}</span>}{at(p)}</li>)}
-              </ul>
-            </Said>
-          </Fragment>
-        ))}
-        {edited.length > 0 && (
-          <>
-            <p className="fp-val-note">You changed the words here. Databricks gets yours, and under them what we had written.</p>
-            <ul className="fp-val-plain fp-val-pairs">
-              {edited.map((p, i) => (
-                <li key={i}>
-                  <Said by="partner"><p>{p.title}{p.detail && <span className="fp-val-seen">{p.detail}</span>}{at(p)}</p></Said>
-                  <Said by="agent"><p className="fp-val-seen">{p.read_as}</p></Said>
-                </li>
-              ))}
-            </ul>
-          </>
-        )}
-        {leftOut.length > 0 && (
-          <>
-            {LEFT_OUT.map(([answered, note]) => {
-              const some = leftOut.filter((p) => p.answered === answered);
-              return some.length > 0 && (
-                <Fragment key={String(answered)}>
-                  <p className="fp-val-note">{note}</p>
-                  {some.some((p) => p.read_as === null) && <p className="fp-val-note">For some we did not keep our own text, so the words can be ours or yours.</p>}
-                  {[true, false].map((ours) => {
-                    const these = some.filter((p) => (p.read_as !== null) === ours);
-                    return these.length > 0 && (
-                      <Said by={ours ? "agent" : "either"} key={String(ours)}>
-                        <ul className="fp-val-plain">{these.map((p, i) => <li key={i}>{p.read_as ?? p.title}{at(p)}</li>)}</ul>
-                      </Said>
-                    );
-                  })}
-                </Fragment>
-              );
-            })}
-          </>
-        )}
-      </Fold>
-      <Fold part="items" title="The checklist" count={`${many(m.items.length, "item")}, score ${m.score}`} changed={changed}>
-        <p className="fp-val-note">For each item: where the evidence came from and what it says. For a demo, also the times. Not the reasoning.</p>
-        <ul className="fp-val-plain">
-          {m.items.map((i) => (
-            <li key={i.item_id}>
-              {i.title}{i.must_pass && <strong> Must have</strong>}
-              <span className="fp-val-seen">{STATUS[i.status].word}</span>
-              {(i.unanswered ?? []).map((id) => <span className="fp-val-seen" key={id}>You did not answer: {questionOf(id)}</span>)}
-              {i.evidence.map((e, n) => (
-                <span className="fp-val-seen" key={n}>
-                  {EVIDENCE_FROM[e.source]} {EVIDENCE_SAYS[e.answer]}{fromCheck(e.from_check)}
-                  {e.file_id && ` (${nameOf(e.file_id)})`}
-                  {e.moments.length > 0 && `, at ${timesOf(e.moments)}`}.
-                </span>
-              ))}
-            </li>
-          ))}
-        </ul>
-      </Fold>
-      {m.removed_files.length > 0 || changed.includes("withdrawn") ? (
-        <Fold part="withdrawn" title="Files you withdrew" count={many(m.removed_files.length, "name")} changed={changed}>
-          <p className="fp-val-note">Only their names and fingerprints are sent, not the files. They are listed because something in them spoke against an item.</p>
-          <ul className="fp-val-plain">{m.removed_files.map((f) => (
-            <li key={f.file_id}>
-              {nameText(f.name)} <span className="fp-val-note">{FILE_NAME[f.kind]}, {megabytes(f.size_bytes)}</span>
-              {(f.contradicted ?? []).length > 0 && (
-                <span className="fp-val-seen">It spoke against: {titlesOf(f.contradicted!, m.items).join(", ")}</span>
-              )}
-            </li>
-          ))}</ul>
-        </Fold>
-      ) : null}
+      {!summed && <>{askedPart}{uncomparedPart}{earlierPart}</>}
+      {!summed && pointsPart}
+      {!summed && <>{itemsPart}{withdrawnPart}</>}
       {/* The first page below has these words too, and none of them asks for a second look before the approval */}
-      <details className="fp-val-part" open={REST.some((p) => changed.includes(p)) || undefined}>
+      <details className="fp-val-part" open={(summed ? [...REST, ...NAMED] : REST).some((p) => changed.includes(p)) || undefined}>
         <summary>
-          <span className="fp-val-part-title">Your description, files and answers</span>
-          <span className="fp-val-part-count">{[byWord > 0 && `${many(byWord, "item")} by your word only`, told.length > byWord && `${many(told.length - byWord, byWord > 0 ? "more answer" : "answer")} in your words`, "technical details"].filter(Boolean).join(", ")}</span>
+          <span className="fp-val-part-title">{summed ? "Your checklist, files and answers" : "Your description, files and answers"}</span>
+          <span className="fp-val-part-count">{[summed && m.points.length > 0 && many(m.points.length, "demo point"), summed && edited.length > 0 && `${edited.length} reworded`, byWord > 0 && `${many(byWord, "item")} by your word only`, told.length > byWord && `${many(told.length - byWord, byWord > 0 ? "more item" : "item")} in your words`, "technical details"].filter(Boolean).join(", ")}</span>
         </summary>
         <div className="fp-val-part-body">
+          {summed && <>{askedPart}{uncomparedPart}{earlierPart}{pointsPart}{itemsPart}{withdrawnPart}</>}
           <Fold part="description" title="Your description" count={typeName(m.track)} changed={changed}>
             <p>{nameText(m.product_name)}, by {nameText(m.partner_name)}</p>
             <Said by="partner">{m.expectations}</Said>
           </Fold>
           <Fold part="files" title="Your files" count={`${many(m.files.length, "file")}, ${megabytes(size)}`} changed={changed}>
-            <ul className="fp-val-plain">{m.files.map((f) => <li key={f.file_id}>{nameText(f.name)} <span className="fp-val-note">{FILE_NAME[f.kind]}, {megabytes(f.size_bytes)}</span></li>)}</ul>
+            <ul className="fp-val-plain">{m.files.map((f) => (
+              <li key={f.file_id}>
+                {nameText(f.name)} <span className="fp-val-note">{FILE_NAME[f.kind]}, {megabytes(f.size_bytes)}</span>
+                {(m.not_real ?? []).filter((n) => n.file_id === f.file_id).map((n) => (
+                  <span className="fp-val-seen" key={`${n.start_s}:${n.page}`}>What{placeIn(n)} looks like {looksLike(n.kinds)}: you said that it is not a real one.</span>
+                ))}
+              </li>
+            ))}</ul>
           </Fold>
           <Fold part="facts" title="Your answers" count={many(m.facts.length, "answer")} changed={changed}>
             {m.facts.length === 0 ? <p className="fp-val-note">None. Every question counts as a yes.</p> : (

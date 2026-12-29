@@ -5,7 +5,7 @@ import type { Part } from "./PackageContents";
 const DETAILS = ["details", "Technical details"] as const;
 const PART: Readonly<Record<string, readonly [Part | null, string]>> = {
   expectations: ["description", "Your description"], partner_name: ["description", "Your description"], product_name: ["description", "Your description"],
-  track: ["description", "Your description"], files: ["files", "Your files"], points: ["points", "What your demo shows"], left_out_points: ["points", "What your demo shows"],
+  track: ["description", "Your description"], files: ["files", "Your files"], partner_says_not_real: ["files", "Your files"], points: ["points", "What your demo shows"], left_out_points: ["points", "What your demo shows"],
   facts: ["facts", "Your answers"], items: ["items", "The checklist"], score: ["items", "The checklist"], claims: ["told", "What you told us"],
   questions_copied_by_partner: ["asked", "Questions you copied in"],
   withdrawn_files: ["withdrawn", "Files you withdrew"], earlier_contradictions: ["earlier", "What spoke against an item before"],
@@ -24,13 +24,15 @@ export const partsSince = (ended: PackageView["approval_ended"]): Part[] =>
  * blamed for what the server knows that an update did.
  */
 export function ApprovalEnded({ ended, version }: { ended: Ended; version: string }) {
-  const names = (byUpdate: boolean) => [...new Set(ended.changes.filter((c) => c.by_update === byUpdate).map((c) => partOf(c.field)[1]))];
+  const names = (byUpdate: boolean) => [...new Set(ended.changes.filter((c) => c.by_update === byUpdate && !c.hides_secret).map((c) => partOf(c.field)[1]))];
+  const hidden = [...new Set(ended.changes.filter((c) => c.hides_secret).map((c) => partOf(c.field)[1]))];
   const [updated, other] = [names(true), names(false)];
   return (
     <div className="fp-val-ended" role="status">
       <p>You approved this package before, and it was not sent. {ended.changes.length > 0 ? "It is different now, so it" : "It"} needs your approval again.</p>
       {ended.outbox_changed && <p className="fp-val-note">The volume for approved packages is another one now, and the last try to send may have left the package in the old one.{ended.changes.length === 0 && " What is in the package is the same."}</p>}
       {updated.length > 0 && <p className="fp-val-note">An update of the app changed what these parts hold. You changed nothing there: {updated.join(", ")}.</p>}
+      {hidden.length > 0 && <p className="fp-val-note">The app now hides what looks like a password or a token in the words it had written itself, under {hidden.join(", ")}. You changed nothing there.</p>}
       {other.length > 0 && (
         <p className="fp-val-note">
           Not as you approved it: {other.join(", ")}.

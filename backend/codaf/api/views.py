@@ -1603,6 +1603,25 @@ class PackageQuestionView(View):
     answer: str | None = Field(description="The partner's own words. Null: they gave none")
 
 
+class PackageNotRealView(View):
+    """Where a reader saw what looks like a password or a token, and the partner says that it is
+    not a real one. Never what it was."""
+
+    file_id: str
+    start_s: int | None = Field(description="The second of a clip")
+    page: int | None = Field(description="On or near this page of a pdf")
+    kinds: list[str] = Field(description="What it looks like, by the app's names for it")
+
+
+class SeenSecretView(PackageNotRealView):
+    """The same for each place that a reader wrote down, also one the partner did not answer yet.
+    Without the partner's word it stops the approval and the send."""
+
+    name: str = Field(description="Untrusted: the file's name")
+    looks_like: str = Field(description="The kinds in plain words, such as: a Databricks token")
+    not_real: bool = Field(description="The partner looked, and says that it is not a real one")
+
+
 class PackagePageHashView(View):
     entry: str = Field(description="Its name inside the zip")
     sha256: str
@@ -1651,6 +1670,9 @@ class PackageManifestView(View):
     questions: list[PackageQuestionView] | None = Field(
         description="Questions from Databricks, as the partner copied them in. Null: there are none"
     )
+    not_real: list[PackageNotRealView] | None = Field(
+        description="partner_says_not_real in the manifest. Null: the partner said it of nothing"
+    )
     facts: list[PackageFactView]
     items: list[PackageItemView]
     pages: PackagePagesView | None = Field(description="Null: a package from before it had any")
@@ -1665,7 +1687,12 @@ class PackageChangeView(View):
     field: str = Field(description="A field at the top of manifest.json, by its name there")
     by_update: bool = Field(
         description="An update of the app added or dropped something in it, and no value is"
-        " different. False: a value is different, whoever changed it"
+        " different, or only what hides_secret says. False: a value is different, whoever"
+        " changed it"
+    )
+    hides_secret: bool | None = Field(
+        description="All that is different: the app now hides what looks like a token in its"
+        " reader's words"
     )
 
 
@@ -1690,6 +1717,27 @@ class PackagePageView(View):
     )
 
 
+class PackageSummaryPartView(View):
+    text: str
+    kind: Literal["text", "name", "said", "strong"] = Field(
+        description="said: untrusted, the partner's words or the name of a file. Show it so that it"
+        " cannot read as the app's words. name: from the checklist or the record"
+    )
+
+
+class PackageSummaryLineView(View):
+    parts: list[PackageSummaryPartView] = Field(description="A sentence. Empty: only the list")
+    under: list[list[PackageSummaryPartView]] = Field(description="The list under it")
+    fold: str | None = Field(description="The words on the fold that has the list. Null: no fold")
+
+
+class PackageSummaryRowView(View):
+    """One row of the summary that is on top of the first page, word for word (#508)."""
+
+    title: str
+    lines: list[PackageSummaryLineView]
+
+
 class PackageView(View):
     """The package as it would be sent now."""
 
@@ -1701,9 +1749,16 @@ class PackageView(View):
     approval_ended: PackageApprovalEndedView | None = Field(
         description="Only for a draft that the owner approved before it changed"
     )
+    seen_secrets: list[SeenSecretView] | None = Field(
+        description="Places in the files that look like a password or a token. Null once sent"
+    )
     pages: list[PackagePageView] | None = Field(
         description="The pages a Databricks engineer reads, in the order to read them. Null: a"
         " package from before it had any, or one whose pages this version cannot make again"
+    )
+    summary: list[PackageSummaryRowView] | None = Field(
+        description="What a Databricks engineer reads first: the summary on the first page, from"
+        " the same manifest. Null: a package whose first page has none"
     )
     approved_at: str | None
     written_at: str | None
