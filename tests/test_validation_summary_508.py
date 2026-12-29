@@ -179,13 +179,13 @@ async def test_an_honest_strong_package_has_a_short_calm_summary(pool: Any) -> N
     vid = await strong(pool)
     assert (await _snap(pool, vid)).score.shown == 100
     said = _said((await _manifest(pool, vid))[0])
-    assert list(said) == [TOGETHER, NOT_COMPARED, PAPER, "The checklist", OFF]
+    # Its setup documents are the proof that is asked for, so there is no row about paper (#568).
+    assert list(said) == [TOGETHER, NOT_COMPARED, "The checklist", OFF]
     assert said[TOGETHER].splitlines() == [
-        "The partner said nothing about these, and the app found nothing that shows them: Metadata"
-        " use follows the Acceptable Use Policy",
+        "The partner has not said yes to these, and the app found nothing that shows them:"
+        " Metadata use follows the Acceptable Use Policy",
         "Every other item has each kind of proof that is asked for, as the app counts it, or was"
         " taken off by a No."]
-    assert said[PAPER] == "None."  # its setup documents are the proof that is asked for
     assert said["The checklist"] == "connected_isv@1 is a draft. Its items can still change."
     assert said[OFF].startswith(
         "25, with nothing about them in the evidence. The partner's reason for each:"
@@ -200,7 +200,7 @@ async def test_a_weak_honest_package_names_what_is_open(pool: Any) -> None:  # n
     assert said[TOGETHER].splitlines()[:2] == [
         "There is only the partner's word for: Works without admin rights Must have. The partner"
         " says: <It needs only MODIFY.>. The app saw nothing that shows it",
-        "The partner said nothing about these, and the app found nothing that shows them:"
+        "The partner has not said yes to these, and the app found nothing that shows them:"
         " Unattended work signs in with OAuth Must have / A guided setup Must have / Metadata use"
         " follows the Acceptable Use Policy"]
     assert said[BEFORE] == (

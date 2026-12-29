@@ -111,8 +111,8 @@ async def test_a_file_removed_by_mistake_is_told_of_calmly(
     assert manifest["earlier_contradictions"] == manifest["withdrawn_files"] == []
     said = _said(manifest)
     assert BEFORE not in said and said[TOGETHER].startswith(
-        "Something speaks against: People sign in with OAuth Must have. The partner said nothing"
-        " about it. The app saw: Demo: <demo1.bin>")
+        "Something speaks against: People sign in with OAuth Must have. The partner has not said"
+        " yes to it. The app saw: Demo: <demo1.bin>")
     assert "Document: <sign-in.pdf>, which speaks against it" in said[TOGETHER]
 
 

@@ -2618,6 +2618,9 @@ def _what_to_record_comes_first(page: Any, pg_dsn: str, shot: Callable[[str], No
         gone = [row[0] for row in db.execute(cycles)]
         db.execute("DELETE FROM codaf.validation_facts WHERE cycle_id = ANY(%s)", (gone,))
         db.execute("DELETE FROM codaf.validation_cycles WHERE cycle_id = ANY(%s)", (gone,))
+        db.execute("DELETE FROM codaf.validation_interviews USING codaf.validations v"
+                   " WHERE v.validation_id = validation_interviews.validation_id"
+                   " AND v.product_name = 'Second'")
         db.execute("DELETE FROM codaf.validations WHERE product_name = 'Second'")
     page.goto(before)
 

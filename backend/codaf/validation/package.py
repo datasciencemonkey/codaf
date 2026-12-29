@@ -49,7 +49,7 @@ import psycopg
 from psycopg_pool import AsyncConnectionPool
 
 from codaf import __version__
-from codaf.validation import compared, readable, record, volumes
+from codaf.validation import compared, interview_store, readable, record, volumes
 from codaf.validation.checklist import load_ref
 from codaf.validation.file_checks import (
     SECRET_WORDS,
@@ -423,6 +423,9 @@ def build_manifest(
     evidence, claims = _evidence(snapshot)
     files = shareable_files(snapshot)
     included = {f["file_id"] for f in files}
+    # Not in a package that was approved before there was a place for it on the page
+    in_the_demo = {} if layout in readable.LAYOUTS and layout < readable.FIRST_WITH_NO_AND_DEMO \
+        else interview_store.against_a_no(snapshot)
     # The clips that the confirmed points are from: also one that was withdrawn, or is not known
     spoken_for = {
         record.clip_of(p) for p in snapshot.points
@@ -479,7 +482,11 @@ def build_manifest(
             and (p["file_id"] in included or record.clip_of(p) in spoken_for)
         ],
         "facts": [
-            {"id": fact_id, "value": f["value"], "reason": None if f["value"] else f["reason"]}
+            {"id": fact_id, "value": f["value"], "reason": None if f["value"] else f["reason"],
+             # Where the demo seems to show what the partner says no to (#568). Their answer
+             # stands, and it costs no points
+             **({"file_id": seen[0], "start_s": seen[1]}
+                if (seen := in_the_demo.get(fact_id)) else {})}
             for fact_id, f in sorted(snapshot.facts.items())
         ],
         "items": [
