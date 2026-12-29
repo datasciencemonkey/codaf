@@ -81,19 +81,20 @@ async def _measure(name: str) -> dict[str, Any]:
     calls = asyncio.Semaphore(4)
     done = await asyncio.gather(*(_once(row, calls) for row in SETS[name]["talks"]))
     called = sorted(d["seconds"] for d in done if "seconds" in d)
-    wrong = [d for d in done if d["both" if SETS[name]["kind"] == "corrected" else "code"]
-             and (SETS[name]["kind"] == "corrected" or not d["both"])]
+    corrected = SETS[name]["kind"] == "corrected"
+    wrong = [d for d in done if (d["both"] if corrected else d["code"] and not d["both"])]
     print(f"\n{name}: {len(done)} talks, on the list after the fixed code"
           f" {sum(d['code'] for d in done)}, after both {sum(d['both'] for d in done)};"
-          f" {len(called)} calls, {sum(d.get('failed', False) for d in done)} without an answer,"
-          f" median {statistics.median(called):.1f} s, p95 {called[int(len(called) * .95)]:.1f} s,"
-          f" longest {called[-1]:.1f} s")
+          f" {len(called)} calls, {sum(d.get('failed', False) for d in done)} without an answer")
+    if called:
+        print(f"  median {statistics.median(called):.1f} s, p95"
+              f" {called[int(len(called) * .95)]:.1f} s, longest {called[-1]:.1f} s")
     print("  other lines doubted:", dict(Counter(f for d in done for f in d.get("others", ()))))
     for d in done:
         if d.get("others"):
             print("  other:", d["others"], [d["row"]["no"], *d["row"].get("then", ())])
     for d in wrong:
-        print("  MISSED:" if SETS[name]["kind"] == "corrected" else "  TAKEN OFF:",
+        print("  MISSED:" if corrected else "  TAKEN OFF:",
               d["row"]["fact"], [d["row"]["no"], *d["row"].get("then", ())],
               "(no answer)" if d["failed"] else "")
     return {"talks": len(done), "wrong": len(wrong)}

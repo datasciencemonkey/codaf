@@ -101,8 +101,8 @@ async def test_no_usable_answer_is_no_second_look(
 
 async def test_it_does_not_wait_for_ever(monkeypatch: pytest.MonkeyPatch) -> None:
     async def slow(request: httpx.Request) -> httpx.Response:
-        await asyncio.sleep(5)
-        return httpx.Response(500)
+        await asyncio.sleep(0.5)
+        return httpx.Response(200, json={"choices": [{"message": {"content": _reply()}}]})
 
     monkeypatch.setattr(interview_reader, "SECONDS", 0.01)
     talk = _talk()
