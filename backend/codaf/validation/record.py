@@ -94,6 +94,8 @@ class Snapshot:
     questions: Sequence[Row] = ()
     # Where the partner says that what looks like a token in a file is not a real one (#510)
     not_real: Sequence[Row] = ()
+    # Earlier descriptions (``sha256``), and what a judge said of changes from each (#514)
+    wordings: Sequence[Row] = ()
     # What readers wrote about its files, in any check (``_texts_read``). Only once it can be sent
     read_in_files: Sequence[Row] = ()
 
@@ -623,6 +625,10 @@ async def _carry_answers(
             evidence["asked_with"] = compared.asked_the_same(
                 asked, compared.asked_with(before, source, subject),
                 compared.asked_with(after, source, copy))
+            if said := evidence.get("said"):
+                evidence["said"] = compared.said_the_same(
+                    said, compared.said_with(before, source, subject),
+                    compared.said_with(after, source, copy))
         await conn.execute(
             "INSERT INTO codaf.validation_observations (observation_key, cycle_id, team_id,"
             " launched_by, factory_id, item_id, source, subject, observation, work_id, evidence,"
@@ -873,6 +879,7 @@ async def confirm_track(db: DbTarget, validation_id: str, track: str, *, owner: 
                 (cycle_id, [f.id for f in checklist.facts]),
             )
             await _bring_back(conn, validation, cycle_id, track)
+            await _forget_wordings(conn, validation_id)
             await create_work_for(conn, "track_confirmed", cycle_id=cycle_id)
             return cycle_id
     except psycopg.errors.UniqueViolation:
@@ -884,13 +891,78 @@ async def confirm_expectations(
 ) -> None:
     text = _text("expectations", text, 8000)
     async with _tx(db) as conn:
-        _, cycle = await _lock_open(conn, validation_id, owner)
+        validation, cycle = await _lock_open(conn, validation_id, owner)
+        before = validation["expectations"]
+        if before is not None and compared.text_key(before) != compared.text_key(text):
+            await conn.execute(  # the judge needs it later (#514)
+                "INSERT INTO codaf.validation_wordings (validation_id, team_id, launched_by,"
+                " factory_id, sha256, words) SELECT validation_id, team_id, launched_by,"
+                " factory_id, %s, expectations FROM codaf.validations WHERE validation_id = %s"
+                " ON CONFLICT (validation_id, sha256) DO UPDATE SET words = EXCLUDED.words",
+                (compared.text_key(before), validation_id),
+            )
         await conn.execute(
             "UPDATE codaf.validations SET expectations = %s, expectations_confirmed_at = NOW()"
             " WHERE validation_id = %s",
             (text, validation_id),
         )
+        await _forget_wordings(conn, validation_id)
         await create_work_for(conn, "expectations_confirmed", cycle_id=cycle["cycle_id"])
+
+
+async def replaced_descriptions(
+    db: DbTarget, validation_id: str, keys: Sequence[str], *, owner: str
+) -> dict[str, str]:
+    """The texts of these keys (``compared.text_key``), as far as they were kept."""
+    async with _tx(db) as conn:
+        await _lock(conn, validation_id, owner)
+        found = await _all(
+            conn, "SELECT sha256, words FROM codaf.validation_wordings WHERE validation_id = %s"
+            " AND sha256 = ANY(%s) AND words <> ''", validation_id, list(keys))
+    return {w["sha256"]: w["words"] for w in found}
+
+
+async def keep_verdict(
+    db: DbTarget, validation_id: str, before: str, after: str, verdict: str, *, owner: str
+) -> None:
+    """What the judge said of the change from the text with the key ``before`` to the text
+    ``after``. The first one stays, and there are ``MAX_VERDICTS`` for one text, so saving again
+    is no way to another answer."""
+    async with _tx(db) as conn:
+        await _lock(conn, validation_id, owner)
+        kept = await _one(
+            conn, "SELECT verdicts FROM codaf.validation_wordings WHERE validation_id = %s"
+            " AND sha256 = %s", validation_id, before)
+        if kept is None or compared.verdicts_given(kept["verdicts"]) >= compared.MAX_VERDICTS:
+            return
+        await conn.execute(
+            "UPDATE codaf.validation_wordings SET verdicts = %s || verdicts"
+            " WHERE validation_id = %s AND sha256 = %s",
+            (Jsonb({compared.verdict_key(after): verdict}), validation_id, before),
+        )
+
+
+async def _forget_wordings(conn: psycopg.AsyncConnection, validation_id: str) -> None:
+    """Delete the earlier descriptions that no answer that counts was given with. The partner may
+    have had a reason to take one out. The verdicts on it stay, with hashes only, or the same text
+    would get new tries. Call it last wherever an answer can stop counting; if such an answer
+    counts again one day and has no verdict, it is compared again."""
+    if await _one(
+        conn, "SELECT 1 FROM codaf.validation_wordings WHERE validation_id = %s AND words <> ''"
+        " LIMIT 1", validation_id,
+    ) is None:
+        return
+    validation = await _one(
+        conn, "SELECT * FROM codaf.validations WHERE validation_id = %s", validation_id)
+    assert validation is not None
+    now = (await _snapshots(conn, [validation], evidence=False))[0]
+    unused = (validation_id, sorted(compared.texts_in_use(now)))
+    await conn.execute(
+        "DELETE FROM codaf.validation_wordings WHERE validation_id = %s"
+        " AND NOT sha256 = ANY(%s) AND verdicts = '{}'", unused)
+    await conn.execute(
+        "UPDATE codaf.validation_wordings SET words = '' WHERE validation_id = %s"
+        " AND NOT sha256 = ANY(%s)", unused)
 
 
 async def set_user_agent(db: DbTarget, validation_id: str, product: str, *, owner: str) -> None:
@@ -989,6 +1061,7 @@ async def set_source(
             (repo, commit_sha, file_id, cycle_id),
         )
         await _cancel(conn, cycle_id, kinds=("repo_review",))
+        await _forget_wordings(conn, validation_id)
         await create_work_for(conn, "source_set", cycle_id=cycle_id)
         return True
 
@@ -1130,6 +1203,7 @@ async def remove_file(db: DbTarget, validation_id: str, file_id: str, *, owner: 
             " WHERE file_id = %s AND state = 'proposed'",
             (file_id,),
         )
+        await _forget_wordings(conn, validation_id)
         await create_work_for(conn, "file_removed", cycle_id=cycle_id, file_id=file_id)
 
 
@@ -1450,6 +1524,7 @@ async def _snapshots(
         " observed_at, CASE WHEN %s THEN evidence ELSE"
         " jsonb_build_object('user_agent', evidence -> 'user_agent',"
         " 'asked_with', evidence -> 'asked_with', 'from_check', evidence -> 'from_check',"
+        " 'said', evidence -> 'said',"
         " 'code_of', evidence -> 'code_of', 'ask_again', evidence -> 'ask_again') END AS evidence"
         " FROM codaf.validation_observations WHERE cycle_id = ANY(%s) ORDER BY observation_id",
         evidence, cycle_ids,
@@ -1485,6 +1560,12 @@ async def _snapshots(
         " ORDER BY sha256, start_s NULLS FIRST, page NULLS FIRST",
         ids,
     )
+    wordings = await by(
+        "validation_id",
+        "SELECT validation_id, sha256, verdicts FROM codaf.validation_wordings"
+        " WHERE validation_id = ANY(%s)",
+        ids,
+    )
     found = [
         _snapshot(
             v, c, facts.get(c["cycle_id"], []), files.get(c["cycle_id"], []),
@@ -1492,7 +1573,7 @@ async def _snapshots(
             work.get(c["cycle_id"], []), alerts.get(v["validation_id"], []),
             next(iter(packages.get(c["cycle_id"], [])), None),
             earlier.get(v["validation_id"], []), questions.get(c["cycle_id"], []),
-            not_real.get(v["validation_id"], []),
+            not_real.get(v["validation_id"], []), wordings.get(v["validation_id"], []),
         )
         for v in validations
         if (c := cycles.get(v["validation_id"])) is not None
@@ -1550,6 +1631,7 @@ def _snapshot(
     earlier: Sequence[Row] = (),
     questions: Sequence[Row] = (),
     not_real: Sequence[Row] = (),
+    wordings: Sequence[Row] = (),
 ) -> Snapshot:
     checklist, sha256 = load_ref(cycle["checklist"]) if cycle["checklist"] else (None, None)
     checked = [f for f in files if f["state"] == "checked"]
@@ -1578,7 +1660,9 @@ def _snapshot(
         observations=observations, work=work, alerts=alerts, package=package,
         basis=basis, results=results, score=score(results), can_send=sendable, stops=stops,
         earlier=earlier, questions=questions, not_real=not_real,
+        wordings=wordings,
     )
+    now = compared.with_known_words(now)
     if compared.unfinished(now):
         now = replace(now, can_send=False, stops=[*stops, "still_checking"])
     return now
@@ -2062,6 +2146,7 @@ async def open_renewal(db: DbTarget, validation_id: str) -> str | None:
             conn, validation, previous, origin="renewal", checklist=checklist.ref,
             checklist_sha256=sha256,
         )
+        await _forget_wordings(conn, validation_id)
         await raise_alert(conn, cycle_id, "renewal_started")
         await create_work_for(conn, "cycle_copied", cycle_id=cycle_id)
         return cycle_id
@@ -2222,6 +2307,10 @@ async def add_observation(
             (key, item_id, source, subject,
              observation, work_id, Jsonb(dict(evidence)), cycle_id),
         )
+        if done.rowcount and (of := await _one(
+            conn, "SELECT validation_id FROM codaf.validation_cycles WHERE cycle_id = %s", cycle_id
+        )):
+            await _forget_wordings(conn, of["validation_id"])
         return done.rowcount == 1
 
 
@@ -2264,6 +2353,7 @@ async def resolve_commit(db: DbTarget, work_id: str, commit_sha: str) -> str | N
             "UPDATE codaf.validation_cycles SET commit_sha = %s WHERE cycle_id = %s",
             (commit_sha, cycle["cycle_id"]),
         )
+        await _forget_wordings(conn, cycle["validation_id"])
         # The row now stands for this commit, so asking again while it runs is no second review
         source = _source_input({**cycle, "commit_sha": commit_sha})
         try:

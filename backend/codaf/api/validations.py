@@ -101,7 +101,7 @@ from codaf.api.views import (
 from codaf.db.pool import DbTarget, request_db_connection
 from codaf.observability import emit_security_audit
 from codaf.tasks import stop_tasks
-from codaf.validation import compared, log_checks, package, record, volumes
+from codaf.validation import compared, log_checks, package, record, rewording, volumes
 from codaf.validation.file_checks import MAX_BYTES, MAX_DEMO_SECONDS, secret_in
 from codaf.validation.gateway import AuthExpired, GatewayError, TemporaryFailure
 from codaf.validation.log_checks import USER_AGENT_HELP
@@ -1062,6 +1062,7 @@ def _manifest_view(manifest: dict[str, Any]) -> PackageManifestView:
                     PackageEvidenceView(
                         source=e["source"], answer=e["observation"], file_id=e.get("file_id"),
                         moments=e.get("moments", []), from_check=e.get("from_check"),
+                        found_before_rewording=e.get("found_before_rewording"),
                     )
                     for e in i["evidence"]
                 ],
@@ -1775,7 +1776,21 @@ async def mark_alert_seen(
 async def confirm_expectations(
     validation_id: Id, body: ExpectationsBody, request: Request
 ) -> ValidationView:
-    return await _write(request, record.confirm_expectations, validation_id, body.text)
+    """A small change keeps the answers that are settled (#514). The judge can take some seconds, so
+    the text is saved and told before that, and told again if there is a verdict."""
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        await record.confirm_expectations(conn, validation_id, body.text, owner=_owner(request))
+    _wake_runner(request, "the owner changed something")
+    await _changed(request, validation_id)
+    if await rewording.judge_saved(
+        partial(request_db_connection, request), validation_id, owner=_owner(request),
+        ask=partial(rewording.judge, **_access(request)),
+    ):
+        await _changed(request, validation_id)
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        return await _view(conn, validation_id, request)
 
 
 @router.put("/{validation_id}/track", response_model=ValidationView)
