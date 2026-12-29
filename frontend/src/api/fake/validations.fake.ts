@@ -1,4 +1,4 @@
-import type { ChecklistItem, CopiedQuestion, Evidence, Fact, FileKind, Manifest, NextStep, PackageView, Point, ValidationFile, ValidationSettings, ValidationSummary, ValidationView } from "../validations";
+import type { ChecklistItem, CopiedQuestion, Evidence, Fact, FileKind, Manifest, NextStep, PackageView, Point, SeenSecret, ValidationFile, ValidationSettings, ValidationSummary, ValidationView } from "../validations";
 import { sha256Bytes } from "./sha256.fake";
 import { CONNECTED_FACTS, CONNECTED_ITEMS, type FakeItem } from "./checklist.fake";
 
@@ -54,6 +54,8 @@ export interface FakeValidation {
   /** What the server says once an approval no longer counts (#485). */
   ended?: PackageView["approval_ended"];
   leftover: string | null;
+  /** What a reader wrote down that looks like a token, and what the partner said about it (#510). */
+  seen?: SeenSecret[];
 }
 
 export interface ValidationsWorld {
@@ -321,6 +323,11 @@ function takeAway(v: FakeValidation, why: string, gone: (e: Evidence) => boolean
   v.evidence = Object.fromEntries(Object.entries(v.evidence).map(([id, all]) => [id, all.filter((e) => !gone(e))]));
 }
 
+/** `package.seen_secrets`: only of files that are in the package. */
+const seenIn = (v: FakeValidation) => (v.seen ?? []).filter((s) => v.files.some((f) => f.file_id === s.file_id && f.state === "checked"));
+const refuseSeen = (v: FakeValidation) =>
+  seenIn(v).some((s) => !s.not_real) ? refuse(409, "secret_found", "Your file shows what looks like a token, so this package cannot be approved or sent.") : null;
+
 /** `package.build_manifest`, as the screen gets it. */
 function manifestOf(v: FakeValidation, view: ValidationView): Manifest {
   const gone = (id: string | null) => v.files.some((f) => f.file_id === id && f.state === "removed");
@@ -339,6 +346,7 @@ function manifestOf(v: FakeValidation, view: ValidationView): Manifest {
         title: read_as === null ? title : null, read_as, answered: true, file_id: gone(file_id) ? null : file_id, clip_withdrawn: gone(file_id), start_s,
       })),
     questions: v.questions.length ? v.questions.map(({ question_id: _, ...q }) => q) : null,
+    not_real: seenIn(v).some((s) => s.not_real) ? seenIn(v).filter((s) => s.not_real).map(({ file_id, start_s, page, kinds }) => ({ file_id, start_s, page, kinds })) : null,
     facts: Object.entries(v.facts).map(([fact_id, f]) => ({ fact_id, value: f.value, reason: f.value ? null : f.reason })),
     items: view.items.map((i) => ({
       item_id: i.item_id, title: i.title, must_pass: i.must_pass, status: i.status, claim: i.evidence.find((e) => e.source === "partner")?.words ?? null,
@@ -373,7 +381,7 @@ function packageView(v: FakeValidation): PackageView {
   return {
     state: approved ? "approved" : "draft", manifest, manifest_sha256: sha, can_send: view.can_send, stops: view.stops,
     approved_at: approved ? AT : null, written_at: null, package_path: null,
-    approval_ended: approved ? null : v.ended ?? null, pages: pagesOf(manifest),
+    approval_ended: approved ? null : v.ended ?? null, pages: pagesOf(manifest), seen_secrets: seenIn(v),
   };
 }
 const isApproved = (v: FakeValidation, sha: string) => v.approved === sha;
@@ -667,10 +675,19 @@ export function validationRoutes(world: ValidationsWorld, changed: (id: string) 
       const v = world.list.find((x) => x.id === decodeURIComponent(m[1]));
       return !v ? GONE : world.soon ? SOON : { status: 200, body: packageView(v) };
     }],
+    ["PUT", on("/package/seen-secret"), write((v, _m, body) => {
+      const here = (s: SeenSecret) => s.file_id === body.file_id && s.start_s === body.start_s && s.page === body.page;
+      if (!seenIn(v).some(here)) return GONE;
+      v.seen = v.seen!.map((s) => (here(s) ? { ...s, not_real: body.not_real === true } : s));
+      changed(v.id);
+      return { status: 200, body: packageView(v) };
+    })],
     ["POST", on("/package/approve"), write((v, _m, body) => {
       const now = packageView(v);
       if (now.manifest_sha256 !== body.manifest_sha256)
         return refuse(409, "package_changed", "Something changed since the package was approved. Review it and approve it again.");
+      const secret = refuseSeen(v);
+      if (secret) return secret;
       v.approved = now.manifest_sha256;
       changed(v.id);
       return { status: 200, body: packageView(v) };
@@ -686,8 +703,10 @@ export function validationRoutes(world: ValidationsWorld, changed: (id: string) 
       if (!told && now.manifest_sha256 !== body.manifest_sha256)
         return refuse(409, "package_changed", "Something changed since the package was approved. Review it and approve it again.");
       if (!told && now.state !== "approved") return refuse(409, "not_approved", "Review the package and approve it before you send it.");
+      const secret = told ? null : refuseSeen(v);
+      if (secret) return secret;
       if (!told || told.anyway) {
-        v.sent = { ...now, state: "written", can_send: false, stops: ["already_sent"], written_at: AT, package_path: outboxPath(v) };
+        v.sent = { ...now, seen_secrets: null, state: "written", can_send: false, stops: ["already_sent"], written_at: AT, package_path: outboxPath(v) };
         v.sentAt = AT;
         v.lastSent = v.cycle;
         changed(v.id);

@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:621076502c94dd096f14d84d3b0bb5c6287e0971cf0757ee3c3ffb2334b55eb3
+// shared/openapi.json sha256:6d5e1aa4d6221f4750d5582a45ce96aa5b57a8b6491fb48f337d16e8357c3e07
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -6050,6 +6050,92 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/validations/{validation_id}/package/seen-secret": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["SeenSecretBody"];
+                };
+            };
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PackageView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/validations/{validation_id}/package/approve": {
         parameters: {
             query?: never;
@@ -7768,6 +7854,11 @@ export interface components {
              * @description Questions from Databricks, as the partner copied them in. Null: there are none
              */
             questions: components["schemas"]["PackageQuestionView"][] | null;
+            /**
+             * Not Real
+             * @description partner_says_not_real in the manifest. Null: the partner said it of nothing
+             */
+            not_real: components["schemas"]["PackageNotRealView"][] | null;
             /** Facts */
             facts: components["schemas"]["PackageFactView"][];
             /** Items */
@@ -7788,6 +7879,30 @@ export interface components {
             start_s: number;
             /** End S */
             end_s: number | null;
+        };
+        /**
+         * PackageNotRealView
+         * @description Where a reader saw what looks like a password or a token, and the partner says that it is
+         *     not a real one. Never what it was.
+         */
+        PackageNotRealView: {
+            /** File Id */
+            file_id: string;
+            /**
+             * Start S
+             * @description The second of a clip
+             */
+            start_s: number | null;
+            /**
+             * Page
+             * @description On or near this page of a pdf
+             */
+            page: number | null;
+            /**
+             * Kinds
+             * @description What it looks like, by the app's names for it
+             */
+            kinds: string[];
         };
         /** PackagePageHashView */
         PackagePageHashView: {
@@ -7906,6 +8021,11 @@ export interface components {
             stops: ("track_not_confirmed" | "expectations_not_confirmed" | "no_demo" | "no_diagram" | "must_pass_failed" | "must_pass_conflict" | "score_too_low" | "already_sent" | "question_unanswered" | "points_not_confirmed" | "still_checking")[];
             /** @description Only for a draft that the owner approved before it changed */
             approval_ended: components["schemas"]["PackageApprovalEndedView"] | null;
+            /**
+             * Seen Secrets
+             * @description Places in the files that look like a password or a token. Null once sent
+             */
+            seen_secrets: components["schemas"]["SeenSecretView"][] | null;
             /**
              * Pages
              * @description The pages a Databricks engineer reads, in the order to read them. Null: a package from before it had any, or one whose pages this version cannot make again
@@ -8688,6 +8808,64 @@ export interface components {
             flow_id: string;
             /** Confirmation Code */
             confirmation_code: string;
+        };
+        /**
+         * SeenSecretBody
+         * @description One row of ``seen_secrets``, as it was shown, and what the partner says about it.
+         */
+        SeenSecretBody: {
+            /** File Id */
+            file_id: string;
+            /** Start S */
+            start_s: number | null;
+            /** Page */
+            page: number | null;
+            /** Kinds */
+            kinds: string[];
+            /**
+             * Not Real
+             * @description False takes it back
+             */
+            not_real: boolean;
+        };
+        /**
+         * SeenSecretView
+         * @description The same for each place that a reader wrote down, also one the partner did not answer yet.
+         *     Without the partner's word it stops the approval and the send.
+         */
+        SeenSecretView: {
+            /** File Id */
+            file_id: string;
+            /**
+             * Start S
+             * @description The second of a clip
+             */
+            start_s: number | null;
+            /**
+             * Page
+             * @description On or near this page of a pdf
+             */
+            page: number | null;
+            /**
+             * Kinds
+             * @description What it looks like, by the app's names for it
+             */
+            kinds: string[];
+            /**
+             * Name
+             * @description Untrusted: the file's name
+             */
+            name: string;
+            /**
+             * Looks Like
+             * @description The kinds in plain words, such as: a Databricks token
+             */
+            looks_like: string;
+            /**
+             * Not Real
+             * @description The partner looked, and says that it is not a real one
+             */
+            not_real: boolean;
         };
         /** SendPackageBody */
         SendPackageBody: {

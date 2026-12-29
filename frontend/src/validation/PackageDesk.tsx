@@ -11,6 +11,7 @@ import { PackagePages } from "./PackagePages";
 import { usePage } from "./page";
 import { Go, Outcome, Panel } from "./parts";
 import { itemsBehind } from "./questions";
+import { SeenSecrets, unanswered } from "./SeenSecrets";
 import { useDoing, useReading } from "./useValidation";
 
 /** A 5xx that says for sure that nothing was sent. Any other one leaves it open. */
@@ -99,15 +100,21 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
     return late;
   };
 
-  const showNew = () => {
-    if (!now) return;
-    setChanged(changedParts(shown.manifest, now.manifest));
-    setShown(now);
+  const put = (next: PackageView) => {
+    setChanged(changedParts(shown.manifest, next.manifest));
+    setShown(next);
     approving.clear();
     sending.clear();
     setUnsure(false);
+  };
+  const showNew = () => {
+    if (!now) return;
+    put(now);
     top.current?.focus();
   };
+  // What was read last: a reader can have found one since this package was put on screen
+  const seen = late || stale ? [] : now?.seen_secrets ?? [];
+  const stopped = unanswered(seen).length > 0;
   const approve = () =>
     void approving.run(async () => {
       try {
@@ -172,6 +179,8 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
       )}
       {changed.length > 0 && !stale && <p className="fp-val-took" role="status">This is the new version. The parts that changed are open and marked.</p>}
       {ended && <ApprovalEnded ended={ended} version={shown.manifest.app_version} />}
+      {/* First of all: it stops the package, and whoever starts to read should not find out at the end */}
+      <SeenSecrets seen={seen} onAnswered={(next) => { latest.put(next); put(next); read(); }} />
       <PackageContents key={shown.manifest_sha256} manifest={shown.manifest} facts={view.facts} changed={[...changed, ...partsSince(ended)]} />
       <PackagePages pages={shown.pages} named={shown.manifest.pages !== null} />
       {/* Sent already, and what was sent could not be read yet: all there is to do is to read it */}
@@ -183,17 +192,18 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
       )}
       {!late && !stale && !approved && (
         <p className="fp-val-note">
-          First look through your pictures, PDFs and videos for visible passwords or tokens. The app checks only text, and cannot find every password.
+          First look through your pictures, PDFs and videos for visible passwords or tokens. The app only finds what its reader wrote down from them, and cannot find every password.
         </p>
       )}
       {!late && !stale && !approved && <MissingProof manifest={shown.manifest} onShowMore={onShowMore} />}
       {!late && !stale && !approved && (
         <div className="fp-val-row fp-val-actions">
-          <Go type="button" primary busy={approving.busy} busyLabel="Approving" disabled={!now?.can_send} onClick={approve}>Approve this package</Go>
-          <p className="fp-val-note">Approving does not send it. That is the next step.</p>
+          <Go type="button" primary busy={approving.busy} busyLabel="Approving" disabled={!now?.can_send || stopped} onClick={approve}>Approve this package</Go>
+          <p className="fp-val-note">{stopped ? "First remove the file, or say that it is not a real one, at each place that is named at the top." : "Approving does not send it. That is the next step."}</p>
         </div>
       )}
-      {!late && approved && (
+      {!late && approved && stopped && <p className="fp-val-note">You approved this before we found that. It can be sent once each place at the top is answered and you approve it again.</p>}
+      {!late && approved && !stopped && (
         <div className="fp-val-send">
           <p className="fp-val-note" id="val-send-what">
             It is written to the volume you chose for approved packages. To change anything after that, you start a new check.

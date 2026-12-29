@@ -111,7 +111,12 @@ const SECRET: Readonly<Record<string, string>> = {
   secret_signed_token: "a sign-in token",
   secret_url_password: "a web or database address with a password in it",
   secret_labelled_password: "a password or a secret key",
+  secret_labelled_token: "a token or a secret",
 };
+export const looksLike = (kinds: readonly string[]) => [...new Set(kinds.map((k) => SECRET[`secret_${k}`] ?? "a password or a token"))].join(" and ");
+/** Where in a file something was seen. A page is that of the first thing the reader quoted. */
+export const placeIn = ({ start_s, page }: { start_s: number | null; page: number | null }) =>
+  start_s !== null ? ` at ${clock(start_s)}` : page !== null ? `, on or near page ${page},` : "";
 export function rejectedWords(code: string | null, limit: number | null = null): string {
   if (code === "demos_too_long") {
     return `With it, your clips would be longer than ${limit === null ? "they may be" : lengthInWords(limit)} together. Upload a shorter one, or remove another clip and upload this one again.`;

@@ -1,7 +1,7 @@
 import { Fragment, type ReactNode } from "react";
 import type { Fact, Manifest, Stop } from "../api/validations";
 import { Said } from "./parts";
-import { clock, EVIDENCE_FROM, EVIDENCE_SAYS, FILE_NAME, fromCheck, megabytes, nameText, NOT_A_FILE, STATUS, STOP, titlesOf, typeName } from "./words";
+import { clock, EVIDENCE_FROM, EVIDENCE_SAYS, FILE_NAME, fromCheck, looksLike, megabytes, nameText, NOT_A_FILE, placeIn, STATUS, STOP, titlesOf, typeName } from "./words";
 
 /** Every reason nothing can be sent yet, in words. A code this build does not know is left out. */
 export function Stops({ stops }: { stops: readonly string[] }) {
@@ -21,7 +21,7 @@ export type Part = "description" | "asked" | "files" | "points" | "facts" | "unc
 const partsOf = (m: Manifest): Record<Part, unknown> => ({
   description: [m.partner_name, m.product_name, m.track, m.expectations],
   asked: m.questions ?? [],
-  files: m.files,
+  files: [m.files, m.not_real ?? []],
   points: [m.points, m.left_out_points ?? []],
   facts: m.facts,
   uncompared: m.not_compared ?? [],
@@ -130,7 +130,14 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
         </Fold>
       ) : null}
       <Fold part="files" title="Your files" count={`${many(m.files.length, "file")}, ${megabytes(size)}`} changed={changed} open>
-        <ul className="fp-val-plain">{m.files.map((f) => <li key={f.file_id}>{nameText(f.name)} <span className="fp-val-note">{FILE_NAME[f.kind]}, {megabytes(f.size_bytes)}</span></li>)}</ul>
+        <ul className="fp-val-plain">{m.files.map((f) => (
+          <li key={f.file_id}>
+            {nameText(f.name)} <span className="fp-val-note">{FILE_NAME[f.kind]}, {megabytes(f.size_bytes)}</span>
+            {(m.not_real ?? []).filter((n) => n.file_id === f.file_id).map((n) => (
+              <span className="fp-val-seen" key={`${n.start_s}:${n.page}`}>You said that it is not a real one: what{placeIn(n)} looks like {looksLike(n.kinds)}.</span>
+            ))}
+          </li>
+        ))}</ul>
       </Fold>
       {uncompared.length > 0 || changed.includes("uncompared") ? (
         <Fold part="uncompared" title="What was not compared" count={uncompared.length === 0 ? "nothing now" : undefined} changed={changed} open>

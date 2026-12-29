@@ -44,6 +44,7 @@ describe("what the package shows", () => {
     edited: "You changed the words here", read_as: "Read X", left_out_points: "You left these out", clip_withdrawn: "in a clip that you withdrew", answered: "You withdrew the clip before you answered these", unanswered: "You did not answer: fact.open.x",
     questions_copied_by_partner: "Questions you copied in", from_check: ", from check 40", after_check: "Copied in after check 41", answer: "Reply X",
     pages: "page-x.html", layout: "Layout 71",
+    partner_says_not_real: "You said that it is not a real one: what at 1:06 looks like", page: "on or near page 7", kinds: "a Databricks token and a GitHub token",
   };
   const file = { file_id: "fid-1", kind: "demo" as const, name: "file-x.mp4", size_bytes: 7_700_000, sha256: "sha-of-file" };
   const manifest = {
@@ -56,6 +57,7 @@ describe("what the package shows", () => {
       { title: null, read_as: "Asked X", answered: false, file_id: null, clip_withdrawn: true, start_s: 65 }], facts: [{ fact_id: "fact.id.x", value: false, reason: "Reason X" }],
     items: [{ item_id: "item.id.x", title: "Item X", must_pass: true, status: "partly" as const, claim: "Claim X", claim_from_check: 39, unanswered: ["fact.open.x"],
       evidence: [{ source: "demo" as const, answer: "contradicts" as const, file_id: "fid-1", from_check: 40, moments: [{ start_s: 61, end_s: 69 }] }] }],
+    not_real: [{ file_id: "fid-1", start_s: 66, page: null, kinds: ["databricks_pat", "github_token"] }, { file_id: "fid-1", start_s: null, page: 7, kinds: ["not_known_here"] }],
     questions: [{ after_check: 41, item_id: "item.id.x", title: "Item X", words: "Ask X", answer: "Reply X" }],
     files: [{ ...file, contradicted: null, entry: "files/fid-1-file-x.mp4" }], removed_files: [{ ...file, file_id: "fid-2", kind: "diagram" as const, name: "gone-x.png", entry: null, contradicted: ["item.id.x"] }],
     pages: { layout: 71, files: [{ entry: "page-x.html", sha256: "sha-of-page" }] },
@@ -70,9 +72,7 @@ describe("what the package shows", () => {
     const body = (name: string) => new RegExp(`\\ndef ${name}\\([\\s\\S]*?(?=\\n(?:def |async def |class |# ---))`).exec({ by_evidence: compared, listed: readable, _hashes: readable }[name] ?? builder)![0];
     const keys = [...["build_manifest", "_withdrawn", "_item_of", "_earlier_contradictions", "moment_times", "by_evidence", "listed", "_hashes"].map(body).join("\n").matchAll(/"(\w+)": |manifest\["(\w+)"\] = /g)].map((m) => m[1] ?? m[2]);
     const evidence = [...body("_evidence").matchAll(/entry(?:\["(\w+)"\]| = \{([^}]*)\})/g)].flatMap((m) => (m[1] ? [m[1]] : [...m[2].matchAll(/"(\w+)":/g)].map((k) => k[1])));
-    // The server writes these before the page can show them (#510). The page's own change takes this line out
-    const COMING = ["partner_says_not_real", "page", "kinds"];
-    expect([...new Set([...keys, ...evidence])].filter((k) => !COMING.includes(k)).sort()).toEqual(Object.keys(FIELDS).sort());
+    expect([...new Set([...keys, ...evidence])].sort()).toEqual(Object.keys(FIELDS).sort());
     const shown = textOf(manifest);
     for (const [field, text] of Object.entries(FIELDS)) expect(shown, field).toContain(text);
   });
