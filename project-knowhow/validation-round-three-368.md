@@ -58,6 +58,7 @@ on `main` unless a line says so.
   somebody get around this", and not enough "what does this ask of an honest partner". The owner then used the deployed app,
   answered 26 questions and got a score of 36. What counts now is in `GOALS.md`, and rule 18 in `AGENTS.md` says what
   to ask first. One finished change, a written reason for sending with a failed must-have (#465), was not merged because of it.
+  Its exception in `frontend/src/validation/packageFields.test.tsx` (#559) can go with the next change there.
 
 ## Wave 2: models
 - **Compare a cheaper way to ask a model on what speaks against an item.** Asking about several items per video call (#447)

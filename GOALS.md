@@ -26,13 +26,14 @@ The goal is a delightful, intuitive experience that feels like playing a game or
   the video that shows the integration; and the architecture diagram. Everything else, code and logs too, is
   optional. It only helps us find out more without a person.
 - **The partner is believed.** If they say that the app is wrong, it looks again. If it still does not see it,
-  their word stands, marked "Partner claims this".
+  their word stands, marked "Partner claims this". What they said is kept. Whether their word earns points, and
+  how many, is not settled yet.
 - **People settle what is disputed:** the partner engineer, when they meet the partner.
 - **It is simple.** The agent asks, and the partner does not work through lists. Who completes these things can
   reach a score of about 60, and can start over.
 
-**Today (2026-12-29, not changed yet):** there is no interview and no "Partner claims this". The partner's word
-alone earns no points. Besides the video and the diagram, a send needs, among other things, a score of 60 and no
+**Today (2026-12-29, not changed yet):** there is no interview. A partner can say that an item is done ("You told us
+this"), but cannot say that a finding is wrong and have their word stand. Their word alone earns no points. Besides the video and the diagram, a send needs, among other things, a score of 60 and no
 must-have that something speaks against (`can_send` in `backend/codaf/validation/status.py`). The checklist for a connected
 product has 26 yes/no questions. The owner answered all 26 in the deployed app and got a score of 36.
 
@@ -59,7 +60,7 @@ Anti-goals. Any of these is a failure, even if the code works:
 - a status or link the backend has not confirmed;
 - clutter, or a label a partner engineer has to look up;
 - a security shortcut;
-- a guard against a dishonest partner that an honest one pays for.
+- a guard against a dishonest partner that an honest one pays for (about proof, not security).
 
 ## Current priority (2026-12-21)
 
