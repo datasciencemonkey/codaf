@@ -65,6 +65,8 @@ export interface ValidationsApi {
   addQuestions(id: string, questions: { words: string; item_id: string | null }[]): Promise<ValidationView>;
   answerQuestion(id: string, questionId: string, answer: string): Promise<ValidationView>;
   removeQuestion(id: string, questionId: string): Promise<ValidationView>;
+  /** The partner's own word that they told Databricks of the package that this check sent, or that they did not. */
+  setTold(id: string, check: number, told: boolean): Promise<ValidationView>;
   /** The package as it would be sent now; after sending, the one that was sent. */
   getPackage(id: string): Promise<PackageView>;
   /** The partner looked at one place, and says that it is not a real one, or takes that back. */
@@ -150,6 +152,7 @@ export function createValidationsApi(http: Http, session: SessionApi): Validatio
     addQuestions: (id, questions) => write("POST", at(id, "/questions"), { questions }),
     answerQuestion: (id, questionId, answer) => write("PUT", at(id, `/questions/${enc(questionId)}`), { answer }),
     removeQuestion: (id, questionId) => write("DELETE", at(id, `/questions/${enc(questionId)}`)),
+    setTold: (id, check, told) => write("PUT", at(id, "/told"), { check, told }),
     getPackage: (id) => read(at(id, "/package")),
     answerSeenSecret: (id, { file_id, start_s, page, kinds }, notReal) => write("PUT", at(id, "/package/seen-secret"), { file_id, start_s, page, kinds, not_real: notReal }),
     approvePackage: (id, manifestSha256) => write("POST", at(id, "/package/approve"), { manifest_sha256: manifestSha256 }),

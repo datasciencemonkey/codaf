@@ -5,7 +5,7 @@ import { Copy } from "./parts";
 import { PartnerTypeForm } from "./PartnerType";
 import { Group } from "./QuestionSet";
 import { byCondition, clipsInWords, EXPORT, HAS_IFS, onlyRecorded, planText, recordingPlan, recordingQuestions, type Shot } from "./recording";
-import { useDraft } from "./useValidation";
+import { useKept } from "./useValidation";
 
 /**
  * What to record, before the first upload (#449): a few questions that change it, then the plan.
@@ -55,7 +55,7 @@ function AnyType({ onChoosing }: { onChoosing(on: boolean): void }) {
 
 function ForType({ arrived }: { arrived: boolean }) {
   const { id, view } = usePage();
-  const [skipped, setSkipped] = useDraft(`${id}:recording:${view.track}`, "");
+  const [skipped, setSkipped] = useKept(`${id}:recording:${view.track}`, "");
   // Held from the first choice until all are saved: they are saved one by one, and each changes the list
   const [held, setHeld] = useState<readonly Fact[] | null>(null);
   const title = useRef<HTMLHeadingElement>(null);

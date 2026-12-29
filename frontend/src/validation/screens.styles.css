@@ -2030,3 +2030,13 @@ span.fp-val-time {
     forced-color-adjust: none;
   }
 }
+
+/* Under the stages, so it stands above the step and its button */
+.fp-val-unsaved {
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.fp-val-unsaved > .fp-text-btn {
+  flex: none;
+}

@@ -418,7 +418,7 @@ describe("one validation", () => {
 
   it("is read-only once sent", async () => {
     app(createFakeApi("validations"), "/sent");
-    await next(/^Databricks does not have your package yet/);
+    await next(/^Your package was put in your outbox/);
     for (const stage of ["Describe", "Show", "Prove"]) {
       fireEvent.click(button(new RegExp(`^${stage} ?done$`)));
       expect(screen.queryByText("Show next")).toBeNull();
@@ -432,7 +432,7 @@ describe("one validation", () => {
     v.facts = {};
     v.evidence = {};
     app(api, "/sent");
-    await next(/^Databricks does not have your package yet/);
+    await next(/^Your package was put in your outbox/);
     await press(/^Prove ?done$/);
     const asks = (await api.validations.get("sent")).items.map((i) => i.ask);
     const rows = document.querySelectorAll<HTMLElement>('[data-group="todo"] .fp-val-check');

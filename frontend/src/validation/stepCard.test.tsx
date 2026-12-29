@@ -96,7 +96,7 @@ it("follows the step, and is there only while a validation is open in this view"
   await screen.findByRole("heading", { name: "Your validations" });
   expect(card()).toBeNull();
   await go("#validations/sent");
-  await waitFor(() => expect(card()!.textContent).toContain("In your outboxDatabricks does not have your package yet."));
+  await waitFor(() => expect(card()!.textContent).toContain("In your outboxYour package was put in your outbox."));
   fireEvent.click(screen.getByRole("button", { name: "Developer" }));
   await waitFor(() => expect(window.location.hash).toBe("#home"));
   expect(card()).toBeNull();

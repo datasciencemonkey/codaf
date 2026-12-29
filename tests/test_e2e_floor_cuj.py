@@ -120,6 +120,7 @@ import httpx2
 import psycopg
 import pytest
 
+from codaf.api import _validation_signals as signals
 from codaf.config import load_settings
 from codaf.github.vault import GitHubTokenVault
 from codaf.protocols import FakeCredentialBroker
@@ -2073,6 +2074,37 @@ def _clear_what_speaks_against_an_item(page: Any, pg_dsn: str, shot: Callable[[s
     page.get_by_role("heading", name=re.compile("^Show more for this item")).wait_for()
 
 
+def _a_refused_file_is_named_in_the_step(
+    page: Any, kind: str, button: str, name: str, shot: Callable[[str], None]
+) -> None:
+    """A first file that cannot be used is not lost (#511): the step has its name and the reason
+    above the button, on the first screen, and so have the list and the chat's card."""
+    page.locator("input[type=file]").set_input_files(
+        {"name": name, "mimeType": "video/mp4", "buffer": b"no such thing"}
+    )
+    page.get_by_role("heading", name=re.compile(f"^Your {kind} could not be used\\.")).wait_for()
+    desk = page.locator(".fp-val-desk")
+    why = desk.locator(".fp-val-error").filter(has_text=f"{name}: ")
+    before = page.viewport_size
+    for width, height in VIEWS.values():
+        page.set_viewport_size({"width": width, "height": height})
+        page.evaluate("scrollTo(0, 0)")
+        said, press = why.bounding_box(), desk.get_by_role("button", name=button).bounding_box()
+        assert said["y"] + said["height"] <= press["y"], (said, press)
+        assert press["y"] + press["height"] <= height, (width, press)
+    page.set_viewport_size(before)
+    reason = why.inner_text().split(": ", 1)[1]
+    assert reason not in page.locator(".fp-val-file", has_text=name).inner_text()  # said once
+    if page.viewport_size["width"] > 1000:
+        assert name in page.locator(".fp-val-stepcard").inner_text()
+    shot(f"refused-{kind}")
+    page.get_by_role("link", name="All validations").click()
+    row = page.get_by_role("list", name="Validations").get_by_role("article")
+    row.get_by_text(f"{name}: {reason}").wait_for()
+    row.get_by_role("link").click()
+    why.wait_for()
+
+
 def _one_clip_too_many(page: Any, shot: Callable[[str], None]) -> None:
     """The first clip took one minute of fifteen (#447), so one of 14:01 is refused and says why."""
     page.get_by_role("button", name="Add a clip").click()
@@ -2412,11 +2444,18 @@ def _check_validation_screens_379(
             # Saved: a reload comes back to the same step
             page.reload()
             page.get_by_role("button", name="Choose a recording").wait_for()
+            _a_refused_file_is_named_in_the_step(
+                page, "recording", "Choose a recording", "first-take.mp4", _shot)
             page.locator("input[type=file]").set_input_files(
                 {"name": "demo.mp4", "mimeType": "video/mp4", "buffer": _CLIP}
             )
             _step("Upload an architecture diagram of the integration.")
+            # A good one is there: the refused one is a line under Your files again
+            assert "first-take" not in page.locator(".fp-val-desk").inner_text()
+            page.get_by_text("Cannot be used. ").wait_for()
             _shot("upload")
+            _a_refused_file_is_named_in_the_step(
+                page, "diagram", "Choose a diagram", "first-plan.png", _shot)
             page.locator("input[type=file]").set_input_files(
                 {"name": "plan.png", "mimeType": "image/png", "buffer": png()}
             )
@@ -2490,16 +2529,49 @@ def _check_validation_screens_379(
                 assert facts == [(False, "Our product does not do this.")]
             _clear_what_speaks_against_an_item(page, pg_dsn, _shot)
             _answer_the_question_an_item_depends_on(page, pg_dsn, _shot)
+            # Written in the step, which then goes, and chosen below it: neither is saved (#511)
+            desk = page.locator(".fp-val-desk")
+            desk.get_by_role("button", name="Tell us instead").click()
+            desk.get_by_role("textbox", name="In your own words").fill("See page 3.")
+            asked.get_by_role("radio", name="No", exact=True).first.check()
+            why = asked.get_by_role("textbox", name=re.compile("^Why not"))
+            why.fill("It only reads.")
             _everything_was_shown(pg_dsn, but_one=True)
             with psycopg.connect(pg_dsn, autocommit=True) as db:
                 db.execute(
                     "UPDATE codaf.validation_files SET name = kind || %s || right(name, 4)",
                     ("_customer_walkthrough_with_only_underscores_in_it_final_v2",),
                 )
-            page.evaluate("window.dispatchEvent(new Event('focus'))")
+            # The page hears of it as it hears of the background work, and the stage moves by itself
+            with psycopg.connect(pg_dsn) as db:
+                (vid,) = db.execute("SELECT validation_id FROM codaf.validations").fetchone()
+            signals.changed(vid)
             # The readers gave no usable answer: one more try, and then the package says so
             again = re.compile("not compared with .* Check again")
             page.get_by_role("heading", name=again).wait_for()
+            stage = page.locator(".fp-val-station-btn[aria-pressed=true]")
+            now_at = page.locator(".fp-val-station-btn[aria-current=step]")
+            assert (now_at.inner_text()[:6], stage.inner_text()[:5]) == ("Review", "Prove")
+            assert why.input_value() == "It only reads."
+            unsaved = page.get_by_text("You wrote something for “")
+            unsaved.wait_for()
+            _shot("unsaved")
+            asked.get_by_role("button", name="Skip these").click()
+            page.wait_for_function(
+                "() => document.querySelector('.fp-val-station-btn[aria-pressed=true]')"
+                ".innerText.startsWith('Review')")
+            # What was in the step has a line that leads back to it, until it is given up
+            page.get_by_role("button", name="Go to it").click()
+            page.wait_for_function("() => document.activeElement.value === 'See page 3.'")
+            assert unsaved.count() == 0
+            _shot("unsaved-back")
+            page.reload()  # the form is gone, so what was in it is named
+            unsaved.wait_for()
+            page.get_by_role("button", name=re.compile("^Review")).click()
+            unsaved.wait_for()
+            _shot("unsaved-line")
+            page.get_by_role("button", name="Leave it").click()
+            unsaved.wait_for(state="detached")
             gaps = page.get_by_role("region", name="Your checks")
             assert "The reader looked at it and gave no usable answer." in gaps.inner_text()
             assert "demo_customer_walkthrough" in gaps.inner_text()
@@ -2640,6 +2712,20 @@ def _check_validation_screens_379(
                 ] == read
                 # The manifest, its two pages, the demo and the diagram
                 assert len(package.namelist()) == 5
+            # The partner's own word that they told Databricks, which they can take back (#511)
+            page.get_by_role("button", name="I told them").click()
+            told_them = "You said that you told Databricks about your package."
+            page.get_by_role("heading", name=re.compile(f"^{told_them}")).wait_for()
+            other.get_by_role("heading", name=re.compile(f"^{told_them}")).wait_for()
+            assert outbox_path in page.locator(".fp-val-desk").inner_text()
+            assert page.locator(".fp-next-action").count() == 0
+            _shot("told")
+            page.get_by_role("link", name="All validations").click()
+            page.get_by_text("Nothing needs you now").wait_for()
+            _shot("told-list")
+            page.get_by_role("list", name="Validations").get_by_role("link").click()
+            page.get_by_role("button", name="I have not told them yet").click()
+            _step(ready)
             other.close()
             _answer_what_databricks_asked(page, pg_dsn, files_api, _shot)
             files_api.files.clear()

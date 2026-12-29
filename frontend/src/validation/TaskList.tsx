@@ -1,10 +1,11 @@
 import type { ValidationSummary } from "../api/validations";
 import { Mark, Score } from "./parts";
-import { nameText, stageName, STAGES, typeName } from "./words";
+import { nameText, refusedWords, stageName, STAGES, typeName } from "./words";
 
 function Task({ task, href }: { task: ValidationSummary; href: string }) {
   const at = task.sent_at ? STAGES.length : STAGES.findIndex((s) => s.id === task.stage);
   const { who, text } = task.next_step;
+  const refused = refusedWords(task.next_step);
   return (
     <li>
       <article className="fp-val-task">
@@ -24,7 +25,7 @@ function Task({ task, href }: { task: ValidationSummary; href: string }) {
         <p className="fp-val-task-next">
           <Mark kind={who === "you" ? "waiting" : who === "app" ? "working" : "shipped"} />
           <span>
-            {text}
+            {text}{refused && ` ${refused}`}
             {task.open_alerts > 0 && <strong> It is time to look at this again.</strong>}
           </span>
         </p>
@@ -42,8 +43,9 @@ function Task({ task, href }: { task: ValidationSummary; href: string }) {
 /** Every validation, one card each (#379), under the one that needs the partner most recently. */
 export function TaskList({ tasks, hrefOf, newHref }: { tasks: readonly ValidationSummary[]; hrefOf(id: string): string; newHref: string }) {
   const mine = tasks.filter((t) => t.next_step.who === "you");
-  // Once sent, only the partner knows if they told Databricks: what is still open comes first
+  // Once sent, there is only somebody to tell: what is still open comes first
   const next = mine.find((t) => t.sent_at === null) ?? mine[0];
+  const refused = next && refusedWords(next.next_step);
   return (
     <>
       <header className="fp-val-top fp-val-top-row">
@@ -56,6 +58,7 @@ export function TaskList({ tasks, hrefOf, newHref }: { tasks: readonly Validatio
           {next ? `Your next step for ${nameText(next.product_name)}` : "Nothing needs you now"}
         </p>
         <h3 className="fp-val-desk-title" id="val-next">{next ? next.next_step.text : "Start another whenever you are ready."}</h3>
+        {refused && <p className="fp-val-error">{refused}</p>}
         <div className="fp-val-row fp-val-actions">
           <a className="fp-val-lava" href={next ? hrefOf(next.validation_id) : newHref}>{next ? `Continue with ${nameText(next.product_name)}` : "Start a validation"}</a>
         </div>

@@ -6,11 +6,13 @@ import { usePage } from "./page";
 import { Mark, Panel, Score } from "./parts";
 import { answerFirst, openQuestions, questionsFor } from "./questions";
 import { ItemQuestion } from "./QuestionSet";
+import { useArrive } from "./unsaved";
 import { WayOut } from "./WayOut";
 
 function ItemRow({ item }: { item: ChecklistItem }) {
   const { editable, view } = usePage();
   const [open, setOpen] = useState(false);
+  useArrive((l, inStep) => !inStep && l.place?.kind === "item" && l.place.item === item.item_id, () => setOpen(true));
   const id = useId();
   const reasons = item.status === "not_applicable" ? view.facts.filter((f) => item.applies_when.includes(f.fact_id) && f.value === false) : [];
   const { word, mark } = standing(item, view.facts);
@@ -54,6 +56,7 @@ function ItemRow({ item }: { item: ChecklistItem }) {
 
 function Group({ group }: { group: ItemGroup }) {
   const [more, setMore] = useState(false);
+  useArrive((l, inStep) => !inStep && l.place?.kind === "item" && group.items.slice(group.first).some((i) => l.place?.kind === "item" && i.item_id === l.place.item), () => setMore(true));
   const folded = group.first === 0;
   const shown = more ? group.items : group.items.slice(0, group.first);
   const rest = group.items.length - shown.length;

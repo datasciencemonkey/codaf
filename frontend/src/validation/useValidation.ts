@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useApi } from "../api/context";
 import type { ValidationsApi, ValidationView } from "../api/validations";
 import { ApiError } from "../api/views";
+import { draftOf, forgetDraft, keepDraft, useUnsaved, whileSaving, type Place } from "./unsaved";
 
 /**
  * Live state for the validation screens (#379). No timers: a page reads when it opens, when the
@@ -130,7 +131,7 @@ export function useValidation(id: string): OpenValidation {
   const write = useCallback<Write>(
     async (change) => {
       try {
-        const next = await change(validations, id);
+        const next = await whileSaving(id, change(validations, id));
         put(next);
         return next;
       } catch (err) {
@@ -176,33 +177,24 @@ export function useDoing(): Doing {
   return { busy, error, run, clear };
 }
 
-/** Text the owner is typing, kept in this tab until it is saved: a reload or a detour loses nothing. */
-export function useDraft(key: string, saved: string) {
-  const name = `pf-val-draft:${key}`;
-  const [text, setText] = useState(() => {
-    try {
-      return window.sessionStorage.getItem(name) ?? saved;
-    } catch {
-      return saved;
-    }
-  });
-  const set = useCallback(
-    (next: string) => {
-      setText(next);
-      try {
-        window.sessionStorage.setItem(name, next);
-      } catch {
-        // Storage unavailable: it holds until a reload
-      }
-    },
-    [name]
-  );
-  const done = useCallback(() => {
-    try {
-      window.sessionStorage.removeItem(name);
-    } catch {
-      // Nothing was stored
-    }
-  }, [name]);
+/**
+ * Text the owner is typing, kept in this tab until it is saved: a reload or a detour loses nothing. `place`: where it can be
+ * written on, so that the page can name it while no form has it. Null: nothing would be lost.
+ */
+export function useDraft(key: string, saved: string, place: Place | null) {
+  const [text, set, done] = useKept(key, saved);
+  const { touch, clear } = useUnsaved(key, place, text.trim() !== "" && text !== saved);
+  return [
+    text,
+    useCallback((next: string) => { touch(); set(next); }, [touch, set]),
+    useCallback(() => { done(); clear(); }, [done, clear]),
+  ] as const;
+}
+
+/** A text that this tab remembers, and that is nothing to save. */
+export function useKept(key: string, saved: string) {
+  const [text, setText] = useState(() => draftOf(key) ?? saved);
+  const set = useCallback((next: string) => { setText(next); keepDraft(key, next); }, [key]);
+  const done = useCallback(() => forgetDraft(key), [key]);
   return [text, set, done] as const;
 }

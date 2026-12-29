@@ -14,9 +14,11 @@ import { PartnerTypePanel } from "./PartnerType";
 import { DemoPanel } from "./Points";
 import { QuestionsPanel } from "./QuestionSet";
 import { ReviewedAgainst } from "./ReviewedAgainst";
-import { useStepCard } from "./StepCard";
+import { focusIsFree, goToStep, useStepCard } from "./StepCard";
 import { ChecksPanel } from "./Waits";
 import { RecordMore } from "./WhatToRecord";
+import { forgetChoices, GoingTo, useHolds, useLeft, type Left } from "./unsaved";
+import { UnsavedLine } from "./UnsavedLine";
 import { useDoing, useSettings, useValidation } from "./useValidation";
 import { ALERT, nameText, typeName } from "./words";
 
@@ -102,17 +104,55 @@ function Alerts() {
 }
 
 function Body() {
-  const { view } = usePage();
+  const { id, view } = usePage();
   const [picked, setPicked] = useState<ValidationStage | null>(null);
+  // While a form below the step has something that is not saved, its stage stays (#511). Only the step moves on
+  const [held, setHeld] = useState<ValidationStage | null>(null);
+  useState(() => forgetChoices(id)); // of another visit
   const [answers, setAnswers] = useState(false);
   // Moving on shows the new stage. Not in an effect: that runs after the page is on screen, and
   // took back a stage pressed in between
   const [last, setLast] = useState(view.stage);
+  const shown = picked ?? held ?? last;
+  const unsaved = useHolds(id, view.facts, shown === "prove");
   if (last !== view.stage) {
     setLast(view.stage);
     setPicked(null);
-  }
-  const shown = picked ?? view.stage;
+    setHeld(unsaved ? shown : null);
+  } else if (held && !unsaved) setHeld(null);
+  // The line led to a form, and what was in it is saved or given up: back to the step, which is far above it
+  const [back, setBack] = useState<string | null>(null);
+  const show = (stage: ValidationStage) => {
+    setBack(null);
+    setHeld(null);
+    setPicked(stage);
+  };
+  // What is not saved and has no form on screen has a line, and the line leads back to it
+  const left = useLeft(id, view);
+  const [to, setTo] = useState<{ left: Left; inStep: boolean } | null>(null);
+  const going = useMemo(() => to && { ...to, done: () => setTo(null) }, [to]);
+  // Whatever took it has it by then, and what opens later is not meant
+  useEffect(() => {
+    if (!to) return;
+    const over = window.setTimeout(() => setTo(null), 0);
+    return () => window.clearTimeout(over);
+  }, [to]);
+  const goTo = (l: Left) => {
+    const { place } = l;
+    if (place?.kind === "pasted" && view.sent_at !== null) return show("send"); // its form is open there
+    const inStep = place?.kind === "item" && place.item === view.next_step.item_id && ["fix_item", "prove_item"].includes(view.next_step.code);
+    if (!inStep) show(place?.kind === "describe" ? "describe" : "prove");
+    setTo({ left: l, inStep });
+    setBack(inStep ? null : l.key);
+  };
+  const done = back !== null && !to && !unsaved && !left.some((l) => l.key === back);
+  useEffect(() => {
+    if (!done) return;
+    setBack(null);
+    // Once the form that was saved is off the page. Somebody who went on to anything else stays there. On the line that says
+    // what an answer did, the page has put the focus itself
+    window.setTimeout(() => { if (focusIsFree() || document.activeElement!.matches(".fp-val-took")) goToStep(); }, 0);
+  }, [done]);
   // "Show more first" is far above what it opens, so the reader is taken there. Each press counts
   const checklist = useRef<HTMLElement>(null);
   const [asked, setAsked] = useState(0);
@@ -123,15 +163,16 @@ function Body() {
   }, [asked]);
   const step = view.next_step.code;
   return (
-    <>
+    <GoingTo value={going}>
       <header className="fp-val-top">
         <h2 className="fp-val-name-big" id="val-name">{nameText(view.product_name)}</h2>
         <p className="fp-val-sub">{nameText(view.partner_name)}, {typeName(view.track).toLowerCase()}</p>
         {(step === "describe_expectations" || step === "upload_demo") && <ReviewedAgainst type={view.track} />}
       </header>
       <Alerts />
-      <StageTrack stage={view.stage} shown={shown} sent={view.sent_at !== null} onShow={setPicked} />
-      <NextStepDesk onShowAnswers={() => { setPicked("prove"); setAnswers(true); }} onShowMore={() => { setPicked("prove"); setAsked((n) => n + 1); }} />
+      <StageTrack stage={view.stage} shown={shown} sent={view.sent_at !== null} onShow={show} />
+      <UnsavedLine left={left} onGo={goTo} />
+      <NextStepDesk onShowAnswers={() => { show("prove"); setAnswers(true); }} onShowMore={() => { show("prove"); setAsked((n) => n + 1); }} />
       {shown === "describe" && step !== "describe_expectations" && <DescribePanel />}
       {shown === "show" && (
         <>
@@ -165,6 +206,6 @@ function Body() {
         </>
       )}
       {(shown === "review" || shown === "send") && view.sent_at !== null && <><AskedPanel /><SentPanel /></>}
-    </>
+    </GoingTo>
   );
 }

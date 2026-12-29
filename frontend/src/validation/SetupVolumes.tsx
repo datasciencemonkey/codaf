@@ -2,6 +2,7 @@ import { useId, useState } from "react";
 import { useApi } from "../api/context";
 import { Copy, Go, Outcome } from "./parts";
 import { usePage } from "./page";
+import { useUnsaved } from "./unsaved";
 import { useDoing } from "./useValidation";
 import { createStatements, DEFAULT_NAMES, nameProblem, namesOf, namesReady, volumePaths, type VolumeNames } from "./volumes";
 
@@ -16,9 +17,13 @@ export function SetupVolumes({ primary, onDone }: { primary: boolean; onDone?():
   const [names, setNames] = useState<VolumeNames>(
     () => namesOf(settings?.private_volume ?? null, settings?.outbox_volume ?? null) ?? DEFAULT_NAMES
   );
+  const { touch, clear } = useUnsaved();
   const [more, setMore] = useState(false);
   const id = useId();
-  const set = (key: keyof VolumeNames) => (value: string) => setNames((n) => ({ ...n, [key]: value.trim() }));
+  const set = (key: keyof VolumeNames) => (value: string) => {
+    touch();
+    setNames((n) => ({ ...n, [key]: value.trim() }));
+  };
   const statements = createStatements(names);
   const ready = namesReady(names);
 
@@ -45,6 +50,7 @@ export function SetupVolumes({ primary, onDone }: { primary: boolean; onDone?():
         if (!ready) return;
         void run(async () => {
           onSettings(await validations.putSettings({ ...volumePaths(names), warehouse_id: settings?.warehouse_id ?? null }));
+          clear();
           onDone?.();
         });
       }}

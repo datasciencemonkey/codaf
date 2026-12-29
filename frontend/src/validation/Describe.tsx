@@ -1,6 +1,7 @@
 import { useId, useRef, useState } from "react";
 import { usePage } from "./page";
 import { Go, Outcome, Panel, Said } from "./parts";
+import { focusField, useArrive } from "./unsaved";
 import { useDoing, useDraft } from "./useValidation";
 import { readUserAgent } from "./userAgent";
 
@@ -28,9 +29,9 @@ function UserAgentField({ value, onChange, inputRef }: { value: string; onChange
 }
 
 /** The User-Agent alone, for an item that needs it. */
-export function UserAgentForm({ primary, onDone }: { primary: boolean; onDone?(): void }) {
-  const { view, write } = usePage();
-  const [text, setText] = useState(view.user_agent_product ?? "");
+export function UserAgentForm({ item, primary, onDone }: { item: string; primary: boolean; onDone?(): void }) {
+  const { id: validation, view, write } = usePage();
+  const [text, setText, saved] = useDraft(`${validation}:agent`, view.user_agent_product ?? "", { kind: "item", item, way: "log" });
   const { busy, error, run } = useDoing();
   const read = readUserAgent(text);
   const product = read && "product" in read ? read.product : null;
@@ -39,7 +40,11 @@ export function UserAgentForm({ primary, onDone }: { primary: boolean; onDone?()
       className="fp-val-form"
       onSubmit={(e) => {
         e.preventDefault();
-        if (product) void run(() => write((api, id) => api.setUserAgent(id, product))).then((ok) => ok && onDone?.());
+        if (product) void run(() => write((api, id) => api.setUserAgent(id, product))).then((ok) => {
+          if (!ok) return;
+          saved();
+          onDone?.();
+        });
       }}
     >
       <UserAgentField value={text} onChange={setText} />
@@ -56,8 +61,8 @@ export function UserAgentForm({ primary, onDone }: { primary: boolean; onDone?()
 /** Stage one: what the integration should do, in the partner's words, and its User-Agent. */
 export function DescribeForm({ primary, onDone }: { primary: boolean; onDone?(): void }) {
   const { id: validation, view, write } = usePage();
-  const [text, setText, saved] = useDraft(`${validation}:expectations`, view.expectations ?? "");
-  const [agent, setAgent] = useState(view.user_agent_product ?? "");
+  const [text, setText, saved] = useDraft(`${validation}:expectations`, view.expectations ?? "", { kind: "describe" });
+  const [agent, setAgent, savedAgent] = useDraft(`${validation}:agent`, view.user_agent_product ?? "", { kind: "describe" });
   const { busy, error, run } = useDoing();
   const agentInput = useRef<HTMLInputElement>(null);
   const id = useId();
@@ -74,6 +79,7 @@ export function DescribeForm({ primary, onDone }: { primary: boolean; onDone?():
           if (read && read.product !== view.user_agent_product) await write((api, v) => api.setUserAgent(v, read.product));
           await write((api, v) => api.setExpectations(v, text));
           saved();
+          savedAgent();
           onDone?.();
         });
       }}
@@ -94,7 +100,7 @@ export function DescribeForm({ primary, onDone }: { primary: boolean; onDone?():
           Save the description
         </Go>
         {onDone && (
-          <button type="button" className="fp-text-btn" onClick={() => { saved(); onDone(); }}>
+          <button type="button" className="fp-text-btn" onClick={() => { saved(); savedAgent(); onDone(); }}>
             Cancel
           </button>
         )}
@@ -109,13 +115,19 @@ export function DescribeForm({ primary, onDone }: { primary: boolean; onDone?():
 export function DescribePanel() {
   const { view, editable } = usePage();
   const [editing, setEditing] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useArrive((l) => l.place?.kind === "describe", (going) => {
+    setEditing(true);
+    going.done();
+    focusField(() => box.current);
+  });
   if (view.expectations === null) {
     return <Panel title="Your description" note="Nothing yet. The step above is where to write it." />;
   }
   if (editing) {
     return (
       <Panel title="Your description">
-        <DescribeForm primary={false} onDone={() => setEditing(false)} />
+        <div ref={box}><DescribeForm primary={false} onDone={() => setEditing(false)} /></div>
       </Panel>
     );
   }
