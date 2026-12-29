@@ -886,6 +886,7 @@ def validation_view(
     said, cycle, checklist = now.validation, now.cycle, now.checklist
     evidence = _evidence(now)
     unanswered: Row = {"value": None, "reason": None, "answered_at": None}
+    own_look = record.need_own_look(now.points)
     return ValidationView(
         **_progress(now, package_approved=package_approved),
         track_confirmed_at=_at(said["track_confirmed_at"]),
@@ -943,6 +944,9 @@ def validation_view(
             PointView(**{
                 **{k: p.get(k) for k in PointView.model_fields},
                 "edited": record.was_edited(p), "read_as": record.read_as(p),
+                "answered": record.was_answered(p),
+                "clip_withdrawn": record.clip_withdrawn(p, now.files),
+                "own_look": p["point_id"] in own_look,
             })
             for p in now.points
         ],
@@ -1226,6 +1230,14 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
     ),
     "bad_commit": (422, "Give the full 40-character commit id."),
     "bad_file_kind": (422, "Choose what the file is: a demo, a diagram, a git bundle or other."),
+    "points_changed": (
+        409, "Some of these moments changed or were answered since you saw them, so nothing was"
+        " saved. Look at the list again."
+    ),
+    "point_needs_look": (
+        409, "One of these moments shows what looks like a password or a token, so nothing was"
+        " saved. Answer that one by itself."
+    ),
     "bad_start": (422, "Give the start time in seconds, zero or more."),
     "cannot_send": (409, "This is not ready to send. Finish what the checklist still needs."),
     # ``package.SecretFound`` has better words: which kind, and where
@@ -1434,6 +1446,15 @@ class PointAnswerBody(_Body):
         description="Left out: unchanged, but a new title for what a demo shows also replaces the"
         " longer text of the demo's reader",
     )
+
+
+class PointAnswersBody(_Body):
+    """The points that were on the screen and had no answer. All of them are saved, or none."""
+
+    state: Literal["confirmed", "proposed"] = Field(
+        description="proposed: take it back, for those not answered otherwise since"
+    )
+    point_ids: list[Annotated[str, Field(pattern=_ID)]] = Field(min_length=1, max_length=1000)
 
 
 class SourceBody(_Body):
@@ -1932,6 +1953,14 @@ async def get_file_content(
 @router.post("/{validation_id}/points", response_model=ValidationView, status_code=201)
 async def add_point(validation_id: Id, body: PointBody, request: Request) -> ValidationView:
     return await _write(request, record.add_point, validation_id, **body.model_dump())
+
+
+@router.put("/{validation_id}/points", response_model=ValidationView)
+async def answer_points(
+    validation_id: Id, body: PointAnswersBody, request: Request
+) -> ValidationView:
+    """Confirm several points at once, or take that back. ``points_changed``: nothing was saved."""
+    return await _write(request, record.answer_points, validation_id, **body.model_dump())
 
 
 @router.put("/{validation_id}/points/{point_id}", response_model=ValidationView)

@@ -226,10 +226,17 @@ class World:
         return now
 
 
+    def four_states(self, now: record.Snapshot) -> None:
+        """Yes, no, not answered, removed (#532): one of a removed clip is not asked about."""
+        for p in now.points:
+            gone = record.clip_withdrawn(p, now.files)
+            assert not (p["state"] == "proposed" and gone is not False), p
+
     async def known(self, now: record.Snapshot) -> None:
         """What is known to speak against an item of this checklist counts until there is a reason
         for the opposite: a look that was made after it (a copy of an answer is none), or a source
         that is gone. So a known failure never turns into "can send" by itself."""
+        self.four_states(now)
         if now.checklist is None:
             return
         manifest, _ = build_manifest(now)
@@ -900,13 +907,14 @@ async def test_any_order_ends_like_comparing_everything_at_once(
         did: list[str] = []
 
         async def change(
-            when: str = "between", roll: random.Random = roll, did: list[str] = did
+            when: str = "between", what: str | None = None, roll: random.Random = roll,
+            did: list[str] = did,
         ) -> None:
             now = await case.now()
-            what = roll.choice(
+            what = what or roll.choice(
                 ("answer",) * 6 + ("upload",) * 3 + ("moment",) * 2
                 + ("type",) * 3 + ("remove", "code", "logs", "points", "check", "words",
-                                      "new check", "yearly"))
+                                      "new check", "yearly", "points at once", "taken back"))
             did.append(what)
             with contextlib.suppress(record.RecordError):  # such as an answer before a type
                 if what == "answer" and now.checklist and now.checklist.facts:
@@ -931,6 +939,12 @@ async def test_any_order_ends_like_comparing_everything_at_once(
                         case.db, case.vid, roll.choice(("Acme", "Acme2")), owner=OWNER)
                 elif what == "points":
                     await world.confirm_points()
+                elif what in ("points at once", "taken back"):
+                    was, then = ("proposed", "confirmed") if what == "points at once" else (
+                        "confirmed", "proposed")
+                    await record.answer_points(
+                        case.db, case.vid, state=then, owner=OWNER,
+                        point_ids=[p["point_id"] for p in now.points if p["state"] == was])
                 elif what == "words":
                     await record.confirm_expectations(
                         case.db, case.vid, roll.choice(("It syncs", "It shares")), owner=OWNER)
@@ -976,6 +990,11 @@ async def test_any_order_ends_like_comparing_everything_at_once(
                 if roll.random() < 0.6:
                     await world.settle()
                     await world.known(await case.now())
+            # Seldom one after the other above, and each order can leave a point without a state
+            await world.settle()
+            for what in roll.sample(("points at once", "remove", "taken back"), 3):
+                await change(what=what)
+                world.four_states(await case.now())
         except AssertionError as error:
             raise AssertionError(f"seed {seed}: {did}\n{error}") from error
         await world.settle()
@@ -1009,7 +1028,7 @@ async def test_any_order_ends_like_comparing_everything_at_once(
             assert world.calls == before
         except AssertionError as error:
             raise AssertionError(f"seed {seed}: {did}\n{error}") from error
-    assert len(done) == 26 and min(done.values()) >= 1, done  # each change, at both times
+    assert len(done) == 30 and min(done.values()) >= 1, done  # each change, at both times
 
 
 SEEDS = 40
