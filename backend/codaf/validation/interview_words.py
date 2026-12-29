@@ -106,7 +106,7 @@ _HINTS: Mapping[str, re.Pattern[str]] = {
         r"|creat(?:e|es|ed|ing) (?:[\w-]+ ){0,2}tables?",
         "stages_files": r"stag(?:e|es|ed|ing)|files?|volumes?|buckets?|s3|blobs?|uploads?|parquet"
         r"|csvs?|land(?:s|ed|ing)?",
-        "has_connector_list": r"connectors?|data sources?|galler(?:y|ies)",
+        "has_connector_list": r"(?<!sql )(?<!python )connectors?|data sources?|galler(?:y|ies)",
         "uses_genie": r"genie",
         "uses_genie_one": r"genie one",
         "is_agent": r"(?<!user[ -])agents?|agentic|chat(?:s|bots?)?|assistants?|co-?pilots?"
@@ -163,6 +163,8 @@ _NEW_THOUGHT = re.compile(
     r";|\b(?:but|though|although|however)\b"
     r"|(?:,(?: and| so)?| and) (?=(?:we|it|they|you|our|the|just|people|users|customers|admins)\b)"
 )
+_END_OF_PART = re.compile(r"[,;]|\b(?:and|or|but)\b")
+_NEAR = 300  # characters around a word that are searched for its "no"
 _AT_ONCE_NO = re.compile(r"\W{1,3}(?:no|nope|never|not at all)\W*(?:$|[,;.])")
 _MARKS = str.maketrans("‘’‚‛′`´“”„‟″«»‐‑‒–—−", "'''''''\"\"\"\"\"\"\"------")
 
@@ -225,9 +227,11 @@ def denies(fact_id: str, sentence: str) -> bool:
     text = plain(sentence)
     hints = list(_hints(fact_id, text))
     for hint in hints:
-        breaks = [m.end() for m in _NEW_THOUGHT.finditer(text, 0, hint.start())]
-        before = text[max(breaks, default=0):hint.start()]
-        after = re.split(r"[,;]|\b(?:and|or|but)\b", text[hint.end():], maxsplit=1)[0]
+        before = text[max(0, hint.start() - _NEAR):hint.start()]
+        if hint.start() > _NEAR:
+            before = before.partition(" ")[2]  # the first word may be cut: "pia-no"
+        before = _NEW_THOUGHT.split(before + hint.group())[-1].removesuffix(hint.group())
+        after = _END_OF_PART.split(text[hint.end():hint.end() + _NEAR], maxsplit=1)[0]
         if _TWICE_NO.search(before):
             return False
         at_once = _AT_ONCE_NO.match(text, hint.end())

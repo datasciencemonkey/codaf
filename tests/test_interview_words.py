@@ -56,6 +56,7 @@ def test_a_passing_word_is_a_hint(fact: str, text: str) -> None:
     [
         ("is_agent", "The User-Agent is AcmeSync/1.0."),
         ("uses_api", "Partners paste an API key."),
+        ("has_connector_list", "It uses the Databricks SQL connector."),
         ("uses_genie", "An ingenieur wrote it."),
         ("uses_genie_one", "Answers from Genie."),
         ("not_a_question", "Genie"),
@@ -113,6 +114,7 @@ def test_no_person_signed_in_is_a_yes_to_running_alone() -> None:
         ("uses_genie", "We never use Genie", True),
         ("uses_genie", "Genie is not used", True),
         ("uses_genie", "Genie? No", True),
+        ("uses_genie", "SQL, yes; Genie, no", True),
         ("uses_jdbc", "We have no Genie, Lakebase or JDBC", True),
         ("uses_genie", "We use SQL, not Genie", True),
         ("uses_sql", "We use SQL, not Genie", False),

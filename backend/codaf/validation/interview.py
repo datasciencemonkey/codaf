@@ -10,13 +10,18 @@ A wrong "no" silently takes a requirement away, so in doubt a point stays open.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
+from codaf.validation.checklist import Checklist
 from codaf.validation.file_checks import TAKEN_OUT, without_secrets
 from codaf.validation.interview_words import (
+    FOLLOWS_NO,
+    FOLLOWS_YES,
+    LIST_GROUPS,
     LIST_WORDS,
+    ONE_OF,
     denies,
     half_no,
     hint_in,
@@ -28,6 +33,11 @@ from codaf.validation.interview_words import (
 Row = Mapping[str, Any]
 Value = Literal["yes", "no", "unclear"]
 Source = Literal["said", "description", "demo", "card", "stored"]
+# With the type and the User-Agent, after the partner's first message
+MOST_QUESTIONS = 6
+# What ``next_question`` gives besides fact ids
+TYPE = "type"
+USER_AGENT = "user_agent"
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +105,30 @@ class Given:
 class Refused:
     fact_id: str
     code: Literal["unknown", "not_said", "not_about_this", "only_maybe"]
+
+
+@dataclass(frozen=True, slots=True)
+class Line:
+    """One line of the summary."""
+
+    fact_ids: tuple[str, ...]
+    words: str
+    group: str
+    source: Source | Literal["list"] | None  # "list": nobody mentioned it. None: it is open
+    quote: str | None = None
+    file_id: str | None = None
+    at_s: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Summary:
+    """Every question of the checklist stands in exactly one of the three. What a confirmation
+    stores is what stands here, also what only follows from another answer."""
+
+    does: tuple[Line, ...]
+    does_not: tuple[Line, ...]  # every "no" that would be stored
+    not_clear: tuple[Line, ...]  # must-haves first
+    missing: tuple[str, ...]  # "description", "type"
 
 
 # --- Whose words count ---------------------------------------------------------------------------
@@ -237,3 +271,129 @@ def take(
         if fact not in answers:
             hints[fact] = quote if found else ""  # never words that nobody said
     return replace(talk.draft, answers=answers, hints=hints), tuple(refused)
+
+
+# --- The summary, and what is asked next ---------------------------------------------------------
+
+_GROUP_OF = {fact: group for group, facts in LIST_GROUPS.items() for fact in facts}
+
+
+@dataclass(frozen=True, slots=True)
+class _Books:
+    facts: tuple[str, ...]  # in the order of the checklist
+    answers: Mapping[str, Answer]  # with what follows from a yes
+    open: frozenset[str]  # no answer, and it cannot go on the list either
+    undecided: tuple[tuple[str, ...], ...]  # the groups of ``ONE_OF`` without a yes
+
+
+def _books(talk: Talk, checklist: Checklist | None) -> _Books:
+    draft = talk.draft
+    # Without a type nobody knows which questions there are: only what was said shows
+    facts = tuple(f.id for f in checklist.facts) if checklist else tuple(
+        f for f in LIST_WORDS if f in draft.answers)
+    answers = {f: a for f, a in draft.answers.items() if f in facts}
+    for fact, other in FOLLOWS_YES.items():
+        if other in facts and fact in answers and answers[fact].value == "yes":
+            answers.setdefault(other, answers[fact])
+    undecided = tuple(
+        group for one_of in ONE_OF if (group := tuple(f for f in one_of if f in facts))
+        and not any(f in answers and answers[f].value == "yes" for f in group))
+    texts = [*(h.text for h in talk.heard), talk.described or "", draft.description or ""]
+    waiting = {
+        f for f in facts if f not in answers and (
+            f in draft.hints or any(f in group for group in undecided)
+            or any(hint_in(f, text) for text in texts))
+    }
+    # While it is open whether they use JDBC, nobody can say that there is no SQL
+    waiting |= {
+        other for fact, other in FOLLOWS_YES.items() if other in facts and other not in answers
+        and (fact in waiting or (fact in answers and answers[fact].value == "unclear"))
+    }
+    return _Books(facts, answers, frozenset(waiting), undecided)
+
+
+def _rank(about: Collection[str], checklist: Checklist, facts: Sequence[str]) -> tuple[int, ...]:
+    """Lowest first: settles the most must-haves, then the most items, then checklist order."""
+    behind = [i for i in checklist.items if not set(about).isdisjoint(i.applies_when)]
+    return -sum(i.must_pass for i in behind), -len(behind), min(facts.index(f) for f in about)
+
+
+def _line(facts: tuple[str, ...], answer: Answer | None, source: Literal["list"] | None) -> Line:
+    first, *more = (LIST_WORDS[f] for f in facts)
+    words = ", or ".join([first, *(w[0].lower() + w[1:] for w in more)])
+    group = _GROUP_OF[facts[0]]
+    if answer is None:
+        return Line(facts, words, group, source)
+    return Line(
+        facts, words, group, answer.source, answer.quote, answer.file_id, answer.at_s)
+
+
+def summary(talk: Talk, checklist: Checklist | None) -> Summary:
+    """What the partner is asked to confirm. ``checklist`` is that of the draft's type."""
+    books = _books(talk, checklist)
+    parts: dict[str, list[str]] = {"yes": [], "no": [], "unclear": []}
+    for fact in books.facts:
+        answer = books.answers.get(fact)
+        parts[answer.value if answer else "unclear" if fact in books.open else "no"].append(fact)
+
+    def by_group(fact: str) -> tuple[int, int]:
+        return list(LIST_GROUPS).index(_GROUP_OF[fact]), books.facts.index(fact)
+
+    no = sorted(parts["no"], key=by_group)
+    joined = {f: other for f, other in FOLLOWS_NO.items() if f in no and other in no}
+    does_not = []
+    for fact in no:
+        if fact not in joined:
+            both = (fact, *(f for f, other in joined.items() if other == fact))
+            answer = next((books.answers[f] for f in both if f in books.answers), None)
+            does_not.append(_line(both, answer, "list"))
+    not_clear = parts["unclear"]
+    if checklist:
+        not_clear.sort(key=lambda fact: _rank((fact,), checklist, books.facts))
+    draft = talk.draft
+    return Summary(
+        does=tuple(
+            _line((f,), books.answers[f], None) for f in sorted(parts["yes"], key=by_group)),
+        does_not=tuple(does_not),
+        not_clear=tuple(_line((f,), books.answers.get(f), None) for f in not_clear),
+        missing=tuple(name for name, value in (
+            ("description", draft.description), ("type", draft.track)) if not value),
+    )
+
+
+def next_question(talk: Talk, checklist: Checklist | None) -> tuple[str, ...]:
+    """What to ask about now: ``TYPE``, fact ids that one question can settle, or ``USER_AGENT``.
+    Empty: the talk is over."""
+    # A turn in which the agent forgot to note its question counts too
+    if max(len(talk.asked), len(talk.heard) - 1) >= MOST_QUESTIONS:
+        return ()
+    asked = {point for a in talk.asked for point in a.about}
+    if talk.draft.track is None and TYPE not in asked:
+        return (TYPE,)
+    if checklist:
+        books = _books(talk, checklist)
+        grouped = {f for group in books.undecided for f in group}
+        points = [*books.undecided, *((f,) for f in books.facts if f not in grouped)]
+        left = [
+            about for point in points
+            if (about := tuple(f for f in point if f in books.open and f not in asked))]
+        if left:
+            return min(left, key=lambda about: _rank(about, checklist, books.facts))
+    return () if talk.draft.user_agent or USER_AGENT in asked else (USER_AGENT,)
+
+
+def with_doubts(draft: Draft, doubts: Collection[str], *, may_ask: bool, at: str) -> Draft:
+    """What the second reader doubts is asked about, or is not clear yet."""
+    answers, hints = dict(draft.answers), dict(draft.hints)
+    for fact in doubts:
+        if fact not in LIST_WORDS:
+            continue
+        before = answers.pop(fact, None)
+        quote = before.quote if before else None
+        if may_ask:
+            hints[fact] = quote or ""
+        else:
+            hints.pop(fact, None)
+            answers[fact] = replace(before, value="unclear", heard_at=at) if before else Answer(
+                "unclear", "said", None, None, None, at)
+    return replace(draft, answers=answers, hints=hints)
