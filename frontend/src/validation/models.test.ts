@@ -45,11 +45,20 @@ describe("the checklist, a few at a time", () => {
     expect(groups.flatMap((g) => g.items).length).toBe(items.length);
   });
 
-  it("leaves out the item the next step is about, and puts items that may not apply later", () => {
+  it("promises points for the partner's word only at items that count", () => {
+    const { items } = at("prove");
+    const said = items.map((i) => ({ ...i, status: "claimed" as const, by_word: true }));
+    const [told, confirmed] = checklistGroups(said);
+    expect([told.id, confirmed.id]).toEqual(["told", "confirmed"]);
+    expect(told.items.some((i) => i.who === "partner_confirms")).toBe(false);
+    expect(confirmed.items.map((i) => i.item_id)).toContain("connected.uc.acceptable_use");
+    expect(confirmed.note).not.toMatch(/points/);
+  });
+
+  it("puts items that may not apply later", () => {
     const view = at("prove");
     const { ask } = questionsFor(view);
-    const todo = checklistGroups(view.items, { current: view.next_step.item_id, doubtful: ask.map((f) => f.fact_id) }).find((g) => g.id === "todo")!.items;
-    expect(todo.map((i) => i.item_id)).not.toContain(view.next_step.item_id);
+    const todo = checklistGroups(view.items, { doubtful: ask.map((f) => f.fact_id) }).find((g) => g.id === "todo")!.items;
     const doubtful = todo.map((i) => i.applies_when.some((f) => ask.some((q) => q.fact_id === f)));
     expect(doubtful.indexOf(true)).toBe(doubtful.lastIndexOf(false) + 1);
   });

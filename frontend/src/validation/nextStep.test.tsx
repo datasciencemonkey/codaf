@@ -3,7 +3,7 @@ import { useLayoutEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi } from "../api/fake";
-import { noEvidence, type FakeValidation } from "../api/fake/validations.fake";
+import { type FakeValidation } from "../api/fake/validations.fake";
 import { ApiError } from "../api/views";
 import { FloorShell } from "../floor/FloorShell";
 import { choose, useChoices } from "./unsaved";
@@ -34,10 +34,6 @@ const movesOn = async (change: () => void) => {
   change();
   await act(async () => window.dispatchEvent(new Event("focus")));
 };
-/** Every item has what it needs, so the package is next. */
-const allShown = (v: FakeValidation, ids: readonly string[]) => () =>
-  ids.forEach((id) => (v.evidence[id] = ["demo", "diagram", "document", "repo", "log"].map((source) => noEvidence({ source: source as "demo" }))));
-
 beforeEach(() => {
   window.localStorage.setItem("pf-view", "validation");
   window.sessionStorage.clear();
@@ -106,74 +102,54 @@ it("shows a choice that was made before the page listens for choices", () => {
 });
 
 describe("something that is not saved, when the check moves on by itself", () => {
-  const ITEMS = (api: ReturnType<typeof open>["api"]) => api.validations.get("prove").then((v) => v.items.map((i) => i.item_id));
-
-  it("keeps the stage until it is saved, with the step above already the next one", async () => {
-    const { api, v } = open("prove", "validations", (v) => delete v.facts.uses_jdbc);
-    const save = (await screen.findAllByRole("button", { name: "Save answers" }))[0];
-    const form = within(save.closest("form")!);
-    const [first] = form.getAllByRole("radiogroup");
-    fireEvent.click(within(first).getByRole("radio", { name: "No" }));
-    type(await form.findByLabelText(/^Why not/), "It only reads.");
-    await movesOn(allShown(v, await ITEMS(api)));
-    await heading(/^Read exactly what will be sent/);
-    expect(stage()).toBe("Prove");
-    expect((form.getByLabelText(/^Why not/) as HTMLInputElement).value).toBe("It only reads.");
-    await click(save);
-    await waitFor(() => expect(stage()).toBe("Review"));
-    expect(Object.values(v.facts).map((f) => f.reason)).toContain("It only reads.");
-  });
-
-  it("goes on below with the choice and the reason that were in the step", async () => {
-    const { api, v } = open("question", "validationWaits");
-    await heading(/^Answer this first/);
-    const question = desk().getByRole("radiogroup");
-    fireEvent.click(within(question).getByRole("radio", { name: "No" }));
-    type(await desk().findByLabelText(/^Why not/), "A person starts it.");
-    const all = (await api.validations.get("question")).items.map((i) => i.item_id);
-    await movesOn(allShown(v, all));
-    await heading(/^Read exactly what will be sent/);
-    expect(stage()).toBe("Prove");
-    const below = within(screen.getByRole("region", { name: "Make your list shorter" }));
-    const why = below.getByLabelText(/^Why not/) as HTMLInputElement;
-    expect(why.value).toBe("A person starts it.");
-    const before = Object.keys(v.facts).length;
-    await click(within(why.closest("form")!).getByRole("button", { name: /^Save/ }));
-    await waitFor(() => expect(Object.keys(v.facts)).toHaveLength(before + 1));
-    expect(Object.values(v.facts).at(-1)).toMatchObject({ value: false, reason: "A person starts it." });
-    await waitFor(() => expect(stage()).toBe("Review"));
-  });
-
   const line = () => document.querySelector<HTMLElement>(".fp-val-toast[data-tone=warn]");
-  const press = (name: string, root: HTMLElement = document.body) => click(within(root).getByRole("button", { name }));
-  const writeInStep = async () => {
-    await heading(/^Show more for this item/);
-    await press("Tell us instead", document.querySelector<HTMLElement>(".fp-val-desk")!);
-    type(desk().getByLabelText("In your own words"), "See page 3.");
-    type(desk().getByLabelText(/^Who supplied/), "Dana");
+  const press = async (name: string, root: HTMLElement = document.body) => click(within(root).getByRole("button", { name }));
+  const showList = async () => click(await screen.findByRole("button", { name: "See the full checklist" }));
+  const hideList = () => press("Hide the full checklist");
+  const TITLE = "SQL connections carry your User-Agent";
+  /** Written in the item's row of the full checklist, and not saved. */
+  const writeInRow = async () => {
+    await showList();
+    fireEvent.click(document.querySelector('[data-group=todo] [aria-label^="Show "]')!);
+    await click(screen.getByRole("button", { name: new RegExp(`^${TITLE}`) }));
+    await press("Tell us instead");
+    type(screen.getByLabelText("In your own words"), "See page 3.");
+    type(screen.getByLabelText(/^Who supplied/), "Dana");
   };
 
-  it("lets the stage go on without the form in the step, names what was in it, and leads back to it", async () => {
+  it("keeps the full checklist as it is while a check moves the stage, with what was typed in it", async () => {
     const { api, v } = open("prove", "validations");
-    await writeInStep();
-    expect(line()).toBeNull(); // it is on screen
-    const { items, next_step } = await api.validations.get("prove");
-    const { item_id, title } = items.find((i) => i.item_id === next_step.item_id)!;
-    await movesOn(allShown(v, (await ITEMS(api)).filter((i) => i !== item_id)));
-    await heading(/^Read exactly what will be sent/);
+    await writeInRow();
+    const words = screen.getByLabelText<HTMLTextAreaElement>("In your own words");
+    const running = { work_id: "w", kind: "match_evidence", state: "running", waiting_for: null, file_id: "demo1", error_code: null, needs: null, failed_items: null, tries_again_at: null, updated_at: "2026-12-27T15:00:00Z" } as const;
+    await movesOn(() => void v.work.push({ ...running }));
+    await heading("Your evidence is being compared with the checklist.");
     expect(stage()).toBe("Review");
-    expect(line()!.textContent).toMatch(new RegExp(`^You wrote something for “${title}” and did not save it\\.`));
+    await movesOn(() => (v.work = []));
+    await movesOn(() => (v.points = v.points.map((p, i) => (i === 0 ? { ...p, state: "proposed" } : p))));
+    await heading("Confirm what the demo shows, or correct it.");
+    expect(words.isConnected && words.value).toBe("See page 3.");
+    await press("Save what you said");
+    await waitFor(() => expect(stage()).toBe("Show"));
+    expect((await api.validations.get("prove")).items.find((i) => i.title === TITLE)!.status).toBe("claimed");
+    expect(screen.getByRole("region", { name: "Your checklist" })).toBeTruthy();
+  });
+
+  it("names what was in a row once the checklist is hidden, above Approve, and leads back to it", async () => {
+    open("prove", "validations");
+    await writeInRow();
+    expect(line()).toBeNull(); // it is on screen
+    await hideList();
+    expect(line()!.textContent).toMatch(new RegExp(`^You wrote something for “${TITLE}” and did not save it\\.`));
     const approve = await screen.findByRole("button", { name: "Approve this package" });
     expect(line()!.compareDocumentPosition(approve)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     await press("Go to it", line()!);
-    expect(stage()).toBe("Prove");
     const words = await screen.findByLabelText<HTMLTextAreaElement>("In your own words");
     expect([words.value, screen.getByLabelText<HTMLInputElement>(/^Who supplied/).value]).toEqual(["See page 3.", "Dana"]);
     await waitFor(() => expect(document.activeElement).toBe(words));
     expect(line()).toBeNull();
-    // Another stage pressed: out of sight again, so named again. And on a page that is opened anew
-    await click(screen.getByRole("button", { name: /^Review/ }));
-    expect(line()).not.toBeNull();
+    // On a page that is opened anew
+    await hideList();
     await go("#validations");
     await go("#validations/prove");
     await screen.findByRole("button", { name: "Approve this package" });
@@ -181,17 +157,14 @@ describe("something that is not saved, when the check moves on by itself", () =>
     await screen.findByLabelText("In your own words");
     await press("Save what you said");
     await waitFor(() => expect(screen.queryByLabelText("In your own words")).toBeNull());
-    expect([line(), stage()]).toEqual([null, "Prove"]); // where they went themselves
+    expect(line()).toBeNull();
     await waitFor(() => expect(document.activeElement!.id).toBe("val-next")); // the way on is far above
   });
 
   it("goes back to the step after a save that the line led to, and never while something else is being written", async () => {
-    const { api, v } = open("prove", "validations", (v) => delete v.facts.uses_jdbc);
-    await writeInStep();
-    const { items, next_step } = await api.validations.get("prove");
-    const item = items.find((i) => i.item_id === next_step.item_id)!.item_id;
-    await movesOn(allShown(v, (await ITEMS(api)).filter((i) => i !== item)));
-    await screen.findByRole("button", { name: "Approve this package" });
+    open("prove", "validations", (v) => delete v.facts.uses_jdbc);
+    await writeInRow();
+    await hideList();
     await press("Go to it", line()!);
     await screen.findByLabelText("In your own words");
     fireEvent.click((await screen.findAllByRole("radio", { name: "No" }))[0]);
@@ -209,12 +182,9 @@ describe("something that is not saved, when the check moves on by itself", () =>
   });
 
   it.each([["with text in it", "how do I"], ["still empty", ""]])("leaves the focus in the chat box while a slow save is answered: %s", async (_how, words) => {
-    const { api, v } = open("prove", "validations");
-    await writeInStep();
-    const { items, next_step } = await api.validations.get("prove");
-    const item = items.find((i) => i.item_id === next_step.item_id)!.item_id;
-    await movesOn(allShown(v, (await ITEMS(api)).filter((i) => i !== item)));
-    await screen.findByRole("button", { name: "Approve this package" });
+    const { api } = open("prove", "validations");
+    await writeInRow();
+    await hideList();
     let answer = () => {};
     const save = api.validations.claim;
     vi.spyOn(api.validations, "claim").mockImplementationOnce(async (...a) => {
@@ -232,6 +202,22 @@ describe("something that is not saved, when the check moves on by itself", () =>
     expect([document.activeElement, chat.value]).toEqual([chat, words]);
   });
 
+  it.each([["Share your code", "A public GitHub repository", "acme/other", "your code"], ["Share your logs", /^The User-Agent your product sends/, "Acme_Other/2", "your logs"]])(
+    "names what was typed under %s, and leads back to it", async (button, label, text, what) => {
+      open("prove", "validations", (v) => (v.userAgent = null));
+      await showList();
+      await press(button);
+      type(screen.getByLabelText(label), text);
+      await hideList();
+      expect(line()!.textContent).toContain(`You wrote something for ${what}`);
+      await press("Go to it", line()!);
+      expect((await screen.findByLabelText<HTMLInputElement>(label)).value).toBe(text);
+      expect(line()).toBeNull();
+      await hideList();
+      await press("Leave it", line()!);
+      expect(line()).toBeNull();
+    });
+
   it("holds the stage for a text from before a reload that nobody has touched since", async () => {
     window.sessionStorage.setItem("pf-val-draft:type:expectations", "It writes tables too.");
     const { v } = open("type", "validations");
@@ -241,15 +227,15 @@ describe("something that is not saved, when the check moves on by itself", () =>
     await click(panel().getByRole("button", { name: "Change it" }));
     expect(screen.getByLabelText<HTMLTextAreaElement>("What it does with Databricks").value).toBe("It writes tables too.");
     await movesOn(() => (v.track = "connected_isv"));
-    await waitFor(() => expect(document.querySelector(".fp-val-station-btn[aria-current=step]")!.textContent).toMatch(/^Prove/));
+    await waitFor(() => expect(document.querySelector(".fp-val-station-btn[aria-current=step]")!.textContent).toMatch(/^Review/));
     expect(stage()).toBe("Describe");
-    await click(screen.getByRole("button", { name: /^Prove/ }));
+    await click(screen.getByRole("button", { name: /^Review/ }));
     expect(line()!.textContent).toContain("You wrote something for your description");
   });
 
   it("puts what is in a form on the list of the page that comes after a reload", async () => {
     open("prove", "validations");
-    await writeInStep();
+    await writeInRow();
     window.dispatchEvent(new Event("pagehide"));
     const listed = JSON.parse(window.sessionStorage.getItem("pf-val-left:prove")!) as { name: string; place: { kind: string } }[];
     expect(listed.map((k) => k.place.kind)).toEqual(["item", "item"]); // the words, and who supplied them
@@ -280,9 +266,9 @@ describe("something that is not saved, when the check moves on by itself", () =>
   });
 
   it("never holds the page after a send, says that the text is not in the package, and is gone once it is given up", async () => {
-    const { api, v } = open("prove", "validations");
-    await writeInStep();
-    await movesOn(allShown(v, await ITEMS(api)));
+    open("prove", "validations");
+    await writeInRow();
+    await hideList();
     await press("Approve this package");
     await click(await screen.findByRole("button", { name: "Hold to send" }));
     await press("Confirm send");
@@ -295,28 +281,20 @@ describe("something that is not saved, when the check moves on by itself", () =>
     expect(Object.keys(window.sessionStorage)).toEqual([]);
   });
 
-  it("names a no that was chosen in the step while another stage was on screen, above Approve", async () => {
-    const { api, v } = open("question", "validationWaits");
-    await heading(/^Answer this first/);
-    await click(screen.getByRole("button", { name: /^Show ?done/ }));
-    fireEvent.click(desk().getByRole("radio", { name: "No" }));
-    type(await desk().findByLabelText(/^Why not/), "It only reads.");
-    const all = (await api.validations.get("question")).items.map((i) => i.item_id);
-    await movesOn(allShown(v, all));
-    await screen.findByRole("button", { name: "Approve this package" });
-    expect(stage()).toBe("Review");
-    expect(line()!.textContent).toMatch(/^You chose No for “Does the product load data into Databricks\?” and did not save it\./);
+  it("names a no that was chosen in the checklist once that is hidden, and leads back to it with its reason", async () => {
+    open("question", "validationWaits");
+    await showList();
+    const question = screen.getAllByRole("radiogroup")[0];
+    const asked = question.querySelector("p")!.textContent!;
+    fireEvent.click(within(question).getByRole("radio", { name: "No" }));
+    type(await screen.findByLabelText(/^Why not/), "It only reads.");
+    await hideList();
+    expect(line()!.textContent!.startsWith(`You chose No for “${asked}” and did not save it.`)).toBe(true);
     await press("Go to it", line()!);
-    const why = await screen.findByLabelText<HTMLInputElement>(/^Why not/);
-    expect(why.value).toBe("It only reads.");
+    expect((await screen.findByLabelText<HTMLInputElement>(/^Why not/)).value).toBe("It only reads.");
     expect(line()).toBeNull();
     await press("Skip these");
     expect(line()).toBeNull();
-    // Below, by a press on another stage
-    await press("Ask me again");
-    fireEvent.click((await screen.findAllByRole("radio", { name: "No" }))[0]);
-    await click(screen.getByRole("button", { name: /^Review/ }));
-    expect(line()!.textContent).toMatch(/^You chose No for/);
   });
 
   it("keeps other words for a moment while another clip is being read", async () => {
@@ -333,7 +311,7 @@ describe("something that is not saved, when the check moves on by itself", () =>
   it.each([
     ["Show", "Your demo", "Add something we missed", "What your product does with Databricks"],
     ["Describe", "Your description", "Change it", "What it does with Databricks"],
-    ["Describe", "Your description", "Change it", "The User-Agent your product sends"],
+    ["Describe", "Your description", "Change it", "The User-Agent your product sends (optional)"],
   ])("stays in %s with an open form: %s, %s, %s", async (name, panel, button, label) => {
     const { v } = open("type", "validations");
     await screen.findByRole("region", { name: "Your demo" });
@@ -341,10 +319,10 @@ describe("something that is not saved, when the check moves on by itself", () =>
     await click(within(screen.getByRole("region", { name: panel })).getByRole("button", { name: button }));
     type(screen.getByLabelText(label), "Acme_Other/2");
     await movesOn(() => (v.track = "connected_isv"));
-    await waitFor(() => expect(document.querySelector(".fp-val-station-btn[aria-current=step]")!.textContent).toMatch(/^Prove/));
+    await waitFor(() => expect(document.querySelector(".fp-val-station-btn[aria-current=step]")!.textContent).toMatch(/^Review/));
     expect(stage()).toBe(name);
     expect((screen.getByLabelText(label) as HTMLInputElement).value).toBe("Acme_Other/2");
     await click(within(screen.getByRole("region", { name: panel })).getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(stage()).toBe("Prove"));
+    await waitFor(() => expect(stage()).toBe("Review"));
   });
 });

@@ -22,6 +22,12 @@ const press = async (name: string | RegExp) => {
   const [found] = await screen.findAllByRole("button", { name });
   await act(async () => fireEvent.click(found));
 };
+/** An item's row in the full checklist. */
+const openRow = async (title: RegExp) => {
+  await press("See the full checklist");
+  for (const more of screen.queryAllByRole("button", { name: /^Show \d+ more: / })) fireEvent.click(more);
+  await press(title);
+};
 const world = (api: FakeApi, id: string) => api.fake.world.validations.list.find((v) => v.id === id)!;
 const count = (api: FakeApi, request: string) => api.fake.requests.filter((r) => r === request).length;
 const part = (name: string) => document.querySelector<HTMLDetailsElement>(`details[data-part="${name}"]`)!;
@@ -740,6 +746,7 @@ describe("asking a colleague", () => {
     vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { writeText: async (t: string) => void written.push(t) } }));
     const api = createFakeApi("validations");
     open(api, "prove");
+    await openRow(/^SQL connections carry your User-Agent/);
     await press("Ask a colleague");
     await press("Copy the message");
     expect(written[0]).toContain("Acme Pipeline");
@@ -754,6 +761,8 @@ describe("asking a colleague", () => {
     await press("Save what you said");
     await waitFor(() => expect(world(api, "prove").evidence["connected.telemetry.sql"][0].words).toBe("The driver sets it.\n\nSupplied by Dana, platform team."));
     // Opened again, both are there to change
+    await press("Show: You told us");
+    await press(/^SQL connections carry your User-Agent/);
     await press("Tell us instead");
     expect((screen.getByRole("textbox", { name: /^Who supplied/ }) as HTMLInputElement).value).toBe("Dana, platform team");
   });
@@ -770,6 +779,7 @@ it("lists unread files, five at most and the number of the rest", async () => {
   const [e] = world(api, "prove").evidence["connected.demo"];
   world(api, "prove").evidence["connected.telemetry.sql"] = [{ ...e, source: "repo", answer: "not_found", moments: [], not_read: Array.from({ length: 8 }, (_, i) => `src/f${i}.py`) }];
   open(api, "prove");
+  await openRow(/^SQL connections carry your User-Agent/);
   expect(await screen.findByText("8 files could not be read:")).toBeTruthy();
   expect(screen.getByText("and 3 more")).toBeTruthy();
   expect(screen.queryByText("src/f5.py")).toBeNull();
