@@ -1145,7 +1145,7 @@ async def test_an_approval_from_before_the_check_is_stopped_at_sending(
     pool: AsyncConnectionPool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     vid, volumes = await _ready(pool), Volumes()
-    await record.add_claim(pool, vid, DOCS_ITEM, SECRETS["github_token"], owner=OWNER)
+    await record.add_claim(pool, vid, DOCS_ITEM, f"KEY_{SECRETS['github_token']}_old", owner=OWNER)
     with monkeypatch.context() as before:
         before.setattr(package, "refuse_secrets", lambda *_: None)
         await _approve(pool, vid)
