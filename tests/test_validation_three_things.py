@@ -209,9 +209,10 @@ async def test_nothing_goes_out_while_a_file_is_read(pool: Any) -> None:  # noqa
     await _looked_at(pool)
     cycle = (await _snap(pool, vid)).cycle
     holds: set[tuple[str, str]] = set()
-    for kind in (*FILE_ROWS, "repo_review"):
-        given = {"file_id": FILE_ROWS[kind]} if kind in FILE_ROWS else {
-            "repo": "acme/sync", "file_id": None, "commit_sha": COMMIT}
+    rows = {**{kind: {"file_id": file_id} for kind, file_id in FILE_ROWS.items()},
+            "repo_review": {"repo": "acme/sync", "file_id": None, "commit_sha": COMMIT},
+            "log_check": {"user_agent": AGENT}}
+    for kind, given in rows.items():
         for name, (waits, error) in STATES.items():
             await _run(pool, "DELETE FROM codaf.validation_work WHERE work_id = 'w'")
             await _run(
@@ -232,7 +233,7 @@ async def test_nothing_goes_out_while_a_file_is_read(pool: Any) -> None:  # noqa
                 await _refused("cannot_send", volumes.send(pool, vid))
     assert holds == {(kind, name) for kind in FILE_ROWS
                      for name in ("ready", "running", "waiting for a sign-in")
-                     } | {("repo_review", "running")}
+                     } | {("repo_review", "running"), ("log_check", "running")}
     assert volumes.writes == []
     # Nor does a row of a file that is gone
     await _run(pool, "UPDATE codaf.validation_work SET state = 'ready', kind = 'read_diagram',"
@@ -264,12 +265,26 @@ def _with_a_fair_demo(track: str, facts: dict[str, bool]) -> Any:
 
 @pytest.mark.parametrize("track", TRACKS)
 def test_every_partner_type_reaches_60_without_code(track: str) -> None:
+    """For a demo that shows half of the items that a demo alone can prove, and a partner who says
+    that they do all the rest. With a weaker demo, or less said, it can be under 60."""
     roll = random.Random(567)  # noqa: S311 - a test
     ids = [f.id for f in load_ref(f"{track}@1")[0].facts]
     answers = [dict.fromkeys(ids, True), dict.fromkeys(ids, False), *(
         {i: roll.random() < 0.5 for i in ids} for _ in range(500))]
     got = {_with_a_fair_demo(track, facts).total for facts in answers}
     assert min(got) >= 60, (min(got), max(got))
+
+
+async def test_what_only_the_partner_confirms_is_not_said_to_earn_points(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    vid = await _ready(db_conn)
+    before = validation_view(await _snap(db_conn, vid))
+    item = next(i for i in before.items if i.who == "partner_confirms")
+    await record.add_claim(db_conn, vid, item.item_id, "We do", owner=OWNER)
+    after = validation_view(await _snap(db_conn, vid))
+    now = next(i for i in after.items if i.item_id == item.item_id)
+    assert (now.status, now.by_word, after.score) == ("claimed", False, before.score)
 
 
 @pytest.mark.parametrize("track", TRACKS)
