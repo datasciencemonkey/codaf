@@ -14,7 +14,7 @@ import { PartnerTypePanel } from "./PartnerType";
 import { DemoPanel } from "./Points";
 import { QuestionsPanel } from "./QuestionSet";
 import { ReviewedAgainst } from "./ReviewedAgainst";
-import { goToStep, useStepCard } from "./StepCard";
+import { focusIsFree, goToStep, useStepCard } from "./StepCard";
 import { ChecksPanel } from "./Waits";
 import { RecordMore } from "./WhatToRecord";
 import { forgetChoices, GoingTo, useHolds, useLeft, type Left } from "./unsaved";
@@ -149,9 +149,9 @@ function Body() {
   useEffect(() => {
     if (!done) return;
     setBack(null);
-    // Somebody who is about to write in another field, which is still empty, stays there
-    const at = document.activeElement;
-    if (!at?.matches("textarea, select, input") || (at as HTMLInputElement).value !== "") goToStep();
+    // Once the form that was saved is off the page. Somebody who went on to anything else stays there. On the line that says
+    // what an answer did, the page has put the focus itself
+    window.setTimeout(() => { if (focusIsFree() || document.activeElement!.matches(".fp-val-took")) goToStep(); }, 0);
   }, [done]);
   // "Show more first" is far above what it opens, so the reader is taken there. Each press counts
   const checklist = useRef<HTMLElement>(null);
