@@ -50,7 +50,9 @@ them. So `take` keeps the clip and time beside the partner's no, and its "does n
 them with the answer, and show them on the list and in the package. A clip that is withdrawn later is not taken out here.
 
 **Call `take` in every turn, also without notes.** A no becomes "unclear" when the newest message names the thing in another
-way, or when the very next message has a word of correction or doubt ("sorry", "actually", "not sure") and is no plain no. A
+way, or when the very next message has a word of correction, exception or doubt (`_DOUBT`: "sorry", "except", "though", "we do"),
+also if it has a no in it. A correction without such a word is missed: 16 of 40 in an unseen set ("we're building it right
+now"). 5 of 40 ordinary answers open the no without need. With all of `_SIGN` it would be 2 and 30. A
 wide hint alone ("OAuth") does not open it. "I don't know" alone answers the next question. A yes becomes "unclear" after a
 no with a doubt in it.
 

@@ -48,7 +48,8 @@ def _row(row: dict[str, Any]) -> dict[str, Any]:
     "No, I mean yes.", "No. Wait, yes we do.", "No, we do.", "No, that comes with premium.",
     "Not in the free plan.", "Never without a warehouse.", "None of the free users.",
     "No... or do you mean the chat tab?", "No problem, we do.", "I'd say no?", "We do.", "Always.",
-    "No, never on weekends.", "No, admins.", "No - admins", "No, pro", "No JDBC.",
+    "No, never on weekends.", "No, admins.", "No clue.", "No comment.", "Never mind.",
+    "No promises.", "No way we skip that.", "No - admins", "No, pro", "No JDBC.",
     "No, Genie is in the app.", "No, SQL users ask it questions.",
 ])
 def test_half_a_no_to_its_question_stays_open(message: str) -> None:
@@ -64,7 +65,9 @@ def test_half_a_no_to_its_question_stays_open(message: str) -> None:
         ". It loads data every hour. Some customers do.",
         ". We don't use Genie for dashboards.", ". Not in the API anyway.",
         ". We show Genie answers in the app.", ". People ask questions in plain English.",
+        ", strictly speaking.", ", officially.", ", save for one tab.",
         "\n\nAdmins do", " -admins do", ".Admins do")),
+    (GENIE, "Technically we don't use Genie."),
     (GENIE, "By default, we don't use Genie."),
     (GENIE, "We show Genie answers in one tab. We don't use Genie."),
     (GENIE, "We never use Genie One."),

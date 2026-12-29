@@ -23,30 +23,41 @@ _PARTS = re.compile(
     r"(?!,(?: [^,']{1,30},){0,6} (?!we |it |you |there |neither )[^,']{1,30} (?:or|nor) )"
     r"[,;()]+(?: and\b)? ?"
     r"|(?::| -) (?!(?:no|nope|never)$)| and ")
+# An exception, a time, a doubt or a correction: in the message with the no, and in the next one
+_DOUBT = (
+    r"\b(?:except\w*|save for|unless|apart from|aside from|besides|other than|al?though|though"
+    r"|not yet|maybe|perhaps|planned|roadmap|pilot\w*|beta|optional(?:ly)?"
+    r"|actually|sorry|wait|hang on|hold on|oops|hmm+|well|correction|scratch|strike|forget|ignore"
+    r"|disregard|(?:take|took) (?:that|it) back|too (?:soon|fast|quickly)|second thought"
+    r"|come to think|misspoke|misread|mistaken?|wrong|i meant?|i forgot|kidding|not sure"
+    r"|(?:do not|don't|dont) know|not (?:quite |really |entirely )?(?:right|true|correct"
+    r"|certain))\b"
+    # "Admins do"
+    r"|\b(?:do|does|did)$"
+)
 _SIGN = re.compile(
-    # An exception, a limit, a contrast
-    # "Read-only", and "we only run queries", say what it does
-    r"\b(?:except\w*|(?<!-)(?<!read )(?<!we )(?<!it )only|(?<!we )(?<!it )just"
-    r"|unless|until|apart|aside|besides?|outside|beyond"
-    r"|other than|but|al?though|though|however|while|whereas|some|certain|selected"
+    _DOUBT
+    # A limit, a contrast. "Read-only", and "we only run queries", say what it does
+    + r"|\b(?:(?<!-)(?<!read )(?<!we )(?<!it )only|(?<!we )(?<!it )just"
+    r"|until|apart|aside|besides?|outside|beyond|but|however|while|whereas|some|certain|selected"
     r"|(?<!every )few|more(?! than)|most(?:ly)?|usually|often|normally|typically|generally"
-    r"|occasionally|default|per se|well|bit|really|instead|different|same|else"
-    r"|optional(?:ly)?|opt-in"
+    r"|occasionally|default|per se|strictly|technically|officially|bit|really|instead|different"
+    r"|same|else|opt-in"
     # A condition, a time, an edition
-    r"|if|when(?:ever)?|once(?! an? )|may|might|maybe|perhaps|could|would|will|soon|later|yet|now"
-    r"|currently|today|moment|so far|anymore|old|planned|plans? to|roadmap|future|beta|pilot\w*"
+    r"|if|when(?:ever)?|once(?! an? )|may|might|could|would|will|soon|later|yet|now"
+    r"|currently|today|moment|so far|anymore|old|plans? to|future"
     r"|preview|premium|enterprise|tier|edition|version|release|trial|paid|legacy|add-?ons?"
     r"|extras?|flags?|(?:enabl|disabl|activat|turn|switch|toggl)\w*"
-    # A doubt, a correction, the words of others
-    r"|actually|sorry|wait|correction|scratch|mis(?:take|spoke|read)|wrong|mean|meant|kidding"
-    r"|think|believe|guess|know|sure|check|probably|idea|yes|yeah|yep|says?|told"
+    # A doubt, the words of others
+    r"|mean|meant|think|believe|guess|know|sure|check|probably|idea|yes|yeah|yep|says?|told"
     r"|(?<!i )(?<!we )said)\b"
-    # "Admins do", "customers asked for it"
-    r"|\b(?:do|does|did|can|has|have|is|are)$|\.\."
+    # "Customers asked for it"
+    r"|\b(?:can|has|have|is|are)$|\.\."
     r"|(?<!^)\bit\b(?!'s)|\b(?:that|this|those|these)\b(?!'s)|(?<!genie )"
     r"\bone(?:$| (?:in|on|at|for)\b)"
     # "In Europe we do not", and "not in the API"
     r"|^(?:at least )?(?:not )?(?:for|in|on|at(?! all)|by|with|during)\b")
+_TAKES_BACK = re.compile(_DOUBT)
 # In a denial: "we don't directly use Genie"
 _HEDGE = re.compile(r"\b(?:who|much|directly|natively|alone|main|primary|ourselves|needs? to"
                     r"|without)\b")
@@ -60,9 +71,11 @@ _LIMIT = re.compile(
 _ASKING = re.compile(
     r"\b(?:questions?|rooms?|spaces?|natural language|plain (?:words|english|language))\b")
 _POLITE = ("thanks", "thank you", "right", "correct", "exactly")
-_TAKES_BACK = re.compile(
-    r"\b(?:sorry|correction|actually|wait|scratch|misspoke|misread|mistaken?|wrong|i meant?"
-    r"|not sure|(?:do not|don't|dont) know)\b")
+# "No", "we don't do that", "nothing like that"
+_BARE = frozenset(
+    "no nope nah not never none neither nothing negative at all ever we i it they you there do does"
+    " did is are have use need offer support so that this those it's that's there's something"
+    " anything like of as said still any the our in product app thanks sorry us".split())
 
 
 def _parts(sentence: str) -> list[str]:
@@ -93,9 +106,8 @@ def _denies(fact_id: str, part: str) -> bool:
 
 
 def _is_bare(part: str) -> bool:
-    """"No", "we don't do that": an answer only right after the question."""
-    no = _NO.search(part)
-    return _is_denial(part) and not _names_any(part) and not _LIMIT.search(part[no.end():])
+    """Nothing but a no: an answer only right after the question. "No clue" is none."""
+    return _is_denial(part) and _BARE.issuperset(re.findall(r"[\w'-]+", _NO.sub(" ", part)))
 
 
 def denies(fact_id: str, sentence: str) -> bool:
@@ -139,13 +151,13 @@ def is_no(fact_id: str, message: Sequence[str], quoted: Collection[int], *, aske
 
 def takes_back(fact_id: str, message: Sequence[str], *, right_after: bool) -> bool:
     """A newer message opens a no: it names the thing in another way, or, ``right_after`` the no,
-    corrects or doubts something. "I don't know" alone answers the next question."""
+    has an exception, a doubt or a correction in it. "I don't know" alone answers the next
+    question."""
     parts = [p for s in message for p in _parts(s)]
     if any(NAMES[fact_id].search(p) and not _denies(fact_id, p) for p in parts):
         return True
-    text = " ".join(message)
-    return right_after and _TAKES_BACK.search(text) is not None and not (
-        any(_is_denial(p) for p in parts) or (len(parts) == 1 and no_or_unknown(text)))
+    return right_after and any(_TAKES_BACK.search(p) for p in parts) and not (
+        len(parts) == 1 and no_or_unknown(parts[0]))
 
 
 def only_others(fact_id: str, message: Sequence[str], others: Collection[str]) -> bool:

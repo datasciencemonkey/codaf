@@ -427,9 +427,12 @@ def test_a_no_does_not_stand_when_they_speak_of_it_again(message: str) -> None:
         *((m, True) for m in (
             "Sorry, that was wrong.", "Correction: we do.", "Actually the support bot does.",
             "Wait, scratch that.", "I misread the question.", "I meant the old one.",
-            "Hmm, now I'm not sure about my last answer.", "Finance has a Genie tab.")),
+            "Hmm, now I'm not sure about my last answer.", "Finance has a Genie tab.",
+            "Well, except for the pilot.", "Planned for Q3 though.", "Maybe. I'd have to ask.",
+            "Oops, I answered too fast. We do.", "Let me take that back.", "Forget what I said.",
+            "Not quite true.", "The legacy path does.", "Sorry, we don't load data by hand.")),
         *((m, False) for m in (
-            "It signs in with OAuth.", "Yes.", "I don't know.", "Sorry, we don't.", "As I said.",
+            "It signs in with OAuth.", "Yes.", "I don't know.", "Nope.", "As I said.",
             "It loads data every hour.")),
     ],
 )
