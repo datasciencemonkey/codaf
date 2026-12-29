@@ -65,6 +65,7 @@ export function DescribeForm({ primary, onDone }: { primary: boolean; onDone?():
   const [agent, setAgent, savedAgent] = useDraft(`${validation}:agent`, view.user_agent_product ?? "", { kind: "describe" });
   const { busy, error, run } = useDoing();
   const agentInput = useRef<HTMLInputElement>(null);
+  const compared = view.items.some((i) => i.evidence.some((e) => e.source !== "partner"));
   const id = useId();
   const read = readUserAgent(agent);
   return (
@@ -91,7 +92,9 @@ export function DescribeForm({ primary, onDone }: { primary: boolean; onDone?():
         <p className="fp-val-note" id={`${id}-note`}>
           {text.length > MOST - 500
             ? `${MOST - text.length} characters left.`
-            : "Three or four sentences do: who signs in, what it reads and writes, and what the customer gets."}
+            : compared
+              ? "After a change you may be asked to check your evidence again. What is proven stays if the app can tell that only the wording changed."
+              : "Three or four sentences do: who signs in, what it reads and writes, and what the customer gets."}
         </p>
       </div>
       <UserAgentField value={agent} onChange={setAgent} inputRef={agentInput} />

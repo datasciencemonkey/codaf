@@ -32,8 +32,12 @@ const partsOf = (m: Manifest): Record<Part, unknown> => ({
   details: [m.validation_id, m.cycle_id, m.origin, m.format_version, m.cycle_number, m.checklist, m.checklist_sha256, m.commit_sha, m.app_version],
 });
 
+/** Without which answers are from before a change of the description. */
+const unmarked = (m: Manifest): Manifest => ({ ...m, items: m.items.map((i) => ({ ...i, evidence: i.evidence.map((e) => ({ ...e, found_before_rewording: null })) })) });
+
 export function changedParts(before: Manifest, after: Manifest): Part[] {
-  const [a, b] = [partsOf(before), partsOf(after)];
+  // A changed description marks answers, and then only it is named. The server has the same rule (`package.changes`)
+  const [a, b] = (before.expectations === after.expectations ? [before, after] : [unmarked(before), unmarked(after)]).map(partsOf);
   return (Object.keys(a) as Part[]).filter((p) => JSON.stringify(a[p]) !== JSON.stringify(b[p]));
 }
 
@@ -172,7 +176,7 @@ export function PackageContents({ manifest: m, facts, summed = false, changed = 
             {(i.unanswered ?? []).map((id) => <span className="fp-val-seen" key={id}>You did not answer: {questionOf(id)}</span>)}
             {i.evidence.map((e, n) => (
               <span className="fp-val-seen" key={n}>
-                {EVIDENCE_FROM[e.source]} {EVIDENCE_SAYS[e.answer]}{fromCheck(e.from_check)}
+                {EVIDENCE_FROM[e.source]} {EVIDENCE_SAYS[e.answer]}{fromCheck(e.from_check)}{e.found_before_rewording && ", found before the description was changed"}
                 {e.file_id && ` (${nameOf(e.file_id)})`}
                 {e.moments.length > 0 && `, at ${timesOf(e.moments)}`}.
               </span>
