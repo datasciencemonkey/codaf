@@ -233,3 +233,39 @@ async def test_the_last_commit_that_was_read_is_the_one_that_stands(
     await partner.code("acme/a")
     await partner.again()
     assert _status(await partner.case.now(), DRIVER) == status
+
+
+async def test_the_yearly_check_keeps_what_last_years_code_said_against_an_item(
+    partner: Partner,
+) -> None:
+    """Last year the partner sent with a no: the item did not apply. This year it does."""
+    case = partner.case
+    await partner.code("acme/a")
+    await partner.answer(False, "uses_jdbc")
+    assert _status(await case.now(), DRIVER) == "not_applicable"
+    await partner.send()
+
+    partner.no_head, calls = "private_or_missing", partner.calls
+    await case.sql("UPDATE codaf.validations SET next_check_at = NOW()")
+    await record.open_renewal(case.db, case.vid)
+    await partner.settle()
+    now = await case.now()
+    # The date alone asks no model and reads no code (#531), and brings no yes from last year
+    assert now.cycle["origin"] == "renewal" and partner.calls == calls
+    assert not [w for w in now.work if w["kind"] == "repo_review"]
+    assert {o["observation"] for o in compared.counting(now) if o["source"] == "repo"} <= {
+        "contradicts"}
+
+    for kind, what in (("demo", "a new demo"), ("diagram", "a new diagram"),
+                       ("other", "a new document")):
+        await partner.upload(kind, what)
+    await partner.settle()
+    await partner.confirm_points()
+    await partner.answer(True, "uses_jdbc")
+    await partner.settle()
+    await partner.again()
+    now = await case.now()
+    assert now.cycle["commit_sha"] is None and _status(now, DRIVER) == "conflict"
+    await partner.offered()
+    with pytest.raises(record.RecordError, match="cannot_send"):
+        await partner.send()

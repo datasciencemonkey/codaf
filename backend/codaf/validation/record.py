@@ -2189,6 +2189,7 @@ async def open_renewal(db: DbTarget, validation_id: str) -> str | None:
     waits for the partner's new demo, but the logs are searched by themselves, as in every check:
     nothing else would ever start that, because the partner type and the User-Agent are there
     already (#531). The newest commit is reviewed with the partner's first upload, or Check.
+    Until it is, what was last found against an item in the code counts (#552).
     """
     async with _tx(db) as conn:
         validation = await _lock(conn, validation_id, _RUNNER)
@@ -2214,6 +2215,7 @@ async def open_renewal(db: DbTarget, validation_id: str) -> str | None:
             conn, validation, previous, origin="renewal", checklist=checklist.ref,
             checklist_sha256=sha256,
         )
+        await _bring_back_code(conn, validation)
         await _forget_wordings(conn, validation_id)
         await raise_alert(conn, cycle_id, "renewal_started")
         await create_work_for(conn, "cycle_copied", cycle_id=cycle_id)

@@ -31,7 +31,8 @@ Code: `no_longer_counts` in `backend/codaf/validation/compared.py`, `_earlier_co
   has no commit. The last commit of that code that was read stands for it (`_commit_in_use`), found by the code's name:
   the repository in small letters, or the bundle's bytes. Only what spoke against an item counts then, also what this same
   check had found. `Basis.commit_is_known` says which of the two it is. A new way to reach a check without a commit has to
-  call `_bring_back_code`. The yearly check does not yet: it brings back once the commit is known.
+  call `_bring_back_code`. The yearly check does too: last year's package can have gone out with a no to an item's
+  question, and this year the answer is yes.
 - **The step never says "show it another way" for such an item**, because more proof does not clear it. It asks to make the
   repository public, and after two tries names the other way out: the repository that the code is in now.
 - **To repeat a rare failure of the random-order test:** a seed alone is not the same twice, because readers run at once.
