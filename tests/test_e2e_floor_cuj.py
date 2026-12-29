@@ -2663,9 +2663,10 @@ def _check_validation_screens_379(
             page.evaluate("window.dispatchEvent(new Event('focus'))")
             page.get_by_role("button", name="Show what changed").click()
             assert "nothing now" in missing.inner_text()
-            # Approve is far down now. The way there moves the view and the focus, and presses nothing
+            # Approve is far down now. The way there moves the view and the focus, no more
             page.get_by_role("button", name="Go to Approve").press("Enter")
-            page.wait_for_function("document.activeElement.getAttribute('aria-label') === 'Approve'")
+            page.wait_for_function(
+                "document.activeElement.getAttribute('aria-label') === 'Approve'")
             approve = page.get_by_role("button", name="Approve this package")
             page.wait_for_function(
                 "b => { const r = b.getBoundingClientRect();"
