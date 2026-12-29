@@ -298,6 +298,9 @@ def test_a_password_is_known_by_its_label(text: str) -> None:
     f'"access_token": "{OPAQUE}"', f"**Secret:** {OPAQUE}", f"?token={OPAQUE}&page=1",
     f"DefaultEndpointsProtocol=https;AccountKey={OPAQUE}/{OPAQUE}==;EndpointSuffix=x",
     f"SharedAccessKeyName=Root;SharedAccessKey={OPAQUE}=", "secret: 550e8400-e29b-41d4-a716-446655",
+    # Not one name, so not a token for the next page
+    f"Settings page token: {OPAQUE}", f"Next token: {OPAQUE}", f"homepage token={OPAQUE}",
+    f"Cursor token: {OPAQUE}",
 ])
 def test_a_token_of_any_service_is_known_by_its_label(text: str) -> None:
     """#510: these labels are also ordinary words, so what follows may not look like words."""
@@ -344,6 +347,8 @@ ORDINARY = [
     "token = x7b2k9z4(user1)", "max_tokens: 4096", "AccountKey: rotated-every-90days",
     f"page_token={OPAQUE}", f'"next_page_token": "{OPAQUE}"', f"nextPageToken: {OPAQUE}",
     f"continuation_token = {OPAQUE}", f"csrf_token={OPAQUE}", f"X-CSRF-Token: {OPAQUE}",
+    f"next_token={OPAQUE}", f"cursor_token={OPAQUE}", f"cursorToken: {OPAQUE}",
+    f"xsrf_token={OPAQUE}", f"next-page-token: {OPAQUE}", f"csrfToken={OPAQUE}",
     "PWD=/home/user1", "TOKEN=API_TOKEN_1",
 ]
 

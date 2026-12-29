@@ -226,6 +226,12 @@ def _text(media_type: str) -> Callable[[bytes], CheckedFile]:
 
 # --- passwords and tokens in text (#444) -----------------------------------------------------
 
+# Before "token": not where a list goes on, nor what guards a form. Those are made up for each
+# request. Only in one name (page_token, page-token, pageToken): "Settings page token" is a token
+_NOT_FOR_A_REQUEST = "".join(
+    rf"(?<!{word}[_-])(?!(?<={word})(?-i:To))"
+    for word in ("page", "next", "cursor", "continuation", "csrf", "xsrf")
+)
 # Every pattern is written so that no text makes it slow: what repeats has a limit, or can only
 # start where the run of its letters does.
 SECRET_SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -245,10 +251,7 @@ SECRET_SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
     )),
     # Labels that are also ordinary words (#510): what follows may not look like words either
     ("labelled_token", re.compile(
-        # Not where a list goes on, nor what guards a form: those are made up for each request
-        r"(?i:(?:(?<!page)(?<!page[_ -])(?<!next)(?<!next[_ -])(?<!cursor[_ -])"
-        r"(?<!continuation)(?<!continuation[_ -])(?<!csrf)(?<!csrf[_ -])(?<!xsrf)(?<!xsrf[_ -])"
-        r"token|secret|account[ _-]?key|shared[ _-]?access[ _-]?key)"
+        rf"(?i:(?:{_NOT_FOR_A_REQUEST}token|secret|account[ _-]?key|shared[ _-]?access[ _-]?key)"
         r"[\"'`]?\s{0,5}[:=]{1,2}[*_]{0,2}\s{0,5}[\"'`]?|bearer\s{1,5})"
         r"(?P<value>[A-Za-z0-9+/=_.~-]{8,200})"
     )),

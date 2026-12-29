@@ -468,6 +468,14 @@ def test_a_layout_that_was_approved_can_still_be_made() -> None:
         2: "4a62716df7039eaaaaf59f637ff0cf01026d343d46f9261b21e51051d87d8134"}
 
 
+def test_the_first_layout_is_as_it_was_deployed_also_for_a_yes_without_a_reason() -> None:
+    """The hash is from the code of commit f81e8310, which had only this layout (#510)."""
+    manifest, terms = WITH_A_NO
+    assert {"id": "uses_x", "value": True, "reason": None} in manifest["facts"]
+    assert hashlib.sha256(canonical_json(readable.render(manifest, terms, 1))).hexdigest() == (
+        "2202763384e59f88c31e95873655682ee7738afbc42cee0f3636a56eac298206")
+
+
 def test_a_summary_with_a_no_that_was_approved_can_still_be_made() -> None:
     assert hashlib.sha256(canonical_json(readable.render(*WITH_A_NO, 2))).hexdigest() == (
         "b938bf6738c21dbe7329e4e1f37ee276d3c63eb55525549a2c2880198cec3a12")
