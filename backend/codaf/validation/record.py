@@ -1265,7 +1265,7 @@ async def add_claim(
 
 def plain_words(item: Item) -> str:
     """The line of the list for this item, which the partner's yes to it quotes."""
-    return PLAIN_WORDS.get(item.title, item.title)
+    return PLAIN_WORDS.get(item.id) or PLAIN_WORDS.get(item.title, item.title)
 
 
 def digest_of(items: Sequence[Item]) -> str:
