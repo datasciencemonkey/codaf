@@ -247,7 +247,11 @@ def _in_short(now: Snapshot, approved: bool, *, running: bool, host: str) -> dic
         "partner_type": _TYPES.get(said["track"] or "", "not confirmed yet"),
         # "send" would read as if Databricks had it
         "stage": stage if now.is_open else "in the owner's outbox",
-        "next_step": {"who": step.who, "what": text, "item_id": step.item_id},
+        "next_step": {
+            # The owner said that they told Databricks. A model reads that name as "they have it"
+            "who": "nobody" if step.who == "databricks" else step.who,
+            "what": text, "item_id": step.item_id,
+        },
         "screen": screen_link(host, said["validation_id"]),
     }
 

@@ -123,8 +123,8 @@ export function rejectedWords(code: string | null, limit: number | null = null):
 }
 
 /** The file that was sent for this step and could not be used, by name, and why (#511). */
-export const refusedWords = ({ refused_file: file }: NextStep, limit: number | null = null): string | null =>
-  file && `${nameText(file.name)}: ${rejectedWords(file.reject_code, limit)}`;
+export const refusedWords = ({ refused_file: file }: NextStep): string | null =>
+  file && `${nameText(file.name)}: ${rejectedWords(file.reject_code, file.demo_limit_s)}`;
 
 export const ALERT: Readonly<Record<ValidationView["alerts"][number]["kind"], string>> = {
   new_check_started: "A new check has started.",
@@ -145,7 +145,7 @@ export const TURN: Readonly<Record<NextStep["who"], string>> = {
 };
 
 /** What the server says once a package is sent; said here too, until the page has read it. */
-export const SENT = "Your package is in your outbox. Tell your Databricks partner contact that it is ready, if you have not yet.";
+export const SENT = "Your package was put in your outbox. Tell your Databricks partner contact that it is ready, if you have not yet.";
 
 /** What keeps a package from being sent, and where to do something about it. */
 export const STOP: Readonly<Record<Stop, string>> = {

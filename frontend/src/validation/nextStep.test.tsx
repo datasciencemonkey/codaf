@@ -132,24 +132,84 @@ describe("something that is not saved, when the check moves on by itself", () =>
     await waitFor(() => expect(stage()).toBe("Review"));
   });
 
-  it("keeps what was typed to show an item, wherever that form is next", async () => {
-    const { api, v } = open("prove", "validations");
+  const line = () => document.querySelector<HTMLElement>(".fp-val-toast[data-tone=warn]");
+  const press = (name: string, root: HTMLElement = document.body) => click(within(root).getByRole("button", { name }));
+  const writeInStep = async () => {
     await heading(/^Show more for this item/);
-    await click(desk().getByRole("button", { name: "Tell us instead" }));
+    await press("Tell us instead", document.querySelector<HTMLElement>(".fp-val-desk")!);
     type(desk().getByLabelText("In your own words"), "See page 3.");
     type(desk().getByLabelText(/^Who supplied/), "Dana");
-    const before = { ...v.evidence };
-    await movesOn(allShown(v, await ITEMS(api)));
+  };
+
+  it("lets the stage go on without the form in the step, names what was in it, and leads back to it", async () => {
+    const { api, v } = open("prove", "validations");
+    await writeInStep();
+    expect(line()).toBeNull(); // it is on screen
+    const { items, next_step } = await api.validations.get("prove");
+    const { item_id, title } = items.find((i) => i.item_id === next_step.item_id)!;
+    await movesOn(allShown(v, (await ITEMS(api)).filter((i) => i !== item_id)));
     await heading(/^Read exactly what will be sent/);
-    expect(stage()).toBe("Prove");
-    // By the partner's own press the page goes where they want, and it is still there when they come back
-    await click(screen.getByRole("button", { name: /^Review/ }));
     expect(stage()).toBe("Review");
-    await movesOn(() => (v.evidence = before));
-    await heading(/^Show more for this item/);
-    await click(desk().getByRole("button", { name: "Tell us instead" }));
-    expect((desk().getByLabelText("In your own words") as HTMLTextAreaElement).value).toBe("See page 3.");
-    expect((desk().getByLabelText(/^Who supplied/) as HTMLInputElement).value).toBe("Dana");
+    expect(line()!.textContent).toMatch(new RegExp(`^You wrote something for “${title}” and did not save it\\.`));
+    const approve = await screen.findByRole("button", { name: "Approve this package" });
+    expect(line()!.compareDocumentPosition(approve)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    await press("Go to it", line()!);
+    expect(stage()).toBe("Prove");
+    const words = await screen.findByLabelText<HTMLTextAreaElement>("In your own words");
+    expect([words.value, screen.getByLabelText<HTMLInputElement>(/^Who supplied/).value]).toEqual(["See page 3.", "Dana"]);
+    await waitFor(() => expect(document.activeElement).toBe(words));
+    expect(line()).toBeNull();
+    // Another stage pressed: out of sight again, so named again. And on a page that is opened anew
+    await click(screen.getByRole("button", { name: /^Review/ }));
+    expect(line()).not.toBeNull();
+    await go("#validations");
+    await go("#validations/prove");
+    await screen.findByRole("button", { name: "Approve this package" });
+    await press("Go to it", line()!);
+    await screen.findByLabelText("In your own words");
+    await press("Save what you said");
+    await waitFor(() => expect(screen.queryByLabelText("In your own words")).toBeNull());
+    expect([line(), stage()]).toEqual([null, "Prove"]); // where they went themselves
+  });
+
+  it("never holds the page after a send, says that the text is not in the package, and is gone once it is given up", async () => {
+    const { api, v } = open("prove", "validations");
+    await writeInStep();
+    await movesOn(allShown(v, await ITEMS(api)));
+    await press("Approve this package");
+    await click(await screen.findByRole("button", { name: "Hold to send" }));
+    await press("Confirm send");
+    await screen.findByRole("region", { name: "Databricks asked for something" });
+    expect(stage()).toBe("Send");
+    expect(line()!.textContent).toContain("It is not in your package.");
+    expect(within(line()!).queryByRole("button", { name: "Go to it" })).toBeNull();
+    await press("Leave it", line()!);
+    expect(line()).toBeNull();
+    expect(Object.keys(window.sessionStorage)).toEqual([]);
+  });
+
+  it("names a no that was chosen in the step while another stage was on screen, above Approve", async () => {
+    const { api, v } = open("question", "validationWaits");
+    await heading(/^Answer this first/);
+    await click(screen.getByRole("button", { name: /^Show ?done/ }));
+    fireEvent.click(desk().getByRole("radio", { name: "No" }));
+    type(desk().getByLabelText(/^Why not/), "It only reads.");
+    const all = (await api.validations.get("question")).items.map((i) => i.item_id);
+    await movesOn(allShown(v, all));
+    await screen.findByRole("button", { name: "Approve this package" });
+    expect(stage()).toBe("Review");
+    expect(line()!.textContent).toMatch(/^You chose No for “Does the product load data into Databricks\?” and did not save it\./);
+    await press("Go to it", line()!);
+    const why = await screen.findByLabelText<HTMLInputElement>(/^Why not/);
+    expect(why.value).toBe("It only reads.");
+    expect(line()).toBeNull();
+    await press("Skip these");
+    expect(line()).toBeNull();
+    // Below, by a press on another stage
+    await press("Ask me again");
+    fireEvent.click((await screen.findAllByRole("radio", { name: "No" }))[0]);
+    await click(screen.getByRole("button", { name: /^Review/ }));
+    expect(line()!.textContent).toMatch(/^You chose No for/);
   });
 
   it("keeps other words for a moment while another clip is being read", async () => {

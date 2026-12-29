@@ -436,7 +436,7 @@ const TEXT: Record<NextStep["code"], [NextStep["who"], string]> = {
   review_facts: ["you", "Your answers rule out every item, so nothing can be checked. Go over them again."],
   review_package: ["you", "Read exactly what will be sent, then approve it."],
   send_package: ["you", "Send the package you approved."],
-  wait_for_databricks: ["you", "Your package is in your outbox. Tell your Databricks partner contact that it is ready, if you have not yet."],
+  wait_for_databricks: ["you", "Your package was put in your outbox. Tell your Databricks partner contact that it is ready, if you have not yet."],
 };
 
 /** `_upload`: in place of the step's own words while a refused file is all there is. */
@@ -513,7 +513,7 @@ export function validationView(v: FakeValidation): ValidationView {
   return {
     validation_id: v.id, partner_name: v.partner, product_name: v.product, created_at: v.createdAt, track: v.track, stage,
     next_step: { code, who, text: text.replace("{title}", about?.title ?? "").replace("{question}", question?.question ?? ""), item_id: v.code ? null : (about?.item_id ?? null), fact_id: question?.id ?? null, question_id: code === "answer_databricks" ? (copied?.question_id ?? null) : null,
-      refused_file: refused ? { file_id: refused.file_id, name: refused.name, reject_code: refused.reject_code } : null },
+      refused_file: refused ? { file_id: refused.file_id, name: refused.name, reject_code: refused.reject_code, demo_limit_s: DEMO_LIMIT } : null },
     score, can_send: stops.length === 0, items_verified: counted.filter((i) => i.status === "verified").length, items_total: counted.length,
     cycle_number: v.cycle, sent_at: v.sentAt, track_confirmed_at: v.track ? AT : null, proposed_track: v.proposed?.[0] ?? null,
     proposed_track_reason: v.proposed?.[1] ?? null, expectations: v.expectations, expectations_confirmed_at: v.expectations ? AT : null,

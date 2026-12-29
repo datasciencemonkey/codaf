@@ -1158,6 +1158,7 @@ class RefusedFileView(View):
     file_id: str
     name: str = Field(description="Untrusted")
     reject_code: str | None
+    demo_limit_s: int | None = Field(description="As in ValidationView, for demos_too_long")
 
 
 class NextStepView(View):

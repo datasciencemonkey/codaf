@@ -47,7 +47,7 @@ export function PointReview() {
   const [picked, setPicked] = useState<string | null>(null);
   const point = waiting.find((p) => p.point_id === picked) ?? waiting[0];
   // Kept with its point: another clip that is being read takes the step away for a while
-  const [draft, setDraft, saved] = useDraft(`${validation}:reword`, "", false);
+  const [draft, setDraft, saved] = useDraft(`${validation}:reword`, "", { kind: "moment" });
   const edited = draft ? (JSON.parse(draft) as { id: string; text: string }) : null;
   const setEdited = (next: typeof edited) => {
     setDraft(next ? JSON.stringify(next) : "");

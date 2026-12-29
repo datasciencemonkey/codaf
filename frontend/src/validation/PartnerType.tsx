@@ -29,7 +29,7 @@ export function PartnerTypeForm({ primary, startHere = false, onDone }: { primar
     if (startHere) form.current?.querySelector<HTMLInputElement>("input:checked, input")?.focus();
   }, [startHere]);
   const [first] = useState(view.track ?? view.proposed_track);
-  const [picked, setPicked, saved] = useDraft(`${validation}:type`, "", false);
+  const [picked, setPicked, saved] = useDraft(`${validation}:type`, "", null);
   const pick = isPartnerType(picked) ? picked : first;
   const { busy, error, run } = useDoing();
   return (

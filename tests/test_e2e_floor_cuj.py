@@ -120,6 +120,7 @@ import httpx2
 import psycopg
 import pytest
 
+from codaf.api import _validation_signals as signals
 from codaf.config import load_settings
 from codaf.github.vault import GitHubTokenVault
 from codaf.protocols import FakeCredentialBroker
@@ -2492,27 +2493,47 @@ def _check_validation_screens_379(
                 assert facts == [(False, "Our product does not do this.")]
             _clear_what_speaks_against_an_item(page, pg_dsn, _shot)
             _answer_the_question_an_item_depends_on(page, pg_dsn, _shot)
+            # Written in the step, which then goes, and chosen below it: neither is saved (#511)
+            desk = page.locator(".fp-val-desk")
+            desk.get_by_role("button", name="Tell us instead").click()
+            desk.get_by_role("textbox", name="In your own words").fill("See page 3.")
+            asked.get_by_role("radio", name="No", exact=True).first.check()
+            why = asked.get_by_role("textbox", name=re.compile("^Why not"))
+            why.fill("It only reads.")
             _everything_was_shown(pg_dsn, but_one=True)
             with psycopg.connect(pg_dsn, autocommit=True) as db:
                 db.execute(
                     "UPDATE codaf.validation_files SET name = kind || %s || right(name, 4)",
                     ("_customer_walkthrough_with_only_underscores_in_it_final_v2",),
                 )
-            # A choice and its reason are not saved when the check moves on by itself (#511)
-            asked.get_by_role("radio", name="No", exact=True).first.check()
-            why = asked.get_by_role("textbox", name=re.compile("^Why not"))
-            why.fill("It only reads.")
-            page.evaluate("window.dispatchEvent(new Event('focus'))")
+            # The page hears of it as it hears of the background work, and the stage moves by itself
+            with psycopg.connect(pg_dsn) as db:
+                (vid,) = db.execute("SELECT validation_id FROM codaf.validations").fetchone()
+            signals.changed(vid)
             # The readers gave no usable answer: one more try, and then the package says so
             again = re.compile("not compared with .* Check again")
             page.get_by_role("heading", name=again).wait_for()
             stage = page.locator(".fp-val-station-btn[aria-pressed=true]")
-            assert (why.input_value(), stage.inner_text()[:5]) == ("It only reads.", "Prove")
+            now_at = page.locator(".fp-val-station-btn[aria-current=step]")
+            assert (now_at.inner_text()[:6], stage.inner_text()[:5]) == ("Review", "Prove")
+            assert why.input_value() == "It only reads."
+            unsaved = page.get_by_text("You wrote something for “")
+            unsaved.wait_for()
             _shot("unsaved")
             asked.get_by_role("button", name="Skip these").click()
             page.wait_for_function(
                 "() => document.querySelector('.fp-val-station-btn[aria-pressed=true]')"
                 ".innerText.startsWith('Review')")
+            # What was in the step has a line that leads back to it, until it is given up
+            page.get_by_role("button", name="Go to it").click()
+            page.wait_for_function("() => document.activeElement.value === 'See page 3.'")
+            assert unsaved.count() == 0
+            _shot("unsaved-back")
+            page.get_by_role("button", name=re.compile("^Review")).click()
+            unsaved.wait_for()
+            _shot("unsaved-line")
+            page.get_by_role("button", name="Leave it").click()
+            unsaved.wait_for(state="detached")
             gaps = page.get_by_role("region", name="Your checks")
             assert "The reader looked at it and gave no usable answer." in gaps.inner_text()
             assert "demo_customer_walkthrough" in gaps.inner_text()
@@ -2598,8 +2619,8 @@ def _check_validation_screens_379(
             hold.hover()
             page.mouse.down()
             ready = (
-                "Your package is in your outbox. Tell your Databricks partner contact that it is"
-                " ready, if you have not yet."
+                "Your package was put in your outbox. Tell your Databricks partner contact that it"
+                " is ready, if you have not yet."
             )
             _step(ready)
             page.mouse.up()

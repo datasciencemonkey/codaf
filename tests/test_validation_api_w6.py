@@ -343,7 +343,8 @@ def test_a_refused_file_is_named_until_a_good_one_is_there(kind: str) -> None:
         return step.refused_file, f"{step.code}: {step.text}"
 
     refused, said = step_with(old, new)
-    assert refused.model_dump() == {"file_id": "new", "name": "new.bin", "reject_code": "new"}
+    assert refused.model_dump() == {
+        "file_id": "new", "name": "new.bin", "reject_code": "new", "demo_limit_s": 900}
     assert said.startswith(f"upload_{kind}: Your ") and "could not be used. Upload another" in said
     assert "new.bin" not in said
     # Not once it is removed, nor for a file of the other kind, nor beside a good one
@@ -359,8 +360,9 @@ def test_after_a_send_the_words_stay_true_whatever_the_partner_did_since() -> No
     here acts next, and it is still not said that Databricks has it, before a receipt (#381)."""
     now = _snapshot(answers=MUST, sent=True)
     step = stage_and_next_step(now)[1]
-    assert (step.who, step.text) == ("you", "Your package is in your outbox. Tell your Databricks"
-                                     " partner contact that it is ready, if you have not yet.")
+    assert (step.who, step.text) == (
+        "you", "Your package was put in your outbox. Tell your Databricks partner contact that it"
+        " is ready, if you have not yet.")
     now.cycle["told_at"] = NOW
     step = stage_and_next_step(now)[1]
     assert (step.code, step.who) == ("wait_for_databricks", "databricks")

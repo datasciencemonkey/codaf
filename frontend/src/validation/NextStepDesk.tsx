@@ -58,7 +58,7 @@ export function NextStepDesk({ onShowAnswers, onShowMore }: { onShowAnswers(): v
   const [who, text] = sent ? (["you", SENT] as const) : [step.who, step.text];
   const mine = who === "you";
   // Read out when the step changes, not at every item that is counted: the bar has the count
-  const refused = refusedWords(step, view.demo_limit_s);
+  const refused = refusedWords(step);
   const said = [text.replace(COUNT, ""), refused].filter(Boolean).join(" ");
   return (
     <section className="fp-val-desk" ref={desk} aria-labelledby="val-next" data-who={who} onClickCapture={() => (acted.current = true)} onKeyDownCapture={() => (acted.current = true)}>

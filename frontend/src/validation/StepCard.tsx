@@ -50,7 +50,7 @@ export function StepCard({ product, stage, step, href }: { product: string; stag
 export function useStepCard(view: ValidationView | null, href: string, onCard: (card: ReactNode) => void) {
   const product = view ? nameText(view.product_name) : null;
   const stage = view ? stageName(view) : "";
-  const step = view ? [view.next_step.text, refusedWords(view.next_step, view.demo_limit_s)].filter(Boolean).join(" ") : "";
+  const step = view ? [view.next_step.text, refusedWords(view.next_step)].filter(Boolean).join(" ") : "";
   useEffect(() => {
     onCard(product === null ? null : <StepCard product={product} stage={stage} step={step} href={href} />);
   }, [product, stage, step, href, onCard]);

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 import { SAME_SOURCE, type ChecklistItem, type Evidence, type Fact, type ValidationView } from "../api/validations";
 import { askMessage, splitSupplier, withSupplier } from "./colleague";
 import { waysToShow, type Way } from "./checklistModel";
@@ -9,6 +9,7 @@ import { usePage } from "./page";
 import { Copy, Go, Mark, Outcome, Said } from "./parts";
 import { answerFirst } from "./questions";
 import { UploadBox } from "./UploadBox";
+import { focusField, InStep, useArrive } from "./unsaved";
 import { useDoing, useDraft } from "./useValidation";
 import { atAbout, waitsOf, whyUnchecked } from "./waits";
 import { clock, either, EVIDENCE_FROM, EVIDENCE_SAYS, fromCheck, MAY_NOT_APPLY, nameText, SOURCE, STATUS, WHO } from "./words";
@@ -134,9 +135,9 @@ export function CheckAgain({ primary, label = CHECK_AGAIN }: { primary: boolean;
   );
 }
 
-function Repo({ primary }: { primary: boolean }) {
+function Repo({ item, primary }: { item: string; primary: boolean }) {
   const { id: validation, view, write } = usePage();
-  const [repo, setRepo, saved] = useDraft(`${validation}:repo`, view.cycle.repo ?? "");
+  const [repo, setRepo, saved] = useDraft(`${validation}:repo`, view.cycle.repo ?? "", { kind: "item", item, way: "repo" });
   const { busy, error, run } = useDoing();
   const id = useId();
   return (
@@ -159,8 +160,9 @@ function Tell({ item, primary, onDone }: { item: ChecklistItem; primary: boolean
   // A new answer replaces the one before it, so that one is what there is to change
   const before = splitSupplier(item.evidence.find((e) => e.source === "partner")?.words ?? "");
   // Kept while a check that finishes moves the page on to another item
-  const [words, setWords, saved] = useDraft(`${validation}:${item.item_id}`, before.words);
-  const [from, setFrom, savedFrom] = useDraft(`${validation}:${item.item_id}:from`, before.from);
+  const place = { kind: "item", item: item.item_id, way: "tell" } as const;
+  const [words, setWords, saved] = useDraft(`${validation}:${item.item_id}`, before.words, place);
+  const [from, setFrom, savedFrom] = useDraft(`${validation}:${item.item_id}:from`, before.from, place);
   const { busy, error, run } = useDoing();
   const id = useId();
   const text = withSupplier(words, from);
@@ -220,7 +222,7 @@ function Logs({ item, primary }: { item: ChecklistItem; primary: boolean }) {
   const { logsAt, logsHeld } = waitsOf(view, "prove");
   // Some searches need no User-Agent, and what one of those found is cleared by another search
   const found = item.evidence.some((e) => e.source === "log" && e.answer === "contradicts");
-  if (!view.user_agent_product && !found) return <UserAgentForm primary={primary} />;
+  if (!view.user_agent_product && !found) return <UserAgentForm item={item.item_id} primary={primary} />;
   return (
     <>
       {view.user_agent_product && <p className="fp-val-note">We look for <span className="fp-val-mono">{view.user_agent_product}</span>. {logsAt ? `There is nothing from it in the logs yet. The app looks again ${atAbout(logsAt)}.` : "New log lines can take a few hours to arrive."}</p>}
@@ -250,8 +252,11 @@ export function Ways({ item, primary, startOpen }: { item: ChecklistItem; primar
   // A colleague can help with anything that is still the partner's to answer, shown already or not
   const ways: (Way | "ask")[] = ["databricks", "not_applicable"].includes(item.status) ? [] : [...proofs, "ask"];
   const [picked, setPicked] = useState<Way | "ask" | null>(startOpen ? (ways[0] ?? null) : null);
+  // A text that was not saved is written on here, also if the item needs that way no more
+  const inStep = useContext(InStep);
+  const [back, setBack] = useState<Way | null>(null);
   // "tell" also opens from the note under a colleague's message, on an item that needs nothing more
-  const way = picked && (ways.includes(picked) || (picked === "tell" && ways.length > 0)) ? picked : startOpen ? ways[0] : null;
+  const way = picked && (ways.includes(picked) || ((picked === "tell" || picked === back) && ways.length > 0)) ? picked : startOpen ? ways[0] : null;
   // A way that is opened takes its own button away: focus goes on into what it opened
   const box = useRef<HTMLDivElement>(null);
   const before = useRef(picked);
@@ -260,6 +265,13 @@ export function Ways({ item, primary, startOpen }: { item: ChecklistItem; primar
     before.current = picked;
     if (document.activeElement === document.body) box.current?.querySelector<HTMLElement>("input:not([hidden]), textarea, button")?.focus();
   }, [picked]);
+  useArrive((l, step) => step === inStep && l.place?.kind === "item" && l.place.item === item.item_id, (going) => {
+    if (going.left.place?.kind !== "item") return;
+    setBack(going.left.place.way);
+    setPicked(going.left.place.way);
+    going.done();
+    focusField(() => box.current);
+  });
   if (ways.length === 0) return null;
   // Until the logs are searched again there is nothing to press there, so nothing to choose "or" from
   const waiting = way === "log" && view.user_agent_product !== null && waitsOf(view, "prove").logsHeld;
@@ -269,7 +281,7 @@ export function Ways({ item, primary, startOpen }: { item: ChecklistItem; primar
       {way === "document" && <UploadBox key="other" kind="other" primary={primary} />}
       {way === "diagram" && <UploadBox key="diagram" kind="diagram" primary={primary} />}
       {way === "log" && <Logs item={item} primary={primary} />}
-      {way === "repo" && <Repo primary={primary} />}
+      {way === "repo" && <Repo item={item.item_id} primary={primary} />}
       {way === "tell" && <Tell item={item} primary={primary} onDone={() => setPicked(null)} />}
       {way === "ask" && <Ask item={item} onNote={() => setPicked("tell")} />}
       {ways.some((w) => w !== way) && (
