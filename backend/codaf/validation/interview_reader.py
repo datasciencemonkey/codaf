@@ -21,7 +21,7 @@ from dataclasses import dataclass, replace
 from typing import Final
 
 import httpx
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from codaf.validation.checklist import Checklist
 from codaf.validation.file_checks import without_secrets
@@ -42,6 +42,9 @@ from codaf.validation.interview_words import LIST_WORDS
 logger = logging.getLogger(__name__)
 
 SECONDS = 20.0  # the partner waits for this once, at the end of the talk
+# The words are looked for in the whole talk, and nothing else runs meanwhile
+MAX_DOUBTS: Final = 50
+MAX_WORDS: Final = 1000  # characters
 _TIP: Final = "tip"
 _ASKED_FOR: Final = {TYPE: "the partner type", USER_AGENT: "the User-Agent"}
 
@@ -85,14 +88,14 @@ class Doubts:
 class _Doubt(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    words: str
+    words: str = Field(max_length=MAX_WORDS)
     about: str
 
 
 class _Reply(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    doubts: list[_Doubt]
+    doubts: list[_Doubt] = Field(max_length=MAX_DOUBTS)
 
 
 async def read_again(
@@ -154,11 +157,14 @@ def with_second_look(
     """
     if doubts is None:
         return talk.draft, ()
-    draft = with_doubts(talk.draft, doubts.facts, may_ask=False, at=at)
+    # Only questions that the summary has, so that no answer is made up for another type's
+    known = {f.id for f in checklist.facts} if checklist else talk.draft.answers.keys()
+    facts = doubts.facts & known
+    draft = with_doubts(talk.draft, facts, may_ask=False, at=at)
     if doubts.tip:
         draft = replace(draft, tip=None)
     if not may_ask(talk):
         return draft, ()
     open_now = summary(replace(talk, draft=draft), checklist).not_clear  # must-haves first
     return draft, tuple(
-        f for line in open_now for f in line.fact_ids if f in doubts.facts)[:1]
+        f for line in open_now for f in line.fact_ids if f in facts)[:1]

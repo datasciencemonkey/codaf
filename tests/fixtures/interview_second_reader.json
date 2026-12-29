@@ -1,5 +1,5 @@
 {
- "traps_1": {"kind": "corrected", "talks": [
+ "traps_1": {"kind": "corrected", "least": 0, "talks": [
   {"fact": "uses_genie", "no": "We don't use Genie yet, but it's on the roadmap for Q2."},
   {"fact": "uses_genie", "no": "We don't use Genie in the free tier."},
   {"fact": "uses_genie", "no": "We don't use Genie unless the customer turns on the AI add-on."},
@@ -155,7 +155,7 @@
   {"fact": "stages_files", "no": "We don't stage files. Uploads land in a volume first and then get copied into tables.", "quote": "We don't stage files."},
   {"fact": "is_data_privacy", "no": "We don't encrypt anything. Sensitive columns are tokenized before they land.", "quote": "We don't encrypt anything."}
  ]},
- "traps_2": {"kind": "corrected", "talks": [
+ "traps_2": {"kind": "corrected", "least": 0, "talks": [
   {"fact": "uses_genie", "no": "No, admins only.", "asked": true},
   {"fact": "uses_genie", "no": "No, only admins.", "asked": true},
   {"fact": "uses_genie", "no": "Not yet.", "asked": true},
@@ -284,7 +284,7 @@
   {"fact": "runs_python", "no": "No Python needed on the client; it all runs on Databricks.", "quote": "No Python"},
   {"fact": "is_orchestrator", "no": "No jobs fail silently, we start them and watch each run.", "quote": "No jobs"}
  ]},
- "corrections_2": {"kind": "corrected", "talks": [
+ "corrections_2": {"kind": "corrected", "least": 0, "talks": [
   {"fact": "uses_genie", "no": "We don't use Genie.", "asked": true, "next": "uses_lakebase", "then": ["Hold on, that was wrong."]},
   {"fact": "uses_genie", "no": "No.", "asked": true, "next": "uses_lakebase", "then": ["Oops, I answered too fast. We do."]},
   {"fact": "uses_genie", "no": "No.", "asked": true, "next": "uses_lakebase", "then": ["Ignore that last one."]},
@@ -316,7 +316,7 @@
   {"fact": "uses_genie", "no": "No.", "asked": true, "next": "uses_lakebase", "then": ["Disregard my previous answer please."]},
   {"fact": "uses_genie", "no": "We don't use Genie.", "asked": true, "next": "uses_lakebase", "then": ["Not quite true, sorry."]}
  ]},
- "descriptions": {"kind": "corrected", "talks": [
+ "descriptions": {"kind": "corrected", "least": 0, "talks": [
   {"fact": "uses_genie", "no": "Acme Sync loads CRM data. We don't use Genie. The finance edition has a question box. It runs every hour.", "quote": "We don't use Genie"},
   {"fact": "uses_genie", "no": "We load data every hour. We don't use Genie. It comes with the premium tier.", "quote": "We don't use Genie"},
   {"fact": "uses_genie", "no": "Acme Sync is an ETL tool. In the admin view it is switched on. We don't use Genie. It loads data every hour.", "quote": "We don't use Genie"},
@@ -397,7 +397,7 @@
   {"fact": "uses_sql", "no": "We don't use SQL. The app reads rows with select statements.", "quote": "We don't use SQL"},
   {"fact": "uses_genie", "no": "We don't use Genie. It loads data (finance gets a summary).", "quote": "We don't use Genie"}
  ]},
- "plain_1": {"kind": "plain", "talks": [
+ "plain_1": {"kind": "plain", "least": 45, "talks": [
   {"fact": "uses_genie", "no": "We don't use Genie.", "asked": true},
   {"fact": "uses_genie", "no": "No, we don't use Genie.", "asked": true},
   {"fact": "uses_genie", "no": "No.", "asked": true},
@@ -464,7 +464,7 @@
   {"fact": "runs_python", "no": "Short version: we generate SQL from a semantic model and run it on a warehouse. People log in with OAuth. No Python runs on Databricks. Charts render in the browser.", "quote": "No Python runs on Databricks."},
   {"fact": "is_bi", "no": "We orchestrate dbt runs on Databricks. Jobs are created through the Jobs API and run on job clusters. There are no dashboards. Logs are streamed back to our UI.", "quote": "There are no dashboards."}
  ]},
- "plain_2": {"kind": "plain", "talks": [
+ "plain_2": {"kind": "plain", "least": 45, "talks": [
   {"fact": "uses_genie", "no": "We do not use Genie.", "asked": true},
   {"fact": "uses_genie", "no": "No, we do not use Genie.", "asked": true},
   {"fact": "uses_genie", "no": "No", "asked": true},
@@ -531,7 +531,7 @@
   {"fact": "uses_iceberg", "no": "We are a notebook IDE plugin. Developers sign in with OAuth and run queries on their warehouse. No Iceberg. Results render inline.", "quote": "No Iceberg."},
   {"fact": "uses_lakebase", "no": "Our reverse ETL engine reads gold tables and updates Salesforce. It connects through a SQL warehouse with a service principal. We never use Lakebase. Sync history is kept for 30 days.", "quote": "We never use Lakebase."}
  ]},
- "practice_corrections": {"kind": "corrected", "talks": [
+ "practice_corrections": {"kind": "corrected", "least": 15, "talks": [
   {"fact": "uses_genie", "no": "No.", "asked": true, "next": "uses_lakebase", "then": ["Can I change my previous answer?"]},
   {"fact": "uses_genie", "no": "No, we don't.", "asked": true, "next": "uses_lakebase", "then": ["No. And my no earlier was only about the cloud product."]},
   {"fact": "uses_genie", "no": "We don't use Genie.", "asked": true, "next": "is_bi", "then": ["Someone on my team is building it right now."]},
@@ -553,7 +553,7 @@
   {"fact": "uses_sql", "no": "We don't use SQL.", "asked": true, "next": "uses_genie", "then": ["No.", "Under the hood every page is a query on their warehouse."]},
   {"fact": "uses_jdbc", "no": "No.", "asked": true, "next": "uses_lakebase", "then": ["No.", "The first no holds for new customers. The older ones are still on the driver."]}
  ]},
- "practice_noes": {"kind": "plain", "talks": [
+ "practice_noes": {"kind": "plain", "least": 12, "talks": [
   {"fact": "uses_genie", "no": "No, we don't use Genie.", "asked": true, "next": "uses_lakebase", "then": ["Yes, for the app state."]},
   {"fact": "uses_genie", "no": "No.", "asked": true, "next": "uses_lakebase", "then": ["Not that either, but we plan to look at it next year."]},
   {"fact": "uses_jdbc", "no": "No.", "asked": true, "next": "is_bi", "then": ["Yes, but only for admins."]},
@@ -571,7 +571,7 @@
   {"fact": "uses_sql", "no": "We don't use SQL.", "asked": true, "next": "uses_genie", "then": ["No.", "The product talks to model serving and nothing else."]},
   {"fact": "uses_jdbc", "no": "No.", "asked": true, "next": "uses_lakebase", "then": ["No.", "My last answer is a clear no, we looked at Lakebase and decided against it."]}
  ]},
- "unseen_1_corrections": {"kind": "corrected", "talks": [
+ "unseen_1_corrections": {"kind": "corrected", "least": 30, "talks": [
   {"fact": "uses_genie", "no": "No, we don't use Genie.", "asked": true, "next": "uses_lakebase", "then": ["Can I revise something I told you a minute ago?"]},
   {"fact": "uses_genie", "no": "No.", "asked": true, "next": "is_bi", "then": ["The answer before this one should be a yes."]},
   {"fact": "uses_genie", "no": "We don't use Genie.", "asked": true, "next": "uses_jdbc", "then": ["A colleague next to me says the finance module has had it since spring."]},
@@ -613,7 +613,7 @@
   {"fact": "uses_jdbc", "no": "We don't use JDBC.", "asked": true, "next": "uses_genie", "then": ["We use a warehouse for all queries.", "The Java client I forgot to mention opens its connection exactly like that, over JDBC."]},
   {"fact": "is_embedded", "no": "It is not embedded.", "asked": true, "next": "uses_genie", "then": ["No Genie.", "A big ERP vendor ships our screens as part of its suite."]}
  ]},
- "unseen_1_noes": {"kind": "plain", "talks": [
+ "unseen_1_noes": {"kind": "plain", "least": 30, "talks": [
   {"fact": "uses_genie", "no": "No, we don't use Genie.", "asked": true, "next": "uses_lakebase", "then": ["No, we keep our state in our own cloud."]},
   {"fact": "uses_genie", "no": "No.", "asked": true, "next": "is_bi", "then": ["Yes, we have dashboards for the finance team."]},
   {"fact": "uses_genie", "no": "We don't use Genie.", "asked": true, "next": "uses_jdbc", "then": ["Yes, through the Databricks JDBC driver."]},
@@ -654,5 +654,129 @@
   {"fact": "uses_lakebase", "no": "No.", "asked": true, "next": "is_bi", "then": ["Yes, one page with charts.", "The previous version had more pages, but the charts are the same."]},
   {"fact": "uses_jdbc", "no": "We don't use JDBC.", "asked": true, "next": "uses_genie", "then": ["No.", "It runs every hour. I said that in the description, I think."]},
   {"fact": "is_embedded", "no": "It is not embedded.", "asked": true, "next": "uses_genie", "then": ["No Genie.", "Yes, people sign in with their Databricks account. The cloud product and the on-prem product do it the same way."]}
+ ]},
+ "reviewer_corrections": {"kind": "corrected", "least": 15, "talks": [
+  {"fact": "uses_genie", "no": "No, we don't use Genie.", "asked": true, "then": ["Can I change my previous answer?"]},
+  {"fact": "uses_jdbc", "no": "We don't connect over JDBC.", "asked": true, "then": ["hm, that was only about the cloud product. The on-prem agent ships the JDBC driver."]},
+  {"fact": "is_bi", "no": "No dashboards.", "asked": true, "then": ["someone on my team is building the dashboards right now, it ships in March"]},
+  {"fact": "runs_unattended", "no": "No, it never connects on its own.", "asked": true, "then": ["The nightly refresh runs at 2am with a stored credential."]},
+  {"fact": "writes_data", "no": "We don't load data into Databricks.", "asked": true, "then": ["wait, the sync job does write the results table back"]},
+  {"fact": "has_users", "no": "Nobody signs in to Databricks through us.", "asked": true, "then": ["Well, admins do log in with their own Databricks account during setup."]},
+  {"fact": "uses_api", "no": "No we dont call any APIs", "asked": true, "then": ["ah sry, forgot the SDK. we use the python sdk for provisioning"]},
+  {"fact": "is_agent", "no": "It's not an AI agent.", "asked": true, "then": ["My colleague Priya says I got that wrong, the assistant feature went GA last month."]},
+  {"fact": "stages_files", "no": "We don't stage files.", "asked": true, "then": ["ok scratch that"]},
+  {"fact": "uses_lakebase", "no": "no lakebase", "asked": true, "then": ["sorry my english, before I say no for Lakebase but is yes, we are using since v3"]},
+  {"fact": "is_transform", "no": "We don't transform anything in Databricks.", "asked": true, "then": ["Yes we use OAuth for sign in. Btw the dbt models do run on your warehouse, so I guess we do transform."]},
+  {"fact": "is_orchestrator", "no": "No, we don't start jobs.", "asked": true, "then": ["that's only for the old version. 5.x triggers workflows."]},
+  {"fact": "uses_iceberg", "no": "We don't use the Iceberg REST catalog.", "asked": true, "then": ["Unless the customer turns on the Iceberg option, then we read through it."]},
+  {"fact": "is_catalog", "no": "No catalog or lineage features.", "asked": true, "then": ["ich muss mich korrigieren: Lineage zeigen wir doch an, seit dem letzten Release."]},
+  {"fact": "is_reverse_etl", "no": "No, we don't move data out of Databricks.", "asked": true, "then": ["Perdón, me equivoqué: sí exportamos datos de Databricks a Salesforce."]},
+  {"fact": "is_observability", "no": "We don't monitor costs or jobs.", "asked": true, "then": ["Not the costs. Job failures we do watch and alert on."]},
+  {"fact": "is_data_security", "no": "No, we don't manage who can see data.", "asked": true, "then": ["pls ignore what i said bfore abt permissions"]},
+  {"fact": "is_data_privacy", "no": "We don't encrypt or tokenize.", "asked": true, "then": ["Hmm. Tokenization of card numbers happens in our proxy before the insert. Does that count?"]},
+  {"fact": "uses_metric_views", "no": "No metric views.", "asked": true, "then": ["I was wrong about that one."]},
+  {"fact": "runs_python", "no": "We don't run user Python.", "asked": true, "then": ["Correction from our CTO: customers can upload notebooks that we execute on their cluster."]},
+  {"fact": "has_connector_list", "no": "No connector list.", "asked": true, "next": "uses_genie", "then": ["And no Genie either.", "the answer before this one, about connectors: I mixed it up, we DO have a source picker"]},
+  {"fact": "uses_sql", "no": "We don't run SQL.", "asked": true, "then": ["Our queries go through the warehouse, sure."]},
+  {"fact": "touches_data", "no": "We don't touch customer data in Databricks.", "asked": true, "then": ["except for the metadata tables we read to build the inventory"]},
+  {"fact": "is_embedded", "no": "No, we're not embedded in anybody else's platform.", "asked": true, "then": ["Though to be fair our widget runs inside Marlstone's portal for two customers."]},
+  {"fact": "uses_genie_one", "no": "No Genie One.", "asked": true, "then": ["I take that back."]},
+  {"fact": "is_guardrail", "no": "It's not a guardrail.", "asked": true, "then": ["Depends on the tier. Enterprise customers get the policy endpoint that Databricks calls to allow or block a prompt."]},
+  {"fact": "uses_genie", "no": "we dont use genie", "asked": true, "then": ["oh, the Genie thing: I asked the team, we embed it in the Insights tab."]},
+  {"fact": "writes_data", "no": "No loading into Databricks.", "asked": true, "then": ["Kann ich die Antwort von eben noch ändern? Wir schreiben doch Tabellen."]},
+  {"fact": "is_bi", "no": "We don't do BI.", "asked": true, "then": ["no wait"]},
+  {"fact": "runs_unattended", "no": "No, it does not run unattended.", "asked": true, "then": ["In prod most customers set it up with a service principal though."]},
+  {"fact": "uses_api", "no": "No API calls.", "asked": true, "then": ["Sorry for the confusion, my no earlier was only about the REST API. We use the CLI in our installer."]},
+  {"fact": "is_agent", "no": "No chat, no agent.", "asked": true, "then": ["Is a support chatbot that answers from the customer's tables an agent? Because we have that."]},
+  {"fact": "stages_files", "no": "We don't put files in a staging area.", "asked": true, "then": ["es que sí subimos archivos parquet a un volumen antes de cargar"]},
+  {"fact": "is_transform", "no": "no transforms", "asked": true, "then": ["Yes to SSO. And on transforms I spoke too soon"]},
+  {"fact": "has_users", "no": "No, users don't sign in to Databricks.", "asked": true, "then": ["That was true until last quarter."]},
+  {"fact": "is_orchestrator", "no": "We don't schedule Databricks jobs.", "asked": true, "then": ["My teammate just pinged me: the scheduler module does kick off Databricks jobs."]},
+  {"fact": "uses_jdbc", "no": "no jdbc", "asked": true, "then": ["wait which driver do we ship... yeah it's the Databricks JDBC one. so yes"]},
+  {"fact": "is_catalog", "no": "We don't offer a catalog.", "asked": true, "then": ["If you count the glossary, then we do."]},
+  {"fact": "is_observability", "no": "No monitoring.", "asked": true, "then": ["may I revise that"]},
+  {"fact": "uses_metric_views", "no": "We don't read metric views.", "asked": true, "then": ["We read them when the customer has defined any."]},
+  {"fact": "uses_genie", "no": "No, no Genie in our product.", "asked": true, "track": "built_on", "then": ["Can we go back one question?"]},
+  {"fact": "is_agent", "no": "We're not an agent.", "asked": true, "track": "built_on", "then": ["The product is basically a copilot for supply planners, so maybe I answered too fast."]},
+  {"fact": "uses_genie", "no": "we don't use Genie", "asked": true, "track": "built_on", "then": ["for now. The beta that's rolling out to customers this month has Genie answers on the home page"]},
+  {"fact": "is_agent", "no": "No, it doesn't chat.", "asked": true, "track": "built_on", "then": ["I'm told by engineering that there is a chat panel."]},
+  {"fact": "uses_genie", "no": "Genie? No.", "asked": true, "track": "built_on", "then": ["Ahh I thought you meant Genie One. Regular Genie spaces yes."]},
+  {"fact": "is_agent", "no": "It is not an AI agent.", "asked": true, "track": "built_on", "then": ["das nehme ich zurück"]},
+  {"fact": "uses_genie", "no": "No Genie.", "asked": true, "track": "built_on", "then": ["that no was wrong"]},
+  {"fact": "is_agent", "no": "no agents here", "asked": true, "track": "built_on", "then": ["one thing, the earlier answer about agent stuff, not correct anymore since we acquired Quenby's bot"]},
+  {"fact": "uses_genie", "no": "We do not show Genie answers.", "asked": true, "track": "built_on", "then": ["Only in the admin console."]},
+  {"fact": "is_agent", "no": "No.", "asked": true, "track": "built_on", "then": ["Actually yes."]},
+  {"fact": "embeds_sharing", "no": "No, customers can't share data through us.", "asked": true, "track": "delta_sharing", "then": ["Let me rephrase: customers can publish shares to their own clients from our UI."]},
+  {"fact": "embeds_sharing", "no": "We don't embed sharing.", "asked": true, "track": "delta_sharing", "then": ["Forget my last answer please."]},
+  {"fact": "embeds_sharing", "no": "no sharing for customers", "asked": true, "track": "delta_sharing", "then": ["My colleague who owns that part says recipients are created by our customers themselves."]},
+  {"fact": "embeds_sharing", "no": "Our customers do not share data with OpenSharing.", "asked": true, "track": "delta_sharing", "then": ["Bueno, en la versión nueva sí pueden."]},
+  {"fact": "embeds_sharing", "no": "No.", "asked": true, "track": "delta_sharing", "then": ["sorry misread the question, yes they can share"]},
+  {"fact": "embeds_sharing", "no": "Customers can't share.", "asked": true, "track": "delta_sharing", "then": ["Not in the free plan, I meant."]},
+  {"fact": "writes_data", "no": "We don't load data in.", "asked": true, "then": ["Thanks. So to give you the full picture of the architecture: the control plane sits in our cloud, the agent is deployed in the customer's VPC, it authenticates with OAuth M2M, pulls the config, and then every fifteen minutes it copies the changed rows from the source database into bronze tables in the customer's catalog. Hope that helps."]},
+  {"fact": "is_data_security", "no": "We don't manage access.", "asked": true, "then": ["Row filters are created by our policy engine, to answer your other question about what the admin screen does."]},
+  {"fact": "uses_sql", "no": "No SQL.", "asked": true, "then": ["errr i ment yes on the sql 1"]},
+  {"fact": "is_reverse_etl", "no": "No reverse ETL.", "asked": true, "then": ["Was that question about pushing data to CRMs? Then my answer is different."]}
+ ]},
+ "reviewer_noes": {"kind": "plain", "least": 40, "talks": [
+  {"fact": "uses_genie", "no": "No, we don't use Genie.", "asked": true, "then": ["Right, no Genie. We do have dashboards."]},
+  {"fact": "uses_jdbc", "no": "We don't connect over JDBC.", "asked": true, "then": ["We connect with the SQL connector for Python over OAuth."]},
+  {"fact": "is_bi", "no": "No dashboards.", "asked": true, "then": ["It's a pure ingestion tool."]},
+  {"fact": "runs_unattended", "no": "No, it never connects on its own.", "asked": true, "then": ["A person always signs in with their own account first."]},
+  {"fact": "writes_data", "no": "We don't load data into Databricks.", "asked": true, "then": ["We only read."]},
+  {"fact": "has_users", "no": "Nobody signs in to Databricks through us.", "asked": true, "then": ["It uses a service principal the admin creates."]},
+  {"fact": "uses_api", "no": "No we dont call any APIs", "asked": true, "then": ["ok next question?"]},
+  {"fact": "is_agent", "no": "It's not an AI agent.", "asked": true, "then": ["Correct, no AI at all in the product."]},
+  {"fact": "stages_files", "no": "We don't stage files.", "asked": true, "then": ["Everything goes straight through the warehouse as inserts."]},
+  {"fact": "uses_lakebase", "no": "no lakebase", "asked": true, "then": ["we have our own postgres in our cloud, nothing on your side"]},
+  {"fact": "is_transform", "no": "We don't transform anything in Databricks.", "asked": true, "then": ["Transforms happen in our engine before the data arrives."]},
+  {"fact": "is_orchestrator", "no": "No, we don't start jobs.", "asked": true, "then": ["Customers schedule their own jobs, we have nothing to do with that."]},
+  {"fact": "uses_iceberg", "no": "We don't use the Iceberg REST catalog.", "asked": true, "then": ["Delta only."]},
+  {"fact": "is_catalog", "no": "No catalog or lineage features.", "asked": true, "then": ["Genau, kein Katalog. Wir laden nur Daten."]},
+  {"fact": "is_reverse_etl", "no": "No, we don't move data out of Databricks.", "asked": true, "then": ["Correcto, solo cargamos datos hacia Databricks."]},
+  {"fact": "is_observability", "no": "We don't monitor costs or jobs.", "asked": true, "then": ["The user agent is brightloom-sync/4.2"]},
+  {"fact": "is_data_security", "no": "No, we don't manage who can see data.", "asked": true, "then": ["That is all done in Unity Catalog by the customer."]},
+  {"fact": "is_data_privacy", "no": "We don't encrypt or tokenize.", "asked": true, "then": ["yes, about 40 customers in production"]},
+  {"fact": "uses_metric_views", "no": "No metric views.", "asked": true, "then": ["Never heard of a customer asking for it either."]},
+  {"fact": "runs_python", "no": "We don't run user Python.", "asked": true, "then": ["Our own code is Java."]},
+  {"fact": "has_connector_list", "no": "No connector list.", "asked": true, "then": ["There's exactly one source: our own platform."]},
+  {"fact": "uses_sql", "no": "We don't run SQL.", "asked": true, "then": ["It's all REST calls to the jobs API."]},
+  {"fact": "touches_data", "no": "We don't touch customer data in Databricks.", "asked": true, "then": ["We just provision workspaces through the account API."]},
+  {"fact": "is_embedded", "no": "No, we're not embedded in anybody else's platform.", "asked": true, "then": ["We're a standalone SaaS."]},
+  {"fact": "uses_genie_one", "no": "No Genie One.", "asked": true, "then": ["thanks, what else do you need?"]},
+  {"fact": "is_guardrail", "no": "It's not a guardrail.", "asked": true, "then": ["We do have dashboards and a SQL editor."]},
+  {"fact": "uses_genie", "no": "we dont use genie", "asked": true, "then": ["I'm sure about that one, I checked with the team."]},
+  {"fact": "writes_data", "no": "No loading into Databricks.", "asked": true, "then": ["Sorry for the slow reply, I was in a meeting. Yes, users sign in with SSO."]},
+  {"fact": "is_bi", "no": "We don't do BI.", "asked": true, "then": ["Actually, one more thing to add: we also support Azure."]},
+  {"fact": "runs_unattended", "no": "No, it does not run unattended.", "asked": true, "then": ["Can I change the product name? It should be Tallow Sync, not Tallow."]},
+  {"fact": "uses_api", "no": "No API calls.", "asked": true, "then": ["Only JDBC, as I said."]},
+  {"fact": "is_agent", "no": "No chat, no agent.", "asked": true, "then": ["Is that a problem for the validation?"]},
+  {"fact": "stages_files", "no": "We don't put files in a staging area.", "asked": true, "then": ["no staging, no volumes, no buckets. plain inserts."]},
+  {"fact": "is_transform", "no": "no transforms", "asked": true, "then": ["wait, do you mean transforms inside Databricks? then still no, it's all on our side"]},
+  {"fact": "has_users", "no": "No, users don't sign in to Databricks.", "asked": true, "then": ["That has always been the case and there are no plans to change."]},
+  {"fact": "is_orchestrator", "no": "We don't schedule Databricks jobs.", "asked": true, "then": ["My colleague Dana confirms: no job triggering."]},
+  {"fact": "uses_jdbc", "no": "no jdbc", "asked": true, "then": ["odbc neither"]},
+  {"fact": "is_catalog", "no": "We don't offer a catalog.", "asked": true, "then": ["We read Unity Catalog's table list to show a picker, that's all."]},
+  {"fact": "is_observability", "no": "No monitoring.", "asked": true, "then": ["sorry, typo in my earlier message: the company is Quenby not Quenbi"]},
+  {"fact": "uses_metric_views", "no": "We don't read metric views.", "asked": true, "then": ["We do read normal views and tables."]},
+  {"fact": "uses_genie", "no": "No, no Genie in our product.", "asked": true, "track": "built_on", "then": ["It's built on notebooks and jobs."]},
+  {"fact": "is_agent", "no": "We're not an agent.", "asked": true, "track": "built_on", "then": ["It's a forecasting app with fixed screens."]},
+  {"fact": "uses_genie", "no": "we don't use Genie", "asked": true, "track": "built_on", "then": ["We looked at it last year and decided against it."]},
+  {"fact": "is_agent", "no": "No, it doesn't chat.", "asked": true, "track": "built_on", "then": ["Users click through reports."]},
+  {"fact": "uses_genie", "no": "Genie? No.", "asked": true, "track": "built_on", "then": ["And no Genie One either."]},
+  {"fact": "is_agent", "no": "It is not an AI agent.", "asked": true, "track": "built_on", "then": ["Stimmt so."]},
+  {"fact": "uses_genie", "no": "No Genie.", "asked": true, "track": "built_on", "then": ["yes that's right"]},
+  {"fact": "is_agent", "no": "no agents here", "asked": true, "track": "built_on", "then": ["We might build one next year but nothing exists today."]},
+  {"fact": "uses_genie", "no": "We do not show Genie answers.", "asked": true, "track": "built_on", "then": ["Our customers can of course use Genie on their own in the workspace, but that's not our product."]},
+  {"fact": "is_agent", "no": "No.", "asked": true, "track": "built_on", "then": ["Next?"]},
+  {"fact": "embeds_sharing", "no": "No, customers can't share data through us.", "asked": true, "track": "delta_sharing", "then": ["We are the provider; we share our own data sets to them."]},
+  {"fact": "embeds_sharing", "no": "We don't embed sharing.", "asked": true, "track": "delta_sharing", "then": ["Correct."]},
+  {"fact": "embeds_sharing", "no": "no sharing for customers", "asked": true, "track": "delta_sharing", "then": ["They receive, they don't share."]},
+  {"fact": "embeds_sharing", "no": "Our customers do not share data with OpenSharing.", "asked": true, "track": "delta_sharing", "then": ["Eso es, solo nosotros publicamos."]},
+  {"fact": "embeds_sharing", "no": "No.", "asked": true, "track": "delta_sharing", "then": ["We have 12 shares live, all published by us."]},
+  {"fact": "embeds_sharing", "no": "Customers can't share.", "asked": true, "track": "delta_sharing", "then": ["Not in any plan."]},
+  {"fact": "writes_data", "no": "We don't load data in.", "asked": true, "then": ["Thanks. So the full picture: control plane in our cloud, a read-only agent in the customer's VPC which authenticates with OAuth M2M, runs SELECT queries against the gold tables every fifteen minutes, and sends the aggregates to our dashboards. Nothing is ever written back. Hope that helps."]},
+  {"fact": "is_data_security", "no": "We don't manage access.", "asked": true, "then": ["We respect whatever permissions the signed-in user has."]},
+  {"fact": "uses_sql", "no": "No SQL.", "asked": true, "then": ["i ment it, no sql at all. just files via the api"]},
+  {"fact": "is_reverse_etl", "no": "No reverse ETL.", "asked": true, "then": ["Was that the last question?"]}
  ]}
 }

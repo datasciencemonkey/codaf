@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from dataclasses import replace
 from typing import Any
 
@@ -66,10 +67,15 @@ async def test_another_model_gets_the_talk_as_data_and_is_asked_once() -> None:
     assert await _read(_talk(orders), _reply(), sent) == Doubts(frozenset(), tip=False)
     [request] = sent
     assert request["model"] != DEFAULT_MAIN_AGENT_MODEL
+    assert request["messages"][0] == {"role": "system", "content": interview_reader._RULES}
     rules, shown = request["messages"][0]["content"], request["messages"][1]["content"][0]["text"]
     assert orders in shown and orders not in rules
     for text in ("No, we don't.", "Acme Sync loads data.", "Show the sync first.", GENIE):
         assert text in shown
+    # Each text of theirs stands between markers that it cannot know
+    for text in (orders, "No, we don't.", "Show the sync first."):
+        assert re.search(
+            rf"<<<DATA (\w{{16}}) [^\n]*>>>\n{re.escape(text)}\n<<<END DATA \1>>>", shown)
     # It sees what a bare no was the answer to
     assert "Show answers from Genie" in shown.split("No, we don't.")[0]
 
@@ -80,10 +86,13 @@ async def test_another_model_gets_the_talk_as_data_and_is_asked_once() -> None:
     (GENIE, "We do use Genie.", False),
     (GENIE, "", False),
     ("made_up", LATER, False),
+    ("tip", LATER, True),
+    ("tip", "Nobody said this.", False),
 ])
 async def test_a_doubt_needs_words_from_the_talk(about: str, words: str, counts: bool) -> None:
     doubts = await _read(_talk(LATER), _reply((about, words)))
-    assert doubts == Doubts(frozenset({about} if counts else ()), tip=False)
+    tip = about == "tip"
+    assert doubts == Doubts(frozenset({about} if counts and not tip else ()), tip=counts and tip)
 
 
 @pytest.mark.parametrize("answer", [
@@ -97,6 +106,17 @@ async def test_no_usable_answer_is_no_second_look(
     assert await _read(_talk(LATER), answer, sent) is None
     assert len(sent) == 1
     assert LATER not in caplog.text
+
+
+@pytest.mark.parametrize(("doubts", "words", "read"), [
+    (50, "a", True), (51, "a", False), (1, "a" * 1000, True), (1, "a" * 1001, False),
+], ids=["most", "too many", "longest", "too long"])
+async def test_a_reply_that_is_too_long_is_no_second_look(
+    doubts: int, words: str, read: bool
+) -> None:
+    """Its words are looked for in the whole talk, and nothing else runs meanwhile."""
+    got = await _read(_talk(words), _reply(*[(GENIE, words)] * doubts))
+    assert got == (Doubts(frozenset({GENIE}), tip=False) if read else None)
 
 
 async def test_it_does_not_wait_for_ever(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -151,6 +171,14 @@ def test_of_several_doubts_the_one_with_the_most_must_haves_is_asked() -> None:
     assert not facts & _on_the_list(replace(talk, draft=draft))
     order = [f for line in now.not_clear for f in line.fact_ids if f in facts]
     assert ask == (order[0],) and set(order) == facts
+
+
+@pytest.mark.parametrize("track", ["built_on", None])
+def test_a_doubt_about_another_types_question_changes_nothing(track: str | None) -> None:
+    checklist = load_checklist(track, current_version(track))[0] if track else None
+    talk = replace(_talk(), draft=replace(_talk().draft, track=track))
+    doubts = Doubts(frozenset({"uses_sql"}), tip=False)
+    assert with_second_look(talk, doubts, checklist, at="later") == (talk.draft, ())
 
 
 def test_a_doubtful_tip_goes_and_without_a_second_look_nothing_changes() -> None:

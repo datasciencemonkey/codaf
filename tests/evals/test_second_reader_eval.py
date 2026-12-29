@@ -5,9 +5,12 @@ the partner confirms. The talks are made up. In each the agent notes the no and 
 which is the hard case: only the fixed code and the second reader can still find the correction.
 
 It prints for each set what the fixed code alone and both together leave on the list (misses, each
-with its words), which plain noes were taken off without need, and how long a call took. One talk
-is one call. A talk whose no the fixed code already opened needs none here: a no that is open
-cannot get back on the list.
+with its words), which plain noes were taken off without need, and how long a call took.
+
+A set with a ``least`` fails with more than 1 of 40 misses, with more than 3 of 40 plain noes taken
+off, or with fewer than ``least`` noes on the list before the reader. A call without an answer is a
+mistake. The other sets are only measured. One talk is one call. A talk whose no the fixed code
+already opened needs none here: a no that is open cannot get back on the list.
 
 Credentials: ``DATABRICKS_HOST`` and ``DATABRICKS_TOKEN`` in the environment. No token is printed or
 stored. ``CODAF_READER_SETS`` names the sets to run (default: the last unseen ones) and
@@ -20,6 +23,7 @@ import asyncio
 import json
 import os
 import statistics
+import sys
 import time
 from collections import Counter
 from dataclasses import replace
@@ -28,18 +32,21 @@ from typing import Any
 
 import pytest
 
-from codaf.validation.checklist import current_version, load_checklist
+from codaf.validation.checklist import Checklist, current_version, load_checklist
 from codaf.validation.interview import Asked, Draft, Given, Heard, Summary, Talk, summary, take
-from codaf.validation.interview_reader import read_again, with_second_look
+from codaf.validation.interview_reader import Doubts, read_again, with_second_look
 
 LIVE = (os.environ.get("CODAF_LIVE_EVAL") or "").strip().lower() in {"1", "true", "yes"}
-pytestmark = pytest.mark.skipif(not LIVE, reason="live eval: set CODAF_LIVE_EVAL=1")
 
 SETS = json.loads(
     (Path(__file__).parents[1] / "fixtures" / "interview_second_reader.json").read_text())
-CONNECTED = load_checklist("connected_isv", current_version("connected_isv"))[0]
-UNSEEN = "unseen_1_corrections,unseen_1_noes"
+UNSEEN = "unseen_1_corrections,unseen_1_noes,reviewer_corrections,reviewer_noes"
 START = "Acme Sync is a product for finance teams that works with their Databricks workspace."
+
+
+def _checklist(row: dict[str, Any]) -> Checklist:
+    track = row.get("track", "connected_isv")
+    return load_checklist(track, current_version(track))[0]
 
 
 def talk_of(row: dict[str, Any]) -> Talk:
@@ -48,7 +55,7 @@ def talk_of(row: dict[str, Any]) -> Talk:
     heard = tuple(Heard(f"t{i}", text) for i, text in enumerate(messages))
     about = [(row["fact"],) if row.get("asked") else (), (row.get("next"),)]
     asked = tuple(Asked(f"t{i}", facts) for i, facts in enumerate(about) if any(facts))
-    talk = Talk(Draft(track="connected_isv", description=START), heard, asked)
+    talk = Talk(Draft(track=row.get("track", "connected_isv"), description=START), heard, asked)
     for i in range(1, len(heard)):
         notes = [Given(row["fact"], "no", row.get("quote", row["no"]))] if i == 1 else []
         draft, _ = take(talk, notes, points=(), turn_id=f"t{i}", at="now")
@@ -62,7 +69,8 @@ def _listed(drafted: Summary) -> set[str]:
 
 async def _once(row: dict[str, Any], calls: asyncio.Semaphore) -> dict[str, Any]:
     talk = talk_of(row)
-    drafted = summary(talk, CONNECTED)
+    checklist = _checklist(row)
+    drafted = summary(talk, checklist)
     if row["fact"] not in _listed(drafted):
         return {"row": row, "code": False, "both": False}
     async with calls:
@@ -70,14 +78,32 @@ async def _once(row: dict[str, Any], calls: asyncio.Semaphore) -> dict[str, Any]
         doubts = await read_again(talk, drafted, host=os.environ["DATABRICKS_HOST"],
                                   token=os.environ["DATABRICKS_TOKEN"])
         took = time.monotonic() - began
-    draft, _ = with_second_look(talk, doubts, CONNECTED, at="now")
-    after = _listed(summary(replace(talk, draft=draft), CONNECTED))
+    draft, _ = with_second_look(talk, doubts, checklist, at="now")
+    after = _listed(summary(replace(talk, draft=draft), checklist))
     return {"row": row, "code": True, "both": row["fact"] in after, "seconds": took,
             "failed": doubts is None,
             "others": sorted(_listed(drafted) - after - {row["fact"]})}
 
 
-async def _measure(name: str) -> dict[str, Any]:
+def problems(done: list[dict[str, Any]], *, corrected: bool, least: int) -> list[str]:
+    """Why these talks do not prove that the reader reads well. A call without an answer is a
+    mistake in both kinds: it leaves a wrong no, and shows nothing about an honest one."""
+    listed = [d for d in done if d["code"]]
+    wrong = [d for d in listed if d["failed"] or d["both"] is corrected]
+    most = len(done) / 40 if corrected else 3 * len(done) / 40
+    return [why for why, true in (
+        ("no call was made", not listed),
+        (f"{len(listed)} noes on the list before it, at least {least}", len(listed) < least),
+        (f"{len(wrong)} mistakes in {len(done)} talks, at most {most:.1f}", len(wrong) > most),
+    ) if true]
+
+
+def _problems_of(name: str, done: list[dict[str, Any]]) -> list[str]:
+    return problems(
+        done, corrected=SETS[name]["kind"] == "corrected", least=SETS[name]["least"])
+
+
+async def _measure(name: str) -> list[dict[str, Any]]:
     calls = asyncio.Semaphore(4)
     done = await asyncio.gather(*(_once(row, calls) for row in SETS[name]["talks"]))
     called = sorted(d["seconds"] for d in done if "seconds" in d)
@@ -97,12 +123,52 @@ async def _measure(name: str) -> dict[str, Any]:
         print("  MISSED:" if corrected else "  TAKEN OFF:",
               d["row"]["fact"], [d["row"]["no"], *d["row"].get("then", ())],
               "(no answer)" if d["failed"] else "")
-    return {"talks": len(done), "wrong": len(wrong)}
+    return done
 
 
+@pytest.mark.skipif(not LIVE, reason="live eval: set CODAF_LIVE_EVAL=1")
 @pytest.mark.parametrize("name", (os.environ.get("CODAF_READER_SETS") or UNSEEN).split(","))
 async def test_what_still_stands_on_the_list(name: str) -> None:
     for _ in range(int(os.environ.get("CODAF_READER_RUNS") or 1)):
-        got = await _measure(name)
-        if name.endswith("corrections"):
-            assert got["wrong"] <= got["talks"] / 40
+        done = await _measure(name)
+        if SETS[name]["least"]:
+            assert not _problems_of(name, done)
+    if not SETS[name]["least"]:
+        pytest.skip("only measured: the fixed code opens most of these, or they are very vague")
+
+
+# --- The grading itself, without a model ---------------------------------------------------------
+
+GOOD, SEES_NOTHING, DOUBTS_ALL, NO_ANSWER = "good", "sees nothing", "doubts all", "no answer"
+
+
+@pytest.mark.parametrize(("name", "reader", "change", "passes"), [
+    ("unseen_1_corrections", GOOD, None, True),
+    ("unseen_1_noes", SEES_NOTHING, None, True),
+    ("unseen_1_corrections", SEES_NOTHING, None, False),
+    ("unseen_1_noes", DOUBTS_ALL, None, False),
+    ("unseen_1_corrections", NO_ANSWER, None, False),
+    ("unseen_1_noes", NO_ANSWER, None, False),
+    ("unseen_1_corrections", GOOD, "empty", False),
+    ("unseen_1_noes", SEES_NOTHING, "empty", False),
+    ("unseen_1_corrections", GOOD, "nothing listed", False),
+    ("unseen_1_noes", SEES_NOTHING, "nothing listed", False),
+])
+async def test_only_a_reader_that_reads_passes(
+    name: str, reader: str, change: str | None, passes: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def read(talk: Talk, drafted: Summary, **_: Any) -> Doubts | None:
+        listed = frozenset(f for line in drafted.does_not for f in line.fact_ids)
+        return None if reader == NO_ANSWER else Doubts(
+            frozenset() if reader == SEES_NOTHING else listed, tip=False)
+
+    here = sys.modules[__name__]
+    monkeypatch.setattr(here, "read_again", read)
+    monkeypatch.setenv("DATABRICKS_HOST", "")
+    monkeypatch.setenv("DATABRICKS_TOKEN", "")
+    if change == "empty":
+        monkeypatch.setitem(SETS, name, {**SETS[name], "talks": []})
+    if change == "nothing listed":
+        monkeypatch.setattr(here, "_listed", lambda drafted: set())
+    done = await _measure(name)
+    assert (not _problems_of(name, done)) is passes
