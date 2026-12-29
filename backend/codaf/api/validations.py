@@ -11,6 +11,7 @@
   ``GET .../files/{file_id}/content`` plays a checked file back.
 * ``GET .../package`` is exactly what would be sent. ``approve`` and ``send`` go through
   ``validation/package.py``, the one door to the outbox; only this module may import it.
+* ``GET .../package/content`` is the package that was sent, for the partner to hand over (#515).
 * ``POST .../questions`` takes what the partner copied in from Databricks after a send. It opens
   the next check, or adds to the open one. The app itself has no link to Databricks.
 * ``POST .../check`` creates work for everything that is not settled. A change that creates work,
@@ -37,7 +38,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from datetime import datetime
 from functools import partial
-from typing import Annotated, Any, Final, Literal, TypeVar
+from typing import Annotated, Any, BinaryIO, Final, Literal, TypeVar
 from urllib.parse import quote
 
 import psycopg
@@ -49,6 +50,7 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.requests import ClientDisconnect
 from starlette.responses import StreamingResponse
+from starlette.types import Receive, Scope, Send
 
 from codaf.api import _validation_signals as signals
 from codaf.api.views import (
@@ -757,6 +759,12 @@ def sent_path(now: Snapshot) -> str | None:
     return row["outbox_path"] if row is not None and row["state"] == "written" else None
 
 
+def sent_sha256(now: Snapshot) -> str | None:
+    """The fingerprint of the file at ``sent_path``, from when it was written."""
+    row = now.package
+    return row["zip_sha256"] if row is not None and row["state"] == "written" else None
+
+
 # --- Views ------------------------------------------------------------------------------------
 
 _V = TypeVar("_V", bound=View)
@@ -896,6 +904,7 @@ def validation_view(
         demo_limit_s=MAX_DEMO_SECONDS,
         demo_left_s=now.demo_seconds_left,
         package_path=sent_path(now),
+        package_sha256=sent_sha256(now),
         told_databricks_at=_at(cycle["told_at"]),
         outbox_leftover=leftover,
         cycle=ValidationCycleView(
@@ -1120,6 +1129,21 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
     ),
     "not_the_last_sent": (
         409, "This page is not about the last package that was put in your outbox. Reload it."
+    ),
+    "nothing_to_download": (
+        409, "No package of this check is in your outbox, so there is nothing to download. Reload"
+        " the page."
+    ),
+    "package_altered": (
+        409, "The file in your outbox is not the package you approved any more, so it was not"
+        " downloaded. Do not hand it over. Start a new check to make a new package."
+    ),
+    "package_gone": (
+        409, "The package is no longer in your outbox, so it cannot be downloaded. Put it back, or"
+        " start a new check to make a new one."
+    ),
+    "download_busy": (
+        409, "Other downloads are still running. Wait until one of them ends, then try again."
     ),
     "too_many_questions": (
         409, f"One check can answer {record.MAX_QUESTIONS} questions. Put some of them together,"
@@ -2009,6 +2033,7 @@ async def _package_view(db: DbTarget, validation_id: str, request: Request) -> P
         # On an approved row it is when a write began that did not end well
         written_at=_at(settled.get("written_at")) if state == "written" else None,
         package_path=sent_path(now),
+        package_sha256=sent_sha256(now),
     )
 
 
@@ -2028,6 +2053,86 @@ async def get_package(validation_id: Id, request: Request) -> PackageView:
     async with request_db_connection(request) as conn:
         assert conn is not None
         return await _package_view(conn, validation_id, request)
+
+
+# Each keeps a copy of the package on the app's disk (``package.MAX_ZIP_BYTES``) until it ends
+MAX_DOWNLOADS = 2
+DOWNLOAD_SECONDS = 1800.0  # for the way to the browser: the largest needs about 1.4 Mbit/s
+DOWNLOAD_NAME = "validation-package.zip"  # the screen's message names it (``HandOver.tsx``)
+_downloads = 0
+
+
+class _Download(StreamingResponse):
+    """A checked copy, on its way to the browser. However that ends, the copy goes, and the place
+    is free again."""
+
+    def __init__(self, copy: BinaryIO) -> None:
+        async def pieces() -> AsyncIterator[bytes]:
+            while piece := await package._in_thread(copy.read, package.WRITE_CHUNK_BYTES):
+                yield piece
+
+        self._copy = copy
+        size = os.fstat(copy.fileno()).st_size
+        super().__init__(pieces(), media_type="application/zip", headers={
+            "Cache-Control": "private, no-store",
+            "Content-Disposition": f'attachment; filename="{DOWNLOAD_NAME}"',
+            "Content-Length": str(size),
+            "X-Content-Type-Options": "nosniff",
+        })
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        global _downloads
+        try:
+            async with asyncio.timeout(DOWNLOAD_SECONDS):
+                await super().__call__(scope, receive, send)
+        except TimeoutError:
+            # The server closes the connection, so the browser knows that it is not all of it
+            logger.warning("A download took too long and was stopped")
+        finally:
+            _downloads -= 1
+            self._copy.close()
+
+
+@router.get(
+    "/{validation_id}/package/content", response_class=Response,
+    responses={200: {"content": {"application/zip": _BINARY}}},
+)
+async def download_package(
+    validation_id: Id,
+    request: Request,
+    sha256: Annotated[
+        str, Query(pattern=r"^[0-9a-f]{64}$", description="package_sha256 of the page. It only"
+                   " refuses: what is read is the package of this validation's newest check")
+    ],
+) -> Response:
+    """The package that was sent, for the partner to hand over. It is read as the owner, and all
+    of it is compared with what was approved before the browser gets any of it."""
+    global _downloads
+    owner = _owner(request)
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        now = await record.get_validation(conn, validation_id, owner=owner)
+    path, sent = sent_path(now), sent_sha256(now)
+    if path is None or sent is None or now.package is None:
+        raise RecordError("nothing_to_download")
+    if sha256 != sent:
+        raise RecordError("not_the_last_sent")
+    if _downloads >= MAX_DOWNLOADS:
+        raise RecordError("download_busy")
+    _downloads += 1
+    details = {"validation_id": validation_id, "package_id": now.package["package_id"]}
+    try:
+        copy = await package.read_sent(path, sent, **_access(request))
+    except BaseException as exc:
+        _downloads -= 1
+        if isinstance(exc, RecordError):
+            emit_security_audit(
+                "validation_package_download_refused", actor=owner,
+                details={**details, "reason": exc.code},
+            )
+        raise
+    emit_security_audit("validation_package_download", actor=owner, details=details)
+    return _Download(copy)
 
 
 @router.put(

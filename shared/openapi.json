@@ -5712,6 +5712,100 @@
         }
       }
     },
+    "/api/validations/{validation_id}/package/content": {
+      "get": {
+        "tags": [
+          "validations"
+        ],
+        "parameters": [
+          {
+            "name": "validation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,128}$",
+              "title": "Validation Id"
+            }
+          },
+          {
+            "name": "sha256",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "description": "package_sha256 of the page. It only refuses: what is read is the package of this validation's newest check",
+              "title": "Sha256"
+            },
+            "description": "package_sha256 of the page. It only refuses: what is read is the package of this validation's newest check"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
     "/api/validations/{validation_id}/package/seen-secret": {
       "put": {
         "tags": [
@@ -10552,6 +10646,18 @@
             ],
             "title": "Package Path",
             "description": "As in ValidationView; null unless written"
+          },
+          "package_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Package Sha256",
+            "description": "As in ValidationView; null unless written"
           }
         },
         "additionalProperties": false,
@@ -10568,7 +10674,8 @@
           "summary",
           "approved_at",
           "written_at",
-          "package_path"
+          "package_path",
+          "package_sha256"
         ],
         "title": "PackageView",
         "description": "The package as it would be sent now."
@@ -14277,6 +14384,18 @@
             "title": "Package Path",
             "description": "The full path of the package that was sent, in the partner's own outbox. Databricks is not told of it. Null: not sent"
           },
+          "package_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Package Sha256",
+            "description": "The fingerprint (SHA-256) of the file at package_path, as it was written. The download of it is refused unless the file still has it. Null: not sent"
+          },
           "told_databricks_at": {
             "anyOf": [
               {
@@ -14353,6 +14472,7 @@
           "demo_limit_s",
           "demo_left_s",
           "package_path",
+          "package_sha256",
           "told_databricks_at",
           "outbox_leftover",
           "work",
