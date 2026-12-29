@@ -753,10 +753,11 @@ WITH_VOLUMES = {"/files", "/package/approve", "/package/send", "/package/seen-se
 
 @pytest.fixture(autouse=True)
 def empty_volumes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """There is no workspace here to list an outbox (#445): test_validation_file_routes_w7.py."""
-    async def check_outbox(_volume: str, **_access: str) -> None: ...
+    """There is no workspace here to list a volume (#445): test_validation_file_routes_w7.py."""
+    async def looked(_volume: str, **_access: str) -> None: ...
 
-    monkeypatch.setattr(validations.volumes, "check_outbox", check_outbox)
+    monkeypatch.setattr(validations.volumes, "check_outbox", looked)
+    monkeypatch.setattr(validations.volumes, "check_private", looked)
 
 
 def _app(db: psycopg.AsyncConnection) -> Any:
