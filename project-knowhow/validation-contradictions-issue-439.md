@@ -17,6 +17,10 @@ Code: `no_longer_counts` in `backend/codaf/validation/compared.py`, `_earlier_co
 - **Also checks that were sent are looked at.** A package in the outbox may never have reached Databricks.
 - **"The same evidence" is the file's bytes, the commit, or the User-Agent.** A new check copies files under
   new ids, so an id is not enough.
+- **A removed file can be here under another name (#509).** Compare bytes, not ids or names: `file_id` of an earlier
+  entry is then the file in this package while `name` is the old one, and the page links the two with both answers. Such
+  a file is not in `withdrawn_files`. One changed byte makes it another file: that way around is open. The reader is still
+  asked again for the same bytes; if you keep the first answer one day, the reader's version must be the same too.
 - **A type changed and changed back can leave no check of the other type.** `confirm_track` uses a check without
   answers again. So the reason comes from `track_confirmed_at`, not from the checklists of the checks.
 - **An item keeps the title of the checklist it was judged by**, because this check's list may not have it.
