@@ -12,6 +12,7 @@
 * ``GET .../package`` is exactly what would be sent. ``approve`` and ``send`` go through
   ``validation/package.py``, the one door to the outbox; only this module may import it.
 * ``GET .../package/content`` is the package that was sent, for the partner to hand over (#515).
+* ``POST .../claims`` is one yes to all that the app did not see (``unseen``, #567).
 * ``POST .../questions`` takes what the partner copied in from Databricks after a send. It opens
   the next check, or adds to the open one. The app itself has no link to Databricks.
 * ``POST .../check`` creates work for everything that is not settled. A change that creates work,
@@ -83,6 +84,7 @@ from codaf.api.views import (
     PointView,
     SeenSecretView,
     Track,
+    UnseenItemView,
     ValidationChangedView,
     ValidationCycleView,
     ValidationErrorView,
@@ -283,6 +285,8 @@ def validation_view(
     unanswered: Row = {"value": None, "reason": None, "answered_at": None}
     progress = _progress(now, package_approved=package_approved)
     own_look = record.need_own_look(now.points)
+    unseen, left_out = record.unseen(now), record.left_out(now)
+    headings = record.headings(unseen)
     seen: dict[str, list[SeenSecretView]] = {}
     for place in package.seen_secrets(now):
         seen.setdefault(place["file_id"], []).append(SeenSecretView(**place))
@@ -332,7 +336,12 @@ def validation_view(
             )
             for r in now.results
         ],
-        unseen=None,
+        unseen=[
+            UnseenItemView(
+                item_id=i.id, words=record.plain_words(i), group=headings.get(i.id),
+                left_out=i.id in left_out,
+            ) for i in unseen
+        ],
         facts=[
             FactView(
                 fact_id=f.id, question=f.question, value=answer["value"], reason=answer["reason"],
@@ -978,7 +987,7 @@ async def _view(db: DbTarget, validation_id: str, request: Request) -> Validatio
 # Changes that neither create work nor set a date, so they give the runner no reason to look
 _NO_WORK = frozenset({
     record.mark_alert_seen, record.add_claim, record.answer_question, record.remove_question,
-    record.set_told,
+    record.set_told, record.claim_all,
 })
 
 
@@ -1417,18 +1426,11 @@ async def add_claim(
     return await _write(request, record.add_claim, validation_id, item_id, body.words)
 
 
-@router.post(
-    "/{validation_id}/claims", response_model=ValidationView, dependencies=[Depends(_owned)]
-)
+@router.post("/{validation_id}/claims", response_model=ValidationView)
 async def claim_all(validation_id: Id, body: ClaimsBody, request: Request) -> ValidationView:
     """The partner's yes to what the app did not see, in one press. ``draft_changed``: the list is
     another one now, and nothing was saved."""
-
-    async def change(*_: Any, owner: str) -> None:
-        if body.listed or body.left_out:  # there is no list yet
-            raise RecordError("draft_changed")
-
-    return await _write(request, change, validation_id)
+    return await _write(request, record.claim_all, validation_id, **body.model_dump())
 
 
 @router.post(
