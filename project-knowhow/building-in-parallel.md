@@ -28,4 +28,5 @@ Look for these before you ask for a review.
 ## Unstable tests
 - **Find the cause before you rerun or raise a timeout.** The three traced this round had three causes: an event sent before React had started listening (#400), sockets that an earlier test left open, and a real bug in the terminal bridge (both #401).
 - **A test that never fails alone may be hit by an earlier one.** Look for tasks and sockets left open (`steady-terminal-tests-issue-375.md`).
-- **Get a failure rate first.** Tie the test and a few busy loops to one core (`taskset -c 0`) and count failures before and after the fix: 4 of 180 to 0 of 180 (#400), 15 of 80 to 0 of 120 (#401). When it stays rare, force the suspected order; a small count proves nothing.
+- **Get a failure rate first.** Tie the test, its browser too, to one core (`taskset -c 0`), with a few busy loops if needed. That is how CI's timing came back in #550; a slowed processor alone did not show it. Count failures before and after the fix: 4 of 180 to 0 of 180 (#400), 15 of 80 to 0 of 120 (#401). When it stays rare, force the suspected order; a small count proves nothing.
+- **Too many suites at once give false timeouts.** The first render of a file took over 1 s, which is where `findBy` gave up (#515; `frontend/src/testSetup.ts` now allows 3 s). Run the file alone before you look for a bug, then under load on one core.

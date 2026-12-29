@@ -30,6 +30,7 @@ from codaf.db.pool import DbTarget, acquire_connection
 from codaf.security.untrusted_text import clip
 from codaf.validation import compared, record
 from codaf.validation.checklist import TRACKS
+from codaf.validation.file_checks import without_secrets
 from codaf.validation.record import RecordError, Row, Snapshot
 
 MAX_STATE_BYTES = 7000  # as JSON in ASCII, so that a tool result (8 KiB) is never cut
@@ -319,7 +320,9 @@ def _in_full(
     if said["proposed_track"] and not said["track"]:
         told["suggested_partner_type"] = {
             "type": _TYPES.get(said["proposed_track"], ""),
-            "reason": untrusted(said["proposed_track_reason"] or "", 200),
+            "reason": untrusted(
+                # Before it is cut: half a token is not known as one
+                without_secrets(said["proposed_track_reason"]) or "", 200),
         }
     if claims := sum(r.status == "claimed" for r in now.results):
         told["items_only_claimed"] = (

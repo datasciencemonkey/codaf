@@ -531,7 +531,7 @@ async def test_an_approval_before_the_new_look_is_refused_with_what_to_wait_for(
             f"{ROOT}/{vid}/package/approve", json={"manifest_sha256": named})
         said = reply.json()["detail"]
         assert (reply.status_code, said["stops"]) == (409, ["still_checking"])
-        assert "looked at again" in said["message"] and "only once" in said["message"]
+        assert "looked at right now" in said["message"] and "ends by itself" in said["message"]
 
 
 @pytest.mark.parametrize(("source", "state", "error", "waits"), [

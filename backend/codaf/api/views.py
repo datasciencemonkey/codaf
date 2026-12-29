@@ -1356,6 +1356,10 @@ class FileView(View):
     state: Literal["received", "checked", "rejected", "removed"]
     reject_code: str | None
     received_at: str
+    seen_secrets: list[SeenSecretView] | None = Field(
+        description="Each place where a reader saw what looks like a password or a token, from the"
+        " moment the file was read. Never what it was. Null: none"
+    )
 
 
 class WorkItemErrorView(View):

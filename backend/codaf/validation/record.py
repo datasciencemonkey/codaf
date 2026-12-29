@@ -104,7 +104,7 @@ class Snapshot:
     not_real: Sequence[Row] = ()
     # Earlier descriptions (``sha256``), and what a judge said of changes from each (#514)
     wordings: Sequence[Row] = ()
-    # What readers wrote about its files, in any check (``_texts_read``). Only once it can be sent
+    # What readers wrote about its files, in any check (``_texts_read``), while this one is open
     read_in_files: Sequence[Row] = ()
 
     @property
@@ -122,11 +122,18 @@ class Snapshot:
     @property
     def never_looked_at(self) -> list[Row]:
         """Of ``brought_along``, those that this check did not even try to look at again. One that
-        it tried in vain is as if the check had started from nothing: the package says so."""
+        it tried in vain is as if the check had started from nothing: the package says so. But if
+        no look at all succeeded, there is nothing newer than what was brought along (#507). With
+        no code named, there is none to look at, so what older code said is not late (#560)."""
+        out = {r.item.id for r in self.results if r.status == "not_applicable"}
+        if not any(o["source"] != "partner" and not o["evidence"].get("from_check")
+                   and o["item_id"] not in out for o in compared.counting(self)):
+            return self.brought_along
         tried = compared.tried_in_vain(self)
         return [o for o in self.brought_along if (
             o["item_id"], o["source"],
-            o["subject"] if o["source"] in FILE_SOURCE.values() else None) not in tried]
+            o["subject"] if o["source"] in FILE_SOURCE.values() else None) not in tried
+            and (o["source"] != "repo" or self.basis.code is not None)]
 
     @property
     def progress(self) -> tuple[int, int]:
@@ -877,7 +884,7 @@ async def mark_sent(db: DbTarget, cycle_id: str, *, owner: str) -> bool:
     Not ``NOW()``: that is when the transaction began, before a write that can take minutes.
     The dates count from when everything was looked at: with answers of an earlier check that this
     one did not try to look at again, from the oldest of those. So such a check never puts off the
-    yearly one.
+    yearly one. Neither does one in which every look failed.
     """
     async with _tx(db) as conn:
         validation, _ = await _lock_cycle(conn, cycle_id, owner)
@@ -1752,14 +1759,16 @@ async def _snapshots(
     # Also for the list and the chat agent, so that all of them say the same (#510)
     return [
         replace(now, read_in_files=await _texts_read(conn, now.validation["validation_id"]))
-        if now.is_open and now.can_send else now for now in found
+        if now.is_open and any(f["state"] == "checked" for f in now.files) else now
+        for now in found
     ]
 
 
 async def _texts_read(conn: psycopg.AsyncConnection, validation_id: str) -> list[Row]:
     """All that readers ever wrote about a file of this validation, in any check, by the file's
     contents: a new check copies a clip and not every answer about it, and a clip can be uploaded
-    twice. A row has the point, or the evidence of an answer. Not the words of the partner.
+    twice. A row has the point, or the evidence of an answer. Not the words of the partner. Of
+    points that a later read replaced only the ``kinds`` at their second are left (#525).
 
     On purpose not ``compared.counting``, which picks the answers that count: one that was replaced,
     or is about an item that no longer applies, still says what can be seen in the file."""
@@ -1780,13 +1789,24 @@ async def _texts_read(conn: psycopg.AsyncConnection, validation_id: str) -> list
         " WHERE c.validation_id = %s AND o.source = ANY(%s)",
         validation_id, list(FILE_SOURCE.values()),
     )
+    replaced = await _all(
+        conn,
+        "SELECT f.sha256, w.input -> 'seen_before' AS seen FROM codaf.validation_work w"
+        " JOIN codaf.validation_files f ON f.file_id = w.input ->> 'file_id'"
+        " JOIN codaf.validation_cycles c ON c.cycle_id = w.cycle_id"
+        " WHERE c.validation_id = %s AND w.kind = 'read_demo' AND w.input ? 'seen_before'",
+        validation_id,
+    )
     return [
         {"sha256": p["sha256"], "has_pages": False, "evidence": None, "start_s": p["start_s"],
          "texts": [
              p["evidence_text"], p["reader_title"], p["reader_detail"],
              *((p["title"], p["detail"]) if not was_edited(p) else ()),
          ]} for p in points
-    ] + [{**a, "start_s": None, "texts": []} for a in answers]
+    ] + [{**a, "start_s": None, "texts": []} for a in answers] + [
+        {"sha256": r["sha256"], "has_pages": False, "evidence": None, "texts": [], **seen}
+        for r in replaced for seen in r["seen"]
+    ]
 
 
 def _snapshot(
@@ -1840,7 +1860,7 @@ def _snapshot(
         wordings=wordings,
     )
     now = compared.with_known_words(now)
-    if compared.unfinished(now):
+    if compared.unfinished(now) or now.is_open and compared.searching(now):
         now = replace(now, can_send=False, stops=[*stops, "still_checking"])
     return now
 
@@ -2422,17 +2442,34 @@ async def mark_file_rejected(db: DbTarget, file_id: str, reject_code: str) -> bo
 async def propose_points(db: DbTarget, file_id: str, points: Sequence[Mapping[str, Any]]) -> bool:
     """Store what a demo shows (``start_s``, ``what``, ``evidence``) for the partner to confirm.
 
-    Reading the same demo again replaces only what the partner has not answered. False when the
-    demo stopped counting meanwhile.
+    Reading the same demo again replaces only what the partner has not answered. A token that was
+    seen there is not forgotten with it: its second and its kinds stay with the row that read the
+    demo, never its text (#525). False when the demo stopped counting meanwhile.
     """
     async with _tx(db) as conn:
         validation, cycle, file = await _lock_file(conn, file_id)
         if file["state"] != "checked" or cycle["sent_at"] or cycle["closed_at"]:
             return False
-        await conn.execute(
-            "DELETE FROM codaf.validation_points WHERE file_id = %s AND state = 'proposed'",
-            (file_id,),
+        replaced = await _all(
+            conn,
+            "DELETE FROM codaf.validation_points WHERE file_id = %s AND state = 'proposed'"
+            " RETURNING *",
+            file_id,
         )
+        seen = [
+            {"start_s": p["start_s"], "kinds": kinds} for p in replaced
+            if (kinds := sorted({kind for part in ("title", "detail", "evidence_text")
+                                 for kind in kinds_in(p[part] or "")}))
+        ]
+        if seen:
+            await conn.execute(
+                "UPDATE codaf.validation_work SET input = input || jsonb_build_object("
+                "'seen_before', COALESCE(input -> 'seen_before', '[]') || %s) WHERE work_id = ("
+                "SELECT work_id FROM codaf.validation_work WHERE cycle_id = %s"
+                " AND kind = 'read_demo' AND input ->> 'file_id' = %s"
+                " ORDER BY created_at DESC, work_id LIMIT 1)",
+                (Jsonb(seen), file["cycle_id"], file_id),
+            )
         for point in points:
             what = str(point["what"]).strip()
             if not what:
@@ -2571,7 +2608,9 @@ async def raise_alert(
     """Raise an alert once per cycle and item. False when it was raised before.
 
     The two about a date say the same to the partner, so they are told once for each package that
-    was sent (#531): a second one is stored as seen. ``mark_sent`` closes what is still open.
+    was sent (#531): a second one is stored as seen. ``mark_sent`` closes what is still open. A
+    new one also says what an open "it ran out" of the package before it says (#549), so that one
+    is seen then: the yearly check starts, or its date falls into a check that is open.
     """
     async with _tx(db) as conn:
         told = kind in _DATES and await _one(
@@ -2584,14 +2623,20 @@ async def raise_alert(
             " AND s.sent_at IS NOT NULL) LIMIT 1",
             list(_DATES), cycle_id,
         ) is not None
+        key = f"{cycle_id}:{kind}:{item_id or ''}"
         done = await conn.execute(
             "INSERT INTO codaf.validation_alerts (alert_key, validation_id, cycle_id, team_id,"
             " launched_by, factory_id, kind, item_id, seen_at)"
             " SELECT %s, validation_id, cycle_id, team_id, launched_by, factory_id, %s, %s,"
             " CASE WHEN %s THEN NOW() END"
             " FROM codaf.validation_cycles WHERE cycle_id = %s ON CONFLICT (alert_key) DO NOTHING",
-            (f"{cycle_id}:{kind}:{item_id or ''}", kind, item_id, told, cycle_id),
+            (key, kind, item_id, told, cycle_id),
         )
+        if done.rowcount and kind in _DATES and not told:
+            await conn.execute(
+                "UPDATE codaf.validation_alerts SET seen_at = NOW() WHERE kind = 'lapsed'"
+                " AND seen_at IS NULL AND alert_key <> %s AND validation_id = (SELECT validation_id"
+                " FROM codaf.validation_cycles WHERE cycle_id = %s)", (key, cycle_id))
         return done.rowcount == 1
 
 

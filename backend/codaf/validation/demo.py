@@ -25,6 +25,7 @@ from typing import Annotated, Any, Literal
 import httpx
 from pydantic import AfterValidator, BaseModel, BeforeValidator, Field
 
+from codaf.validation.file_checks import without_secrets
 from codaf.validation.gateway import (
     FileTokens,
     GatewayError,
@@ -278,13 +279,16 @@ def _as_given(points: list[dict[str, Any]], duration_s: float = math.inf) -> str
     """Confirmed moments, with their times in the form the model has to answer in.
 
     The owner can type any time. One after ``duration_s`` cannot be in this video, and would invite
-    a wrong answer, so only its words are given.
+    a wrong answer, so only its words are given. Without a token that the reader copied from the
+    screen: a model could write it down again (#525).
     """
     given = []
     for point in points:
         start_s = point.get("start_s")
         start = None if start_s is None or start_s > duration_s else _clock(start_s)
-        given.append({"start": start, **{k: v for k, v in point.items() if k != "start_s"}})
+        given.append({"start": start, **{
+            k: without_secrets(v) if isinstance(v, str) else v
+            for k, v in point.items() if k != "start_s"}})
     return json.dumps(given, default=str)
 
 

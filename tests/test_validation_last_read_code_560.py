@@ -216,6 +216,8 @@ async def test_a_bundle_does_not_clear_what_a_repository_said(
     await partner.code("acme/a")
     partner.no_head = "no_head"
     await partner.code("bundle a")
+    once = (await _step(partner)).text
+    assert "Check again" in once and "public" not in once  # no repository is named
     if then == "is removed":
         await record.remove_file(
             partner.case.db, partner.case.vid, partner.files["bundle a"], owner=OWNER)

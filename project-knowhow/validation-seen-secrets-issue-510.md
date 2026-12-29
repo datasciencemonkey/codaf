@@ -11,13 +11,15 @@ Code: `seen_secrets`, `refuse_seen` and `answer_seen` in `backend/codaf/validati
   shows it was sent. Approve and send now stop on what the reader wrote, whatever became of the point.
 - **It goes by the file's SHA-256, over all checks of the validation.** A new check copies a clip but only the answers
   that count, and a clip can be uploaded twice. Do not search only `snapshot.points` and `snapshot.observations`.
+- **Also look at the time before a partner type is confirmed.** Files are read by then. The reason for the suggested type
+  went to the chat agent unmasked until #562.
 - **Every text of an answer is searched**, except where it is (`moments` gives the second, `page` the page), so a new
   field in the evidence is not missed.
 - **The partner's word** covers one file, one second or page, and the kinds they were shown. Another kind at that
   place asks again. It is stored without the text, stays with the file in the next check, and can be taken back.
 - **`partner_says_not_real` is in `manifest.json` only if there is one**, so a package that was approved before keeps
   its hash. The summary of `readable.py` (layout 2) says it, with words of its own for the kinds (`_LOOKS`).
-- **The texts are on the snapshot, and only once it can be sent** (`read_in_files`). So the page, the list and the chat
+- **The texts are on the snapshot of an open check** (`read_in_files`; since #525 from the first file on). So the page, the list and the chat
   agent all ask `has_open_place`, and none says "send it" while a place is open. The approval itself stays.
 - **An approval can end because the app knows a new kind of token** and now hides it in the reader's words. Then
   `changes` has `hides_secret`, and the page says so.

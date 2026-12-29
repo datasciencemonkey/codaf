@@ -305,6 +305,45 @@ def kinds_in(text: str) -> list[str]:
     return list(dict.fromkeys(kinds))
 
 
+TAKEN_OUT = "[a password or token was removed]"
+_REST_OF_TOKEN = re.compile(r"[A-Za-z0-9_+/=-]*")
+_REST_OF_PASSWORD = re.compile(r"[^\s\"'`,;@]*")
+_TO_THE_QUOTE = {q: re.compile(rf"(?:\\.|[^{q}\\])*", re.DOTALL) for q in "\"'`"}
+_END_OF_KEY = re.compile(r"-----END [A-Z0-9 ]{0,40}-----")
+
+
+def without_secrets(text: str | None) -> str | None:
+    """``text`` with fixed words for all that ``secret_in`` would find in it.
+
+    For a reader's words, wherever they go: the package, the page, the chat agent and a later
+    question to a model. The partner cannot edit them, and the reader may have copied a token from
+    the screen. In a package the file is refused then, not the words (``package.refuse_seen``), and
+    the words are sent like this if the partner says that it is not a real one. What was typed is
+    refused as it is.
+    """
+    if text is None:
+        return None
+    for name, pattern in SECRET_SHAPES:
+        kept, at = [], 0
+        for match in pattern.finditer(text):
+            if match.start() < at or _is_placeholder(name, match):
+                continue
+            labelled = "value" in pattern.groupindex
+            start, end = match.span("value" if labelled else 0)
+            if name == "private_key_pem":  # the pattern is only its first line
+                last = _END_OF_KEY.search(text, end)
+                end = last.end() if last else len(text)
+            else:  # a pattern can stop before the token does
+                rest = _REST_OF_PASSWORD if labelled else _REST_OF_TOKEN
+                if labelled and text[start - 1] in _TO_THE_QUOTE:  # it can have spaces
+                    rest, end = _TO_THE_QUOTE[text[start - 1]], start
+                end = max(end, found.end()) if (found := rest.match(text, end)) else end
+            kept += text[at:start], TAKEN_OUT
+            at = end
+        text = "".join(kept) + text[at:]
+    return TAKEN_OUT if secret_in(text) else text
+
+
 def is_text(name: str) -> bool:
     """Whether ``check_file`` reads a file with this name as text."""
     return os.path.splitext(name)[1].lower() in (".md", ".txt")

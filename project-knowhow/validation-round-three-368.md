@@ -1,10 +1,11 @@
 ---
-description: Lessons from round three of the validation app (#368), wave 1 - what is fixed after a first deploy, text from other people, focus and unsaved text, one place for a rule, folding a page, searching for tokens, and merging stacked pull requests
+description: Lessons from round three of the validation app (#368) - what is fixed after a first deploy, text from other people, focus and unsaved text, one place for a rule, folding a page, searching for tokens, merging stacked pull requests, and from wave 2 guards that ask too much, cheaper model calls, and one rule instead of a third patch
 ---
 # Lessons from round three of the validation app (#368)
 
-From pull requests #517 to #529, merged on 2026-12-29. It follows `validation-round-two-368.md`.
-Details are in the note of each issue. Most faults below were found in review and fixed before the merge. None was
+Wave 1 is from pull requests #517 to #529, wave 2 (at the end) from #534 to #563, all merged
+on 2026-12-29. It follows `validation-round-two-368.md`. Details are in the note of each issue.
+Most faults below were found in review and fixed before the merge. None was
 on `main` unless a line says so.
 
 ## Packages that already exist
@@ -51,3 +52,28 @@ on `main` unless a line says so.
 - **Add the line in `README.md` together with the note.** Four notes of this wave had none, so nobody would have
   found them.
 - **Merge the lessons before the next wave starts.** This wave started while the last ones were still in review.
+
+## Wave 2: guards that ask too much
+- **The most important one: each guard was right alone, and together they were too strict.** We asked "how could
+  somebody get around this", and not enough "what does this ask of an honest partner". The owner then used the deployed app,
+  answered 26 questions and got a score of 36. What counts now is in `GOALS.md`, and rule 18 in `AGENTS.md` says what
+  to ask first. One finished change, a written reason for sending with a failed must-have (#465), was not merged because of it.
+  Its exception in `frontend/src/validation/packageFields.test.tsx` (#559) can go with the next change there.
+
+## Wave 2: models
+- **Compare a cheaper way to ask a model on what speaks against an item.** Asking about several items per video call (#447)
+  gave another answer for 11 of 145, and lost "contradicts". It was not merged. A count of right answers hides this,
+  because few answers speak against anything.
+- **Demo times hold live** (#453): 40 of 40 reads passed.
+
+## Wave 2: one rule
+- **At the third patch for one kind of bug, stop and state the rule once.** A known problem in the code was forgotten
+  when the partner went back to earlier code (#551), then when the newest commit could not be looked up (#558), then
+  when nobody can read the code that is named (#560, still open). All three were on `main`. The rule for them: what the last code that was read
+  said against an item counts until the code named now was read.
+
+## Wave 2: where the other lessons are
+- Buttons for each step, stacked pull requests, Node 22 and the check of a design: `AGENTS.md`, sections 4 and 5.
+- Unstable tests and one core: `building-in-parallel.md`. Random orders: `validation-contradictions-issue-439.md`.
+- An empty list for "does not matter": `confirm-rest-issue-532.md`. What "deleted" means: `validation-record-issue-370.md`.
+- Tokens before a partner type is confirmed: `validation-seen-secrets-issue-510.md`.

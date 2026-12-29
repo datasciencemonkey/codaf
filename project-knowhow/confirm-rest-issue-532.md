@@ -18,7 +18,8 @@ Code: `answer_points`, `need_own_look` and `clip_withdrawn` in `backend/codaf/va
 - **The way back is no part of the step**, because the step moves on. It goes with a reload, a new check, a send, or when none of
   the points stands as it was confirmed. Beside a package it is below it, because there is no room above Approve (#512).
 - **Whether a clip is gone has one function**, for the page and the package. In the next check such a point has no file, so do
-  not look at `files` alone. `answered` tells a "no" from a point that nobody answered.
+  not look at `files` alone. Never hand such a function an empty list for "does not matter": it reads that as "no clip is here". In a first
+  version, taking back made the points of a removed clip unanswered that way. `answered` tells a "no" from a point that nobody answered.
 - **A bare word is no yes** (`WORDS`). "User-Agent", "lineage", "the page loads" and "staging" each kept a must-have on the list.
   A pattern that is too narrow only asks the question. What a product is ("is a data catalog") can be said of another product, so those questions are always asked.
   A new pattern needs a sentence each way in `models.test.ts`. "table", "catalog"
