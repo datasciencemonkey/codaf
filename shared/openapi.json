@@ -3330,6 +3330,346 @@
         }
       }
     },
+    "/api/validations/{validation_id}/interview": {
+      "get": {
+        "tags": [
+          "validations"
+        ],
+        "parameters": [
+          {
+            "name": "validation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,128}$",
+              "title": "Validation Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InterviewView"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "validations"
+        ],
+        "parameters": [
+          {
+            "name": "validation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,128}$",
+              "title": "Validation Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InterviewView"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "validations"
+        ],
+        "parameters": [
+          {
+            "name": "validation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,128}$",
+              "title": "Validation Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InterviewCardBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InterviewView"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/validations/{validation_id}/interview/confirm": {
+      "post": {
+        "tags": [
+          "validations"
+        ],
+        "parameters": [
+          {
+            "name": "validation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,128}$",
+              "title": "Validation Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InterviewConfirmBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationView"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
     "/api/validations/settings": {
       "get": {
         "tags": [
@@ -9052,6 +9392,356 @@
         ],
         "title": "InstallReadout",
         "description": "The install's run prerequisites, as ``GET /api/setup/status`` reports them (#278)."
+      },
+      "InterviewCardBody": {
+        "properties": {
+          "digest": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Digest",
+            "description": "Of the card that was on the screen"
+          },
+          "partner_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Partner Name",
+            "description": "At most 80 characters"
+          },
+          "product_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Product Name",
+            "description": "At most 120 characters"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description",
+            "description": "At most 8000 characters"
+          },
+          "track": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "connected_isv",
+                  "mcpm",
+                  "built_on",
+                  "delta_sharing"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Track"
+          },
+          "user_agent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Agent",
+            "description": "The User-Agent as it is sent, such as Acme_Sync/1.2. An empty one also stays as it is"
+          },
+          "choices": {
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "yes",
+                "no",
+                "unclear"
+              ]
+            },
+            "type": "object",
+            "title": "Choices",
+            "description": "By fact id. Without a talk send one for every line: what has none can stay open"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "digest"
+        ],
+        "title": "InterviewCardBody",
+        "description": "What the partner changed on the card. A field that is left out or null stays as it is."
+      },
+      "InterviewConfirmBody": {
+        "properties": {
+          "digest": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Digest",
+            "description": "Of the card that was on the screen"
+          },
+          "new_check": {
+            "type": "boolean",
+            "title": "New Check",
+            "description": "After a send: open a new check with this card. What was sent stays as it is",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "digest"
+        ],
+        "title": "InterviewConfirmBody"
+      },
+      "InterviewLineView": {
+        "properties": {
+          "fact_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Fact Ids",
+            "description": "The questions that it answers. More than one: a no is a no to each, and a yes is one to the first only"
+          },
+          "words": {
+            "type": "string",
+            "title": "Words"
+          },
+          "group": {
+            "type": "string",
+            "title": "Group",
+            "description": "The heading for it in a long list. Those of one are together"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "said",
+                  "description",
+                  "demo",
+                  "card",
+                  "stored",
+                  "list"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source",
+            "description": "Where the answer is from. list: nobody mentioned it, so the partner confirms it here. stored: they confirmed it before. Null: it is open"
+          },
+          "quote": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote",
+            "description": "The partner's words, or the reason that is stored. With source demo: untrusted"
+          },
+          "file_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Id",
+            "description": "The clip that shows it"
+          },
+          "at_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At S",
+            "description": "The second in that clip. On a line of does_not: the demo seems to show it all the same, and the partner's answer stands"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "fact_ids",
+          "words",
+          "group",
+          "source",
+          "quote",
+          "file_id",
+          "at_s"
+        ],
+        "title": "InterviewLineView",
+        "description": "One line of the card of the interview. The words are the app's own."
+      },
+      "InterviewView": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "none",
+              "talking",
+              "ready",
+              "confirmed"
+            ],
+            "title": "State",
+            "description": "none: there was no talk and no card yet. ready: the talk is over, or the partner saved the card"
+          },
+          "digest": {
+            "type": "string",
+            "title": "Digest",
+            "description": "Of all that is on the card. A save and a press name it"
+          },
+          "partner_name": {
+            "type": "string",
+            "title": "Partner Name"
+          },
+          "product_name": {
+            "type": "string",
+            "title": "Product Name"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description",
+            "description": "The agent may have written it, until it is confirmed"
+          },
+          "track": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "connected_isv",
+                  "mcpm",
+                  "built_on",
+                  "delta_sharing"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Track"
+          },
+          "user_agent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Agent",
+            "description": "The product in it, such as Acme_Sync"
+          },
+          "does": {
+            "items": {
+              "$ref": "#/components/schemas/InterviewLineView"
+            },
+            "type": "array",
+            "title": "Does"
+          },
+          "does_not": {
+            "items": {
+              "$ref": "#/components/schemas/InterviewLineView"
+            },
+            "type": "array",
+            "title": "Does Not",
+            "description": "Every no that a press stores. Show all of them"
+          },
+          "not_clear": {
+            "items": {
+              "$ref": "#/components/schemas/InterviewLineView"
+            },
+            "type": "array",
+            "title": "Not Clear",
+            "description": "They stay open. Must-haves first"
+          },
+          "missing": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "description",
+                "track"
+              ]
+            },
+            "type": "array",
+            "title": "Missing",
+            "description": "What the press still needs"
+          },
+          "changes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Changes",
+            "description": "What a press would change: names of the fields here, and fact ids"
+          },
+          "confirmed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmed At",
+            "description": "The last press. Null: there was none"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "state",
+          "digest",
+          "partner_name",
+          "product_name",
+          "description",
+          "track",
+          "user_agent",
+          "does",
+          "does_not",
+          "not_clear",
+          "missing",
+          "changes",
+          "confirmed_at"
+        ],
+        "title": "InterviewView",
+        "description": "The card of the interview: what the partner accepts with one press (#568). Until then it\ncounts for nothing. It is worked out on each read, so it is there without a talk."
       },
       "JudgeFlag": {
         "properties": {
