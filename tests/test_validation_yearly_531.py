@@ -21,7 +21,7 @@ from codaf.validation.gateway import GatewayError, PermanentFailure, TemporaryFa
 from codaf.validation.log_checks import NeedsGrant, NoRowsYet
 from codaf.validation.package import build_manifest
 from test_validation_handlers_w9 import OWNER, Case, case, rig  # noqa: F401 - fixtures
-from test_validation_order_w9 import World, _status
+from test_validation_order_w9 import World, _commit, _status
 from test_validation_unknown_commit_552 import DRIVER, Partner, partner  # noqa: F401 - a fixture
 
 SHARE = "delta_sharing.grant"
@@ -317,6 +317,39 @@ async def test_a_yearly_check_with_no_look_at_all_moves_no_date(
     assert not now.can_send and now.stops == ["no_demo", "no_diagram"]
 
 
+async def test_a_finding_of_code_that_nobody_can_look_at_again_holds_no_date(
+    partner: Partner  # noqa: F811
+) -> None:
+    """#560: it still counts, but there is no code to look at. The date is of what was looked at,
+    or the next yearly check would open at once, each time."""
+    case, says = partner.case, partner.says  # noqa: F811
+    partner.bad = set()
+    now = await case.now()
+    item = next(r.item.id for r in now.results if not r.item.must_pass
+                and r.status != "not_applicable" and any("repo" in g for g in r.item.proof))
+    partner.says = lambda i, read: (
+        "contradicts" if i == item and read == _commit("acme/a") else says(i, read))
+    await partner.code("acme/a")
+    await partner.send()
+    await case.sql("UPDATE codaf.validation_observations SET observed_at = NOW()"
+                   " - INTERVAL '340 days'")
+    await case.sql("UPDATE codaf.validations SET valid_until = NOW() + INTERVAL '20 days'")
+    await record.open_resubmit(case.db, case.vid, everything=True, owner=OWNER)
+    partner.no_head = "private_or_missing"
+    await partner.settle()
+    bundle = await partner.upload("repo_bundle", "another bundle")
+    await record.set_source(case.db, case.vid, file_id=bundle, owner=OWNER)
+    await record.remove_file(case.db, case.vid, bundle, owner=OWNER)
+    await partner.settle()
+    now = await case.now()
+    assert now.cycle["repo"] is now.cycle["source_file_id"] is None
+    assert [o["item_id"] for o in compared.of_older_code(now)] == [item]
+    await partner.send()
+    ((later,),) = await case.sql("SELECT next_check_at > NOW() + INTERVAL '330 days'"
+                                 " FROM codaf.validations")
+    assert later
+
+
 # --- What the partner is told --------------------------------------------------------------------
 
 
@@ -482,7 +515,7 @@ async def test_no_order_of_events_leads_to_a_step_without_its_press(
             now = await case.now()
             step = stage_and_next_step(now)[1]
             steps[step.code] += 1
-            unknown[now.cycle["origin"]] += compared.from_older_code(now)
+            unknown[now.cycle["origin"]] += bool(compared.of_older_code(now))
             opened.add((now.cycle["checklist"] or "", now.cycle["origin"]))
             dates = [a["kind"] for a in now.alerts if a["kind"] in record._DATES]
             assert len(dates) < 2, f"seed {seed}: {did}, {dates}"

@@ -23,7 +23,7 @@ Code: `_start_again`, `_carry_answers` and `add_questions` in `backend/codaf/val
   - *The yearly check after a package was sent:* it starts from nothing, and a must-have that something spoke against could not be sent.
 - **What the logs and the code said stands until they are looked at again**, as what it was. So a must-have that they speak
   against is not cleared by a new check alone. The logs are always searched again, and the newest commit is looked up: if it is
-  the same one, no model is asked. Until then the commit under review is the earlier one (`_commit_in_use`).
+  the same one, no model is asked. Until then the commit under review is the earlier one (`Basis.commit_is_known`).
 - **Nothing can be approved or sent before that new look** (`compared.unfinished`, the stop `still_checking`), in every check after
   the first. It counts once: a row that is done, failed for good, had no warehouse, or found no rows yet lets the partner go on, so a check that can never
   work locks nobody out. The package then says from which check the answer is, and that it was not compared again.
