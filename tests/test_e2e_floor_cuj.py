@@ -2640,8 +2640,10 @@ def _the_card_comes_first(page: Any, pg_dsn: str, shot: Callable[[str], None]) -
     ways = [b.inner_text() for b in desk.get_by_role("button").all()]
     assert ways == ["Accept", "Change something"]
     assert _facts(pg_dsn, "Second") == {}  # nothing counts yet
+    desk.get_by_role("heading", name="Read this once, then accept it.").wait_for()
     shot("card-summary")
     desk.get_by_role("button", name="Change something").press("Enter")
+    desk.get_by_role("heading", name="Change what is not right, then read it once more.").wait_for()
     desk.get_by_role("radiogroup", name="Use Lakebase").get_by_role(
         "radio", name="Not sure").check()
     desk.get_by_role("radiogroup", name="Load data into Databricks").get_by_role(
@@ -2689,6 +2691,15 @@ def _the_card_comes_first(page: Any, pg_dsn: str, shot: Callable[[str], None]) -
     desk.get_by_role("button", name="Change something").click()
     desk.get_by_role("radiogroup", name="Act as an AI agent, or chat for its users").get_by_role(
         "radio", name="Does it").check()
+    # The server takes a token out of a name, and what is left is no name to accept
+    named = desk.get_by_role("textbox", name="Your product")
+    named.fill("Third dapi" + "0a" * 16)
+    show.click()
+    desk.get_by_role("heading", name="Change the name first, then accept.").wait_for()
+    assert desk.get_by_role("button", name="Accept").count() == 0
+    shot("card-token")
+    desk.get_by_role("button", name="Change something").click()
+    named.fill("Third")
     show.click()
     desk.get_by_role("region", name="What it does").get_by_text("Act as an AI agent").wait_for()
     shot("card-built-on")

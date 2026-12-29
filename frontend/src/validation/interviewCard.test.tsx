@@ -5,7 +5,7 @@ import { createFakeApi, type FakeApi } from "../api/fake";
 import { LIST_WORDS } from "../api/fake/interview.fake";
 import { ApiError } from "../api/views";
 import { FloorShell } from "../floor/FloorShell";
-import { JUST_CONFIRMING } from "./InterviewCard";
+import { JUST_CONFIRMING, TAKEN_OUT } from "./InterviewCard";
 import { ON_ITS_WAY_MS } from "./UnseenList";
 
 // The card of what the product does (#568), with no talk: the fields, the one confirmation, and what is stored.
@@ -103,13 +103,29 @@ describe("a new validation", () => {
     expect(stage()).toBe("Show");
     expect(v).toMatchObject({ track: "connected_isv", expectations: "It cleans rows." });
     expect(Object.keys(v.facts).sort()).toEqual([...all].sort());
-    expect(v.facts.uses_genie_one).toMatchObject({ value: false, reason: "Confirmed in the list before the demo script, 2026-12-29." });
+    expect(v.facts.uses_genie_one).toMatchObject({ value: false, reason: "Confirmed in the list before the demo script, 2026-12-29" });
     expect(api.fake.requests.filter((r) => /^(PUT|POST)/.test(r))).toEqual([
       "PUT /api/validations/describe/interview", "PUT /api/validations/describe/interview", "POST /api/validations/describe/interview/confirm",
     ]);
     // Never a new check without saying so: a send in another tab at that moment has to refuse this press
     expect(confirm.mock.calls.map(([, body]) => body.new_check)).toEqual([false]);
     expect(Object.keys(window.sessionStorage)).toEqual([]);
+  });
+
+  it("says as the step what is on the card, here and in the chat, and names a type only once there is one", async () => {
+    await filledIn();
+    const says = async (words: string) => {
+      await screen.findByRole("heading", { level: 3, name: words });
+      await within(screen.getByRole("region", { name: "Where Acme Sync stands" })).findByText(words);
+    };
+    await says("Read this once, then accept it.");
+    expect(document.querySelector(".fp-val-sub")!.textContent).toBe("Acme");
+    await press("Change something");
+    await says("Change what is not right, then read it once more.");
+    await press("Show the summary");
+    await accept();
+    await screen.findByRole("heading", { level: 3, name: /^Upload a recording/ });
+    expect(document.querySelector(".fp-val-sub")!.textContent).toBe("Acme, connected product");
   });
 
   it("changes one line on the summary, also to not sure, and says that this one stays open", async () => {
@@ -277,20 +293,60 @@ describe("the press is for the card that was read", () => {
     expect([v.facts.is_bi.value, v.facts.uses_jdbc.value]).toEqual([true, true]);
   });
 
-  it("says which name has what looks like a token, stores nothing, and goes on once it is out", async () => {
+  it("offers no Accept while a name has what stands for a token, and says what to change", async () => {
     const { v } = await filledIn();
     await press("Change something");
-    fireEvent.change(screen.getByLabelText("Your product"), { target: { value: `Acme ${"dapi" + "0a".repeat(16)}` } });
+    const name = () => screen.getByLabelText("Your product");
+    fireEvent.change(name(), { target: { value: `Acme ${"dapi" + "0a".repeat(16)}` } });
     await press("Show the summary");
-    await accept();
-    await screen.findByText("The product name has what looks like a password or a token, so nothing was saved. Take it out, then accept again.");
-    expect(v.track).toBeNull();
+    await screen.findByRole("heading", { level: 3, name: "Change the name first, then accept." });
+    expect(screen.getByText("The product name had what looks like a password or a token. Take it out under “Change something”, then you can accept.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
     await press("Change something");
-    fireEvent.change(screen.getByLabelText("Your product"), { target: { value: "Acme Two" } });
+    fireEvent.change(name(), { target: { value: `Acme ${TAKEN_OUT}` } });
+    expect(button("Show the summary").disabled).toBe(true);
+    fireEvent.change(name(), { target: { value: "Acme Two" } });
     await press("Show the summary");
     await accept();
     await screen.findByRole("heading", { level: 3, name: /^Upload a recording/ });
     expect(v.product).toBe("Acme Two");
+  });
+
+  it("reads the card again after a refusal, though this page heard of no change", async () => {
+    const { api, v } = await filledIn();
+    await settle(ON_ITS_WAY_MS + 50);
+    v.card = { ...v.card!, answers: { ...v.card!.answers, is_bi: "yes" } }; // and nobody told the page
+    await press("Accept");
+    await screen.findByText(CHANGED);
+    expect(lines(await list("What it does"))).toContain("Show dashboards or reports (BI) New");
+    expect(api.fake.requests.at(-1)).toBe("GET /api/validations/describe/interview");
+  });
+
+  it("puts the focus back on the button when the press failed, and says why beside it", async () => {
+    const { api, v } = await filledIn();
+    await settle(ON_ITS_WAY_MS + 50);
+    button("Accept").focus();
+    vi.spyOn(api.validations, "confirmInterview").mockImplementationOnce(async () => {
+      (document.activeElement as HTMLElement).blur(); // a browser does this to a button that is off, jsdom does not
+      throw new ApiError(503, "Try again in a minute.");
+    });
+    await press("Accept");
+    const why = await screen.findByText("Try again in a minute.");
+    await settle();
+    expect(document.activeElement).toBe(button("Accept"));
+    expect(why.compareDocumentPosition(button("Accept")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(why.previousElementSibling).toBe(screen.getByRole("region", { name: JUST_CONFIRMING }));
+    await press("Accept");
+    await waitFor(() => expect(v.track).toBe("connected_isv"));
+  });
+
+  it("counts from when the card came in sight, also when it is read again meanwhile with nothing new", async () => {
+    const { v } = await filledIn();
+    await settle(ON_ITS_WAY_MS * 0.6);
+    await elsewhere(() => {});
+    await settle(ON_ITS_WAY_MS * 0.6);
+    await press("Accept");
+    await waitFor(() => expect(v.track).toBe("connected_isv"));
   });
 
   it("goes on after a press whose reply was lost", async () => {
@@ -337,6 +393,43 @@ describe("a validation that has answers", () => {
     expect(lines(await list("What it does"))).toEqual(["Read, write or manage data in Databricks", "Load data into Databricks"]);
     expect(screen.queryByRole("region", { name: JUST_CONFIRMING })).toBeNull();
     expect(button("Accept").className).not.toContain("fp-next-action"); // the step above has the one Lava fill
+  });
+
+  it("says that a change is not accepted yet, in every stage and after a reload, until it is", async () => {
+    const { api, unmount } = open("prove");
+    const NOT_YET = "You changed what your product does and did not accept it yet.";
+    await press(/^Describe/);
+    await changeIt();
+    fireEvent.click(within(await screen.findByRole("radiogroup", { name: "Use Lakebase" })).getByRole("radio", { name: "Does it" }));
+    await press("Show the summary");
+    await screen.findByRole("button", { name: "Accept" });
+    await press(/^Show (done|in progress)/);
+    await screen.findByText(NOT_YET);
+    unmount();
+    show(api, "prove");
+    await screen.findByText(NOT_YET);
+    await press("Go to it");
+    await accept();
+    await waitFor(() => expect(screen.queryByText(NOT_YET)).toBeNull());
+    expect(Object.keys(window.sessionStorage)).toEqual([]);
+  });
+
+  it("says before the press that it ends an approval, but not for what is not in the package", async () => {
+    const { v } = open("approved");
+    const ENDS = "You approved a package that is not sent yet. If you accept this, that approval ends and the package needs a new one.";
+    await press(/^Describe/);
+    await changeIt();
+    fireEvent.change(screen.getByLabelText(/^The User-Agent/), { target: { value: "Acme_Other/2" } });
+    await press("Show the summary");
+    await screen.findByRole("button", { name: "Accept" });
+    expect(screen.queryByText(ENDS)).toBeNull();
+    await changeIt();
+    fireEvent.change(await screen.findByLabelText("Your product"), { target: { value: "Acme Alarms" } });
+    await press("Show the summary");
+    await screen.findByText(ENDS);
+    await accept();
+    await screen.findByRole("heading", { level: 3, name: /then approve it/ });
+    expect(v.product).toBe("Acme Alarms");
   });
 
   it("goes back to what it was with Cancel, also from another type", async () => {

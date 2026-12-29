@@ -47,13 +47,14 @@ export function StepCard({ product, stage, step, href }: { product: string; stag
 }
 
 /**
- * Puts the card in the chat for as long as `view` is on screen, and only when it says something new.
+ * Puts the card in the chat for as long as `view` is on screen, and only when it says something new. `words`: of the page for its
+ * step, when they are not the server's.
  * `href` is the page's own address with nothing open over it, whatever was open when the card was made.
  */
-export function useStepCard(view: ValidationView | null, href: string, onCard: (card: ReactNode) => void) {
+export function useStepCard(view: ValidationView | null, words: string | null, href: string, onCard: (card: ReactNode) => void) {
   const product = view ? nameText(view.product_name) : null;
   const stage = view ? stageName(view) : "";
-  const step = view ? [view.next_step.text, refusedWords(view.next_step)].filter(Boolean).join(" ") : "";
+  const step = view ? [words ?? view.next_step.text, refusedWords(view.next_step)].filter(Boolean).join(" ") : "";
   useEffect(() => {
     onCard(product === null ? null : <StepCard product={product} stage={stage} step={step} href={href} />);
   }, [product, stage, step, href, onCard]);
