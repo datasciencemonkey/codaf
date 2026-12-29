@@ -486,9 +486,13 @@ def _searches_for_it(checklist: Checklist) -> bool:
     return any(i.id in CHECKS and CHECKS[i.id].tables for i in checklist.items)
 
 
-def may_ask(talk: Talk) -> bool:
+def questions_left(talk: Talk) -> int:
     # A turn in which the agent forgot to note its question counts too
-    return max(len(talk.asked), len(talk.heard) - 1) < MOST_QUESTIONS
+    return max(0, MOST_QUESTIONS - max(len(talk.asked), len(talk.heard) - 1))
+
+
+def may_ask(talk: Talk) -> bool:
+    return questions_left(talk) > 0
 
 
 def next_question(talk: Talk, checklist: Checklist | None) -> tuple[str, ...]:
