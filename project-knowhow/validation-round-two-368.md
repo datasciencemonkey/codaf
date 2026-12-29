@@ -7,9 +7,9 @@ From pull requests #458 to #506, merged on 2026-12-28 and 2026-12-29. It follows
 Details are in the note of each issue.
 
 ## Approvals and updates
-- **An update must not change what a partner approved.** The approved hash covers the whole manifest, and
-  `app_version` is in it. So each new version of the app takes back every approval that was not sent yet.
-  **Still open** (#485). To test it: approve a package, raise the version, send it.
+- **An update must not change what a partner approved.** The approved hash covers the whole manifest, and the
+  app version was in it, so each new version took back every approval that was not sent yet. Now the version
+  and the page layout stay as they were at the approval (#495, #496).
 - **A new field in the package does the same.** After #469 and #487, a package that was approved but not
   sent has to be approved again. Say so.
 - **Never edit a checklist file that is in use.** Its hash is in the package. Add a new version, as #461
@@ -58,13 +58,12 @@ Details are in the note of each issue.
 - **A split also changes which stylesheets are loaded, and their order.** Compare computed styles in a build,
   not in the dev server (#474).
 
-## Wave 3: carried-over answers, waits in tests, names in styles
+## Carried-over answers, waits in tests, names in styles
 - **When answers are carried over, ask what they can hide and what they can stand in for.** A new check first
   cleared a known failure before the logs were searched again, and could pass for the yearly check (#505).
-- **State the rule, and test it in random order.** The same gap was closed in three places by review. Then the
+- **State the rule, and test it in random order.** Reviews had closed the same gap in several places. Then the
   rule "a known failure never turns into can send without a new look" went into the random-order test, and it
-  found a fourth: the partner type changed there and back (#505).
-- **When a gap is in one of several paths that do the same thing, list all of them and give them one function.**
+  found one more: the partner type changed there and back (#505).
 - **Test a hold with a row that waits, not only with one that failed** (#498).
 - **A wait that makes a journey pass is a finding.** A pause of 300 ms hid that a closed frame took the press on
   Approve (#497). Explain a wait with evidence, or fix the page.
@@ -81,7 +80,8 @@ Nothing critical, and nothing below is fixed yet.
 - **A sentence must stay true for as long as it is shown.** "Databricks does not have your package yet" is true
   only at first (#511).
 - **A round that adds must also take away.** Approve moved far down a phone screen (#512).
-- **A rule that is written in eight places will disagree with itself** (#513).
+- **A rule that is written in at least eight places will disagree with itself.** When you find a gap in one of
+  them, list all, and give them one function (#513).
 
 ## Not tested yet with a real model or workspace (2026-12-29)
 The pull requests name tests with fake readers, a fake Files API and a local Postgres. Still open:
