@@ -101,7 +101,7 @@ function textsOf(id: string): readonly Kept[] {
 }
 
 /** A reload takes the forms away without a word: what is in them is on the list of the page that comes. */
-window.addEventListener("pagehide", () =>
+globalThis.addEventListener?.("pagehide", () =>
   forms.forEach((mine, id) => {
     const kept = [...mine.values()].flatMap((of) => of() ?? []);
     const others = textsOf(id).filter((t) => !kept.some((k) => k.name === t.name));

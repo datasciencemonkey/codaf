@@ -1,5 +1,5 @@
 ---
-description: Passwords and tokens in text (#444) - where the validation app looks for them, which shapes it knows, what it lets through on purpose, and how to add a shape or a field
+description: Passwords and tokens in text (#444, #510) - where the validation app looks for them, which shapes it knows, what it lets through on purpose, and how to add a shape or a field
 ---
 # Passwords and tokens in text (#444)
 
@@ -14,17 +14,24 @@ Code: `secret_in` and `SECRET_SHAPES` in `backend/codaf/validation/file_checks.p
 - **Every text in the manifest:** at approve and at send. It walks the whole manifest, so a new field is
   looked at without a change here. Add words for it in `_where`, or it is only called "the package".
 - **An md or txt file, once more at send:** for one that was checked by an older version.
+- **What a reader wrote down from a file (#510):** `seen_secrets` in `package.py`. See
+  `validation-seen-secrets-issue-510.md`.
 - **Not where text is typed.** What the partner typed is stored as they typed it, and readers can get it.
 
 ## What it knows
 - The six shapes of `security/secret_patterns.py`, Databricks OAuth secrets (`dose...`), signed tokens
-  (JWT), a password in a URL, and a value after a label such as `password:`, `client_secret=` or `api_key=`.
+  (JWT), a password in a URL, and a value after a label such as `password:`, `client_secret=`, `api_key=` or
+  `PWD=`. After `token`, `secret`, `Bearer`, `AccountKey` and `SharedAccessKey` too (#510), but these are
+  ordinary words, so a value made of words and a few digits passes there (`token: refreshed2hourly`). The
+  price, measured on random tokens: 3% of those with 20 letters and digits pass, 0.06% with 43. Most of
+  them have no digit. Paging and form tokens (`next_page_token`, `cursorToken`, `csrf_token`) are left alone on purpose, but only as one name: `Settings page token: ...` is found. A plain password such as `Summer2024` after `secret:` passes too.
 - **It does not know:** a password without a label or without both a letter and a digit, one under 8
   characters (6 in a URL), tokens of other services without a label, and anything split, encoded or hidden.
-  Pdfs, pictures and videos are not looked at; the partner is asked to look.
+  Pdfs, pictures and videos are only looked at through what a reader wrote down; the partner is asked to look.
 - **Placeholders pass:** `dapiXXXX`, `<your-token>`, `${TOKEN}`, `DB_PASSWORD_1`, `config.db.password1`, and
   anything with `your`, `example` or `...` in it. Measured on 832 text, code and data files of this
-  repository: no false alarm.
+  repository: no false alarm. With the labels of #510: none in its 601 md and txt files, nor in 498 of
+  other people's packages.
 
 ## Traps
 - **The error carries the kind and the place, never the text.** Do not add the match to it "for debugging".

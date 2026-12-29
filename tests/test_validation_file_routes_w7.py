@@ -405,10 +405,12 @@ def _sent_from(shown: dict[str, Any]) -> dict[str, Any]:
                 if k not in ("claim", "claim_from_check")}, "evidence": evidence}, item_id="id"
         ))
     plain = {k: v for k, v in shown.items()
-             if k not in ("checklist_sha256", "removed_files", "questions")}
+             if k not in ("checklist_sha256", "removed_files", "questions", "not_real")}
     # Only a package that answers some has them (test_validation_questions_w13.py)
     asked = {} if shown["questions"] is None else {
         "questions_copied_by_partner": shown["questions"]}
+    if shown["not_real"] is not None:
+        asked["partner_says_not_real"] = shown["not_real"]
     earlier = [{**renamed(e, check_number="check"),
                 "items": [renamed(i, item_id="id") for i in e["items"]]}
                for e in shown["earlier_contradictions"]]
@@ -564,12 +566,14 @@ async def test_an_update_keeps_the_approval_or_the_page_says_what_is_different(
     now = await owner.ok("GET", "/package")
     assert (now["state"], now["approval_ended"]) == ("draft", {
         "app_version": first["manifest"]["app_version"],
-        "outbox_changed": False, "changes": [{"field": "items", "by_update": True}],
+        "outbox_changed": False, "changes": [
+            {"field": "items", "by_update": True, "hides_secret": False}],
     })
     # The owner's own change is told apart from it
     await owner.ok("POST", "/items/connected.docs/claim", {"words": "One more thing"})
     now = await owner.ok("GET", "/package")
-    assert {"field": "claims", "by_update": False} in now["approval_ended"]["changes"]
+    assert {"field": "claims", "by_update": False, "hides_secret": False} in now[
+        "approval_ended"]["changes"]
     named = {"manifest_sha256": now["manifest_sha256"]}
     assert (await owner.ok("POST", "/package/approve", named))["approval_ended"] is None
     assert (await owner.ok("POST", "/package/send", named))["state"] == "written"

@@ -73,6 +73,7 @@ from codaf.api.views import (
     PackageItemView,
     PackageLeftOutPointView,
     PackageManifestView,
+    PackageNotRealView,
     PackagePagesView,
     PackagePageView,
     PackagePointView,
@@ -80,6 +81,7 @@ from codaf.api.views import (
     PackageView,
     PointView,
     RefusedFileView,
+    SeenSecretView,
     Track,
     ValidationChangedView,
     ValidationCycleView,
@@ -461,6 +463,17 @@ def _next_to_show(now: Snapshot, unproven: list[ItemResult], rows: list[Row]) ->
     )))
 
 
+def has_open_place(now: Snapshot) -> bool:
+    """A file seems to show a password or a token, and the partner said nothing about it (#510)."""
+    return bool(package.open_places(now))
+
+
+_LOOK_FIRST: Final = (
+    "you", "One of your files seems to show a password or a token. Look at it, then approve the"
+    " package.",
+)
+
+
 def _review(now: Snapshot) -> NextStepView:
     """The package, with a word about logs that no warehouse was there to search."""
     row = next((
@@ -729,11 +742,12 @@ def stage_and_next_step(
         return "review", _also_paused(now, _step("wait_for_checks", words=_comparing(now)))
     if step := _looking_again(now):
         return "review", step
+    look = ("review", _step("review_package", words=_LOOK_FIRST)) if has_open_place(now) else None
     if package_approved:
-        return "send", _step("send_package")
+        return look or ("send", _step("send_package"))
     if step := _never_compared(now) or _asked_otherwise(now):
         return "review", step
-    return "review", _review(now)
+    return look or ("review", _review(now))
 
 
 def sent_path(now: Snapshot) -> str | None:
@@ -1006,6 +1020,9 @@ def _manifest_view(manifest: dict[str, Any]) -> PackageManifestView:
         questions=[
             PackageQuestionView(**q) for q in manifest["questions_copied_by_partner"]
         ] if "questions_copied_by_partner" in manifest else None,
+        not_real=[
+            PackageNotRealView(**r) for r in manifest["partner_says_not_real"]
+        ] if "partner_says_not_real" in manifest else None,
         pages=PackagePagesView(**manifest["pages"]) if "pages" in manifest else None,
         facts=[
             PackageFactView(fact_id=f["id"], value=f["value"], reason=f["reason"])
@@ -1392,6 +1409,16 @@ class ToldBody(_Body):
 
 class ApprovePackageBody(_Body):
     manifest_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class SeenSecretBody(_Body):
+    """One row of ``seen_secrets``, as it was shown, and what the partner says about it."""
+
+    file_id: str = Field(pattern=_ID)
+    start_s: int | None = Field(ge=0, le=2**31 - 1)
+    page: int | None = Field(ge=1, le=2**31 - 1)
+    kinds: list[Annotated[str, Field(max_length=64)]] = Field(min_length=1, max_length=50)
+    not_real: bool = Field(description="False takes it back")
 
 
 class SendPackageBody(_Body):
@@ -1902,7 +1929,9 @@ async def _package_view(db: DbTarget, validation_id: str, request: Request) -> P
             if changed or moved:
                 ended = PackageApprovalEndedView(
                     app_version=approved["app_version"], outbox_changed=moved,
-                    changes=[PackageChangeView(**change) for change in changed],
+                    changes=[
+                        PackageChangeView(**{"hides_secret": False, **change}) for change in changed
+                    ],
                 )
     settled = row if row is not None and state != "draft" else {}
     return PackageView(
@@ -1912,6 +1941,9 @@ async def _package_view(db: DbTarget, validation_id: str, request: Request) -> P
         can_send=now.can_send and now.is_open,
         stops=_stops(now),
         approval_ended=ended,
+        seen_secrets=None if state == "written" else [
+            SeenSecretView(**seen) for seen in package.seen_secrets(now)
+        ],
         pages=[PackagePageView(entry=name, html=page) for name, page in pages.items()]
         if (pages := package.pages_of(manifest)) is not None else None,
         summary=package.summary_of(manifest),  # type: ignore[arg-type]
@@ -1922,9 +1954,12 @@ async def _package_view(db: DbTarget, validation_id: str, request: Request) -> P
     )
 
 
-async def _after_package(validation_id: str, event: str, request: Request) -> PackageView:
+async def _after_package(
+    validation_id: str, event: str, request: Request, **details: str
+) -> PackageView:
     await _changed(request, validation_id)
-    emit_security_audit(event, actor=_owner(request), details={"validation_id": validation_id})
+    emit_security_audit(
+        event, actor=_owner(request), details={"validation_id": validation_id, **details})
     async with request_db_connection(request) as conn:
         assert conn is not None
         return await _package_view(conn, validation_id, request)
@@ -1935,6 +1970,26 @@ async def get_package(validation_id: Id, request: Request) -> PackageView:
     async with request_db_connection(request) as conn:
         assert conn is not None
         return await _package_view(conn, validation_id, request)
+
+
+@router.put(
+    "/{validation_id}/package/seen-secret", response_model=PackageView,
+    dependencies=[Depends(_owned)],
+)
+async def answer_seen_secret(
+    validation_id: Id, body: SeenSecretBody, request: Request
+) -> PackageView:
+    """The partner looked at what reads like a token in a file, and says it is not a real one. The
+    package says that they did. For this file and this place only."""
+    async with request_db_connection(request) as conn:
+        assert conn is not None
+        await package.answer_seen(
+            conn, validation_id, **body.model_dump(), owner=_owner(request), **_deploy(request)
+        )
+    return await _after_package(
+        validation_id, "validation_seen_secret_answered", request, file_id=body.file_id,
+        answer="not_real" if body.not_real else "taken_back",
+    )
 
 
 @router.post(
