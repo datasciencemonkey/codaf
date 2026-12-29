@@ -359,7 +359,7 @@ function manifestOf(v: FakeValidation, view: ValidationView): Manifest {
       claim_from_check: i.evidence.find((e) => e.source === "partner")?.from_check ?? null,
       unanswered: i.status === "not_applicable" ? [] : i.applies_when.filter((f) => !(f in v.facts)),
       evidence: i.evidence.filter((e) => e.source !== "partner").map((e) => ({
-        source: e.source, answer: e.answer, file_id: e.file_id, from_check: e.from_check, moments: e.moments.map(({ start_s, end_s }) => ({ start_s, end_s })),
+        source: e.source, answer: e.answer, file_id: e.file_id, from_check: e.from_check, found_before_rewording: null, moments: e.moments.map(({ start_s, end_s }) => ({ start_s, end_s })),
       })),
     })),
     not_compared: v.notCompared, earlier_contradictions: structuredClone(v.earlier), commit_sha: v.commit, app_version: "0.1.0", format_version: "partyfact-package@1", validation_id: v.id, cycle_id: `${v.id}-c${v.cycle}`,

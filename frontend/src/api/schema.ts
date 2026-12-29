@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:dfd210ec83429982192b70acd53fe595837d9ed1fd065698440a72a17273e60f
+// shared/openapi.json sha256:c5819027651ffdbd275ff1eb53840aed327ac0c282b59a54f42f033e000c735b
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -7781,6 +7781,11 @@ export interface components {
              * @description The earlier check that found it, if this one did not look again. Null: it did
              */
             from_check: number | null;
+            /**
+             * Found Before Rewording
+             * @description True: the description was changed after this was found, and it was not compared again. Null: not so, or not known
+             */
+            found_before_rewording: boolean | null;
         };
         /** PackageFactView */
         PackageFactView: {
