@@ -452,7 +452,6 @@ def build_manifest(
     evidence, claims = _evidence(snapshot)
     files = shareable_files(snapshot)
     included = {f["file_id"] for f in files}
-    withdrawn = {f["file_id"] for f in snapshot.files if f["state"] == "removed"}
     # The clips that the confirmed points are from: also one that was withdrawn, or is not known
     spoken_for = {
         record.clip_of(p) for p in snapshot.points
@@ -460,13 +459,7 @@ def build_manifest(
     }
 
     def is_gone(point: Row) -> bool | None:
-        """The clip of a point was withdrawn. A point of the reader's always had one. None: a time
-        without a clip, which can be from before the withdrawn clips of earlier checks were kept."""
-        if point["file_id"] is not None:
-            return point["file_id"] in withdrawn
-        if point["withdrawn_file_id"] is not None or point["source"] == "demo":
-            return True
-        return None if point["start_s"] is not None else False
+        return record.clip_withdrawn(point, snapshot.files)
 
     manifest = {
         "format": "partyfact-package@1",
