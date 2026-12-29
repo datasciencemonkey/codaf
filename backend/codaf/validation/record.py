@@ -1795,7 +1795,7 @@ def _snapshot(
         wordings=wordings,
     )
     now = compared.with_known_words(now)
-    if compared.unfinished(now):
+    if compared.unfinished(now) or now.is_open and compared.searching(now):
         now = replace(now, can_send=False, stops=[*stops, "still_checking"])
     return now
 

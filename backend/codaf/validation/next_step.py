@@ -551,11 +551,12 @@ def stage_and_next_step(
     for kind in ("demo", "diagram"):
         if not states.get(kind, set()) & {"received", "checked"}:
             return "show", _upload(now, kind)
-    work = compared.live_rows(now)
+    work, searching = compared.live_rows(now), compared.searching(now)
     # Work that waits for a time can wait for hours, so only this holds the owner up
     # Another try without a warehouse is over in seconds, and must not take away what is on the page
     busy = {w["kind"] for w in work
-            if w["state"] in ("ready", "running") and w["error_code"] not in _WAREHOUSE}
+            if w["state"] in ("ready", "running") and w["error_code"] not in _WAREHOUSE
+            or w in searching}
     # Work that waits for a sign-in goes on only when the owner does something
     signed_out = {w["kind"] for w in work if w.get("waiting_for") == "owner"}
     being_checked = {

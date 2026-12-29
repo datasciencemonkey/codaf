@@ -713,9 +713,9 @@ _POINTS_FIRST = (
 
 
 _LOOKING_AGAIN = (
-    "Your logs or your code are still being looked at again in this check. What an earlier check"
-    " found there can have changed, so approve the package once that is done. It holds you up only"
-    " once: if it cannot be done, you can go on without it."
+    "Your logs or your code are being looked at right now. What is known about them can change, so"
+    " approve the package once that is done. It ends by itself: if it cannot be done, you can go on"
+    " without it."
 )
 
 

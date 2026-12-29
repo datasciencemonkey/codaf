@@ -548,6 +548,20 @@ def unfinished(now: Snapshot) -> list[Row]:
     return owed
 
 
+def searching(now: Snapshot) -> list[Row]:
+    """The searches of the logs that run right now (#502). What they find would not be in a package
+    that is sent meanwhile, so nothing is approved or sent then, in any check.
+
+    A new try without a warehouse is none before a warehouse took its first query: that is over in
+    a second, and must not take away what is on the page. Every search ends by itself: a query has
+    a time limit, and so has the whole row (``runner.HANDLER_SECONDS``)."""
+    return [
+        w for w in live_rows(now)
+        if w["kind"] == "log_check" and w["state"] == "running"
+        and (w["error_code"] not in NO_WAREHOUSE or w["input"].get("has_warehouse"))
+    ]
+
+
 def _subjects(now: Snapshot) -> list[tuple[str, str | None, str | None]]:
     """Everything there is to compare with: source, subject, and the file it is."""
     found: list[tuple[str, str | None, str | None]] = []

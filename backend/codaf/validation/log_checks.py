@@ -21,7 +21,7 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import Coroutine, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -363,6 +363,7 @@ async def run_log_check(
     token: str,
     transport: httpx.AsyncBaseTransport | None = None,
     now: datetime | None = None,
+    has_warehouse: Callable[[], Awaitable[None]] | None = None,
 ) -> Found:
     """``{item id: (observation, evidence)}`` for every item in ``items`` that logs can decide.
 
@@ -371,7 +372,8 @@ async def run_log_check(
     things went wrong the first of these wins: ``NeedsGrant`` (a person has to act),
     ``TemporaryFailure`` (a retry may settle more), ``PermanentFailure``, ``NoRowsYet``.
 
-    ``now`` must carry a time zone.
+    ``now`` must carry a time zone. ``has_warehouse`` is called once, when a warehouse took the
+    first query.
     """
     checks = {item["id"]: CHECKS[item["id"]] for item in items if item["id"] in CHECKS}
     if not checks:
@@ -391,6 +393,13 @@ async def run_log_check(
             parameters = _parameters(product, since, until)
         except PermanentFailure as error:
             refused = error  # only for the items that look for it
+
+    async def took() -> None:
+        nonlocal has_warehouse
+        tell, has_warehouse = has_warehouse, None
+        if tell is not None:
+            await tell()
+
     async with httpx.AsyncClient(
         transport=transport,
         timeout=HTTP_TIMEOUT_SECONDS,
@@ -404,7 +413,7 @@ async def run_log_check(
                     if check.tables and refused:
                         raise refused
                     query_id, row = await _run(
-                        client, warehouse, check.sql, parameters if check.tables else []
+                        client, warehouse, check.sql, parameters if check.tables else [], took
                     )
                     rows, supports, contradicts = _counts(row)
                 except _Denied:
@@ -476,9 +485,10 @@ async def _warehouse(client: httpx.AsyncClient, configured: str | None) -> str:
 
 
 async def _run(
-    client: httpx.AsyncClient, warehouse: str, sql: str, parameters: list[dict[str, str]]
+    client: httpx.AsyncClient, warehouse: str, sql: str, parameters: list[dict[str, str]],
+    took: Callable[[], Awaitable[None]],
 ) -> tuple[str, list[Any]]:
-    """The statement's id and its first row."""
+    """The statement's id and its first row. ``took``: called once the warehouse has it."""
     try:
         # A statement sent to a stopped warehouse starts it, so its state is read every time.
         found = await _request(client, "GET", f"/api/2.0/sql/warehouses/{warehouse}")
@@ -506,6 +516,7 @@ async def _run(
     query_id = str(reply.get("statement_id"))
     path = f"{_STATEMENTS}/{query_id}"
     try:
+        await took()
         deadline = time.monotonic() + QUERY_SECONDS
         while _state(reply) in ("PENDING", "RUNNING"):
             await asyncio.sleep(POLL_SECONDS)
