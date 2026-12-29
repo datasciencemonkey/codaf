@@ -13,9 +13,9 @@ the finished one again. No table, model or clock.
   `mcpm.v2` are equal). A validation keeps the version that it started with. A test names the missing file.
   Like a checklist, a file is never edited after its release.
 - **A question that is not answered is no "no".** Its lines go to `not_clear`, not into a clip. Three show
-  at most, so with more open questions some must-haves are not on the page. The checklist still has them.
-- **The check is silent about a missing line that is only good to have,** and about `elsewhere` and `tip`
-  being complete. It does check each line of `elsewhere` for its page and for a "no".
+  at most. `more_open` and `more_must` count the rest: with nothing answered, Connected hides 16 questions and
+  17 must-haves, and the page has to say so.
+- **The check is silent about a missing filmed line that is only good to have,** and about the `tip`.
 - **Time:** 30 seconds a line. The longest script is Connected with every answer yes: 28 lines, 14 minutes.
   Two more filmed items fit; a third makes `too_long`, and the partner then gets the full checklist.
 - **The order in a clip is the order in the file,** which is the order to record in. So a line that is good

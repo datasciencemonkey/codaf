@@ -62,20 +62,35 @@ def test_every_checklist_version_has_its_own_script_file_and_no_other_is_there()
         load_film("mcpm@99")
 
 
-def _screens_table(source: str, name: str) -> dict[str, str | list[str]] | None:
-    """One of the tables in ``recording.ts``; None once the screens do not have it any more."""
-    found = re.search(rf"^const {name}\b[^\n]* = \{{\n(.*?)^\}};", source, re.M | re.S)
-    if found is None:
-        return None
-    body = re.sub(r"^  (\w+):", r'  "\1":', found[1], flags=re.M)
-    for const, text in re.findall(r'^(?:export )?const (\w+) = (".*");$', source, re.M):
-        body = re.sub(rf"\[{const}, ", lambda _, text=text: f"[{text}, ", body)
-    return json.loads("{" + body.rstrip().rstrip(",") + "}")
+MOVED = "recording.ts is not written as this test reads it: compare {} by hand and fix the reader"
+
+
+def _screens_copy(source: str) -> dict[str, object]:
+    """The tables and the order of the parts that ``recording.ts`` still has."""
+    titles = dict(re.findall(r'^(?:export )?const (\w+) = "(.*)";$', source, re.M))
+    copy: dict[str, object] = {}
+    for name in ("FILM", "WHOLE", "WHEN", "ORDER"):
+        if not re.search(rf"\bconst {name}\b", source):
+            continue
+        try:
+            if name == "ORDER":
+                listed = re.search(r"^const ORDER = \[(.*?)\];", source, re.M | re.S)
+                copy[name] = [titles[c] for c in re.findall(r"\w+", listed[1])]
+                continue
+            found = re.search(rf"^const {name}\b[^\n]* = \{{\n(.*?)^\}};", source, re.M | re.S)
+            body = re.sub(r"^  (\w+):", r'  "\1":', found[1], flags=re.M)
+            body = re.sub(r"\[([A-Z_]+), ", lambda m: f'["{titles[m[1]]}", ', body)
+            copy[name] = json.loads("{" + body.rstrip().rstrip(",") + "}")
+        except (TypeError, KeyError, ValueError):
+            pytest.fail(MOVED.format(name))
+    return copy
 
 
 def test_the_sentences_are_word_for_word_those_on_the_screens() -> None:
     """Goes with the screens' copy: once ``recording.ts`` has none, this test has no use."""
-    source = SCREENS.read_text() if SCREENS.exists() else ""
+    theirs = _screens_copy(SCREENS.read_text() if SCREENS.exists() else "")
+    if not theirs.keys() & {"FILM", "WHOLE", "WHEN"}:
+        pytest.skip("the screens read the script from the server now: delete this test")
     ours = [load_film(ref) for ref in REFS]
     same = {
         "FILM": {i: [s.part, s.film, *([s.rest] if s.rest else [])]
@@ -83,12 +98,21 @@ def test_the_sentences_are_word_for_word_those_on_the_screens() -> None:
         "WHOLE": {i: text for film in ours for i, text in film.whole.items()},
         "WHEN": {q: text for film in ours for q, text in film.when.items()},
     }
-    theirs = {name: _screens_table(source, name) for name in same}
-    if not any(f"const {name}" in source for name in same):
-        pytest.skip("the screens read the script from the server now: delete this test")
+    order = theirs.pop("ORDER", None)
     for name, table in theirs.items():
-        # A copy that is there but not read here is no reason to pass
-        assert table == same[name] or f"const {name}" not in source, name
+        assert table == same[name], f"{name} in recording.ts and the files in film/ differ"
+    if order is not None:
+        for film in ours:
+            assert list(film.parts) == [t for t in order if t in film.parts], "ORDER differs"
+        # The last one is for an item without a sentence, and there is none
+        assert set(order[:-1]) == {t for film in ours for t in film.parts}, "ORDER differs"
+
+
+def test_a_copy_that_cannot_be_read_says_so() -> None:
+    for source in ('const WHEN = {\n  a: `b`,\n};\n', "const WHEN = words();\n",
+                   "const ORDER = [GONE];\n"):
+        with pytest.raises(pytest.fail.Exception, match="is not written as this test reads it"):
+            _screens_copy(source)
 
 
 # -- what is in the script --
@@ -118,6 +142,13 @@ def test_open_questions_are_three_at_most_and_what_settles_most_must_haves_is_fi
     assert plan.not_clear[2].when == "If it uses Lakebase"
     assert "connected.bi.warehouse" in _filmed(plan)
     assert not set(_filmed(plan)) & {line.item_id for q in plan.not_clear for line in q.lines}
+    # What is not shown is counted, so that the page can say "and 16 more"
+    behind = [i for i in checklist.items if i.must_pass and i.id in load_film(checklist.ref).film]
+    hidden = {q for i in behind for q in i.applies_when} - {q.fact_id for q in plan.not_clear}
+    assert plan.more_open == len(hidden - {"is_bi"})
+    assert plan.more_must == len([i for i in behind if set(i.applies_when) & hidden - {"is_bi"}])
+    empty = _plan(checklist, {})
+    assert (empty.more_open, empty.more_must) == (16, 17)
     # A must-have goes before what is only good to have, wherever the checklist has it
     items = tuple(
         i.model_copy(update={"must_pass": False}) if "touches_data" in i.applies_when else i
@@ -130,6 +161,65 @@ def test_open_questions_are_three_at_most_and_what_settles_most_must_haves_is_fi
     less = _plan(weaker, {q: False for q in _all(weaker, True) if q != "touches_data"})
     crowded = replace(plan, not_clear=(*plan.not_clear[:2], *less.not_clear))
     assert faults(crowded, weaker, {}) == ("open_questions",)
+
+
+def _behind(**questions: tuple[str, ...]) -> Checklist:
+    """The Connected checklist with other questions behind some of its items."""
+    names = {i.id.removeprefix("connected."): i for i in CONNECTED.items}
+    assert questions.keys() <= names.keys()
+    return CONNECTED.model_copy(update={"items": tuple(
+        i.model_copy(update={"applies_when": questions.get(name, i.applies_when)})
+        for name, i in names.items())})
+
+
+def test_each_of_two_questions_behind_one_item_counts() -> None:
+    both = _behind(guided_setup=("has_users", "is_bi"))
+    setup = "connected.guided_setup"
+    yes = _all(both, True)
+    for no in ("has_users", "is_bi"):
+        plan = _plan(both, yes | {no: False})
+        assert setup not in _filmed(plan) and faults(plan, both, yes | {no: False}) == ()
+        assert "said_no" in faults(_plan(both, yes), both, yes | {no: False})
+        still_open = {q: a for q, a in yes.items() if q != no}
+        plan = _plan(both, still_open)
+        assert setup not in _filmed(plan) and faults(plan, both, still_open) == ()
+        assert setup in [x.item_id for q in plan.not_clear for x in q.lines]
+        assert "not_answered" in faults(_plan(both, yes), both, still_open)
+    plan = _plan(both, {q: a for q, a in yes.items() if q not in ("has_users", "is_bi")})
+    assert [x.item_id for q in plan.not_clear for x in q.lines].count(setup) == 1
+    # The second is counted although its line stands under the first
+    both = _behind(guided_setup=("has_users", "uses_sql"))
+    facts = {q: True for q in yes if q not in ("has_users", "uses_sql")}
+    plan = _plan(both, facts)
+    assert (plan.more_open, plan.more_must) == (1, 0) and faults(plan, both, facts) == ()
+
+
+def test_what_no_video_shows_waits_for_its_question_too() -> None:
+    asked = _behind(docs=("is_agent",))
+    facts = {q: True for q in _all(asked, True) if q not in ("is_agent", "has_users")}
+    plan = _plan(asked, facts)
+    apart = {x.item_id for x in plan.elsewhere}
+    # The document, and what a filmed item also asks for
+    assert not apart & {"connected.docs", "connected.oauth.u2m"}
+    assert faults(plan, asked, facts) == ()
+    early = replace(plan, elsewhere=_plan(asked, _all(asked, True)).elsewhere)
+    assert "not_answered" in faults(early, asked, facts)
+
+
+def test_the_whole_waits_for_its_question() -> None:
+    asked = _behind(demo=("is_bi",))
+    # A document beside it is not named apart: the whole has no "rest"
+    asked = asked.model_copy(update={"items": tuple(
+        i.model_copy(update={"proof": (("demo", "document"),)})
+        if i.id == "connected.demo" else i for i in asked.items)})
+    yes = _all(asked, True)
+    facts = {q: True for q in yes if q != "is_bi"}
+    plan = _plan(asked, facts)
+    assert faults(_plan(asked, yes), asked, yes) == ()
+    assert plan.whole is None and faults(plan, asked, facts) == ()
+    assert "connected.demo" in [x.item_id for q in plan.not_clear for x in q.lines]
+    shown = replace(plan, whole=_plan(asked, yes).whole, not_clear=())
+    assert "not_answered" in faults(shown, asked, facts)
 
 
 def test_a_part_over_three_minutes_becomes_two_clips() -> None:
@@ -182,6 +272,14 @@ def _first_line(**change: object) -> Plan:
     return _first(lambda p: replace(p, lines=(replace(p.lines[0], **change), *p.lines[1:])))
 
 
+def _last(change: Callable[[Part], Part]) -> Plan:
+    return replace(GOOD, parts=(*GOOD.parts[:-1], change(GOOD.parts[-1])))
+
+
+def _apart(**change: object) -> Plan:
+    return replace(GOOD, elsewhere=(replace(GOOD.elsewhere[0], **change), *GOOD.elsewhere[1:]))
+
+
 def _and(line: Line, title: str) -> Plan:
     return replace(GOOD, parts=(*GOOD.parts, Part(title, 30, (line,))))
 
@@ -217,21 +315,45 @@ BROKEN: dict[str, tuple[Plan, str]] = {
         replace(GOOD, not_clear=(OPEN, replace(OPEN, fact_id="embeds_sharing", lines=()))),
         "unknown_item"),
     "a clip over three minutes": (
-        _first(lambda p: replace(p, lines=p.lines + GOOD.parts[1].lines)), "too_long"),
-    "a clip that says it is over three minutes": (
-        _first(lambda p: replace(p, seconds=181)), "too_long"),
+        _first(lambda p: Part(p.title, 210, (p.lines * 3)[:7])), "too_long"),
+    "a clip that says it is longer than it is": (
+        _first(lambda p: replace(p, seconds=p.seconds + 1)), "wrong_time"),
     "a clip that says it is shorter than it is": (
-        _first(lambda p: replace(p, seconds=30)), "too_long"),
-    "over 15 minutes together": (
-        replace(GOOD, parts=tuple(replace(p, seconds=180) for p in GOOD.parts)), "too_long"),
+        _first(lambda p: replace(p, seconds=30)), "wrong_time"),
+    "over 15 minutes together": (replace(GOOD, parts=GOOD.parts * 2), "too_long"),
+    "other words for what no video shows": (_apart(text="Your code"), "wrong_words"),
+    "an item named apart that is not in the checklist": (
+        _apart(item_id="built_on.demo"), "unknown_item"),
+    "an item named apart that has nothing to name": (
+        replace(GOOD, elsewhere=(*GOOD.elsewhere, _line("connected.diagram"))), "unknown_item"),
+    "an item named apart twice": (
+        replace(GOOD, elsewhere=(*GOOD.elsewhere, GOOD.elsewhere[0])), "twice"),
+    "an item that no video shows is gone": (
+        replace(GOOD, elsewhere=GOOD.elsewhere[1:]), "elsewhere_missing"),
+    "a title with more in it": (
+        _last(lambda p: replace(p, title=p.title + " today")), "wrong_words"),
+    "one clip that says it is one of two": (
+        _last(lambda p: replace(p, title=p.title + " (1 of 2)")), "wrong_words"),
+    "the wrong number of a clip": (
+        _first(lambda p: replace(p, title="Use it on data (2 of 2)")), "wrong_words"),
+    "a line of a clip as the whole": (
+        replace(GOOD, whole=_line("connected.guided_setup")), "wrong_words"),
+    "an open question twice": (replace(GOOD, not_clear=(OPEN, replace(OPEN, lines=()))), "twice"),
+    "more open questions than there are": (replace(GOOD, more_open=1), "open_questions"),
+    "more open must-haves than there are": (replace(GOOD, more_must=1), "open_questions"),
     "a line twice": (_and(GOOD.parts[0].lines[0], "Connect it to Databricks"), "twice"),
     "other words": (_first_line(text="Show your source code."), "wrong_words"),
     "a must-have called good to have": (_first_line(must=False), "wrong_words"),
     "a line in the wrong clip": (
         _first(lambda p: replace(p, title="Use it on data")), "wrong_words"),
+    "a line at the end of another clip": (
+        _last(lambda p: Part(p.title, p.seconds + 30, (*p.lines, GOOD.parts[0].lines[0]))),
+        "wrong_words"),
     "an empty clip": (
         replace(GOOD, parts=(*GOOD.parts, Part("Use it on data", 0, ()))), "wrong_words"),
     "an open must-have is not said": (replace(GOOD, not_clear=()), "open_questions"),
+    "an open must-have is only counted": (
+        replace(GOOD, not_clear=(), more_open=1, more_must=1), "open_questions"),
     "an open question without its lines": (
         replace(GOOD, not_clear=(replace(OPEN, lines=()),)), "open_questions"),
     "four open questions": (replace(GOOD, not_clear=(OPEN,) * 4), "open_questions"),
@@ -276,3 +398,10 @@ def test_the_check_shares_no_code_with_what_makes_the_script(
     assert "said_no" in faults(_plan(CONNECTED, FACTS), CONNECTED, FACTS)
     monkeypatch.setattr(recording_plan, "_ruled_out", lambda item, facts: item.must_pass)
     assert "must_have_missing" in faults(_plan(CONNECTED, FACTS), CONNECTED, FACTS)
+
+
+def test_the_check_finds_the_whole_inside_a_clip() -> None:
+    last = GOOD.parts[-1]
+    longer = Part(last.title, last.seconds + 30, (*last.lines, GOOD.whole))
+    plan = replace(GOOD, whole=None, parts=(*GOOD.parts[:-1], longer))
+    assert faults(plan, CONNECTED, FACTS) == ("wrong_words",)

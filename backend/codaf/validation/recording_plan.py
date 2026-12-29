@@ -9,7 +9,6 @@ file, one for each checklist version in ``film/``, never edited after its releas
 
 from __future__ import annotations
 
-from collections import Counter
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import date
@@ -80,6 +79,8 @@ class Plan:
     parts: tuple[Part, ...]
     elsewhere: tuple[Line, ...]
     not_clear: tuple[Open, ...]
+    more_open: int  # questions about the demo that are open too and not in ``not_clear``
+    more_must: int  # the must-haves that wait and are in no line of ``not_clear``
     tip: str | None
 
     @property
@@ -128,6 +129,7 @@ def build(
     whole: Line | None = None
     lines: dict[str, Line] = {}
     waiting: dict[str, list[Line]] = {f.id: [] for f in checklist.facts}
+    open_ones: set[str] = set()
     elsewhere: list[Line] = []
     for item in checklist.items:
         if _ruled_out(item, facts):
@@ -135,11 +137,17 @@ def build(
         sources = tuple(dict.fromkeys(s for group in item.proof for s in group))
         others = tuple(s for s in sources if s != "demo")
         question = _first_open(item, facts)
+        if question and "demo" in sources:
+            open_ones.update(q for q in item.applies_when if facts.get(q) is None)
         shot = film.film.get(item.id)
         apart = shot.rest if shot else item.title
         if "demo" in sources:
             if item.id in film.whole:
-                whole = Line(item.id, film.whole[item.id], item.source_url, item.must_pass)
+                line = Line(item.id, film.whole[item.id], item.source_url, item.must_pass)
+                if question:
+                    waiting[question].append(line)
+                else:
+                    whole = line
                 continue
             if shot is None:
                 continue
@@ -161,7 +169,9 @@ def build(
             for clip in _clips(
                 title, [lines[i] for i, s in film.film.items() if i in lines and s.part == title])
         ),
-        elsewhere=tuple(elsewhere), not_clear=tuple(questions[:MOST_OPEN]), tip=tip,
+        elsewhere=tuple(elsewhere), not_clear=tuple(questions[:MOST_OPEN]),
+        more_open=len(open_ones - {o.fact_id for o in questions[:MOST_OPEN]}),
+        more_must=sum(line.must for o in questions[MOST_OPEN:] for line in o.lines), tip=tip,
     )
 
 
@@ -172,9 +182,10 @@ def faults(plan: Plan, checklist: Checklist, facts: Mapping[str, bool]) -> tuple
     """What is wrong with a script, as codes; empty when the partner may see it.
 
     ``must_have_missing``, ``said_no``, ``not_answered`` (filmed, but the question is open),
-    ``no_page``, ``too_long``, ``unknown_item`` (also: no video shows it), ``twice``,
-    ``wrong_words`` and ``open_questions`` (not three at most with the must-haves first).
-    It does not say that a line is missing which is only good to have.
+    ``no_page``, ``too_long``, ``wrong_time``, ``unknown_item`` (also: it does not belong in that
+    list), ``twice``, ``wrong_words``, ``elsewhere_missing`` and ``open_questions`` (not three at
+    most with the must-haves first, or the rest is counted wrongly).
+    It does not say that a filmed line is missing which is only good to have.
     """
     found: set[str] = set()
     yes = {q for q, answer in facts.items() if answer is True}
@@ -203,21 +214,48 @@ def faults(plan: Plan, checklist: Checklist, facts: Mapping[str, bool]) -> tuple
         shot = film.film.get(line.item_id)
         if line.text != (shot.film if shot else film.whole.get(line.item_id)):
             found.add("wrong_words")
-    for line in to_show:
+    for line in (*to_show, *plan.elsewhere):
         if line.item_id in items and set(items[line.item_id].applies_when) - yes - no:
             found.add("not_answered")
-    if any(n > 1 for n in Counter(line.item_id for line in (*to_show, *asked)).values()):
-        found.add("twice")
+    for ids in (
+        [line.item_id for line in (*to_show, *asked)],
+        [line.item_id for line in plan.elsewhere], [o.fact_id for o in plan.not_clear],
+    ):
+        if len(ids) != len(set(ids)):
+            found.add("twice")
 
-    total = 0
-    for part in plan.parts:
-        total += part.seconds
-        if not len(part.lines) * SECONDS_A_LINE <= part.seconds <= MOST_SECONDS_A_CLIP:
-            found.add("too_long")
-        homes = {film.film[x.item_id].part for x in part.lines if x.item_id in film.film}
-        if len(homes) != 1 or not part.title.startswith(homes.pop()):
+    apart = {}
+    for item in checklist.items:
+        by_other = any(source != "demo" for group in item.proof for source in group)
+        if by_other and yes.issuperset(item.applies_when) and item.id not in film.whole:
+            words = film.film[item.id].rest if item.id in film.film else item.title
+            if words and not item.id.endswith(".diagram"):
+                apart[item.id] = words
+    for line in plan.elsewhere:
+        if line.item_id not in apart:
+            found.add("unknown_item")
+        elif line.text != apart[line.item_id]:
             found.add("wrong_words")
-    if total > MAX_DEMO_SECONDS:
+    if apart.keys() - {line.item_id for line in plan.elsewhere}:
+        found.add("elsewhere_missing")
+
+    if plan.whole and plan.whole.item_id not in film.whole:
+        found.add("wrong_words")
+    homes = []
+    for part in plan.parts:
+        if part.seconds != len(part.lines) * SECONDS_A_LINE:
+            found.add("wrong_time")
+        if len(part.lines) * SECONDS_A_LINE > MOST_SECONDS_A_CLIP:
+            found.add("too_long")
+        # None for what is no line of a clip, such as the whole
+        home = [film.film[x.item_id].part if x.item_id in film.film else None for x in part.lines]
+        homes.append(home[0] if home and home.count(home[0]) == len(home) else None)
+    for n, (part, title) in enumerate(zip(plan.parts, homes, strict=True)):
+        if title and homes.count(title) > 1:
+            title = f"{title} ({homes[: n + 1].count(title)} of {homes.count(title)})"
+        if part.title != title:
+            found.add("wrong_words")
+    if len(filmed) * SECONDS_A_LINE > MAX_DEMO_SECONDS:
         found.add("too_long")
 
     known = {f.id for f in checklist.facts}
@@ -235,13 +273,22 @@ def faults(plan: Plan, checklist: Checklist, facts: Mapping[str, bool]) -> tuple
         any(line.must for line in o.lines) for o in plan.not_clear)
     if len(plan.not_clear) > MOST_OPEN:
         found.add("open_questions")
+    open_ones: set[str] = set()
+    not_said = 0
     shown_ids, asked_ids = {x.item_id for x in to_show}, {x.item_id for x in asked}
     for item in checklist.items:
-        if not item.must_pass or not any("demo" in group for group in item.proof):
+        if not any("demo" in group for group in item.proof):
             continue
         if yes.issuperset(item.applies_when):
-            if item.id not in shown_ids:
+            if item.must_pass and item.id not in shown_ids:
                 found.add("must_have_missing")
-        elif no.isdisjoint(item.applies_when) and item.id not in asked_ids and not full:
-            found.add("open_questions")
+        elif no.isdisjoint(item.applies_when):
+            open_ones |= set(item.applies_when) - yes
+            if item.must_pass and item.id not in asked_ids:
+                not_said += 1
+    if not_said and not full:
+        found.add("open_questions")
+    hidden = len(open_ones - {o.fact_id for o in plan.not_clear})
+    if (plan.more_open, plan.more_must) != (hidden, not_said):
+        found.add("open_questions")
     return tuple(sorted(found))
