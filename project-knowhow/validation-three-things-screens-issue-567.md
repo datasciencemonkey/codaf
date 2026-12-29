@@ -3,12 +3,12 @@ description: The validation screens when only three things are needed (#567) - w
 ---
 # Three things on the screens (#567)
 
-Code: `FullChecklist.tsx`, `Score` in `parts.tsx`, `MissingProof.tsx`, `ONLY_READ` in `Item.tsx`, all in
+Code: `FullChecklist.tsx`, `Score` in `parts.tsx`, `ONLY_READ` in `Item.tsx`, all in
 `frontend/src/validation/`. Tests: `threeThings.test.ts`, `screens.test.tsx`. The server's half: `three-things-issue-567.md`.
 
 - **The full checklist is under the stages and in none.** A check moves the stage away and back within seconds, and a row that
   was open in a stage closed with it. The checklist keeps its own `open` state in `ValidationPage`.
-- **Nothing in it is Lava, and no step leads there.** Three things do: its link, "Show more first" and "Answer it" above Approve.
+- **Nothing in it is Lava, and no step leads there.** Two things do: its link, and "Answer it" above Approve.
 - **No words may read as a stop.** `threeThings.test.ts` looks through the sources for the ones that did. `STOP` has only what
   still holds a send; an older server can name others, and `Stops` leaves those out.
 - **The sentence at the code form is a promise.** The first draft said "stays in your workspace", which is not true: the
@@ -22,5 +22,6 @@ Code: `FullChecklist.tsx`, `Score` in `parts.tsx`, `MissingProof.tsx`, `ONLY_REA
 - **A sentence can ask for more without a word like "must".** "Proven with your code. You do that after the upload." did.
   `threeThings.test.ts` looks for such words in the screens' source, and `whatToRecord.test.tsx` for code and logs in the step itself.
 - **Approve within two screens of a phone:** the journey measures it with every line that can stand above it, and with the
-  longest words that the server has for the review step. A new line there has to take the place of another one.
+  longest words that the server has for the review step. A new line there has to take the place of another one. Only the list
+  of what the demo did not show is not counted (`validation-unseen-list-screens-issue-567.md`).
 - **The fake's points and files are shared between its validations.** Replace one in a test and never change it, or the next test starts in another step.
