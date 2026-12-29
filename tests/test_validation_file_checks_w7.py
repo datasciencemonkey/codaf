@@ -350,6 +350,15 @@ ORDINARY = [
     f"next_token={OPAQUE}", f"cursor_token={OPAQUE}", f"cursorToken: {OPAQUE}",
     f"xsrf_token={OPAQUE}", f"next-page-token: {OPAQUE}", f"csrfToken={OPAQUE}",
     "PWD=/home/user1", "TOKEN=API_TOKEN_1",
+    # #564: names that hold how a token starts, and a protein
+    "task-5f0c6d1e-8a43-4f1b-9c55-0d2f7f9a1b3c", "disk-" + "0123456789abcdef" * 4,
+    "risk-AssessmentReport2026FinalVersion.pdf", "task-2026-12-29T10-15-00Z-nightly-export",
+    "help-desk-Ticket-2026-0042-Customer-Export", "highs_" + "0123456789abcdef" * 2,
+    "my_github_pat_rotation_2026_schedule", "test_github_pat_is_refused_in_version_2",
+    "MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQAPILSRVGDG" + "AK" + "IA" + "LPDAQFEVVHSLAKWKR",
+    "overdose_" + "0123456789abcdef" * 2, "task-" + "-" * 60 + "1",
+    "KEY_" + "da" + "pi" + "0" * 32, "MY_" + "AK" + "IA" + "IOSFODNN7EXAMPLE_KEY",
+    "Acme_dapi_connector_2026/1.0",
 ]
 
 
@@ -366,6 +375,32 @@ def test_a_placeholder_does_not_hide_the_secret_after_it() -> None:
         assert file_checks.secret_in(text) == name
 
 
+# The shapes that are known by how the token starts: no label, no "://" and no "-----" before it
+GLUED = [n for n in SECRETS if not n.startswith(("labelled", "url", "private"))]
+
+
+@pytest.mark.parametrize("name", GLUED)
+def test_a_token_is_found_when_something_is_glued_to_it(name: str) -> None:
+    """#564: "KEY_<token>" was stored as typed, and went into a package."""
+    secret = SECRETS[name].replace("a1B2" * 7, "a1B2" * 12)  # as long as a real one
+    for before, after in (
+        ("KEY_", ""), ("Acme_", "/1.0"), ("token", ""), ("TOKEN", ""), ("v2", ""),
+        ("\u30ad\u30fc", ""), ("", "_old"), ("", "\u3067\u3059"), ("my_token_", "_2026"),
+    ):
+        text = f"Use {before}{secret}{after} here"
+        assert file_checks.secret_in(text) == name, (before, after)
+        assert file_checks.kinds_in(text) == [name]
+        left = file_checks.without_secrets(text)
+        assert left is not None and left.startswith(f"Use {before}{file_checks.TAKEN_OUT}")
+        assert left.endswith(" here") and secret[-6:] not in left
+
+
+def test_a_name_that_ends_like_a_token_starts_does_not_hide_the_token_after_it() -> None:
+    real = "sk-" + "ant-" + "a1B2" * 12
+    for before in ("my_sk-with-your-long-name-", "task-with-your-long-name-", "sk-your-key-or-"):
+        assert file_checks.secret_in(before + real) == "openai_or_anthropic_key"
+
+
 def test_a_secret_is_found_wherever_it_is_in_a_long_text() -> None:
     edge = file_checks._SEARCH_CHARS
     for name, secret in SECRETS.items():
@@ -377,6 +412,8 @@ def test_a_secret_is_found_wherever_it_is_in_a_long_text() -> None:
     "a", "eyJ", "-eyJ", ".eyJaaaaaaaaaa", "sk-", "dapi", "0", "a://", "a://b:", "password",
     "password=", "-----BEGIN ", "-----BEGIN " + "PRIVATE KEY-----.", "ghp_a", " ",
     "password: xx1xxxxx ", "dapi" + "0" * 24 + " ", "token=", "bearer ", "token: a1a1-", "secret",
+    "a" * 9 + "eyJ", "eyJaaaaaaaaaa.eyJaaaaaaaaaa.", "ask-", "task-ant-a", "sk-" + "-" * 30,
+    "aghp_", "github_pat_", "agithub_pat_", "AKIA", "AKIAA",
 ], ids=lambda piece: piece[:16].strip() or "space")
 def test_looking_for_secrets_takes_time_in_step_with_the_size(piece: str) -> None:
     """Hostile text cannot make it slow: ten times the text, never a hundred times the time."""

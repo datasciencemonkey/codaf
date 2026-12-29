@@ -28,7 +28,11 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from codaf.security.secret_patterns import SECRET_PATTERNS
+from codaf.security.secret_patterns import (
+    DATABRICKS_OAUTH_SECRET,
+    SECRET_PATTERNS,
+    SIGNED_TOKEN,
+)
 from codaf.source_tree.tree import EvidenceTreeError, _git
 from codaf.validation.gateway import TemporaryFailure
 
@@ -236,10 +240,8 @@ _NOT_FOR_A_REQUEST = "".join(
 # start where the run of its letters does.
 SECRET_SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
     *SECRET_PATTERNS,
-    ("databricks_oauth_secret", re.compile(r"\bdose[0-9a-fA-F]{24,}\b")),
-    ("signed_token", re.compile(
-        r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
-    )),
+    ("databricks_oauth_secret", DATABRICKS_OAUTH_SECRET),
+    ("signed_token", SIGNED_TOKEN),
     ("url_password", re.compile(
         r"[A-Za-z0-9]://[^\s:/@]{0,100}:(?P<value>[^\s/@]{6,200})@"
     )),
@@ -330,6 +332,8 @@ def without_secrets(text: str | None) -> str | None:
                 continue
             labelled = "value" in pattern.groupindex
             start, end = match.span("value" if labelled else 0)
+            if name == "signed_token":  # the pattern takes in what is glued before it
+                start = text.index("eyJ", start)
             if name == "private_key_pem":  # the pattern is only its first line
                 last = _END_OF_KEY.search(text, end)
                 end = last.end() if last else len(text)
