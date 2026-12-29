@@ -285,9 +285,10 @@ async def test_confirm_stores_all_or_nothing(
     monkeypatch.undo()
     assert await _dump(db_conn) == before
     assert await store.read(db_conn, vid, owner=OWNER) == card
-    # A name that another validation has
-    await record.create_validation(
+    # A name that another validation of this type has
+    other = await record.create_validation(
         db_conn, partner_name="Acme", product_name="Taken", launched_by=OWNER)
+    await record.confirm_track(db_conn, other, "connected_isv", owner=OWNER)
     taken = await _fill(db_conn, vid, Card(product_name="Taken"))
     before = await _dump(db_conn)
     await _refused("validation_exists", store.confirm(db_conn, vid, taken.digest, owner=OWNER))
@@ -308,6 +309,65 @@ async def test_confirm_twice_is_one_plan(db_conn: Conn) -> None:
     # An answer that changed elsewhere since: the old card is no longer what is stored
     await record.set_fact(db_conn, vid, "uses_genie", True, owner=OWNER)
     await _refused("card_changed", store.confirm(db_conn, vid, card.digest, owner=OWNER))
+
+
+async def test_each_accept_ends_the_talk(db_conn: Conn) -> None:
+    vid = await _new(db_conn)
+    await _press(db_conn, vid, _filled())
+    stored = await _facts(db_conn, vid)
+    for again in ("start", "start", "edit"):
+        if again == "start":
+            assert (await store.start(db_conn, vid, owner=OWNER)).state == "talking"
+        else:
+            await _fill(db_conn, vid, Card())
+        await _press(db_conn, vid)
+        assert not await _press(db_conn, vid)
+        now = await store.read(db_conn, vid, owner=OWNER)
+        assert (now.state, now.plan_number, now.changes) == ("confirmed", 1, ())
+    assert await _facts(db_conn, vid) == stored
+
+
+@pytest.mark.parametrize(("name", "track", "taken"), [
+    ("New", "mcpm", False), ("Old", "connected_isv", False), ("New", "connected_isv", True)])
+async def test_a_new_name_with_a_new_type_is_compared_as_a_pair(
+    db_conn: Conn, name: str, track: str, taken: bool
+) -> None:
+    """The other validation has the new name with the old type, the old name with the new type, or
+    just what this one wants to be."""
+    other, vid = [await record.create_validation(
+        db_conn, partner_name="Acme", product_name=n, launched_by=OWNER) for n in (name, "Mine")]
+    await record.confirm_track(db_conn, other, track, owner=OWNER)
+    await record.confirm_track(db_conn, vid, "mcpm", owner=OWNER)
+    if name == "Old":
+        await _press(db_conn, vid, Card(description="It syncs", product_name="Old"))
+    card = await _fill(db_conn, vid, _filled(product_name="New"))
+    before = await _dump(db_conn)
+    if taken:
+        await _refused("validation_exists", store.confirm(db_conn, vid, card.digest, owner=OWNER))
+        assert await _dump(db_conn) == before
+        return
+    assert await store.confirm(db_conn, vid, card.digest, owner=OWNER)
+    now = (await record.get_validation(db_conn, vid, owner=OWNER)).validation
+    assert (now["product_name"], now["track"]) == ("New", "connected_isv")
+
+
+async def test_a_name_with_a_token_is_not_replaced_by_the_mask(db_conn: Conn) -> None:
+    vid = await record.create_validation(
+        db_conn, partner_name="Acme", product_name=f"Sync {TOKEN}", launched_by=OWNER)
+    card = await _fill(db_conn, vid, _filled())
+    assert card.talk.draft.product_name == f"Sync {GONE}"
+    before = await _dump(db_conn)
+    with pytest.raises(package.SecretFound) as refused:
+        await store.confirm(db_conn, vid, card.digest, owner=OWNER)
+    assert refused.value.code == "secret_found" and "dapi" not in refused.value.words
+    assert refused.value.words.startswith("The name of the product has what looks like ")
+    assert await _dump(db_conn) == before
+    # And one that is typed on the card
+    typed = await _fill(db_conn, vid, Card(product_name=f"Other {TOKEN}"))
+    await _refused("secret_found", store.confirm(db_conn, vid, typed.digest, owner=OWNER))
+    assert await _press(db_conn, vid, Card(product_name="Sync"))
+    now = await record.get_validation(db_conn, vid, owner=OWNER)
+    assert now.validation["product_name"] == "Sync"
 
 
 @pytest.mark.parametrize("talked", [False, True])

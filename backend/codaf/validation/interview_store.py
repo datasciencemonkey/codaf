@@ -27,7 +27,7 @@ from psycopg.types.json import Jsonb
 from codaf.db.pool import DbTarget
 from codaf.validation import plan_number, record
 from codaf.validation.checklist import Checklist, current_version, load_checklist
-from codaf.validation.file_checks import without_secrets
+from codaf.validation.file_checks import TAKEN_OUT, secret_in, without_secrets
 from codaf.validation.interview import (
     Answer,
     Asked,
@@ -438,8 +438,11 @@ async def confirm(
     async with record._tx(db) as conn:
         found = await _open(conn, validation_id, owner)
         now, interview, row = found.now, found.interview, found.row
-        if row is not None and digest == row["confirmed_digest"] and row["base"] == _base(now) and (
-            digest != interview.digest or not interview.changes
+        # After "start" or an edit the same card is a new press, which ends the talk
+        if (
+            row is not None and row["state"] == "confirmed" and row["base"] == _base(now)
+            and digest == row["confirmed_digest"]
+            and (digest != interview.digest or not interview.changes)
         ):
             return False  # it is stored. The card can look different since, as it says where from
         if digest != interview.digest:
@@ -447,16 +450,19 @@ async def confirm(
         draft, said = interview.talk.draft, now.validation
         if interview.summary.missing or draft.description is None or draft.track is None:
             raise RecordError("draft_incomplete")
+        _refuse_a_masked_name(draft, said)
         if not now.is_open and new_check:
             await record.open_resubmit(conn, validation_id, owner=owner)
         names = draft.partner_name or "", draft.product_name or ""
-        if names != (said["partner_name"], said["product_name"]):
+        renamed = names != (said["partner_name"], said["product_name"])
+        if renamed and draft.track == said["track"]:
             await record.set_names(conn, validation_id, *names, owner=owner)
         # Before the type, which ends the look for a proposal of one that this starts
         if draft.description != said["expectations"]:
             await record.confirm_expectations(
                 conn, validation_id, draft.description, owner=owner)
-        await record.confirm_track(conn, validation_id, draft.track, owner=owner)
+        await record.confirm_track(
+            conn, validation_id, draft.track, names=names if renamed else None, owner=owner)
         await _store_answers(conn, validation_id, interview, now, owner)
         if draft.user_agent and draft.user_agent != said["user_agent_product"]:
             await record.set_user_agent(conn, validation_id, draft.user_agent, owner=owner)
@@ -466,6 +472,18 @@ async def confirm(
             tip=draft.tip, confirmed_at=datetime.now(UTC), confirmed_digest=digest)
         await plan_number.first_plan(conn, validation_id)
         return True
+
+
+def _refuse_a_masked_name(draft: Draft, said: Row) -> None:
+    """The words that stand for a token are no name. The package refuses the token too."""
+    from codaf.validation.package import SecretFound  # it imports this module
+
+    for column, what in (("partner_name", "partner"), ("product_name", "product")):
+        if TAKEN_OUT in (getattr(draft, column) or ""):
+            if kind := secret_in(said[column]):
+                raise SecretFound(
+                    kind, f"The name of the {what}", "Write the name without it on this card.")
+            raise RecordError("secret_found")
 
 
 async def _store_answers(

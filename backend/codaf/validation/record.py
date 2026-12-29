@@ -1011,13 +1011,21 @@ async def set_told(
 # --- What the partner says --------------------------------------------------------------------
 
 
-async def confirm_track(db: DbTarget, validation_id: str, track: str, *, owner: str) -> str:
+async def confirm_track(
+    db: DbTarget, validation_id: str, track: str, *, names: tuple[str, str] | None = None,
+    owner: str,
+) -> str:
     """Confirm the partner type, and return the open cycle, which uses that type's checklist.
 
     Before anything was observed the open cycle just switches checklist. After that a change closes
     it and opens a new one, so no answer is ever judged against another checklist. Going back to an
     earlier type brings back what was found for it (``_bring_back``).
+
+    ``names``: the partner's and the product's, if they change with the type. One product has one
+    validation per type, so only the final names and type may be compared with the others.
     """
+    if names is not None:
+        names = _text("partner_name", names[0], 80), _text("product_name", names[1], 120)
     try:
         checklist, sha256 = load_checklist(track, current_version(track))
     except LookupError:
@@ -1029,9 +1037,10 @@ async def confirm_track(db: DbTarget, validation_id: str, track: str, *, owner: 
             if validation["track"] == track:
                 return cycle_id
             await conn.execute(
-                "UPDATE codaf.validations SET track = %s, track_confirmed_at = NOW()"
-                " WHERE validation_id = %s",
-                (track, validation_id),
+                "UPDATE codaf.validations SET track = %s, track_confirmed_at = NOW(),"
+                " partner_name = %s, product_name = %s WHERE validation_id = %s",
+                (track, *(names or (validation["partner_name"], validation["product_name"])),
+                 validation_id),
             )
             observed = await _one(
                 conn,
