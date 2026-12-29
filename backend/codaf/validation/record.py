@@ -610,15 +610,21 @@ async def _carry_answers(
             evidence["asked_with"] = compared.asked_the_same(
                 asked, compared.asked_with(before, source, subject),
                 compared.asked_with(after, source, copy))
-        await conn.execute(
-            "INSERT INTO codaf.validation_observations (observation_key, cycle_id, team_id,"
-            " launched_by, factory_id, item_id, source, subject, observation, work_id, evidence,"
-            " observed_at) SELECT %s, %s, team_id, launched_by, factory_id, item_id, source, %s,"
-            " observation, work_id, %s, observed_at FROM codaf.validation_observations"
-            " WHERE observation_id = %s",
-            (f"{after.cycle['cycle_id']}:{o['observation_id']}", after.cycle["cycle_id"], copy,
-             Jsonb(evidence), o["observation_id"]),
-        )
+        await _copy_answer(conn, o, after.cycle["cycle_id"], copy, evidence)
+
+
+async def _copy_answer(
+    conn: psycopg.AsyncConnection, answer: Row, cycle_id: str, subject: str, evidence: Row
+) -> None:
+    await conn.execute(
+        "INSERT INTO codaf.validation_observations (observation_key, cycle_id, team_id,"
+        " launched_by, factory_id, item_id, source, subject, observation, work_id, evidence,"
+        " observed_at) SELECT %s, %s, team_id, launched_by, factory_id, item_id, source, %s,"
+        " observation, work_id, %s, observed_at FROM codaf.validation_observations"
+        " WHERE observation_id = %s",
+        (f"{cycle_id}:{answer['observation_id']}", cycle_id, subject, Jsonb(evidence),
+         answer["observation_id"]),
+    )
 
 
 async def _ask_everything_again(conn: psycopg.AsyncConnection, cycle_id: str) -> None:
@@ -662,6 +668,30 @@ async def _bring_back(
     await _carry_answers(conn, before, after, unchanged=False)
     if old["checklist"] != after.cycle["checklist"]:
         await _ask_everything_again(conn, cycle_id)
+
+
+async def _bring_back_code(conn: psycopg.AsyncConnection, validation: Row) -> None:
+    """The open check reads a commit that an earlier check read too: what that one found counts
+    again, also if it went on to other code before it ended. Otherwise two changes of the code and
+    a review that fails would clear what spoke against an item. It is all asked again. Call it as
+    soon as the commit is stored."""
+    now = (await _snapshots(conn, [validation], evidence=False))[0]
+    commit = now.cycle["commit_sha"]
+    here = {o["item_id"] for o in now.observations if o["source"] == "repo"
+            and o["subject"] == commit and o["observation"] != "unusable"}
+    for o in await _all(
+        conn,
+        "SELECT DISTINCT ON (o.item_id) o.*, c.number FROM codaf.validation_observations o"
+        " JOIN codaf.validation_cycles c USING (cycle_id) WHERE c.validation_id = %s"
+        " AND c.cycle_id <> %s AND o.source = 'repo' AND o.subject = %s"
+        " AND o.observation <> 'unusable' AND o.item_id = ANY(%s)"
+        " ORDER BY o.item_id, o.observation_id DESC",
+        validation["validation_id"], now.cycle["cycle_id"], commit,
+        [r.item.id for r in now.results if r.item.id not in here],
+    ):
+        await _copy_answer(conn, o, now.cycle["cycle_id"], commit, {
+            "from_check": o["number"], **o["evidence"],
+            "code_of": _code_of(now.cycle, now.files), "ask_again": True})
 
 
 def _code_of(cycle: Row, files: Sequence[Row]) -> str | None:
@@ -951,7 +981,7 @@ async def set_source(
     if commit_sha is not None and re.fullmatch(r"[0-9a-f]{40}", commit_sha) is None:
         raise RecordError("bad_commit")
     async with _tx(db) as conn:
-        _, cycle = await _lock_open(conn, validation_id, owner)
+        validation, cycle = await _lock_open(conn, validation_id, owner)
         cycle_id = cycle["cycle_id"]
         if (repo, file_id) == (cycle["repo"], cycle["source_file_id"]) and commit_sha in (
             None, cycle["commit_sha"]
@@ -970,6 +1000,8 @@ async def set_source(
             (repo, commit_sha, file_id, cycle_id),
         )
         await _cancel(conn, cycle_id, kinds=("repo_review",))
+        if commit_sha is not None:
+            await _bring_back_code(conn, validation)
         await create_work_for(conn, "source_set", cycle_id=cycle_id)
         return True
 
@@ -2127,7 +2159,7 @@ async def resolve_commit(db: DbTarget, work_id: str, commit_sha: str) -> str | N
         )
         if work is None:
             raise RecordError("not_found")
-        _, cycle = await _lock_cycle(conn, work["cycle_id"], _RUNNER)
+        validation, cycle = await _lock_cycle(conn, work["cycle_id"], _RUNNER)
         work = await _one(
             conn, "SELECT input FROM codaf.validation_work WHERE work_id = %s", work_id
         )
@@ -2141,6 +2173,7 @@ async def resolve_commit(db: DbTarget, work_id: str, commit_sha: str) -> str | N
             "UPDATE codaf.validation_cycles SET commit_sha = %s WHERE cycle_id = %s",
             (commit_sha, cycle["cycle_id"]),
         )
+        await _bring_back_code(conn, validation)
         # The row now stands for this commit, so asking again while it runs is no second review
         source = _source_input({**cycle, "commit_sha": commit_sha})
         try:

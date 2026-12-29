@@ -522,6 +522,51 @@ async def test_a_demo_with_nothing_confirmed_in_it_is_compared_whenever_the_type
     await world.check()
 
 
+@pytest.mark.parametrize(("between", "named"), [
+    ("nothing", False), ("a new check", False), ("another type", False), ("a new check", True)])
+async def test_going_back_to_earlier_code_brings_back_what_spoke_against_an_item(
+    case: Case, monkeypatch: pytest.MonkeyPatch, between: str, named: bool  # noqa: F811
+) -> None:
+    """In a later check too, and whether or not the new look at it can be made. ``named``: the
+    commit itself is asked for."""
+    item, first = "connected.jdbc.driver", _commit("acme/a")
+    fixed = False
+    world = World(case, monkeypatch, lambda i, what: (
+        "contradicts" if (i, what) == (item, first) and not fixed else "supports"))
+
+    async def code(repo: str) -> None:
+        await record.set_source(
+            case.db, case.vid, repo=repo, commit_sha=_commit(repo) if named else None, owner=OWNER)
+        await world.settle()
+
+    await case.open()
+    await code("acme/a")
+    assert _status(await world.check(), item) == "failed"
+    await code("acme/b")
+    assert _status(await world.check(), item) == "verified"
+    if between == "a new check":
+        await record.open_resubmit(case.db, case.vid, owner=OWNER)
+    elif between == "another type":
+        for track in ("built_on", "connected_isv"):
+            await record.confirm_track(case.db, case.vid, track, owner=OWNER)
+            await world.settle()
+    await world.settle()
+
+    async def fail(item: str, read: str) -> None:
+        raise PermanentFailure("http_400")
+
+    world.during = fail
+    await code("acme/a")
+    now = await case.now()
+    await world.known(now)
+    assert _status(now, item) == "failed"
+    # It is asked again, and the new answer is the one that counts
+    world.during, fixed = None, True
+    await record.request_check(case.db, case.vid, owner=OWNER)
+    await world.settle()
+    assert _status(await case.now(), item) == ("failed" if between == "nothing" else "verified")
+
+
 # --- What was never compared, and what was already answered ---------------------------------------
 
 
