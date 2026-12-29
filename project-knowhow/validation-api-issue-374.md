@@ -3,7 +3,7 @@ description: The validation API (#374). How to connect the parts that answer 503
 ---
 # The validation API (#374)
 
-Code: `backend/codaf/api/validations.py` (routes, views, stage), `api/_validation_signals.py`.
+Code: `backend/codaf/api/validations.py` (routes, views), `validation/next_step.py` (stage), `api/_validation_signals.py`.
 Tests: `tests/test_validation_api_w6.py`.
 
 - **Connecting a route that answers `not_available_yet`:** replace the `raise`, keep the path, the

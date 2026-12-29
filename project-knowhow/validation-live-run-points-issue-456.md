@@ -3,7 +3,7 @@ description: Three small things the live run found (#456) - why a demo that does
 ---
 # What the live run found (#456)
 
-Code: `_not_named` in `backend/codaf/api/validations.py`, `_against` in `backend/codaf/validation/agent_state.py`.
+Code: `_not_named` in `backend/codaf/validation/next_step.py`, `_against` in `backend/codaf/validation/agent_state.py`.
 
 - **A demo that never names the product is a question, never a failure.** `_not_named` compares words that the app has
   already (the points read in a clip), so it costs no model call, and no answer about an item changes. A product can be

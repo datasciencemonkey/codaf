@@ -27,12 +27,7 @@ import httpx2
 import openai
 import pytest
 
-from codaf.api.validations import (
-    _asked_otherwise,
-    _manifest_view,
-    _never_compared,
-    validation_view,
-)
+from codaf.api.validations import _manifest_view, validation_view
 from codaf.validation import (
     compared,
     demo,
@@ -48,6 +43,7 @@ from codaf.validation import (
 from codaf.validation.file_checks import CheckedFile
 from codaf.validation.gateway import PermanentFailure, TemporaryFailure
 from codaf.validation.log_checks import CHECKS
+from codaf.validation.next_step import _asked_otherwise, _never_compared
 from codaf.validation.package import build_manifest
 from codaf.validation.status import FILE_SOURCES, Observation, _answers, evaluate, score
 from test_validation_handlers_w9 import OWNER, Case, case, rig  # noqa: F401 - fixtures

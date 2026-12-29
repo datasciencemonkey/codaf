@@ -4,7 +4,7 @@ description: What spoke against an item earlier (#439) - where the package's `ea
 # Evidence that spoke against an item (#439)
 
 Code: `no_longer_counts` in `backend/codaf/validation/compared.py`, `_earlier_contradictions` in
-`package.py`, `_fix` in `api/validations.py`. Tests: `tests/test_validation_package_w7.py`.
+`package.py`, `_fix` in `validation/next_step.py`. Tests: `tests/test_validation_package_w7.py`.
 
 - **The rule: whatever ever spoke against an item is in the package.** It is under the item while it
   counts, and in `earlier_contradictions` after that, never in both. The list blocks nothing.
