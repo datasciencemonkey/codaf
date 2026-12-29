@@ -474,7 +474,7 @@ def test_a_layout_that_was_approved_can_still_be_made() -> None:
         1: "e04ec2f0f15bf8e6a3c923b40845d980cea6b3d69ee93f26b94109d90953a2e8",
         2: "4a62716df7039eaaaaf59f637ff0cf01026d343d46f9261b21e51051d87d8134",
         3: "9ee9a54a492d92353037687bf168ea7286922c0fe086f6cc3f01c0f06e1f082e",
-        4: "9f22c13b67820055f4875b4a8c9ecf6859d077034e02534b2d32a15071ecabf7"}
+        4: "153bb34916cf3c0a9f651cb679594441ea8c4e1aac30422f204ad9df27f6c05b"}
 
 
 def _no_and_demo(manifest: dict[str, Any]) -> dict[str, Any]:

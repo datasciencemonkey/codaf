@@ -714,6 +714,9 @@ def _lines(parts: Sequence[Row], under: Sequence[Sequence[Row]]) -> list[Row]:
     ]
 
 
+_NONE: Final[Row] = _line([_t("None.")])
+
+
 class _Digest:
     """The summary's rows, from the manifest and its checklist. They say what there is and where,
     with no score and none of the app's status words, and draw no conclusion from it."""
@@ -950,7 +953,7 @@ class _Digest:
                 rows.append([*self.title(item), _t(": "), *_joined(self.place(e) for e in shown)])
         return _lines(
             [_t("Nothing seen in a demo, in the logs or in the code shows these:")], rows
-        ) or [_line([_t("None.")])]
+        ) or [_NONE]
 
     def left_out(self) -> list[Row]:
         """Where to look for what the partner did not confirm. There are good reasons for that."""
@@ -1094,7 +1097,9 @@ def summary(manifest: Row, terms: Terms, layout: int) -> list[Row]:
     partner wrote or named: it is shown in a box, so that it never reads as the app's words."""
     of_3 = _DigestOf3(manifest, terms)
     digest = _Digest(manifest, terms) if layout < 3 else of_3
-    disputed = digest.disputed()
+    disputed, on_paper = digest.disputed(), digest.on_paper()
+    if layout >= FIRST_WITH_NO_AND_DEMO and on_paper == [_NONE]:
+        on_paper = []  # it made room for the No that the demo seems to speak against (#568)
     rows = [
         ("Questions answered", digest.answered()),
         *([("Open must-haves", digest.open())] if layout < 3 else []),
@@ -1102,7 +1107,7 @@ def summary(manifest: Row, terms: Terms, layout: int) -> list[Row]:
         ("What speaks against an item", digest.against()) if layout < 3 else (
             "What spoke against an item before", of_3.before("It no longer counts:")),
         ("Not compared by the app", digest.not_compared()),
-        ("Only a document or a diagram from the partner", digest.on_paper()),
+        ("Only a document or a diagram from the partner", on_paper),
         ("Looks like a password or a token", digest.not_real()),
         ("Other demo points", digest.left_out()),
         ("The checklist", digest.draft()),
@@ -1331,8 +1336,9 @@ def _layout_3(manifest: Row, terms: Terms, layout: int = 3) -> dict[str, str]:
 
 
 def _layout_4(manifest: Row, terms: Terms) -> dict[str, str]:
-    """The third, with each No that the demo seems to speak against (#568). Only a manifest for this
-    layout says so (``facts``), so the third is what it was."""
+    """The third, with each No that the demo seems to speak against (#568), and without the row
+    about documents when it only says "None". Only a manifest for this layout names such a No
+    (``facts``), so the third is what it was."""
     return _layout_3(manifest, terms, 4)
 
 
