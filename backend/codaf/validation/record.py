@@ -34,7 +34,7 @@ from codaf.github.public_repo import repo_slug
 from codaf.validation import compared
 from codaf.validation.checklist import Checklist, Item, current_version, load_checklist, load_ref
 from codaf.validation.compared import FILE_SOURCE as FILE_SOURCE
-from codaf.validation.file_checks import CLIP_ENDINGS, MAX_DEMO_SECONDS
+from codaf.validation.file_checks import CLIP_ENDINGS, MAX_DEMO_SECONDS, kinds_in
 from codaf.validation.status import Basis, ItemResult, Observation, can_send, evaluate, score
 
 Row = dict[str, Any]
@@ -319,6 +319,19 @@ async def is_outbox(db: DbTarget, volume: str) -> bool:
         return await _one(
             conn, "SELECT 1 AS yes FROM codaf.validation_volume_roles"
             " WHERE volume = %s AND role = 'outbox'", parse_volume(volume),
+        ) is not None
+
+
+async def is_private(db: DbTarget, volume: str) -> bool:
+    """An upload went there, or was about to, or the settings already name it for uploads. Until
+    then ``volumes.check_private`` looks at what the volume holds (#484)."""
+    path = parse_volume(volume)
+    async with acquire_connection(db) as conn:
+        return await _one(
+            conn, "SELECT 1 AS yes FROM codaf.validation_volume_roles"
+            " WHERE volume = %s AND role = 'private' UNION ALL"
+            " SELECT 1 FROM codaf.validation_settings WHERE id = 1 AND private_volume = %s",
+            path, path,
         ) is not None
 
 
@@ -1188,6 +1201,84 @@ def was_answered(point: Row) -> bool | None:
     if point["state"] == "dismissed" and point["source"] == "demo" and not point["reader_title"]:
         return None
     return True
+
+
+def clip_withdrawn(point: Row, files: Sequence[Row]) -> bool | None:
+    """The clip of a point was withdrawn. A point of the reader's always had one. None: a time
+    without a clip, which can be from before the withdrawn clips of earlier checks were kept."""
+    if point["file_id"] is not None:
+        return any(f["file_id"] == point["file_id"] and f["state"] == "removed" for f in files)
+    if point["withdrawn_file_id"] is not None or point["source"] == "demo":
+        return True
+    return None if point["start_s"] is not None else False
+
+
+def need_own_look(points: Sequence[Row]) -> set[str]:
+    """Those still to be answered where the reader wrote down what looks like a password or a token
+    (#510), there or at the same second of the clip. They are never confirmed with others."""
+    waiting = [p for p in points if p["state"] == "proposed"]
+
+    def place(point: Row) -> tuple[str | None, int | None]:
+        return point["file_id"], None if point["start_s"] is None else int(point["start_s"])
+
+    clips = {p["file_id"] for p in waiting}
+    seen = [
+        p for p in points if p["file_id"] in clips and any(
+            kinds_in(p[k] or "")
+            for k in ("title", "detail", "evidence_text", "reader_title", "reader_detail"))
+    ]
+    ids = {p["point_id"] for p in seen}
+    places = {place(p) for p in seen if p["start_s"] is not None}
+    return {p["point_id"] for p in waiting if p["point_id"] in ids or place(p) in places}
+
+
+async def answer_points(
+    db: DbTarget,
+    validation_id: str,
+    *,
+    point_ids: Sequence[str],
+    state: Literal["confirmed", "proposed"],
+    owner: str,
+) -> None:
+    """Confirm the points that were on the owner's screen as they stand, all of them or none; or
+    take that back (``proposed``), for those of them that nobody has answered otherwise since.
+
+    One that was answered meanwhile, or is gone, refuses the whole change: a "no" from another tab
+    stays, and the owner looks at what there is now.
+    """
+    async with _tx(db) as conn:
+        _, cycle = await _lock_open(conn, validation_id, owner)
+        points = await _all(
+            conn, "SELECT * FROM codaf.validation_points WHERE cycle_id = %s", cycle["cycle_id"])
+        files = await _all(
+            conn, "SELECT file_id, state FROM codaf.validation_files WHERE cycle_id = %s",
+            cycle["cycle_id"])
+        # Never of a removed clip: nobody is asked about those
+        named = [p for p in points if p["point_id"] in set(point_ids)
+                 and clip_withdrawn(p, files) is False]
+        if state == "confirmed":
+            if len(named) != len(set(point_ids)) or any(p["state"] != "proposed" for p in named):
+                raise RecordError("points_changed")
+            if need_own_look(points) & set(point_ids):
+                raise RecordError("point_needs_look")
+            change = "reader_title = title, reader_detail = detail"
+        else:
+            named = [p for p in named if p["source"] == "demo" and p["state"] == "confirmed"
+                     and was_edited(p) is False]
+            if not named:
+                raise RecordError("points_changed")
+            change = "reader_title = NULL, reader_detail = NULL"
+        await conn.execute(
+            f"UPDATE codaf.validation_points SET state = %s, {change}, never_answered = FALSE"  # noqa: S608
+            " WHERE point_id = ANY(%s)",
+            (state, [p["point_id"] for p in named]),
+        )
+        for file_id in dict.fromkeys(p["file_id"] for p in named):
+            if state == "confirmed":
+                await create_work_for(
+                    conn, "points_confirmed", cycle_id=cycle["cycle_id"], file_id=file_id)
+            else:  # it is compared once all of the clip is answered
+                await _cancel(conn, cycle["cycle_id"], kinds=["match_evidence"], file_id=file_id)
 
 
 async def update_point(

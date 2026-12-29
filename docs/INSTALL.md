@@ -53,7 +53,7 @@ The app acts as you when it answers you. It requests these permissions, listed u
 | --- | --- |
 | `ai-gateway` | Runs the agent's models and reaches Genie One through Unity Gateway |
 | `genie` | Asks Genie One your questions |
-| `files` | Stores your files in your private volume, plays them back, and writes the package to your outbox |
+| `files` | Stores your files in your private volume, plays them back, writes the package to your outbox, and gives you a copy of it to download |
 | `sql` | Searches your logs for your product's User-Agent. For OpenSharing, also reads your shares, recipients and grants from `system.information_schema`. Both on a SQL warehouse that is already running |
 | `sandbox` | Not used by the validation app. There for developer mode |
 | `workspace.workspace` | Not used by the validation app. There for developer mode |
@@ -128,10 +128,14 @@ your partner type at the start, and the app lists what to record before you make
    looks at everything that is not settled.
 5. **Review and send.** You read exactly what the package holds and approve it. Only then does the
    app write it to your outbox. If anything changes after that, it asks you to approve again.
-6. **Tell Databricks.** The package is in your own workspace, and the app does not tell Databricks.
-   The page shows its full path and a short message to copy. Send it to your Databricks partner
-   contact, often your partner engineer, and agree how they get the package. Then press **I told
-   them**, and the app stops reminding you. That is only your own note, and you can take it back.
+6. **Hand it to Databricks.** The package is in your own workspace, and the app does not tell
+   Databricks. Press **Download the package**. You get the file that you approved: if the one in
+   your outbox was changed since, the app refuses and says so. Give it to your Databricks partner
+   contact, often your partner engineer, with the message on the page. The message has the file's
+   fingerprint (SHA-256) and the command that checks it: `shasum -a 256 validation-package.zip` on
+   a Mac or Linux, `Get-FileHash validation-package.zip` in PowerShell on Windows. Then press
+   **I told them**, and the app stops reminding you. That is only your own note, and you can take
+   it back.
 
 Checks run in the background, so you can close the page. They use your Databricks sign-in: if it
 expires, they pause until you open the app again. A log search with no rows yet looks again every

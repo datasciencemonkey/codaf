@@ -26,33 +26,34 @@ export interface Questions {
 /** How many are asked at a time. */
 export const GROUP = 3;
 
+/**
+ * Not a bare word that other things have too (#532): "User-Agent" is no agent, and a page "loads". When in doubt a question has no
+ * word here and is asked: "is a data catalog" can be about Unity Catalog, and a guardrail or data quality about another product.
+ */
 const WORDS: Readonly<Record<string, RegExp>> = {
-  uses_sql: /\b(?:sql|quer(?:y|ies)|warehouse)\b/i,
-  uses_api: /\b(?:apis?|sdk|cli)\b/i,
+  uses_sql: /\b(?:(?<!azure )sql(?! server| database)|serverless warehouse|(?:runs?|sends?|executes?) (?:[\w-]+ ){0,2}quer(?:y|ies))\b/i,
+  uses_api: /\b(?:apis?(?![ -](?:keys?|tokens?|secrets?)\b)|sdk|cli)\b/i,
   uses_jdbc: /\bjdbc\b/i,
   uses_lakebase: /\blakebase\b/i,
   uses_iceberg: /\biceberg\b/i,
-  is_embedded: /\bembed(?:s|ded)?\b/i,
+  is_embedded: /\b(?:embed(?:s|ded)? (?:[\w-]+ ){0,2}(?:in|into|inside|within) (?:another|other|a partner)|embeds (?:another|other|a partner))\b/i,
   has_users: /\b(?:signs? in|signed in|log(?:s|ged)? in|single sign-on)\b/i,
   runs_unattended: /\b(?:service principal|unattended|on a schedule|scheduled|overnight)\b/i,
   touches_data: /\b(?:tables?|catalogs?|schemas?)\b/i,
-  writes_data: /\b(?:writes?|loads?|ingests?|copy into)\b/i,
-  stages_files: /\b(?:stag(?:es?|ing)|staged files?)\b/i,
-  has_connector_list: /\b(?:connector (?:list|gallery|page)|data sources?)\b/i,
+  writes_data: /\b(?:(?:writes?|loads?|ingests?) (?:[\w-]+ ){0,5}(?:to|into) (?:[\w-]+ ){0,3}(?:databricks|unity catalog|delta|lakehouse|(?:managed )?tables?|volumes?)|copy into)\b/i,
+  stages_files: /\b(?:stag(?:es?|ing) (?:[\w-]+ ){0,2}files?|staged files?|staging (?:volume|location|area))\b/i,
+  has_connector_list: /\b(?:connector (?:list|gallery|page)|(?:chooses?|picks?|selects?) a data source)\b/i,
   uses_genie: /\bgenie\b/i,
   uses_genie_one: /\bgenie one\b/i,
-  is_agent: /\b(?:ai agent|agent|chatbot|assistant)\b/i,
-  is_guardrail: /\bguardrails?\b/i,
-  is_bi: /\b(?:bi tool|dashboards?|charts?|visuali[sz]ations?)\b/i,
-  runs_python: /\bpython\b/i,
+  is_agent: /\b(?:ai agent|chatbot)\b/i,
+  is_bi: /\b(?:builds?|creates?|draws?|publish(?:es)?) (?:[\w-]+ ){0,2}(?:dashboards?|charts?|visuali[sz]ations?)\b/i,
+  runs_python: /\b(?:runs?|executes?|submits?) (?:(?!on |in |with )[\w'’-]+ ){0,3}python (?:code|notebooks?|udfs?)\b/i,
   uses_metric_views: /\bmetric views?\b/i,
-  is_transform: /\b(?:transforms?|transformations?|cleans?)\b/i,
+  is_transform: /\b(?:transforms?|transformations?|cleans?(?! up))\b/i,
   is_reverse_etl: /\breverse etl\b/i,
   is_orchestrator: /\b(?:orchestrat\w+|starts? jobs?|runs? jobs?)\b/i,
-  is_catalog: /\b(?:lineage|data catalog)\b/i,
-  is_observability: /\b(?:observability|data quality|cost monitoring)\b/i,
-  is_data_security: /\b(?:row filters?|column masks?|access polic(?:y|ies))\b/i,
-  is_data_privacy: /\b(?:encrypts?|encryption|tokeni[sz]\w*)\b/i,
+  is_data_security: /\b(?:manages?|sets?|creates?) (?:[\w-]+ ){0,3}(?:row filters?|column masks?|access polic(?:y|ies))\b/i,
+  is_data_privacy: /\b(?:(?:encrypts?|tokeni[sz]es?) (?:[\w-]+ ){0,3}(?:columns?|fields?|values?)|(?:column|field|data) (?:encryption|tokeni[sz]ation))\b/i,
   embeds_sharing: /\b(?:opensharing|delta sharing)\b/i,
 };
 
@@ -96,7 +97,7 @@ export const becauseOf = ({ word, at }: Omit<Mentioned, "fact">) => `“${word}�
 export function mention(factId: string, view: ValidationView): Omit<Mentioned, "fact"> | null {
   const word = Object.hasOwn(WORDS, factId) ? WORDS[factId] : null;
   if (!word) return null;
-  const shown = view.points.filter((p) => p.state === "confirmed").map((p) => ({ at: p.start_s, word: said(word, [p.title, p.detail, p.evidence_text]) }));
+  const shown = view.points.filter((p) => p.state === "confirmed" && !p.clip_withdrawn).map((p) => ({ at: p.start_s, word: said(word, [p.title, p.detail, p.evidence_text]) }));
   const told = said(word, [view.expectations]);
   // One "no" anywhere is enough to ask
   if (told === "" || shown.some((s) => s.word === "")) return null;

@@ -6,6 +6,7 @@ Source code never leaves.
 
 * Only this module writes to the outbox, and only the owner's request may call it. No agent tool
   and no background handler may import it; ``tests/test_validation_package_w7.py`` asserts that.
+* ``read_sent`` gives the partner their own copy of what was sent, and only if it is still that.
 * Nothing the caller says about the contents is believed. ``approve`` and ``send`` each work out
   the files, ``can_send`` and the manifest again from the record.
 
@@ -57,7 +58,12 @@ from codaf.validation.file_checks import (
     kinds_in,
     secret_in,
 )
-from codaf.validation.gateway import AuthExpired, GatewayError, PermanentFailure
+from codaf.validation.gateway import (
+    AuthExpired,
+    GatewayError,
+    PermanentFailure,
+    TemporaryFailure,
+)
 from codaf.validation.record import HeldForPackage, RecordError, Row, Snapshot, parse_volume
 from codaf.validation.status import FILE_SOURCES
 
@@ -68,6 +74,9 @@ SHAREABLE_KINDS = frozenset({"demo", "diagram", "other"})
 MAX_NAME = 80
 MAX_FILE_BYTES = 24_000_000  # the largest upload of a shareable kind
 MAX_PACKAGE_BYTES = 250_000_000  # of files; the zip is built on the app's disk
+# A zip that was sent, when it is read back: the files, and room for the manifest and its pages
+MAX_ZIP_BYTES = MAX_PACKAGE_BYTES + 50_000_000
+READ_SECONDS = 300.0  # for reading it back
 WRITE_SECONDS = 300.0  # the write to the outbox holds the validation's row
 ARRIVAL_SECONDS = 60.0  # a volume may still finish a write after its client is gone
 REMOVE_SECONDS = 20.0  # for one zip, with the validation's row held
@@ -443,7 +452,6 @@ def build_manifest(
     evidence, claims = _evidence(snapshot)
     files = shareable_files(snapshot)
     included = {f["file_id"] for f in files}
-    withdrawn = {f["file_id"] for f in snapshot.files if f["state"] == "removed"}
     # The clips that the confirmed points are from: also one that was withdrawn, or is not known
     spoken_for = {
         record.clip_of(p) for p in snapshot.points
@@ -451,13 +459,7 @@ def build_manifest(
     }
 
     def is_gone(point: Row) -> bool | None:
-        """The clip of a point was withdrawn. A point of the reader's always had one. None: a time
-        without a clip, which can be from before the withdrawn clips of earlier checks were kept."""
-        if point["file_id"] is not None:
-            return point["file_id"] in withdrawn
-        if point["withdrawn_file_id"] is not None or point["source"] == "demo":
-            return True
-        return None if point["start_s"] is not None else False
+        return record.clip_withdrawn(point, snapshot.files)
 
     manifest = {
         "format": "partyfact-package@1",
@@ -965,6 +967,57 @@ async def write_outbox(
     except httpx.HTTPError as error:
         raise volumes._failure(error) from None
     volumes._check_status(response, 200, 201, 204)
+
+
+async def read_sent(
+    path: str,
+    zip_sha256: str,
+    *,
+    host: str,
+    token: str,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> BinaryIO:
+    """A copy of the package that was sent, from its first byte, once all of it has the recorded
+    hash (#515). ``path`` and ``zip_sha256`` come from its ``written`` row, never from a request.
+
+    The copy is what was compared, so what is in the volume may change after that. It has no name
+    on disk and is gone when it is closed, which is up to the caller. ``package_altered`` if it is
+    another file, ``package_gone`` if there is none.
+    """
+    check_outbox_path(path, parse_volume(path.rpartition("/")[0]))
+    volumes._check_access(host, token)
+    copy = tempfile.TemporaryFile()  # noqa: SIM115 - the caller closes it
+    try:
+        size, digest = 0, hashlib.sha256()
+
+        def keep(chunk: bytes) -> None:
+            digest.update(chunk)
+            copy.write(chunk)
+
+        async with (
+            asyncio.timeout(READ_SECONDS),
+            volumes._client(token, transport) as client,
+            client.stream("GET", volumes._url(host, path)) as response,
+        ):
+            if response.status_code == 404:
+                raise RecordError("package_gone")
+            volumes._check_status(response, 200)
+            async for chunk in response.aiter_bytes(WRITE_CHUNK_BYTES):
+                size += len(chunk)
+                if size > MAX_ZIP_BYTES:
+                    raise RecordError("package_altered")
+                await _in_thread(keep, chunk)
+        if digest.hexdigest() != zip_sha256:
+            raise RecordError("package_altered")
+        copy.seek(0)
+        return copy
+    except BaseException as error:
+        copy.close()
+        if isinstance(error, httpx.HTTPError):
+            raise volumes._failure(error) from None
+        if isinstance(error, TimeoutError):
+            raise TemporaryFailure("timeout") from None
+        raise
 
 
 def leftover_packages(
