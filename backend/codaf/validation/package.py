@@ -204,7 +204,9 @@ def _evidence(snapshot: Snapshot) -> tuple[dict[str, list[Row]], list[Row]]:
 
 
 def _withdrawn(snapshot: Snapshot) -> list[Row]:
-    """Files the partner removed after a reader found that they contradicted an item."""
+    """Files the partner removed after a reader found that they contradicted an item. Not one whose
+    bytes are in this package under any name: ``earlier_contradictions`` links the two (#509)."""
+    here = {f["sha256"] for f in shareable_files(snapshot)}
     against: dict[str, set[str]] = {}
     for o in snapshot.observations:
         if o["source"] in FILE_SOURCES and o["observation"] == "contradicts":
@@ -215,6 +217,7 @@ def _withdrawn(snapshot: Snapshot) -> list[Row]:
          "contradicted": sorted(against[f["file_id"]])}
         for f in snapshot.files
         if f["kind"] in SHAREABLE_KINDS and f["state"] == "removed" and f["file_id"] in against
+        and f["sha256"] not in here
     ]
 
 
@@ -235,8 +238,10 @@ def _earlier_contradictions(snapshot: Snapshot) -> list[Row]:
     for row, why in compared.no_longer_counts(snapshot):
         source, is_file = row["source"], row["source"] in FILE_SOURCES
         named = is_file and row["file_kind"] in SHAREABLE_KINDS
-        # A new check has a copy of each file, and the copy is what this package holds
-        copy = here.get(row["file_sha256"]) if row["check"] != snapshot.cycle["number"] else None
+        # The same bytes in this package: a new check has a copy of each file, and a removed one can
+        # have been uploaded again, with any name
+        is_other = row["check"] != snapshot.cycle["number"] or row["file_state"] == "removed"
+        copy = here.get(row["file_sha256"]) if is_other else None
         subject = "" if source == "log" else row["subject"]  # two searches are the same logs
         entry = grouped.setdefault((row["check"], source, subject, why), {
             "check": row["check"],

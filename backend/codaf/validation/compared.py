@@ -65,6 +65,7 @@ _UNREACHABLE = "The service that reads it could not be reached."
 _NOT_YET = "It was not compared yet."
 # Why a contradiction no longer counts. The partner and Databricks both read these
 _REMOVED = "The file was removed."
+_UPLOADED_AGAIN = "The file was removed, and the same file was uploaded again."
 _REWORDED = (
     "It was compared again after the description or a moment was changed, and the answer was"
     " another one."
@@ -435,7 +436,7 @@ def _replaced(now: Snapshot, row: Row, later: Row | None) -> str | None:
     about the same evidence that came next in the same check."""
     source = row["source"]
     if source in FILE_SOURCE.values() and row["file_state"] != "checked":
-        return _REMOVED
+        return _removed(now, row["file_sha256"])
     if later is not None:
         if source == "log":
             return _LATER_LOGS if later["evidence"].get("row_count") != 0 else _QUIET_LOGS
@@ -454,6 +455,16 @@ def _replaced(now: Snapshot, row: Row, later: Row | None) -> str | None:
     # Changed and changed back can leave no check of the other type behind, only this date
     confirmed = now.validation["track_confirmed_at"]
     return _OTHER_TYPE if confirmed and confirmed >= row["closed_at"] else _NEXT_CHECK
+
+
+def _removed(now: Snapshot, sha256: str | None) -> str:
+    """Why a removed file does not count. Its name is no proof that it is gone: the same bytes can
+    be here under another one (#509)."""
+    same = [f["state"] for f in now.files if f["sha256"] == sha256 and f["kind"] in FILE_SOURCE]
+    if "checked" not in same:
+        return _REMOVED
+    times = same.count("removed")
+    return _UPLOADED_AGAIN + (f" In this check it was removed {times} times." if times > 1 else "")
 
 
 def log_can_tell(now: Snapshot, item_id: str) -> bool:
