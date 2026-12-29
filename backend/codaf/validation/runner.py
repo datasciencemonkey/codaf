@@ -87,8 +87,9 @@ LOCK_ANSWER_SECONDS = 10.0
 # A date the database says is not quite due yet must not be asked about in a tight loop
 MIN_TIMER_SECONDS = 1.0
 
-# Whether a row's work still counts: its cycle is open and has the checklist the row is about, and
-# the file it reads was not withdrawn
+# Whether a row may start, and write: its cycle is open and has the checklist the row is about, and
+# the file it reads was not withdrawn. ``compared.goes_on`` is the same rule over a snapshot: change
+# both. Which rows count is a narrower question (``compared.still_counts``)
 _LIVE = """(c.sent_at IS NULL AND c.closed_at IS NULL
   AND COALESCE(w.input ->> 'checklist' = c.checklist, w.input ->> 'checklist' IS NULL)
   AND NOT EXISTS (
@@ -274,27 +275,15 @@ async def _alert_on_changes(
     return raised
 
 
-def _still_asked(now: record.Snapshot, work: Row) -> bool:
-    """Whether a row reads something that still counts: not a removed file, or an old source."""
-    given = work["input"]
-    if work["kind"] == "repo_review":
-        source = (now.cycle["repo"], now.cycle["source_file_id"], now.cycle["commit_sha"])
-        return (given.get("repo"), given.get("file_id"), given.get("commit_sha")) == source
-    if work["kind"] == "log_check":
-        return given.get("user_agent") in (None, now.basis.user_agent_product)
-    return given.get("file_id") in now.basis.checked_files
-
-
 def _unsettled_items(now: record.Snapshot) -> set[str]:
     """Items a reader still owes an answer: its newest row waits, or failed before it got there.
 
     A row about something that no longer counts owes nothing: no other row would ever replace it.
     """
-    newest = {(w["kind"], w["input"].get("target")): w for w in now.work}  # oldest first
     answered = {(o["work_id"], o["item_id"]) for o in now.observations}
     return {
         item_id
-        for w in newest.values() if w["state"] in ("waiting", "failed") and _still_asked(now, w)
+        for w in compared.newest_rows(now) if w["state"] in ("waiting", "failed")
         for item_id in w["input"].get("item_ids") or ()
         if (w["work_id"], item_id) not in answered
     }

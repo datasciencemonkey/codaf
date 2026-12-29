@@ -76,12 +76,10 @@ MAY_END = {("User-Agent", "logs"), ("repository", "code"), ("repository", "newes
 # Where one of them says something else today: who, what changed, which row
 DISAGREES = {
     *(("agent", change, row) for change, (_, over) in CHANGES.items() for row in over),
-    # Its items are of another checklist, but it still says that they are owed
-    *(("runner", "checklist", row) for row in WITH_ITEMS),
     # A search without a name does not depend on the name
     *(("step", change, "logs without a name") for change in CHANGES if change != "checklist"),
     # A refused bundle that is still named as the source
-    ("step", "files rejected", "bundle"), ("runner", "files rejected", "bundle"),
+    ("step", "files rejected", "bundle"),
 }
 
 
@@ -327,3 +325,18 @@ async def test_a_commit_that_could_not_be_looked_up_was_a_look(
     await _row(db_conn, vid, "w1", "repo_review", "failed", **{**CODE, "commit_sha": None})
     now = await record.get_validation(db_conn, vid, owner=OWNER)
     assert [w["work_id"] for w in compared.unfinished(now)] == ["w3"]
+
+
+async def test_a_search_without_a_name_is_replaced_by_the_one_for_the_name(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """Both count, and the later one has all items of the first. The alert of a renewal waited for
+    the first one for good."""
+    vid = await _ready(db_conn)
+    await db_conn.execute("DELETE FROM codaf.validation_work")
+    await _row(db_conn, vid, "w1", "log_check", "failed", user_agent=None, item_ids=[FORMAT])
+    now = await record.get_validation(db_conn, vid, owner=OWNER)
+    assert runner._unsettled_items(now) == {FORMAT}
+    await _row(db_conn, vid, "w2", "log_check", "done", user_agent=AGENT, item_ids=[FORMAT])
+    now = await record.get_validation(db_conn, vid, owner=OWNER)
+    assert runner._unsettled_items(now) == set()
