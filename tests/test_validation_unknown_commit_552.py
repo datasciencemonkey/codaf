@@ -7,18 +7,19 @@ code still counts: otherwise the partner sends a package with a problem that eve
 from __future__ import annotations
 
 import hashlib
-import re
 from typing import Any
 
 import pytest
 
 from codaf.api.validations import validation_view
 from codaf.validation import compared, package, record
+from codaf.validation.checklist import load_ref
 from codaf.validation.package import build_manifest
 from test_validation_handlers_w9 import OWNER, Case, case, rig  # noqa: F401 - fixtures
 from test_validation_order_w9 import World, _commit, _status
 
 DRIVER = "connected.jdbc.driver"
+TITLE = next(i.title for i in load_ref("connected_isv@1")[0].items if i.id == DRIVER)
 
 
 class Partner(World):
@@ -33,6 +34,7 @@ class Partner(World):
         await self.case.open()
         await record.confirm_expectations(self.case.db, self.case.vid, "It syncs", owner=OWNER)
         await record.set_user_agent(self.case.db, self.case.vid, "Acme", owner=OWNER)
+        await self.answer(True, "uses_jdbc")
         self.files = {what: await self.upload(kind, what) for kind, what in (
             ("demo", "a demo"), ("diagram", "a diagram"), ("other", "a document"),
             ("repo_bundle", "bundle a"))}
@@ -102,3 +104,101 @@ async def test_a_known_problem_is_not_sent_when_the_newest_commit_cannot_be_look
     with pytest.raises(record.RecordError, match="cannot_send"):
         await partner.send()
     assert _status(now, DRIVER) == "conflict"
+
+
+@pytest.mark.parametrize("between", ["nothing", "a new check", "other types"])
+async def test_only_what_spoke_against_an_item_comes_back(partner: Partner, between: str) -> None:
+    """What the code showed may be gone in the commit that nobody could look up."""
+    await partner.code("acme/a")
+    await partner.code("acme/b")
+    await partner.between(between)
+    partner.no_head = "private_or_missing"
+    await partner.code("ACME/A")  # GitHub takes it for the same repository
+    now = await partner.case.now()
+    assert now.basis.commit_sha == _commit("acme/a")
+    assert [(o["item_id"], o["observation"]) for o in compared.counting(now)
+            if o["source"] == "repo"] == [(DRIVER, "contradicts")]
+
+
+@pytest.mark.parametrize("cleared_in", ["the same check", "a later check"])
+@pytest.mark.parametrize("between", ["nothing", "a new check", "other types"])
+async def test_a_problem_that_a_later_look_at_the_same_commit_cleared_does_not_come_back(
+    partner: Partner, between: str, cleared_in: str
+) -> None:
+    await partner.code("acme/a")
+    if cleared_in == "a later check":
+        await partner.between("a new check")
+    bad, partner.bad = partner.bad, set()
+    # Another description is a reason to ask about the same commit again
+    await record.confirm_expectations(partner.case.db, partner.case.vid, "Other", owner=OWNER)
+    await partner.again()
+    assert _status(await partner.case.now(), DRIVER) == "verified"
+    await partner.code("acme/b")
+    await partner.between(between)
+    partner.bad, partner.no_head = bad, "private_or_missing"
+    await partner.code("acme/a")
+    await partner.again()
+    now = await partner.case.now()
+    assert _status(now, DRIVER) == "verified"
+    assert now.can_send
+
+
+@pytest.mark.parametrize("between", ["nothing", "a new check"])
+@pytest.mark.parametrize("why", ["private_or_missing", "no_head"])
+async def test_the_partner_reads_what_to_do_and_has_a_way_out(
+    partner: Partner, between: str, why: str
+) -> None:
+    await partner.code("acme/a")
+    await partner.code("acme/b")
+    await partner.between(between)
+    partner.no_head = why
+    await record.set_source(partner.case.db, partner.case.vid, repo="acme/a", owner=OWNER)
+
+    async def step() -> Any:
+        await partner.offered()  # and the page has what it asks for
+        return validation_view(await partner.case.now()).next_step
+
+    now = await partner.case.now()
+    assert "still_checking" in now.stops and (await step()).code == "wait_for_checks"
+    await partner.settle()
+    once = await step()
+    assert (once.who, once.code) == ("you", "check_again") and TITLE in once.text
+    assert "could not be read" in once.text and "public" in once.text
+    await partner.again()
+    twice = await step()
+    assert (twice.code, twice.item_id) == ("fix_item", DRIVER)
+    assert "check your latest code" in twice.text and "If it is gone" in twice.text
+    # It stays gone: also a new check has a way out, and other code is one
+    await partner.between("a new check")
+    assert (await step()).code == "check_again"
+    await partner.again()
+    assert (await step()).text == twice.text
+    partner.no_head = None
+    await partner.code("acme/b")
+    await partner.send()
+
+
+async def test_the_newest_commit_decides_once_it_can_be_looked_up(partner: Partner) -> None:
+    await partner.code("acme/a")
+    await partner.code("acme/b")
+    await partner.between("a new check")
+    partner.no_head = "private_or_missing"
+    await partner.code("acme/a")
+    assert _status(await partner.case.now(), DRIVER) == "conflict"
+    partner.no_head, partner.bad = None, set()
+    await partner.again()
+    assert _status(await partner.check(), DRIVER) == "verified"
+    await partner.send()
+
+
+async def test_a_bundle_is_a_file_to_remove(partner: Partner) -> None:
+    await partner.code("bundle a")
+    await partner.code("acme/b")
+    partner.no_head = "no_head"
+    await partner.code("bundle a")
+    await partner.again()
+    step = validation_view(await partner.case.now()).next_step
+    assert step.code == "fix_item" and step.text.startswith("A file you uploaded speaks against")
+    await record.remove_file(
+        partner.case.db, partner.case.vid, partner.files["bundle a"], owner=OWNER)
+    await partner.send()

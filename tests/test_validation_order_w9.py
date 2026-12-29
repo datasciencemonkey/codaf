@@ -173,7 +173,7 @@ class World:
             w["work_id"] for w in now.work if now.is_open and compared.goes_on(now, w["input"])}
         read: list[tuple[str, str, str, str | None]] = []  # source, subject, what is read, agent
         for f in now.files:
-            if f["state"] == "checked":
+            if f["state"] == "checked" and f["kind"] != "repo_bundle":
                 source = "demo" if f["name"].endswith(".mp4") else record.FILE_SOURCE[f["kind"]]
                 what = self.names[f["volume_path"]]
                 read.append((source, f["file_id"], _watched(what, [
