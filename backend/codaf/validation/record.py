@@ -1589,6 +1589,15 @@ _CODE_OF = """(SELECT COALESCE(lower(w.input ->> 'repo'), (
     WHERE f.file_id = w.input ->> 'file_id' AND bc.validation_id = c.validation_id
     ORDER BY bc.number DESC, b.state IN ('received', 'checked') DESC LIMIT 1))
   FROM codaf.validation_work w WHERE w.work_id = o.work_id)"""
+# When its commit was last the code under review, up to check {upto}: going back to code that was
+# read before may ask no model again. A yes is only about the check that has it: a later one that
+# could not read the code has no yes to clear anything with
+_NAMED_AT = """COALESCE((SELECT max(w.created_at) FROM codaf.validation_work w
+    JOIN codaf.validation_cycles wc ON wc.cycle_id = w.cycle_id
+    WHERE wc.validation_id = c.validation_id AND wc.number <= {upto}.number
+    AND w.kind = 'repo_review' AND w.input ->> 'commit_sha' = o.subject AND o.source = 'repo'
+    AND (o.observation = 'contradicts' OR wc.cycle_id = o.cycle_id)),
+  o.observed_at) AS named_at"""
 _OBSERVED = f"""
   o.observation_id, o.item_id, o.source, o.subject, o.observation, o.work_id, o.observed_at,
   CASE WHEN %s THEN o.evidence ELSE jsonb_build_object(
@@ -1599,16 +1608,19 @@ _OBSERVED = f"""
     ELSE '{{}}' END AS evidence
 FROM codaf.validation_observations o JOIN codaf.validation_cycles c USING (cycle_id)
 """  # noqa: S608 - constants
-_OBSERVATIONS = (
-    f"SELECT o.cycle_id, {_OBSERVED} WHERE o.cycle_id = ANY(%s) ORDER BY o.observation_id")
+_OBSERVATIONS = f"""
+SELECT o.cycle_id, {_NAMED_AT.format(upto='c')}, {_OBSERVED}
+WHERE o.cycle_id = ANY(%s) ORDER BY o.observation_id
+"""  # noqa: S608 - constants
 _CODE_BEFORE = f"""
 SELECT n.cycle_id AS for_cycle, c.number, NOT EXISTS (
     SELECT 1 FROM codaf.validation_cycles y WHERE y.validation_id = n.validation_id
     AND y.origin = 'renewal' AND y.number > c.number AND y.number <= n.number) AS this_year,
+  {_NAMED_AT.format(upto='n')},
   {_OBSERVED}
 JOIN codaf.validation_cycles n ON n.validation_id = c.validation_id AND n.number > c.number
 WHERE n.cycle_id = ANY(%s) AND o.source = 'repo' AND o.observation <> 'unusable'
-ORDER BY o.observed_at, o.observation_id
+ORDER BY named_at, o.observed_at, o.observation_id
 """  # noqa: S608 - constants
 
 

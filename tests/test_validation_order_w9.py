@@ -392,14 +392,21 @@ class World:
                 kind = "file" if e["sha256"] else e["source"]
                 assert newest[item["id"], kind, about] > against, (item["id"], e["why"])
         # The code (#560): this check's answer about the commit named now decides. Without one, the
-        # last answer about this repository counts, and the last one about any code
+        # last answer about this repository counts, and the last one about any code. The last code
+        # is the one that was named last, also if its answers were there already. A yes is only
+        # one of the check that has it
         read: dict[str, list[tuple[str, str]]] = {}
         for item, repo, said in await self.case.sql(
             "SELECT o.item_id, lower(w.input ->> 'repo'), o.observation"
             " FROM codaf.validation_observations o JOIN codaf.validation_work w USING (work_id)"
             " JOIN codaf.validation_cycles c ON c.cycle_id = o.cycle_id"
             " WHERE c.validation_id = %s AND o.source = 'repo' AND o.observation <> 'unusable'"
-            " AND NOT o.evidence ? 'from_check' ORDER BY o.observation_id", self.case.vid):
+            " ORDER BY (SELECT max(r.created_at)"
+            " FROM codaf.validation_work r JOIN codaf.validation_cycles rc USING (cycle_id)"
+            " WHERE rc.validation_id = c.validation_id AND r.kind = 'repo_review'"
+            " AND r.input ->> 'commit_sha' = o.subject"
+            " AND (o.observation = 'contradicts' OR rc.cycle_id = o.cycle_id)) NULLS FIRST,"
+            " o.observed_at, o.observation_id", self.case.vid):
             read.setdefault(item, []).append((repo, said))
         against = set()
         for item, answers in read.items():
@@ -1200,7 +1207,9 @@ async def test_any_order_ends_like_comparing_everything_at_once(
             first, second = gone.sample(("acme/a", "acme/b"), 2)
             last = gone.choice((
                 (first, None, "private_or_missing"), (TYPO, None, None), (second, NO_COMMIT, None)))
-            back = ((first, None, None), (second, None, None), last)
+            back = [(first, None, None), (second, None, None), last]
+            if gone.random() < 0.5:
+                back.insert(2, back[0])  # its answers are there already
             for repo, commit, world.no_head in back if gone.random() < 0.4 else ():
                 did.append(f"{repo} {commit}" if commit else repo)
                 await record.set_source(

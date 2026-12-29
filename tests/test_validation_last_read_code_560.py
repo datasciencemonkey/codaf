@@ -120,6 +120,43 @@ async def test_going_back_to_good_code_that_is_gone_clears_nothing(
     await partner.send()
 
 
+@pytest.mark.parametrize("between", ["nothing", "a new check", "other types"])
+@pytest.mark.parametrize("then", ["nothing", "a new check"])
+async def test_code_that_the_partner_went_back_to_is_the_last_one(
+    partner: Partner, then: str, between: str  # noqa: F811
+) -> None:
+    """Its answers are there already, so going back may ask no model again."""
+    for code in ("acme/a", "acme/b"):
+        await partner.code(code)
+    await partner.between(between)
+    await partner.code("acme/a")
+    assert _status(await partner.case.now(), DRIVER) == "conflict"
+    await partner.between(then)
+    await _name(partner, repo=TYPO)
+    await _refused(partner)
+
+
+@pytest.mark.parametrize("back_to", ["acme/a", "acme/b"])
+async def test_code_that_the_partner_went_back_to_but_could_not_be_read_in_this_check(
+    partner: Partner, back_to: str  # noqa: F811
+) -> None:
+    """What the last check knew about it is still a problem, but no yes for this one."""
+    other = "acme/b" if back_to == "acme/a" else "acme/a"
+    for code in (back_to, other):
+        await partner.code(code)
+    await partner.between("a new check")
+
+    async def stops(item: str, read: str) -> None:
+        raise PermanentFailure("http_400")
+
+    partner.during = stops
+    await partner.code(back_to)
+    partner.during = None
+    assert _status(await partner.case.now(), DRIVER) == "conflict"
+    await _name(partner, repo=TYPO)
+    await _refused(partner)
+
+
 async def test_code_that_was_read_for_some_items_only(
     partner: Partner, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:

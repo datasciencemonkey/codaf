@@ -30,6 +30,7 @@ class Observation:
     observation: str
     evidence: Mapping[str, Any]
     observed_at: Any = None
+    named_at: Any = None  # of the code: when it was last the code under review
 
     @classmethod
     def of(cls, row: Mapping[str, Any]) -> Observation:
@@ -111,7 +112,8 @@ def _of_the_code(answers: Sequence[Observation], basis: Basis) -> Observation | 
     yet, a yes that this check brought along for the same code still counts.
     """
     def last(answers: Iterable[Observation]) -> Observation | None:
-        return max(answers, key=lambda o: (o.observed_at, o.observation_id), default=None)
+        return max(answers, default=None,
+                   key=lambda o: (o.named_at, o.observed_at, o.observation_id))
 
     if basis.commit_is_known and (
         exact := last(o for o in answers if o.subject == basis.commit_sha)

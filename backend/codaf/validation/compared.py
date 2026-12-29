@@ -554,8 +554,8 @@ def file_of(now: Snapshot, answer: Row) -> Row | None:
     uploaded bundle is one too, whatever code is named now."""
     if answer["source"] != "repo":
         return next((f for f in now.files if f["file_id"] == answer["subject"]), None)
-    return next((f for f in now.files if f["sha256"] == answer["evidence"].get("code_of")
-                 and f["state"] in ("received", "checked")), None)
+    return next(
+        (f for f in now.files if f["sha256"] == answer["evidence"].get("code_of")), None)
 
 
 def unfinished(now: Snapshot) -> list[Row]:
