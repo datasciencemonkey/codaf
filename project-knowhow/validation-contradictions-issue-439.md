@@ -22,9 +22,13 @@ Code: `no_longer_counts` in `backend/codaf/validation/compared.py`, `_earlier_co
   a file is not in `withdrawn_files`. One changed byte makes it another file: that way around is open.
 - **The same bytes keep their first answer (#533).** `record._take_over` runs before work is planned and copies the
   answers of an earlier upload to the new file (`compared.from_same_bytes`). `from_file` in the evidence says so. After
-  that the file is like any other: only other words, another reader or "Check everything again" ask once more.
+  that the file is like any other: only other words, another reader or "Check everything again" ask once more. With
+  another description or reader since, only what spoke against an item comes back, until it is asked again.
+  - A code bundle goes by its commit: `_bring_back_code` does it, and does not ask again what it brings back for one.
   - A demo gets its moments back too, with what the partner said to each. If they have to be read again,
     `moments_to_come` holds the answer until they are confirmed: the first moments are no new question, a later change is.
+  - Open: the confirmed moments of a removed clip are words for every clip in later checks. So going to another partner
+    type and back asks again about the clips that are here, as after any change of words.
   - A yearly check looks back no further than its own start.
   - A finding stays also when the new kind of file cannot prove the item. Then nothing asks again; only removing it helps.
   - Removing a file deletes no answer and no object in the volume: the file stops counting. So nothing extra is stored.

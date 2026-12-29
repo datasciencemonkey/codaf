@@ -642,7 +642,7 @@ async def _copy_answer(
         " observed_at) SELECT %s, %s, team_id, launched_by, factory_id, item_id, %s, %s,"
         " observation, work_id, %s, observed_at FROM codaf.validation_observations"
         " WHERE observation_id = %s",
-        (f"{cycle_id}:{subject}:{answer['observation_id']}", cycle_id,
+        (f"{cycle_id}:{answer['observation_id']}", cycle_id,
          source or answer["source"], subject, Jsonb(evidence), answer["observation_id"]),
     )
 
@@ -713,8 +713,7 @@ async def _bring_back_code(conn: psycopg.AsyncConnection, validation: Row) -> No
         [r.item.id for r in now.results if r.item.id not in here],
     ):
         if o["observation"] == "contradicts":
-            keeps = now.cycle["source_file_id"] is not None and o["number"] >= yearly and (
-                o["evidence"].get("asked_with") == compared.asked_with(now, "repo", commit))
+            keeps = now.cycle["source_file_id"] is not None and o["number"] >= yearly
             await _copy_answer(conn, o, now.cycle["cycle_id"], commit, {
                 "from_check": o["number"], **o["evidence"],
                 "code_of": _code_of(now.cycle, now.files),
