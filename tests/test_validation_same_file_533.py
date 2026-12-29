@@ -397,6 +397,35 @@ async def test_a_clip_that_goes_back_to_another_file_waits_for_no_moments(world:
     assert (await world.status(), world.asked["bad"]) == ("failed", 1)
 
 
+async def test_moments_nobody_answered_are_the_first_ones_also_in_the_next_upload(
+    world: Fickle
+) -> None:
+    """It spoke against the item as another file, and as a demo it waits for its first moments."""
+    await world.remove(await world.give("clip"))
+    fid = await world.upload("demo", "bad", "b")
+    await world.settle()
+    await world.remove(fid)
+    await world.give("demo", name="c")
+    assert (await world.status(), world.asked["bad"], world.reads) == ("failed", 1, 1)
+
+
+async def test_moments_that_were_read_again_are_no_new_question(world: Fickle) -> None:
+    """Another partner type starts another check. Moments that nobody has an answer to do not come
+    along, so there the clip is read once more."""
+    case = world.case  # noqa: F811
+    fid = await world.give("demo")
+    await record.answer_points(
+        case.db, case.vid, state="proposed", owner=OWNER,
+        point_ids=[p["point_id"] for p in (await case.now()).points])
+    await world.remove(fid)
+    await record.confirm_track(case.db, case.vid, "built_on", owner=OWNER)
+    world.points = 2  # the reader has other words this time
+    await world.give("demo", name="b")
+    await record.confirm_track(case.db, case.vid, "delta_sharing", owner=OWNER)
+    await world.settle()
+    assert (await world.status(), world.asked["bad"], world.reads) == ("failed", 1, 2)
+
+
 @pytest.mark.parametrize("points", [0, 2])
 async def test_new_moments_are_no_new_try_and_a_later_change_is_what_it_was(
     world: Fickle, points: int
@@ -417,6 +446,39 @@ async def test_new_moments_are_no_new_try_and_a_later_change_is_what_it_was(
     await record.add_point(case.db, case.vid, title="More", file_id=fid, owner=OWNER)
     await world.settle()
     assert (await world.status(), world.asked["bad"]) == ("verified", 2)
+
+
+@pytest.mark.parametrize("then", ["the same", "another set"])
+@pytest.mark.parametrize("way", [
+    "taken back", "answered", "by way of another file", "taken back, by way of another file"])
+async def test_moments_that_came_back_are_the_same_question_only_as_the_same_set(
+    world: Fickle, way: str, then: str
+) -> None:
+    """The clip is not read again, so its answers are about the moments they were given with. A
+    moment that is dropped after the upload needs a new look, as without the upload."""
+    case, world.points = world.case, 2  # noqa: F811
+    fid = await world.give("demo", "good")
+    ids = [p["point_id"] for p in (await case.now()).points]
+    calls = world.calls
+    if "taken back" in way:
+        await record.answer_points(
+            case.db, case.vid, point_ids=ids, state="proposed", owner=OWNER)
+    await world.remove(fid)
+    if "another file" in way:
+        await world.remove(await world.give("clip", "good", "b"))
+    await world.upload("demo", "good", "c")
+    await world.settle()
+    assert (world.reads, world.calls) == (1, calls)
+    for point_id, state in zip(
+        ids, ("confirmed", "confirmed" if then == "the same" else "dismissed"), strict=True
+    ):
+        await record.update_point(case.db, case.vid, point_id, state=state, owner=OWNER)
+    await world.settle()
+    now = await world.check()
+    assert world.calls == (calls if then == "the same" else 2 * calls)
+    last = {o["item_id"]: o["evidence"]["read"] for o in now.observations if o["source"] == "demo"}
+    assert set(last.values()) == {
+        "good | It syncs | It syncs" if then == "the same" else "good | It syncs"}
 
 
 # --- 5. What is kept ----------------------------------------------------------------------------
