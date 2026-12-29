@@ -52,6 +52,7 @@ from test_validation_review_w3 import _tree
 PATTERNS, SETUP, FACT = (
     "delta_sharing.patterns", "delta_sharing.guided_setup", "embeds_sharing")
 CLIPS = ("demo", "clip")
+TYPO, NO_COMMIT = "acme/typo", "0" * 40  # code that nobody can read (#560)
 Said = Callable[[str, str], str]
 
 
@@ -85,12 +86,14 @@ class World:
             return "delta_sharing", "It shares"
 
         async def head(source: str | Path) -> str:
-            if self.no_head is not None:
-                raise repo_source.RepoSourceError(self.no_head)
+            if self.no_head is not None or source == TYPO:
+                raise repo_source.RepoSourceError(self.no_head or "private_or_missing")
             return _commit(source if isinstance(source, str) else source.read_text())
 
         @contextlib.asynccontextmanager
         async def tree(source: str, commit: str) -> AsyncIterator[str]:
+            if commit == NO_COMMIT:
+                raise repo_source.RepoSourceError("commit_not_found")
             yield commit
 
         async def logs(items: Any, *, user_agent: str | None, **_: Any) -> Any:
