@@ -445,6 +445,22 @@ async def test_a_warehouse_that_stops_midway_is_not_started_again():
     assert len(workspace.statements()) == 1 and list(raised.value.found) == [SQL_ITEM]
 
 
+async def test_a_search_says_once_that_a_warehouse_took_its_query():
+    """#502: from then on nothing is sent until the search is over."""
+    told = []
+
+    async def has_warehouse():
+        told.append(len(workspace.statements()))
+
+    workspace = Workspace(warehouses=[{"id": WAREHOUSE, "state": "STOPPED"}])
+    with pytest.raises(TemporaryFailure):
+        await workspace.check(SQL_ITEM, has_warehouse=has_warehouse)
+    assert told == []
+    workspace = Workspace({CHECKS[SQL_ITEM].sql: [1, 1, 0], CHECKS[API_ITEM].sql: [1, 1, 0]})
+    await workspace.check(SQL_ITEM, API_ITEM, has_warehouse=has_warehouse)
+    assert told == [1]
+
+
 async def test_no_access_to_the_warehouse_says_what_to_ask_for():
     workspace = Workspace({CHECKS[SQL_ITEM].sql: httpx.Response(403)})
     with pytest.raises(NeedsGrant) as raised:

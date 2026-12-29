@@ -8595,6 +8595,21 @@
           "received_at": {
             "type": "string",
             "title": "Received At"
+          },
+          "seen_secrets": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SeenSecretView"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seen Secrets",
+            "description": "Each place where a reader saw what looks like a password or a token, from the moment the file was read. Never what it was. Null: none"
           }
         },
         "additionalProperties": false,
@@ -8608,7 +8623,8 @@
           "duration_s",
           "state",
           "reject_code",
-          "received_at"
+          "received_at",
+          "seen_secrets"
         ],
         "title": "FileView"
       },

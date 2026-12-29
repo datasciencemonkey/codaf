@@ -17,7 +17,7 @@ Code: `seen_secrets`, `refuse_seen` and `answer_seen` in `backend/codaf/validati
   place asks again. It is stored without the text, stays with the file in the next check, and can be taken back.
 - **`partner_says_not_real` is in `manifest.json` only if there is one**, so a package that was approved before keeps
   its hash. The summary of `readable.py` (layout 2) says it, with words of its own for the kinds (`_LOOKS`).
-- **The texts are on the snapshot, and only once it can be sent** (`read_in_files`). So the page, the list and the chat
+- **The texts are on the snapshot of an open check** (`read_in_files`; since #525 from the first file on). So the page, the list and the chat
   agent all ask `has_open_place`, and none says "send it" while a place is open. The approval itself stays.
 - **An approval can end because the app knows a new kind of token** and now hides it in the reader's words. Then
   `changes` has `hides_secret`, and the page says so.

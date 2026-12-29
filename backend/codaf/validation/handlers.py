@@ -284,12 +284,16 @@ class _Handlers:
                 window = answer[1].get("window") or f"{today}/{today}"
                 await _observe(store, item_id, "log", window, answer)
 
+        async def has_warehouse() -> None:
+            await store(_note, work.work_id, {"has_warehouse": True})  # ``compared.searching``
+
         if not items:
             return
         try:
             found = await log_checks.run_log_check(
                 items, user_agent=work.input.get("user_agent"),
-                warehouse_id=settings["warehouse_id"], **self._as(token),
+                warehouse_id=settings["warehouse_id"],
+                has_warehouse=has_warehouse, **self._as(token),
             )
         except GatewayError as error:
             await keep(error.found)

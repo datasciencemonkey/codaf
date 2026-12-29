@@ -16,6 +16,7 @@ import pytest
 from pydantic import BaseModel
 
 from codaf.validation import demo, diagram, gateway
+from test_validation_file_checks_w7 import SECRETS
 
 HOST = "https://workspace.example.com"
 TOKEN = "owner-token-value"
@@ -682,6 +683,17 @@ async def test_moments_are_given_to_the_model_in_the_form_it_answers_in() -> Non
     fake = FakeGateway(reply({"track": None, "reason": "r"}))
     await demo.propose_track(points, "", **fake.access)
     assert given in fake.prompt() and "start_s" not in fake.prompt()
+
+
+async def test_no_model_gets_a_token_that_a_reader_copied_from_the_screen() -> None:
+    token = SECRETS["databricks_pat"]
+    points = [{"start_s": 3, "what": f"Signs in with {token}"}]
+    fake = FakeGateway(reply({"answer": "not_found", "moments": []}, tokens=10**6))
+    await demo.match(b"video", 1000, ITEM, "", points, **fake.access)
+    assert "Signs in with [a password" in fake.prompt() and token not in fake.prompt()
+    fake = FakeGateway(reply({"track": None, "reason": "r"}))
+    await demo.propose_track(points, "", **fake.access)
+    assert "Signs in with [a password" in fake.prompt() and token not in fake.prompt()
 
 
 async def test_a_moment_that_cannot_be_in_this_video_is_given_without_its_time() -> None:

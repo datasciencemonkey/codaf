@@ -713,7 +713,7 @@ class ValidationRunner:
                         leader_epoch = %s, updated_at = NOW(),
                         -- Kept for the length of a try, or the package would change with each one
                         error_code = CASE WHEN w.error_code = ANY(%s) THEN w.error_code END,
-                        input = w.input - 'again'
+                        input = w.input - 'again' - 'has_warehouse'
                     FROM codaf.validation_cycles c
                     WHERE c.cycle_id = w.cycle_id AND w.work_id = (
                       SELECT work_id FROM codaf.validation_work WHERE state = 'ready'

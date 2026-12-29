@@ -65,12 +65,16 @@ NO_ROWS_YET: Final = "no_rows_yet"
 # The codes of ``log_checks`` for logs that nobody searched. The only list of them: the runner hands
 # it to its SQL, and a test holds the page's own copy to it
 NO_WAREHOUSE: Final = ("no_running_warehouse", "warehouse_not_running")
+# In a package, for the source "log": the logs were not checked. It cannot be told whether there
+# never was a warehouse or it was stopped, and the page for Databricks should say both (#502).
+# These words are in approved packages, so they never change
+LOGS_NOT_SEARCHED: Final = "No SQL warehouse was running."
 _WHY: Final[dict[str, str]] = {
     "needs_grant": "The check needs access that the app did not have.",
     "permission_denied": "The check needs access that the app did not have.",
     "document_too_long": "It is too long for the reader.",
     "file_changed": "The stored file is not the one that was uploaded.",
-    **dict.fromkeys(NO_WAREHOUSE, "No SQL warehouse was running."),
+    **dict.fromkeys(NO_WAREHOUSE, LOGS_NOT_SEARCHED),
 }
 _UNUSABLE = "The reader looked at it and gave no usable answer."
 _FAILED = "The check did not finish because of an error."
@@ -575,6 +579,20 @@ def unfinished(now: Snapshot) -> list[Row]:
         if len(waits) == len(its):
             owed.append(its[-1])
     return owed
+
+
+def searching(now: Snapshot) -> list[Row]:
+    """The searches of the logs that run right now (#502). What they find would not be in a package
+    that is sent meanwhile, so nothing is approved or sent then, in any check.
+
+    A new try without a warehouse is none before a warehouse took its first query: that is over in
+    a second, and must not take away what is on the page. Every search ends by itself: a query has
+    a time limit, and so has the whole row (``runner.HANDLER_SECONDS``)."""
+    return [
+        w for w in live_rows(now)
+        if w["kind"] == "log_check" and w["state"] == "running"
+        and (w["error_code"] not in NO_WAREHOUSE or w["input"].get("has_warehouse"))
+    ]
 
 
 def _subjects(now: Snapshot) -> list[tuple[str, str | None, str | None]]:
