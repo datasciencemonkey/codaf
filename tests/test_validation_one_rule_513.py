@@ -74,10 +74,6 @@ CHANGES: dict[str, tuple[str, set[str]]] = {
 MAY_END = {("User-Agent", "logs"), ("repository", "code"), ("repository", "newest code"),
            ("repository", "bundle"), ("commit", "code"), ("commit", "newest code"),
            ("commit", "bundle")}
-# Where one of them says something else today: who, what changed, which row
-DISAGREES = {
-    *(("agent", change, row) for change, (_, over) in CHANGES.items() for row in over),
-}
 
 
 async def _live(conn: Any) -> bool:
@@ -89,7 +85,13 @@ async def _live(conn: Any) -> bool:
 
 async def _who_says_it_counts(conn: Any, vid: str, name: str) -> dict[str, bool]:
     now = await record.get_validation(conn, vid, owner=OWNER)
-    said = {"agent": bool((await _state(conn, validation_id=vid))["did_not_finish"])}
+    told = await _state(conn, validation_id=vid)
+    (row,) = now.work
+    said = {
+        "the rule": compared.still_counts(now, row["kind"], row["input"]),
+        "agent": bool(told["did_not_finish"]),
+        "agent's news": bool(told["finished_since_last_message"]),
+    }
     if name != "file check":  # the page asks for its file, not for its row
         said["step"] = bool(_readers(now, "failed"))
     if name in SOURCES:
@@ -134,9 +136,12 @@ async def test_everybody_says_the_same_about_a_row_after_a_change(
         counts = name not in CHANGES[change][1]
         for who, says in (await _who_says_it_counts(db_conn, vid, name)).items():
             said[who, change, name] = says
-            right[who, change, name] = counts != ((who, change, name) in DISAGREES)
+            right[who, change, name] = counts
+        now = await record.get_validation(db_conn, vid, owner=OWNER)
         said["guard", change, name] = await _live(db_conn)
-        right["guard", change, name] = counts or (change, name) in MAY_END
+        said["its twin", change, name] = compared.goes_on(now, now.work[0]["input"])
+        right["guard", change, name] = right["its twin", change, name] = (
+            counts or (change, name) in MAY_END)
         for over in ("sent_at", "closed_at"):
             await db_conn.execute(_CYCLE + f"{over} = NOW()")  # noqa: S608 - a constant
             assert not await _live(db_conn)
@@ -232,10 +237,11 @@ async def _row(conn: Any, vid: str, name: str, kind: str, state: str, **given: A
     now = await record.get_validation(conn, vid, owner=OWNER)
     await conn.execute(
         "INSERT INTO codaf.validation_work (work_id, cycle_id, team_id, launched_by, kind, state,"
-        " error_code, input, leader_epoch) VALUES (%s, %s, 'default', %s, %s, %s, %s, %s, %s)",
+        " error_code, input, leader_epoch, waiting_for)"
+        " VALUES (%s, %s, 'default', %s, %s, %s, %s, %s, %s, %s)",
         (name, now.cycle["cycle_id"], OWNER, kind, state,
          "http_400" if state == "failed" else None, json.dumps({"target": name, **given}),
-         1 if state == "running" else None))
+         1 if state == "running" else None, "owner" if state == "waiting" else None))
 
 
 async def test_failures_of_an_older_commit_are_no_tries_of_the_new_one(
@@ -382,3 +388,34 @@ async def test_what_no_longer_counts_holds_nobody_up(
         assert await step() == free, kind
     await _row(db_conn, vid, "w", "log_check", "running", user_agent=AGENT, item_ids=[FORMAT])
     assert await step() != free
+
+
+@pytest.mark.parametrize("running", [True, False])
+async def test_the_agent_leaves_out_work_that_no_longer_counts(
+    db_conn: psycopg.AsyncConnection, running: bool
+) -> None:
+    """Running, waiting, not started and failed, in the open validation and in the others."""
+    vid = await _ready(db_conn)
+    await db_conn.execute("DELETE FROM codaf.validation_work")
+
+    async def told() -> dict[str, Any]:
+        now = await _state(db_conn, validation_id=vid, running=running)
+        return {name: now[name] for name in (
+            "running", "not_started", "waiting", "did_not_finish", "finished_since_last_message")}
+
+    nothing = await told()
+    assert not any(nothing.values())
+    await _row(db_conn, vid, "w1", "propose_track", "failed")  # the partner chose the type since
+    await _row(db_conn, vid, "w2", "log_check", "running", user_agent="Older")
+    await _row(db_conn, vid, "w3", "repo_review", "waiting", **CODE)
+    await _row(db_conn, vid, "w4", "log_check", "failed", user_agent="Older")
+    assert await told() == nothing
+    other = await record.create_validation(
+        db_conn, partner_name="Acme", product_name="Other", launched_by=OWNER)
+    (line,) = (await _state(db_conn, validation_id=other))["other_validations"]
+    assert line["finished_not_told_yet"] == 0
+    await _row(db_conn, vid, "w5", "log_check", "failed", user_agent=AGENT)
+    await _row(db_conn, vid, "w6", "log_check", "running", user_agent=AGENT)
+    now = await told()  # a later search took over, but that the first one ended is news
+    assert len(now["running" if running else "not_started"]) == 1 and not now["did_not_finish"]
+    assert len(now["finished_since_last_message"]) == 1
