@@ -110,10 +110,12 @@ _STATUS: Final[dict[str, str]] = {
 _MAY_NOT_APPLY = "may not apply, so nothing counts against it yet"
 _ANSWERS = {"supports": "shown", "contradicts": "spoken_against", "not_found": "not_found"}
 _ALERTS: Final[dict[str, str]] = {
-    "renewal_started": "It is time to check this again.",
+    "renewal_started": (
+        "The yearly check has started. It needs the recording and the diagram again."
+    ),
     "no_longer_compliant": "Something shown before no longer holds.",
     "needs_new_evidence": "This needs newer evidence.",
-    "lapsed": "It is time to check this again.",
+    "lapsed": "It is time for the yearly check.",
 }
 
 

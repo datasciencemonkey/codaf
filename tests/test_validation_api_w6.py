@@ -883,7 +883,7 @@ async def test_the_owner_takes_a_validation_through_every_working_route(
         assert _item(view, "connected.jdbc.driver")["status"] == "not_applicable"
         assert await _ok(client, "GET", at) == view
 
-        # The yearly check opens the next one, and nothing in the reply says that it did
+        # The yearly check opens the next one. The page calls it that, and never a renewal (#531)
         cycle = view["cycle"]["cycle_id"]
         assert await record.mark_sent(db_conn, cycle, owner=OWNER)
         await db_conn.execute("UPDATE codaf.validations SET next_check_at = NOW()")
@@ -891,11 +891,11 @@ async def test_the_owner_takes_a_validation_through_every_working_route(
         view = await _ok(client, "GET", at)
         assert (view["cycle"]["number"], view["cycle"]["origin"]) == (3, "repeated")
         assert [a["kind"] for a in view["alerts"]] == ["new_check_started"]
-        # Nor, a month later, that the one that was sent has run out
+        # A month later the one that was sent has run out. That was told already
         await db_conn.execute("UPDATE codaf.validations SET valid_until = NOW()")
         assert await record.raise_alert(db_conn, view["cycle"]["cycle_id"], "lapsed")
         reply = json.dumps(view := await _ok(client, "GET", at)).lower()
-        assert [a["kind"] for a in view["alerts"]] == ["new_check_started", "time_to_check_again"]
+        assert [a["kind"] for a in view["alerts"]] == ["new_check_started"]
         for word in ("renewal", "resubmit", "lapsed", "expire", "valid_until"):
             assert word not in reply
 

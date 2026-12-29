@@ -514,6 +514,12 @@ def _check_note(now: Snapshot) -> str | None:
     ) + " Upload another file, correct a moment or change an answer first."
 
 
+def asks_for_check(step: NextStepView) -> bool:
+    """Whether the step's own words ask for "Check again". Then the page has to offer it, whatever
+    step it is (#531): a note in its place would leave the partner with nothing to press."""
+    return re.search(r"\bcheck again\b", step.text, re.IGNORECASE) is not None
+
+
 _KIND_WORDS = {
     "demo": "a recording", "diagram": "a diagram", "document": "a file", "repo": "your code",
     "log": "your logs",
@@ -549,9 +555,10 @@ def _never_compared(now: Snapshot) -> NextStepView | None:
         return _check_again(failed, _SENDS_WITHOUT)
     what = [words for source, words in _KIND_WORDS.items()
             if any(m["source"] == source for m in again)]
+    one = len(what) == 1 and what != [_KIND_WORDS["log"]]
     items = len({m["item_id"] for m in again})
     return _step("check_again", words=("you", (
-        f"{' and '.join(what).capitalize()} {'was' if len(what) == 1 else 'were'} not compared"
+        f"{' and '.join(what).capitalize()} {'was' if one else 'were'} not compared"
         f" with {items} checklist item{'s' if items != 1 else ''}. Check again. If that does not"
         " help, you can still send, and the package says what was not compared."
     )))
@@ -861,12 +868,13 @@ def _stops(now: Snapshot) -> list[Any]:
     return [*now.stops, *([] if now.is_open else ["already_sent"])]
 
 
-# The record's words that would tell the partner of our dates, as the API says them
+# The record's own words for the yearly check, as the API says them. The page calls it that (#531),
+# and never a renewal
 _ALERT_KINDS = {"renewal_started": "new_check_started", "lapsed": "time_to_check_again"}
 
 
 def _origin(origin: str) -> Literal["first", "repeated"]:
-    """The partner never learns what started a repeated check, so not that we renew on a date."""
+    """What started a repeated check is no part of it: the alert says that it is the yearly one."""
     return "first" if origin == "first" else "repeated"
 
 
@@ -876,8 +884,9 @@ def validation_view(
     said, cycle, checklist = now.validation, now.cycle, now.checklist
     evidence = _evidence(now)
     unanswered: Row = {"value": None, "reason": None, "answered_at": None}
+    progress = _progress(now, package_approved=package_approved)
     return ValidationView(
-        **_progress(now, package_approved=package_approved),
+        **progress,
         track_confirmed_at=_at(said["track_confirmed_at"]),
         proposed_track=said["proposed_track"],
         proposed_track_reason=said["proposed_track_reason"],
@@ -891,7 +900,7 @@ def validation_view(
         not_compared=[
             NotComparedView(**n) for n in compared.by_evidence(compared.not_compared(now))
         ],
-        check_note=_check_note(now),
+        check_note=None if asks_for_check(progress["next_step"]) else _check_note(now),
         demo_limit_s=MAX_DEMO_SECONDS,
         demo_left_s=now.demo_seconds_left,
         package_path=sent_path(now),

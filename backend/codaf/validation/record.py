@@ -1490,7 +1490,13 @@ def _snapshot(
 async def request_check(db: DbTarget, validation_id: str, *, owner: str) -> list[str]:
     """The owner pressed Check: create work for everything that is not settled yet."""
     async with _tx(db) as conn:
-        _, cycle = await _lock_open(conn, validation_id, owner)
+        validation, cycle = await _lock_open(conn, validation_id, owner)
+        now = (await _snapshots(conn, [validation], evidence=False))[0]
+        await conn.execute(
+            "UPDATE codaf.validation_work SET state = 'cancelled', waiting_for = NULL,"
+            " due_at = NULL, updated_at = NOW() WHERE work_id = ANY(%s)",
+            ([w["work_id"] for w in compared.answered_against(now)],),
+        )
         # Do not leave the owner waiting out a pause after an error, of the row or of one item in
         # it. Logs that only have no rows yet keep their hour. A look more by the owner takes
         # none of the row's own (``polls``), or pressing Check often would end its day early.
@@ -1513,8 +1519,9 @@ def check_would(now: Snapshot) -> set[str] | None:
     ):
         return None
     # Logs that only have no rows yet keep their hour
+    over = {w["work_id"] for w in compared.answered_against(now)}
     asleep = {(w["kind"], w["input"].get("target")) for w in waiting
-              if not w["input"].get("failed_items")}
+              if not w["input"].get("failed_items") and w.get("work_id") not in over}
     return {
         kind for kind, given in _plan("check", now, None, None)
         if (kind, given["target"]) not in asleep
@@ -1914,7 +1921,9 @@ async def open_renewal(db: DbTarget, validation_id: str) -> str | None:
 
     With a cycle already open, that one becomes the fresh check, and the date is cleared. What it
     brought along from an earlier one is asked again; its files and questions stay. A new cycle
-    gets no work: it waits for the partner's new demo.
+    waits for the partner's new demo, but what needs no file is looked at by itself, as in every
+    check: the logs, and the newest commit of the repository. Nothing else would ever start those,
+    because the partner type, the User-Agent and the repository are there already (#531).
     """
     async with _tx(db) as conn:
         validation = await _lock(conn, validation_id, _RUNNER)
@@ -1941,6 +1950,7 @@ async def open_renewal(db: DbTarget, validation_id: str) -> str | None:
             checklist_sha256=sha256,
         )
         await raise_alert(conn, cycle_id, "renewal_started")
+        await create_work_for(conn, "cycle_copied", cycle_id=cycle_id)
         return cycle_id
 
 
@@ -2163,18 +2173,44 @@ async def resolve_commit(db: DbTarget, work_id: str, commit_sha: str) -> str | N
         return commit_sha
 
 
+_DATES: Final = ("renewal_started", "lapsed")
+# Of the validation that a cycle belongs to
+_DATE_ALERTS: Final = """FROM codaf.validation_alerts a
+    JOIN codaf.validation_cycles c USING (cycle_id) WHERE a.kind = ANY(%s)
+    AND c.validation_id = (SELECT validation_id FROM codaf.validation_cycles
+                           WHERE cycle_id = %s)"""
+
+
 async def raise_alert(
     db: DbTarget, cycle_id: str, kind: AlertKind, item_id: str | None = None
 ) -> bool:
-    """Raise an alert once per cycle and item. False when it was raised before."""
+    """Raise an alert once per cycle and item. False when it was raised before.
+
+    The two about a date say the same to the partner, so they are told once for each package that
+    was sent (#531): a second one is stored as seen, and a new one takes the place of an older one.
+    """
     async with _tx(db) as conn:
+        told = kind in _DATES and await _one(
+            conn,
+            f"SELECT 1 {_DATE_ALERTS} AND c.number > (SELECT COALESCE(MAX(s.number), 0)"  # noqa: S608
+            " FROM codaf.validation_cycles s WHERE s.validation_id = c.validation_id"
+            " AND s.sent_at IS NOT NULL) LIMIT 1",
+            list(_DATES), cycle_id,
+        ) is not None
         done = await conn.execute(
             "INSERT INTO codaf.validation_alerts (alert_key, validation_id, cycle_id, team_id,"
-            " launched_by, factory_id, kind, item_id)"
-            " SELECT %s, validation_id, cycle_id, team_id, launched_by, factory_id, %s, %s"
+            " launched_by, factory_id, kind, item_id, seen_at)"
+            " SELECT %s, validation_id, cycle_id, team_id, launched_by, factory_id, %s, %s,"
+            " CASE WHEN %s THEN NOW() END"
             " FROM codaf.validation_cycles WHERE cycle_id = %s ON CONFLICT (alert_key) DO NOTHING",
-            (f"{cycle_id}:{kind}:{item_id or ''}", kind, item_id, cycle_id),
+            (f"{cycle_id}:{kind}:{item_id or ''}", kind, item_id, told, cycle_id),
         )
+        if done.rowcount == 1 and kind in _DATES and not told:
+            await conn.execute(
+                "UPDATE codaf.validation_alerts SET seen_at = NOW() WHERE seen_at IS NULL"  # noqa: S608
+                f" AND alert_key <> %s AND alert_id IN (SELECT a.alert_id {_DATE_ALERTS})",
+                (f"{cycle_id}:{kind}:{item_id or ''}", list(_DATES), cycle_id),
+            )
         return done.rowcount == 1
 
 
