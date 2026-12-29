@@ -9,6 +9,7 @@ description: What the app may say once a package is sent (#438), where those wor
 - **The same thing is said in five places:** `_STEPS` in `api/validations.py`, `SENT` and `stageName` in
   `words.ts`, `_package` in `agent_state.py`, `prompt.py` (with its fixture in
   `tests/fixtures/agent-instructions/`) and `docs/INSTALL.md`. A test holds `SENT` to the server's words.
+- **The partner hands the file over by hand (#515):** see `download-issue-515.md`.
 - **`package_path` comes from the package's row**, so older packages have it too. An approved row can also
   have an `outbox_path`, from a send that failed: only a `written` row counts (`sent_path`).
 - **The app cannot know if the partner told anybody.** So never write "Databricks does not have it": that can become

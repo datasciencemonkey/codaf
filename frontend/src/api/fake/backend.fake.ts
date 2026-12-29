@@ -44,6 +44,7 @@ interface Answer {
   status: number;
   body?: unknown;
   text?: string;
+  zip?: string;
 }
 type Route = [
   method: string,
@@ -508,6 +509,7 @@ export function createFakeBackend(
       if (reply.text !== undefined) {
         return new Response(reply.text, { status: reply.status, headers: { "Content-Type": "text/event-stream" } });
       }
+      if (reply.zip !== undefined) return new Response(reply.zip, { status: reply.status, headers: { "Content-Type": "application/zip" } });
       return new Response(JSON.stringify(reply.body ?? null), {
         status: reply.status,
         headers: { "Content-Type": "application/json" },
