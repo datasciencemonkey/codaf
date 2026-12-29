@@ -126,20 +126,63 @@ async def test_a_yearly_check_without_a_warehouse_holds_nothing(
     await _send(case)
 
 
-async def test_the_yearly_check_reads_the_newest_code_too(
-    case: Case, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+@pytest.mark.parametrize("first", ["upload", "check", "check, then upload"])
+async def test_the_newest_code_is_reviewed_with_the_partners_first_act_and_once(
+    case: Case, monkeypatch: pytest.MonkeyPatch, first: str  # noqa: F811
 ) -> None:
-    """Nothing else would: the repository is there already, so it cannot be given again."""
+    """Not at the date: a review costs many model calls, and the partner may never come back.
+    Nothing else would start it, because the same repository cannot be given again."""
     world = await _sent(case, monkeypatch, "connected_isv")
     await record.open_resubmit(case.db, case.vid, owner=OWNER)
     await record.set_source(case.db, case.vid, repo="acme/sync", owner=OWNER)
     await world.settle()
     await _send(case)
     await _year_passes(case, world)
+
+    async def reviews() -> list[Any]:
+        return [w for w in (await case.now()).work if w["kind"] == "repo_review"]
+
+    calls = world.calls
+    assert await reviews() == []
+    # An answer is no start either, also when items count again with it
+    for value in (False, True):
+        for fact in (await case.now()).checklist.facts:
+            await world.answer(value, fact.id)
+    await world.settle()
+    assert (await reviews(), world.calls) == ([], calls)
+    if first != "upload":
+        await record.request_check(case.db, case.vid, owner=OWNER)
+        await world.settle()
+        assert [w["state"] for w in await reviews()] == ["done"]
+    if first != "check":
+        await world.upload("demo", "the first")
+        assert len(await reviews()) == 1  # at once, and no second one after Check
+        await world.settle()
+    rows = [w["work_id"] for w in await reviews()]
     await _show(world)
     now = await world.check()
+    assert [w["work_id"] for w in await reviews()] == rows
     assert [w["state"] for w in now.work if w["kind"] == "repo_review"] == ["done"]
+    assert now.cycle["commit_sha"] is not None
     await _send(case)
+
+
+async def test_a_review_that_check_started_in_vain_is_not_started_again_by_the_upload(
+    case: Case, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """That is up to the partner, as in every check."""
+    world = await _sent(case, monkeypatch, "connected_isv")
+    await record.open_resubmit(case.db, case.vid, owner=OWNER)
+    await record.set_source(case.db, case.vid, repo="acme/sync", owner=OWNER)
+    await world.settle()
+    await _send(case)
+    await _year_passes(case, world)
+    await record.request_check(case.db, case.vid, owner=OWNER)
+    await case.sql("UPDATE codaf.validation_work SET state = 'failed', error_code = 'http_400'"
+                   " WHERE kind = 'repo_review' AND state = 'ready'")
+    await world.upload("demo", "the first")
+    states = [w["state"] for w in (await case.now()).work if w["kind"] == "repo_review"]
+    assert states == ["failed"]
 
 
 async def test_a_check_for_a_question_still_asks_no_model(
@@ -168,7 +211,7 @@ async def test_the_yearly_check_is_told_once(
     async def told() -> list[str]:
         return [a.kind for a in validation_view(await case.now()).alerts]
 
-    for _ in range(2):  # the second year, with the first alert still there
+    for _ in range(2):
         await _year_passes(case, world)
         assert await told() == ["new_check_started"]
         await case.sql("UPDATE codaf.validations SET valid_until = NOW()")
@@ -180,7 +223,9 @@ async def test_the_yearly_check_is_told_once(
         await _show(world)
         assert await told() == ["new_check_started"]
         await _send(case)
-    (alert,) = (await case.now()).alerts
+        assert await told() == []  # what it asked for is done
+        await world.settle()
+        assert await told() == []
     await _year_passes(case, world)
     (alert,) = (await case.now()).alerts
     await record.mark_alert_seen(case.db, case.vid, alert["alert_id"], owner=OWNER)
@@ -256,26 +301,35 @@ async def test_no_order_of_events_leads_to_a_step_without_its_press(
     steps: collections.Counter[str] = collections.Counter()
     opened: set[tuple[str, str]] = set()
     bulk: collections.Counter[str] = collections.Counter()
+    asleep: collections.Counter[str] = collections.Counter()
     for seed in range(SEEDS):
         roll = random.Random(seed)  # noqa: S311 - a test
         track, salt = TYPES[seed % len(TYPES)], seed
+        # Logs that speak against one item while the search waits for others: seldom by chance
+        speaks = seed in (3, 7)  # of delta_sharing: in a first check, and in a yearly one
         # Mostly good, so that the later stages are reached too
         good, of_logs = roll.choice((30, 1000)), roll.choice((4, 1000))
 
         def says(
-            item: str, what: str, salt: int = salt, good: int = good, of_logs: int = of_logs
+            item: str, what: str, salt: int = salt, good: int = good, of_logs: int = of_logs,
+            speaks: bool = speaks,
         ) -> str:
+            if speaks:
+                return "contradicts" if what.startswith("log") and item == SHARE else "supports"
             said = zlib.crc32(f"{salt}|{item}|{what}".encode()) % (
                 of_logs if what.startswith("log") else good)
             return {0: "contradicts", 1: "not_found", 2: "unusable"}.get(said, "supports")
 
-        world.says, logs.how, did = says, "work", []
+        world.says, logs.how, did = says, "partly quiet" if speaks else "work", []
         case.vid = await record.create_validation(
             case.db, partner_name="Acme", product_name=f"P{seed}", launched_by=OWNER)
 
         async def look(did: list[str] = did, seed: int = seed) -> None:
             now = await case.now()
-            steps[stage_and_next_step(now)[1].code] += 1
+            step = stage_and_next_step(now)[1]
+            steps[step.code] += 1
+            asleep[now.cycle["origin"]] += "check your logs" in step.text and bool(
+                compared.answered_against(now))
             opened.add((now.cycle["checklist"] or "", now.cycle["origin"]))
             try:
                 await world.offered()
@@ -346,13 +400,13 @@ async def test_no_order_of_events_leads_to_a_step_without_its_press(
 
         await record.confirm_expectations(case.db, case.vid, "It syncs", owner=OWNER)
         await record.confirm_track(case.db, case.vid, track, owner=OWNER)
-        if roll.random() < 0.7:
+        if speaks or roll.random() < 0.7:
             await record.set_user_agent(case.db, case.vid, "Acme", owner=OWNER)
         await change("show")
         if seed // len(TYPES) % 2:  # half of them begin in a yearly check, whatever was sent
             cycle = (await case.now()).cycle["cycle_id"]
             await record.mark_sent(case.db, cycle, owner=OWNER)
-            for what in ("logs", "yearly", "show"):
+            for what in ("yearly", "show") if speaks else ("logs", "yearly", "show"):
                 await change(what)
                 await look()
         for _ in range(10):
@@ -367,6 +421,7 @@ async def test_no_order_of_events_leads_to_a_step_without_its_press(
                 await world.settle()
     # Every partner type had a yearly check, and every kind of step that asks for something came up
     assert {ref.partition("@")[0] for ref, origin in opened if origin == "renewal"} == {*TYPES}
+    assert asleep["first"] and asleep["renewal"], asleep
     assert min(bulk["confirm the rest"], bulk["take back"]) > 5, bulk
     assert {*steps} >= {
         "upload_demo", "upload_diagram", "wait_for_checks", "confirm_points", "answer_question",

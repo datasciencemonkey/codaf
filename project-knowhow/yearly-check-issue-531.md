@@ -9,6 +9,8 @@ Tests: `tests/test_validation_yearly_531.py`, and `World.offered` in `tests/test
 - **Work starts from an event, and the yearly check had none for the logs.** They are searched when the partner type or
   the User-Agent is set. In a yearly check both are there already. The repository had the same gap: giving it again is
   refused as `same source`. `open_renewal` now makes the event `cycle_copied`, like every other new check.
+- **The date alone starts no review of the code.** It costs many model calls, and the partner may never come back. The first
+  upload of that check starts it, or a press on Check, once and on the newest commit then (`first_review` in `record._plan`).
 - **Two sentences were each true and did not know of each other.** The step said "Check again". `check_note` said that checking
   again brings nothing, and the page shows it in place of the button.
 
@@ -23,7 +25,7 @@ Tests: `tests/test_validation_yearly_531.py`, and `World.offered` in `tests/test
 
 ## What the partner is told
 - **Once for each package that was sent**, in `record.raise_alert`: the start of the yearly check, or that a package ran out,
-  whichever comes first. The second is stored as seen. A new one takes the place of an old one nobody closed.
+  whichever comes first. The second is stored as seen. The next send closes what is still open.
 - **It is called the yearly check, never a renewal.** The record's own words (`renewal`, `lapsed`) stay inside.
 - **The logs answer before the partner showed anything**, so `needs_new_evidence` waits until a demo is here and its points
   are answered. What speaks against an item is told at once.
@@ -31,5 +33,6 @@ Tests: `tests/test_validation_yearly_531.py`, and `World.offered` in `tests/test
   button and the agent is told why. After the next send the page is about the new package, and "I told them" starts again.
 
 ## Cost
-- One search of the logs, and one review of the code if there is a repository, when the date comes and the owner is signed in.
+- At the date, when the owner is signed in: one search of the logs, a few SQL statements. With the partner's first act: one review
+  of the code, if there is a repository.
   A check for a question from Databricks still asks no model.

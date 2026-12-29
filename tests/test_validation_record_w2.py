@@ -693,8 +693,8 @@ async def test_sending_sets_the_dates_and_a_renewal_opens_once(
     assert await record.open_renewal(db_conn, vid) is None
     snap = await record.get_validation(db_conn, vid, owner=OWNER)
     assert (snap.cycle["origin"], snap.cycle["repo"], snap.files) == ("renewal", "acme/sync", [])
-    # What needs no file is looked at by itself (#531). No User-Agent, so nothing to search for
-    assert [(w["kind"], w["state"]) for w in snap.work] == [("repo_review", "ready")]
+    # The date starts no review of the code (#531), and without a User-Agent there is no search
+    assert snap.work == []
     assert set(snap.facts) == {"uses_genie"}
     # With a cycle open, only the date goes
     await db_conn.execute(due)
