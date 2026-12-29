@@ -150,6 +150,12 @@ _NOT_A_FULL_NO = re.compile(
     r"\b(?:only (?:for|when|with|by|in)|now|at the moment|currently|today|yet|some(?:times)?"
     r"|usually|mostly|rarely|hardly)\b"
 )
+_BUT = re.compile(r"\b(?:but|though|although|however)\b")
+_BARE_NO = re.compile(
+    r"(?:no|nope|nah|never|not at all|not really)"
+    r"(?:,? (?:we|it|they) (?:[a-z]+n't|do not|does not))?"
+)
+_DO_NOT_KNOW = re.compile(r"\b(?:(?:do not|don't|dont) know|not (?:sure|certain)|no idea|unsure)\b")
 # "Cannot work without SQL" is a yes
 _TWICE_NO = re.compile(rf"(?:{_SAYS_NO.pattern})[^,;]{{0,60}}\bwithout\b")
 # Where a no ends: "we never use Genie, we use SQL"
@@ -185,10 +191,23 @@ def hint_in(fact_id: str, text: str) -> str | None:
     return found.group() if found else None
 
 
-def only_maybe(sentence: str) -> bool:
-    """As a no: it has an exception, or is not certain, or is only so for now."""
+def only_maybe(sentence: str, fact_id: str | None = None) -> bool:
+    """As a no: it has an exception, or is not certain, or is only so for now. With a fact, "but"
+    makes an exception too ("no, but admins can"), unless it goes on about something else."""
     text = plain(sentence)
-    return bool(_ONLY_MAYBE.search(text) or _NOT_A_FULL_NO.search(text))
+    if _ONLY_MAYBE.search(text) or _NOT_A_FULL_NO.search(text):
+        return True
+    but = _BUT.search(text)
+    if fact_id is None or but is None:
+        return False
+    named = {fact for fact in _HINTS if next(_hints(fact, text[but.end():]), None)}
+    return fact_id in named or not named
+
+
+def no_or_unknown(sentence: str) -> bool:
+    """The whole answer is a no, or that they do not know."""
+    text = plain(sentence).strip(" .,;:!?")
+    return bool(_BARE_NO.fullmatch(text) or _DO_NOT_KNOW.search(text))
 
 
 def half_no(sentence: str, fact_id: str | None = None) -> bool:
