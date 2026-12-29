@@ -1394,7 +1394,10 @@ async def _snapshots(
 async def _texts_read(conn: psycopg.AsyncConnection, validation_id: str) -> list[Row]:
     """All that readers ever wrote about a file of this validation, in any check, by the file's
     contents: a new check copies a clip and not every answer about it, and a clip can be uploaded
-    twice. A row has the point, or the evidence of an answer. Not the words of the partner."""
+    twice. A row has the point, or the evidence of an answer. Not the words of the partner.
+
+    On purpose not ``compared.counting``, which picks the answers that count: one that was replaced,
+    or is about an item that no longer applies, still says what can be seen in the file."""
     points = await _all(
         conn,
         "SELECT f.sha256, p.* FROM codaf.validation_points p JOIN codaf.validation_files f"
