@@ -407,6 +407,7 @@ OF_ONE: list[tuple[str, str, Any]] = [
     ("PUT", "/points", {"state": "confirmed", "point_ids": ["p1"]}),
     ("PUT", "/source", {"repo": "acme/sync"}),
     ("POST", "/items/{item_id}/claim", {"words": "We do"}),
+    ("POST", "/claims", {"listed": [], "left_out": []}),
     ("POST", "/questions", {"questions": [{"words": "How?", "item_id": "connected.docs"}]}),
     ("PUT", "/questions/{question_id}", {"answer": "Like this"}),
     ("DELETE", "/questions/{question_id}", None),
@@ -721,7 +722,8 @@ async def test_no_change_that_leaves_the_runner_asleep_creates_work(
 ) -> None:
     source = {f.__name__: inspect.getsource(f) for f in validations._NO_WORK}
     assert set(source) == {
-        "mark_alert_seen", "add_claim", "answer_question", "remove_question", "set_told"}
+        "mark_alert_seen", "add_claim", "claim_all", "answer_question", "remove_question",
+        "set_told"}
     assert not any("create_work_for" in text for text in source.values())
 
 

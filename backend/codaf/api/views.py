@@ -1320,6 +1320,24 @@ class ChecklistItemView(View):
     evidence: list[EvidenceView]
 
 
+class UnseenItemView(View):
+    """One line of "We did not see these in your demo"."""
+
+    item_id: str
+    words: str = Field(
+        description="What the partner says yes to, in plain words. It is quoted in their answer, so"
+        " show it as it is"
+    )
+    group: str | None = Field(
+        description="The heading it stands under. The lines of one are together. Null: the list is"
+        " short, so it has no headings"
+    )
+    left_out: bool = Field(
+        description="The partner saw this line and took it out, so do not ask again. False again"
+        " once there is a demo that was not there then"
+    )
+
+
 class FactView(View):
     """A yes/no question that decides which items apply. Unanswered counts as yes."""
 
@@ -1476,6 +1494,11 @@ class ValidationView(ValidationProgress):
     )
     cycle: ValidationCycleView
     items: list[ChecklistItemView] = Field(description="Empty until a track is confirmed")
+    unseen: list[UnseenItemView] | None = Field(
+        description="What the app did not see and the partner did not say yes to, in the order to"
+        " show it, for one yes to all. POST .../claims takes every line, left_out or not. Nothing"
+        " waits for it. Empty while a file is read and before a demo was compared. Never null"
+    )
     facts: list[FactView]
     points: list[PointView]
     questions: list[CopiedQuestionView] | None = Field(

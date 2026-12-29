@@ -12,6 +12,7 @@
 * ``GET .../package`` is exactly what would be sent. ``approve`` and ``send`` go through
   ``validation/package.py``, the one door to the outbox; only this module may import it.
 * ``GET .../package/content`` is the package that was sent, for the partner to hand over (#515).
+* ``POST .../claims`` is one yes to all that the app did not see (``unseen``, #567).
 * ``POST .../questions`` takes what the partner copied in from Databricks after a send. It opens
   the next check, or adds to the open one. The app itself has no link to Databricks.
 * ``POST .../check`` creates work for everything that is not settled. A change that creates work,
@@ -83,6 +84,7 @@ from codaf.api.views import (
     PointView,
     SeenSecretView,
     Track,
+    UnseenItemView,
     ValidationChangedView,
     ValidationCycleView,
     ValidationErrorView,
@@ -283,6 +285,8 @@ def validation_view(
     unanswered: Row = {"value": None, "reason": None, "answered_at": None}
     progress = _progress(now, package_approved=package_approved)
     own_look = record.need_own_look(now.points)
+    unseen, left_out = record.unseen(now), record.left_out(now)
+    headings = record.headings(unseen)
     seen: dict[str, list[SeenSecretView]] = {}
     for place in package.seen_secrets(now):
         seen.setdefault(place["file_id"], []).append(SeenSecretView(**place))
@@ -331,6 +335,12 @@ def validation_view(
                 evidence=evidence.get(r.item.id, []),
             )
             for r in now.results
+        ],
+        unseen=[
+            UnseenItemView(
+                item_id=i.id, words=record.plain_words(i), group=headings.get(i.id),
+                left_out=i.id in left_out,
+            ) for i in unseen
         ],
         facts=[
             FactView(
@@ -639,6 +649,9 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
         409, "Some of these moments changed or were answered since you saw them, so nothing was"
         " saved. Look at the list again."
     ),
+    "draft_changed": (
+        409, "This list changed since you saw it, so nothing was saved. Look at the list again."
+    ),
     "point_needs_look": (
         409, "One of these moments shows what looks like a password or a token, so nothing was"
         " saved. Answer that one by itself."
@@ -867,6 +880,15 @@ class ClaimBody(_Body):
     words: str = Field(description="At most 4000 characters")
 
 
+class ClaimsBody(_Body):
+    """The list ``unseen`` as it was on the screen: each of its lines is in one of the two."""
+
+    listed: list[Annotated[str, Field(pattern=_ID)]] = Field(
+        max_length=1000, description="item_id of each line that the partner says yes to")
+    left_out: list[Annotated[str, Field(pattern=_ID)]] = Field(
+        max_length=1000, description="item_id of each line that they took out. It stays open")
+
+
 class CopiedQuestionBody(_Body):
     words: str = Field(description="As the partner pasted it. At most 4000 characters")
     item_id: str | None = Field(default=None, description="Left out: not about one item")
@@ -965,7 +987,7 @@ async def _view(db: DbTarget, validation_id: str, request: Request) -> Validatio
 # Changes that neither create work nor set a date, so they give the runner no reason to look
 _NO_WORK = frozenset({
     record.mark_alert_seen, record.add_claim, record.answer_question, record.remove_question,
-    record.set_told,
+    record.set_told, record.claim_all,
 })
 
 
@@ -1402,6 +1424,13 @@ async def add_claim(
 ) -> ValidationView:
     """What the partner says about an item. It earns half the points, marked as their word."""
     return await _write(request, record.add_claim, validation_id, item_id, body.words)
+
+
+@router.post("/{validation_id}/claims", response_model=ValidationView)
+async def claim_all(validation_id: Id, body: ClaimsBody, request: Request) -> ValidationView:
+    """The partner's yes to what the app did not see, in one press. ``draft_changed``: the list is
+    another one now, and nothing was saved."""
+    return await _write(request, record.claim_all, validation_id, **body.model_dump())
 
 
 @router.post(
