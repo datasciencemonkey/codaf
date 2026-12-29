@@ -1398,13 +1398,7 @@ def _snapshot(
     )
     results = evaluate(
         checklist.items if checklist else (),
-        [
-            Observation(
-                o["observation_id"], o["item_id"], o["source"], o["subject"], o["observation"],
-                o["evidence"],
-            )
-            for o in observations
-        ],
+        map(Observation.of, observations),
         basis,
     )
     sendable, stops = can_send(

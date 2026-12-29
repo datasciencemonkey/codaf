@@ -46,7 +46,7 @@ from codaf.db.leader import (
 )
 from codaf.validation import compared, record
 from codaf.validation.gateway import AccessDenied, AuthExpired, GatewayError, TemporaryFailure
-from codaf.validation.status import ItemResult, Observation, _is_current
+from codaf.validation.status import ItemResult
 
 logger = logging.getLogger(__name__)
 
@@ -311,12 +311,7 @@ def _looked_for_in_vain(now: record.Snapshot, result: ItemResult) -> bool:
     return any(
         o["item_id"] == result.item.id and o["observation"] == "not_found"
         and o["source"] in could_prove
-        and _is_current(
-            Observation(o["observation_id"], o["item_id"], o["source"], o["subject"],
-                        o["observation"], o["evidence"]),
-            now.basis,
-        )
-        for o in now.observations
+        for o in compared.counting(now)
     )
 
 

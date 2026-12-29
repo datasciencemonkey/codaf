@@ -28,9 +28,10 @@ from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Final
 
 from codaf.interfaces.main_agent import DEFAULT_MAIN_AGENT_MODEL
+from codaf.validation import status
 from codaf.validation.gateway import EVIDENCE_MODEL
 from codaf.validation.log_checks import CHECKS
-from codaf.validation.status import Observation, _is_current
+from codaf.validation.status import Observation
 
 if TYPE_CHECKING:
     from codaf.validation.record import Snapshot
@@ -234,15 +235,10 @@ def owed(
 
 
 def counting(now: Snapshot) -> list[Row]:
-    """The answers that count: the newest about each subject, as ``status.py`` picks them. A log
-    answer replaces the one before it whatever its window."""
-    newest: dict[tuple[str, str, str], Row] = {}
-    for o in now.observations:  # oldest first
-        seen = Observation(o["observation_id"], o["item_id"], o["source"], o["subject"],
-                           o["observation"], o["evidence"])
-        if _is_current(seen, now.basis):
-            newest[o["item_id"], o["source"], "" if o["source"] == "log" else o["subject"]] = o
-    return list(newest.values())
+    """The stored rows of the answers that count, as ``status.counting`` picks them."""
+    rows = {o["observation_id"]: o for o in now.observations}
+    return [rows[o.observation_id]
+            for o in status.counting(map(Observation.of, now.observations), now.basis)]
 
 
 def unfinished(now: Snapshot) -> list[Row]:
