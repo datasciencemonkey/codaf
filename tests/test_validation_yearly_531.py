@@ -255,6 +255,7 @@ async def test_no_order_of_events_leads_to_a_step_without_its_press(
     await case.open()  # the settings
     steps: collections.Counter[str] = collections.Counter()
     opened: set[tuple[str, str]] = set()
+    bulk: collections.Counter[str] = collections.Counter()
     for seed in range(SEEDS):
         roll = random.Random(seed)  # noqa: S311 - a test
         track, salt = TYPES[seed % len(TYPES)], seed
@@ -290,6 +291,16 @@ async def test_no_order_of_events_leads_to_a_step_without_its_press(
                 elif what == "upload":
                     kind = roll.choice(("demo", "clip", "diagram", "other"))
                     await world.upload(kind, f"f{roll.random()}")
+                elif what in ("confirm the rest", "take back"):  # the two presses of #532
+                    was, then = ("proposed", "confirmed") if what == "confirm the rest" else (
+                        "confirmed", "proposed")
+                    await record.answer_points(db, vid, state=then, owner=OWNER, point_ids=[
+                        p["point_id"] for p in now.points if p["state"] == was])
+                    bulk[what] += 1
+                elif what == "remove demo":
+                    for f in now.files:
+                        if f["kind"] == "demo" and f["state"] != "removed":
+                            await record.remove_file(db, vid, f["file_id"], owner=OWNER)
                 elif what == "remove" and now.files:
                     fid = roll.choice(now.files)["file_id"]
                     await record.remove_file(db, vid, fid, owner=OWNER)
@@ -348,13 +359,15 @@ async def test_no_order_of_events_leads_to_a_step_without_its_press(
             await look()
             await change(roll.choice(
                 ("logs",) * 3 + ("press",) * 2 + ("send",) * 4 + ("yearly",) * 3 + ("show",) * 3
-                + ("upload", "remove", "agent", "code", "words", "answer", "tell", "due",
-                   "new check", "ask")))
+                + ("confirm the rest",) * 2 + ("take back",) * 2
+                + ("upload", "remove", "remove demo", "agent", "code", "words", "answer", "tell",
+                   "due", "new check", "ask")))
             await look()
             if roll.random() < 0.8:
                 await world.settle()
     # Every partner type had a yearly check, and every kind of step that asks for something came up
     assert {ref.partition("@")[0] for ref, origin in opened if origin == "renewal"} == {*TYPES}
+    assert min(bulk["confirm the rest"], bulk["take back"]) > 5, bulk
     assert {*steps} >= {
         "upload_demo", "upload_diagram", "wait_for_checks", "confirm_points", "answer_question",
         "answer_databricks", "fix_item", "check_again", "review_package", "wait_for_databricks",

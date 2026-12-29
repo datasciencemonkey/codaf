@@ -18,7 +18,7 @@ import httpx
 import pytest
 
 from codaf.api import validations
-from codaf.validation import package
+from codaf.validation import package, record
 from test_validation_file_routes_w7 import (  # noqa: F401 - fixtures
     OUTBOX,
     TOKEN,
@@ -147,6 +147,28 @@ async def test_only_a_package_that_was_sent_and_is_on_the_screen(owner: Owner) -
     _, second = await _send(owner)
     assert await _refused(owner, first_sha256) == (409, "not_the_last_sent")
     assert (await _download(owner, hashlib.sha256(second).hexdigest())).content == second
+
+
+async def test_the_yearly_check_offers_only_its_own_package(owner: Owner) -> None:  # noqa: F811
+    """After the date (#531) nothing says that the earlier package can be downloaded, and after the
+    next send the page is about the new one, which nobody was told about yet."""
+    await owner.ready()
+    _, first = await _send(owner)
+    await owner.ok("PUT", "/told", {"check": 1, "told": True})
+    await _rows(owner, "UPDATE codaf.validations SET next_check_at = NOW() RETURNING 1")
+    assert await record.open_renewal(owner.pool, owner.vid)
+    page = await owner.ok("GET", "")
+    assert (page["package_path"], page["package_sha256"], page["sent_at"]) == (None, None, None)
+    assert page["next_step"]["code"] == "upload_demo" and page["last_sent_check"] == 1
+    assert await _refused(owner, hashlib.sha256(first).hexdigest()) == (409, "nothing_to_download")
+    await owner.ready()
+    _, second = await _send(owner)
+    page = await owner.ok("GET", "")
+    sha256 = hashlib.sha256(second).hexdigest()
+    assert (page["package_sha256"], page["told_databricks_at"]) == (sha256, None)
+    assert page["next_step"]["code"] == "wait_for_databricks"
+    assert "Tell your Databricks partner contact" in page["next_step"]["text"]
+    assert (await _download(owner, sha256)).content == second
 
 
 async def _rows(owner: Owner, query: str) -> list[Any]:  # noqa: F811

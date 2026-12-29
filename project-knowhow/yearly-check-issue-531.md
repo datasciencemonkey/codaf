@@ -27,6 +27,8 @@ Tests: `tests/test_validation_yearly_531.py`, and `World.offered` in `tests/test
 - **It is called the yearly check, never a renewal.** The record's own words (`renewal`, `lapsed`) stay inside.
 - **The logs answer before the partner showed anything**, so `needs_new_evidence` waits until a demo is here and its points
   are answered. What speaks against an item is told at once.
+- **The earlier package has no download in a new check** (#515): the record of the newest check decides, so the page shows no
+  button and the agent is told why. After the next send the page is about the new package, and "I told them" starts again.
 
 ## Cost
 - One search of the logs, and one review of the code if there is a repository, when the date comes and the owner is signed in.

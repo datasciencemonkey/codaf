@@ -248,7 +248,9 @@ class World:
             assert item is not None and view.cycle.repo and any(
                 e.source == "repo" for e in item.evidence), said
         there = {
-            "confirm_points": any(p.state == "proposed" for p in view.points),
+            # The page asks about these only (#532)
+            "confirm_points": any(p.state == "proposed" and p.source == "demo"
+                                  and not p.clip_withdrawn for p in view.points),
             "answer_question": item and any(f.fact_id == step.fact_id for f in view.facts),
             "answer_databricks": any(
                 q.question_id == step.question_id for q in view.questions or []),
@@ -1034,6 +1036,9 @@ async def test_any_order_ends_like_comparing_everything_at_once(
             for what in roll.sample(("points at once", "remove", "taken back"), 3):
                 await change(what=what)
                 world.four_states(await case.now())
+                await world.offered()
+                await world.settle()
+                await world.offered()
         except AssertionError as error:
             raise AssertionError(f"seed {seed}: {did}\n{error}") from error
         await world.settle()
