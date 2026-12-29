@@ -130,6 +130,26 @@ async def test_a_point_where_a_token_was_seen_needs_its_own_look(
     assert not any(p["own_look"] for p in view["points"])
 
 
+async def test_a_clip_removed_in_the_same_check_stays_out_of_both(
+    owner: Owner  # noqa: F811
+) -> None:
+    """Another tab still offers to take the confirmation back. A point has no fifth state: one of a
+    removed clip is never without an answer, and never confirmed with others."""
+    await owner.ready()
+    gone, kept = await _read(owner, "a", "b", name="1.mp4"), await _read(owner, "c", name="2.mp4")
+    await owner.ok("PUT", "/points", _all("confirmed", [*gone, *kept]))
+    clip = next(f["file_id"] for f in await owner.rows() if f["name"] == "1.mp4")
+    await owner.ok("DELETE", f"/files/{clip}")
+    assert await owner.refused("PUT", "/points", json=_all("proposed", gone)) == CHANGED
+    await owner.ok("PUT", "/points", _all("proposed", [*gone, *kept]))
+    assert await _states(owner) == {
+        "a": ("confirmed", True), "b": ("confirmed", True), "c": ("proposed", False)}
+    # A point that is without an answer all the same, as an older version could have left it
+    await owner.pool_run("UPDATE codaf.validation_points SET state = 'proposed'")
+    assert await owner.refused("PUT", "/points", json=_all("confirmed", gone)) == CHANGED
+    await owner.ok("PUT", "/points", _all("confirmed", kept))
+
+
 async def test_the_page_can_tell_the_points_of_a_removed_clip_apart(
     owner: Owner  # noqa: F811
 ) -> None:

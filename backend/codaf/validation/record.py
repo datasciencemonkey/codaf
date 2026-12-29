@@ -1237,7 +1237,12 @@ async def answer_points(
         _, cycle = await _lock_open(conn, validation_id, owner)
         points = await _all(
             conn, "SELECT * FROM codaf.validation_points WHERE cycle_id = %s", cycle["cycle_id"])
-        named = [p for p in points if p["point_id"] in set(point_ids)]
+        files = await _all(
+            conn, "SELECT file_id, state FROM codaf.validation_files WHERE cycle_id = %s",
+            cycle["cycle_id"])
+        # Never of a removed clip: nobody is asked about those
+        named = [p for p in points if p["point_id"] in set(point_ids)
+                 and clip_withdrawn(p, files) is False]
         if state == "confirmed":
             if len(named) != len(set(point_ids)) or any(p["state"] != "proposed" for p in named):
                 raise RecordError("points_changed")
@@ -1246,7 +1251,7 @@ async def answer_points(
             change = "reader_title = title, reader_detail = detail"
         else:
             named = [p for p in named if p["source"] == "demo" and p["state"] == "confirmed"
-                     and was_edited(p) is False and clip_withdrawn(p, []) is False]
+                     and was_edited(p) is False]
             if not named:
                 raise RecordError("points_changed")
             change = "reader_title = NULL, reader_detail = NULL"
