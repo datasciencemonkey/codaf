@@ -351,6 +351,34 @@ async def test_a_file_leaves_only_in_the_package_the_owner_approved(
     assert sum(method == "PUT" and p == path for method, p in api.calls) == 1
 
 
+async def test_the_same_file_uploaded_as_another_kind_is_the_same_file(owner: Owner) -> None:
+    """#509: a document that spoke against an item comes back as a diagram that shows it."""
+    await owner.ok("PUT", "/expectations", {"text": "It copies tables."})
+    await owner.ok("PUT", "/track", {"track": "built_on"})
+
+    async def says(file_id: str, source: str, observation: str) -> None:
+        now = await record.get_validation(owner.pool, owner.vid, owner=OWNER)
+        await record.add_observation(
+            owner.pool, cycle_id=now.cycle["cycle_id"], work_id=file_id, source=source,
+            item_id="built_on.core_platform", subject=file_id, observation=observation, evidence={})
+
+    first = await owner.checked("other", "design.pdf", pdf())
+    await says(first, "document", "contradicts")
+    await owner.ok("DELETE", f"/files/{first}")
+    again = await owner.checked("diagram", "picture.pdf", pdf())
+    await says(again, "diagram", "supports")
+
+    shown = await owner.ok("GET", "/package")
+    assert shown["manifest"]["removed_files"] == []
+    (row,) = [r for r in shown["summary"] if r["title"] == "What speaks against an item"]
+    said = "".join(part["text"] for part in row["lines"][0]["under"][0])
+    title = next(i["title"] for i in shown["manifest"]["items"]
+                 if i["item_id"] == "built_on.core_platform")
+    assert said.endswith(
+        " The same file is in this package as picture.pdf, uploaded as Diagram. Now it shows"
+        f" {title}.")
+
+
 def _sent_from(shown: dict[str, Any]) -> dict[str, Any]:
     """The manifest, put together again from nothing but the view."""
     def renamed(row: dict[str, Any], **names: str) -> dict[str, Any]:

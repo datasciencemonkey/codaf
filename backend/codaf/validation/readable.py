@@ -656,6 +656,7 @@ class _Digest:
         self.manifest, self.terms = manifest, terms
         self.items = {i["id"]: i for i in manifest["items"]}
         self.files = {f["file_id"]: f["name"] for f in manifest["files"]}
+        self.kinds = {f["file_id"]: f["kind"] for f in manifest["files"]}
         self.no = {f["id"]: f["reason"] for f in manifest["facts"] if not f["value"]}
         self.off = [
             i for i in manifest["items"] if i["must_pass"] and i["status"] == "not_applicable"
@@ -798,12 +799,16 @@ class _Digest:
         parts = [_t(" The same file is in this package")]
         if name != earlier["name"]:
             parts += [_t(" as "), _p(name)]
+        kind = _KINDS.get(self.kinds[file_id], "File")
+        # A clip is a demo, whatever it was uploaded as
+        if kind != _FROM.get(earlier["source"]) and earlier["source"] != "demo":
+            parts.append(_t(f", uploaded as {kind}"))
         answers = []
         for before in earlier["items"]:
             said = next((
                 _NOW.get(e["observation"], "") for e in self.items.get(before["id"], {}).get(
                     "evidence", ())
-                if e["source"] == earlier["source"] and e.get("file_id") == file_id
+                if e.get("file_id") == file_id  # also as another kind of file
             ), "it has no answer about ")
             answers.append([_t(said), *self.title(before, must=False)])
         return [*parts, _t(". Now "), *_joined(answers), _t(".")]

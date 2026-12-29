@@ -436,7 +436,7 @@ def _replaced(now: Snapshot, row: Row, later: Row | None) -> str | None:
     about the same evidence that came next in the same check."""
     source = row["source"]
     if source in FILE_SOURCE.values() and row["file_state"] != "checked":
-        return _removed(now, row["file_sha256"])
+        return _removed(now, row)
     if later is not None:
         if source == "log":
             return _LATER_LOGS if later["evidence"].get("row_count") != 0 else _QUIET_LOGS
@@ -457,14 +457,24 @@ def _replaced(now: Snapshot, row: Row, later: Row | None) -> str | None:
     return _OTHER_TYPE if confirmed and confirmed >= row["closed_at"] else _NEXT_CHECK
 
 
-def _removed(now: Snapshot, sha256: str | None) -> str:
+def _removed(now: Snapshot, row: Row) -> str:
     """Why a removed file does not count. Its name is no proof that it is gone: the same bytes can
     be here under another one (#509)."""
-    same = [f["state"] for f in now.files if f["sha256"] == sha256 and f["kind"] in FILE_SOURCE]
-    if "checked" not in same:
+    sha256 = row["file_sha256"]
+    if not any(
+        f["sha256"] == sha256 and f["kind"] in FILE_SOURCE and f["state"] == "checked"
+        for f in now.files
+    ):
         return _REMOVED
-    times = same.count("removed")
-    return _UPLOADED_AGAIN + (f" In this check it was removed {times} times." if times > 1 else "")
+    # In every check. The copy that a new check makes is a file of its own, removed or not
+    removed = {
+        o["subject"] for o in [*now.earlier, *_all_answers(now)]
+        if o["file_sha256"] == sha256 and o["file_state"] == "removed"
+        and o["observation"] == "contradicts"
+    }
+    return _UPLOADED_AGAIN + (
+        f" It spoke against an item and was removed {len(removed)} times."
+        if len(removed) > 1 else "")
 
 
 def log_can_tell(now: Snapshot, item_id: str) -> bool:
