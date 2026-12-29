@@ -95,14 +95,42 @@ it("clears a contradicting commit with Check my latest code, and keeps the row o
   await press("Check my latest code");
   expect(row().getByText("Start a new check of the newest commit in acme/vault?")).toBeTruthy();
   await press("Start a new check");
-  // It stands until the newest commit was read
+  // It stands until the newest commit was read, and that one is not known yet
   await screen.findByRole("heading", { level: 3, name: /^Your evidence is being compared with the checklist\.$/ });
-  expect(row().getByText(/^Your code was read at commit/)).toBeTruthy();
+  expect(row().getByText(/^This is about the last code that was read/).textContent).toContain("commit 4f1c2a90b7de.");
   expect(await contradictions(api, "fixCode")).toEqual([]);
   await act(async () => api.fake.advance(1000));
   await waitFor(() => expect(document.querySelector("[data-group=fix]")).toBeNull());
   expect(v.cycle).toBe(2);
   expect(await contradictions(api, "fixCode")).toMatchObject([{ check_number: 1, source: "repo", commit_sha: "4f1c2a90b7de3318c05a6f2e9d714b8860aa3c55", why: "That code is no longer the code under review." }]);
+});
+
+it.each([
+  ["another repository", { repo: "acme/other", commit: "b".repeat(40) }, "Check my latest code"],
+  ["a repository that nobody can read", { repo: "acme/typo", commit: null }, "Check my latest code"],
+  ["a bundle", { repo: null, commit: "b".repeat(40), bundle: "good" }, "Start a new check"],
+  ["no code", { repo: null, commit: null }, null],
+] as const)("speaks of the code that a finding came from, with %s named now", async (_, now, check) => {
+  const { api } = open("fixCode", (v) => {
+    v.files = [...v.files, { ...v.files[0], file_id: "good", kind: "repo_bundle", name: "good.bundle", state: "bundle" in now ? "checked" : "removed" }];
+  });
+  const get = api.validations.get;
+  api.validations.get = async (id) => {
+    const view = await get(id);
+    return { ...view, cycle: { ...view.cycle, repo: now.repo, commit_sha: now.commit, source_file_id: "bundle" in now ? now.bundle : null } };
+  };
+  cleanup();
+  render(<ApiProvider api={api}><FloorShell /></ApiProvider>);
+  const row = await openRow();
+  const said = row().getByText(/^This is about the last code that was read/).textContent!;
+  expect(said).toContain("commit 4f1c2a90b7de. It counts until the code that you point to now was read for this item.");
+  // The file that is here now did not say it
+  expect(row().queryByRole("list", { name: "Files that speak against it" })).toBeNull();
+  expect(row().queryByText(/Your code was read at commit/)).toBeNull();
+  // It may be from a bundle that is still here, and then removing that one clears it too
+  expect(row().queryByText(/removing the bundle/) !== null).toBe("bundle" in now);
+  expect(row().getByRole("button", { name: "Point to your code" })).toBeTruthy();
+  expect(row().queryByRole("button", { name: /^(Check my latest code|Start a new check)$/ })?.textContent ?? null).toBe(check);
 });
 
 it("says that the same repository is saved already, and offers the new check there", async () => {
@@ -143,10 +171,10 @@ it("shows before the approval what spoke against an item, by name, and it does n
 it("treats an uploaded bundle as a file to remove, and offers what disagrees before what is missing", () => {
   const view = validationView(everyWait(0).find((x) => x.id === "fixCode")!);
   const item = view.items.find((i) => i.item_id === TABLES)!;
-  expect(againstOf(view, item)).toMatchObject({ files: [], code: true });
+  expect(againstOf(view, item)).toMatchObject({ files: [], code: { older: false } });
   view.files = [...view.files, { ...view.files[0], file_id: "bundle", kind: "repo_bundle", name: "code.bundle" }];
   view.cycle.source_file_id = "bundle";
-  expect(againstOf(view, item)).toMatchObject({ files: [{ name: "code.bundle" }], code: false });
+  expect(againstOf(view, item)).toMatchObject({ files: [{ name: "code.bundle" }], code: null });
   expect(waysToShow(item)[0]).toBe("repo");
   expect(waysToShow(item).filter((w) => w === "repo")).toHaveLength(1);
 });

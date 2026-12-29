@@ -9,21 +9,23 @@ import { FILE_NAME, nameText } from "./words";
 
 /**
  * What clears an item the evidence speaks against (#439). More proof beside it never does: a file
- * counts until it is removed, and code until a newer commit is read in a new check.
+ * counts until it is removed, and code until the code that is named now was read for the item (#560).
  */
 export interface Against {
-  /** The files that speak against it. An uploaded code bundle is one too. */
+  /** The files that speak against it. The uploaded code bundle that is named now is one too. */
   files: ValidationFile[];
-  /** The code of a repository does. */
-  code: boolean;
+  /** Other code does, at this commit. `older`: it is the last code that was read, and not known to be the one named now. */
+  code: { commit: string; older: boolean } | null;
 }
 
 export function againstOf(view: ValidationView, item: ChecklistItem): Against {
   const against = item.evidence.filter((e) => e.answer === "contradicts");
-  const { source_file_id: bundle } = view.cycle;
-  const ids = against.map((e) => (e.source === "repo" ? bundle : e.file_id));
+  const { source_file_id: bundle, commit_sha } = view.cycle;
+  const said = against.find((e) => e.source === "repo")?.commit_sha ?? null;
+  const older = said !== commit_sha;
+  const ids = against.map((e) => (e.source === "repo" ? (older ? null : bundle) : e.file_id));
   const files = view.files.filter((f) => ids.includes(f.file_id));
-  const code = bundle === null && against.some((e) => e.source === "repo");
+  const code = said !== null && (older || bundle === null) ? { commit: said, older } : null;
   return { files, code };
 }
 
@@ -61,6 +63,20 @@ function FileOut({ file }: { file: ValidationFile }) {
   );
 }
 
+function CodeOut({ commit, older }: { commit: string; older: boolean }) {
+  const { view } = usePage();
+  const at = <>commit <span className="fp-val-mono">{commit.slice(0, 12)}</span></>;
+  if (!older) return <p className="fp-val-note">Your code was read at {at}. Push your fix first. Then the newest commit is read in a new check.</p>;
+  const bundle = view.files.some((f) => f.kind === "repo_bundle" && (f.state === "received" || f.state === "checked"));
+  return (
+    <p className="fp-val-note">
+      This is about the last code that was read, {at}. It counts until the code that you point to now was read for this item.
+      {view.cycle.repo !== null ? " Make sure that the repository is public and its name is right." : " Point to the public repository that your code is in."}
+      {bundle && " If it came from a bundle under Your files, removing the bundle takes it away too."}
+    </p>
+  );
+}
+
 export function WayOut({ item }: { item: ChecklistItem }) {
   const { view } = usePage();
   const { files, code } = againstOf(view, item);
@@ -81,10 +97,8 @@ export function WayOut({ item }: { item: ChecklistItem }) {
       )}
       {code && (
         <>
-          <p className="fp-val-note">
-            Your code was read at commit <span className="fp-val-mono">{(view.cycle.commit_sha ?? item.evidence.find((e) => e.source === "repo" && e.answer === "contradicts")?.commit_sha)?.slice(0, 12)}</span>. Push your fix first. Then the newest commit is read in a new check.
-          </p>
-          <NewCheck />
+          <CodeOut commit={code.commit} older={code.older} />
+          {(view.cycle.repo !== null || view.cycle.source_file_id !== null) && <NewCheck />}
         </>
       )}
       <p className="fp-val-note">Your package will still say what spoke against this item, and why it no longer counts.</p>
