@@ -116,7 +116,9 @@ _HINTS: Mapping[str, re.Pattern[str]] = {
         r"|blocks? (?:[\w-]+ ){0,2}(?:prompts?|requests?)",
         "is_bi": r"dashboards?|charts?|graphs?|visuali[sz]\w+|visuals?|report(?:s|ing)?|bi"
         r"|analytics",
-        "runs_python": r"python|pyspark|notebooks?|udfs?",
+        # Not what their own program uses: "the SQL connector for Python"
+        "runs_python": r"(?<!connector for )(?<!sdk for )(?<!driver for )python"
+        r"(?! (?:sql )?(?:connector|sdk|driver)s?\b)|pyspark|notebooks?|udfs?",
         "uses_metric_views": r"metrics?(?: views?)?|semantic (?:layer|model)s?|kpis?",
         "is_transform": r"transform\w*|clean(?:s|ed|ing|ses?)?|enrich\w*|aggregat\w+|dedup\w*|dbt"
         r"|etl|elt|join(?:s|ed|ing)?|materiali[sz]\w+",

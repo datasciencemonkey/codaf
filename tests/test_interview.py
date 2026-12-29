@@ -527,6 +527,12 @@ def test_one_bad_answer_does_not_stop_the_others() -> None:
     assert set(draft.hints) == {"is_bi"}  # nobody can ask about "made_up"
 
 
+def test_the_connector_for_python_is_not_the_users_python() -> None:
+    for said in ("We use the Databricks SQL connector for Python.", "Through the Python SDK."):
+        assert hint_in("runs_python", said) is None
+    assert hint_in("runs_python", "The connector is there. Users write Python.") == "python"
+
+
 # --- The summary ---------------------------------------------------------------------------------
 
 
