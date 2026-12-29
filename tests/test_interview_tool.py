@@ -538,3 +538,25 @@ async def test_a_no_in_other_words_is_on_the_card_with_its_quote_once_it_was_rea
     while not rig.read_with:
         reply = await rig.says("I don't know.", {"tip": "Show the sync."}, {})
     assert await line() == ("does_not" if reads else "not_clear", words)
+
+
+async def test_a_no_that_waits_is_not_asked_about_again_and_the_card_wins(rig: Rig) -> None:
+    words = "There's no AI agent acting on its own."
+    await rig.says(FIRST, KNOWN)
+    # The second call of the same turn answers what the first one gave to ask
+    first = await rig.says(f"It runs SQL each night. {words}", {"answers": [
+        {"fact_id": f, "value": "yes", "quote": "It runs SQL each night"}
+        for f in ("uses_sql", "runs_unattended")]})
+    assert _about(first) == ["is_agent"]
+    second = json.loads(await rig.tool.on_invoke_tool(  # type: ignore[arg-type]
+        None, json.dumps(_answer("is_agent", "no", words))))
+    assert not second["not_noted"] and "is_agent" not in str(second.get("ask_about"))
+    # They leave it open on the card, and the second reader does not make a no of it
+    now = await rig.now()
+    assert now.talk.draft.answers["is_agent"].waits
+    left_open = Card(choices={"is_agent": "unclear"})
+    await store.edit(rig.db, rig.vid, now.digest, left_open, owner=OWNER)
+    while not rig.read_with:
+        await rig.says("I don't know.", {"tip": "Show the sync."}, {})
+    answer = (await rig.now()).talk.draft.answers["is_agent"]
+    assert (answer.value, answer.source) == ("unclear", "card")

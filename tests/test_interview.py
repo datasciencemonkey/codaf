@@ -577,6 +577,8 @@ def test_what_another_sentence_takes_back_does_not_wait() -> None:
         talk = _talk(f"We don't use Genie. {more}")
         draft, refused = _take(talk, "uses_genie", "no", "We don't use Genie")
         assert refused and not draft.answers and "uses_genie" in draft.hints
+    # Also when the quote is only a piece of the plain no
+    assert _take(talk, "uses_genie", "no", "We don't use")[1]
     # The quote leaves out what makes it less than plain, or the no itself
     talk = _talk("Technically we don't use Genie.")
     for quote in ("we don't use Genie", "use Genie"):

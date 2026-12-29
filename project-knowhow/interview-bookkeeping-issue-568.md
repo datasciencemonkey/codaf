@@ -24,7 +24,8 @@ Code: `interview.py` (`take`, `summary`, `next_question`, `with_doubts`), `inter
 ## What counts as a no
 Code: `interview_noes.py`, with the names of the things in `interview_words.NAMES`. **Every no stands on the list that the
 partner confirms, with their own words beside it, and only their press stores it.** So there is one kind of no and a cheap
-test for it, no grammar. An earlier version had a grammar of 320 lines: it left 171 of 200 plain noes open in text that
+test for it, no grammar. A no whose own words fail it can still count after the second
+reader read it: [`agent-talk-issue-568.md`](agent-talk-issue-568.md). An earlier version had a grammar of 320 lines: it left 171 of 200 plain noes open in text that
 it had never seen, and each review found new holes.
 - A sentence is cut into parts at commas and "and". A no is a part with one word of denial and the thing's narrow name, or
   the words of its line in the list. After its question "No" is enough.
