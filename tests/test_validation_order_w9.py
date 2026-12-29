@@ -202,6 +202,8 @@ class World:
                 for o in now.observations if o["observation"] != "unusable"
                 # A search of the check before counts, and is made again
                 and not (o["source"] == "log" and o["evidence"].get("from_check"))
+                # Nor is a look at a commit an answer about the newest one, which is not known
+                and not (o["source"] == "repo" and now.cycle["commit_sha"] is None)
                 and not o["evidence"].get("ask_again")}
         due = {r.item.id for r in now.results if r.status != "not_applicable"}
         reads = {(source, subject): what for source, subject, what, _ in read}
@@ -281,6 +283,8 @@ class World:
         manifest, _ = build_manifest(now)
         mine = {i["id"] for i in manifest["items"]}
         shas = {f["sha256"] for f in now.files if f["state"] == "checked"}
+        # Also while its newest commit is not known (#552). Here each repository has only one
+        commit = _commit(now.cycle["repo"]) if now.cycle["repo"] else now.basis.commit_sha
         # A search for another User-Agent is no later look at this one's logs
         agent = now.basis.user_agent_product or ""
         looks = await self.case.sql(
@@ -298,7 +302,7 @@ class World:
                 if item["id"] not in mine or e["why"] == compared._OTHER_AGENT:
                     continue
                 if e["sha256"] and e["sha256"] not in shas or e["commit_sha"] and (
-                    e["commit_sha"] != now.basis.commit_sha
+                    e["commit_sha"] != commit
                 ):
                     continue
                 about = e["sha256"] or e["commit_sha"] or ""
@@ -997,6 +1001,7 @@ async def test_any_order_ends_like_comparing_everything_at_once(
             case.db, partner_name="Acme", product_name=f"P{seed}", launched_by=OWNER)
         did: list[str] = []
         small = roll.random() < 0.5
+        gone = random.Random(-1 - seed)  # noqa: S311 - so that the other changes stay as they were
 
         async def change(
             when: str = "between", what: str | None = None, roll: random.Random = roll,
@@ -1080,6 +1085,7 @@ async def test_any_order_ends_like_comparing_everything_at_once(
         world.during = between
         try:
             for _ in range(6):
+                world.no_head = "private_or_missing" if gone.random() < 0.3 else None
                 await change()
                 await world.known(await case.now())  # also before anything was looked at again
                 await world.offered()
@@ -1087,6 +1093,19 @@ async def test_any_order_ends_like_comparing_everything_at_once(
                     await world.settle()
                     await world.known(await case.now())
                     await world.offered()
+            # Chance seldom goes back to code that is gone by then (#552)
+            first, second = gone.sample(("acme/a", "acme/b"), 2)
+            back = ((first, None), (second, None), (first, "private_or_missing"))
+            for repo, world.no_head in back if gone.random() < 0.4 else ():
+                did.append(repo)
+                await record.set_source(case.db, case.vid, repo=repo, owner=OWNER)
+                await world.settle()
+                await change()
+                await world.settle()
+                now = await case.now()
+                await world.known(now)
+                await world.offered()
+                done["an older commit counts"] += compared.from_older_code(now)
             # Seldom one after the other above, and each order can leave a point without a state
             await world.settle()
             steps = ("points at once", "remove", "taken back", *(("words",) if small else ()))
@@ -1101,7 +1120,7 @@ async def test_any_order_ends_like_comparing_everything_at_once(
         await world.settle()
         await world.confirm_points()
         await world.settle()
-        world.during = None
+        world.during = world.no_head = None
         try:
             now = await world.check(some_failed=True)
             missed = compared.not_compared(now)
@@ -1143,7 +1162,7 @@ async def test_any_order_ends_like_comparing_everything_at_once(
             assert world.calls == before
         except AssertionError as error:
             raise AssertionError(f"seed {seed}: {did}\n{error}") from error
-    assert len(done) == 31 and min(done.values()) >= 1, done  # each change, at both times
+    assert len(done) == 32 and min(done.values()) >= 1, done  # each change, at both times
 
 
 SEEDS = 40
