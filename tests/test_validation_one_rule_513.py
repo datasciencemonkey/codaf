@@ -16,7 +16,9 @@ from typing import Any
 import psycopg
 import pytest
 
-from codaf.api.validations import (
+from codaf.api.validations import _question_title, stage_and_next_step, validation_view
+from codaf.validation import compared, log_checks, next_step, record, runner
+from codaf.validation.next_step import (
     _also_paused,
     _asked_otherwise,
     _check_again,
@@ -24,13 +26,18 @@ from codaf.api.validations import (
     _never_compared,
     _readers,
     _review,
-    stage_and_next_step,
-    validation_view,
 )
-from codaf.validation import compared, log_checks, record, runner
 from codaf.validation.package import build_manifest
 from codaf.validation.status import Observation, _answers
 from test_validation_agent_w12 import _state
+from test_validation_file_checks_w7 import SECRETS
+from test_validation_file_routes_w7 import OWNER as SIGNED_IN
+from test_validation_file_routes_w7 import (  # noqa: F401 - fixtures
+    Owner,
+    files_api,
+    owner,
+    pool,
+)
 from test_validation_package_w7 import AGENT, OUTBOX, OWNER, PRIVATE, _add_file, _observe, _ready
 
 REF = "connected_isv@1"
@@ -481,3 +488,66 @@ async def test_a_search_for_an_older_version_of_the_checklist_owes_nothing(
     given = ROWS["logs"][1]
     assert compared.owed(now, "log_check", given, "w") == [FORMAT]
     assert compared.owed(now, "log_check", {**given, "checklist": "connected_isv@0"}, "w") == []
+
+
+# --- The next step, wherever it is read ---------------------------------------------------------
+
+
+async def test_the_step_the_list_and_the_agent_say_the_same(owner: Owner) -> None:  # noqa: F811
+    """From the first word to a question after the send, over the real routes."""
+    said: list[tuple[str, str]] = []
+
+    async def agree(code: str) -> None:
+        page = await owner.ok("GET", "")
+        (card,) = (await owner.client.get("/api/validations")).json()["validations"]
+        async with owner.pool.connection() as conn:
+            told = await _state(conn, owner=SIGNED_IN, validation_id=owner.vid)
+            now = await record.get_validation(conn, owner.vid, owner=SIGNED_IN)
+        stage, step = next_step.stage_and_next_step(
+            now, package_approved=code == "send_package",
+            has_open_place=lambda _: code == "look", title_of=_question_title)
+        assert step.code == {"look": "review_package"}.get(code, code), step.text
+        assert page["next_step"] == card["next_step"] == step.model_dump()
+        assert page["stage"] == card["stage"] == stage
+        assert told["next_step"]["what"] == step.text
+        assert told["next_step"]["item_id"] == step.item_id
+        assert told["stage"] == (stage if now.is_open else "in the owner's outbox")
+        said.append((stage, step.text))
+
+    async def demo_says(answer: str, **evidence: Any) -> None:
+        demo = next(f["file_id"] for f in await owner.rows()
+                    if (f["kind"], f["state"]) == ("demo", "checked"))
+        now = await record.get_validation(owner.pool, owner.vid, owner=SIGNED_IN)
+        await record.add_observation(
+            owner.pool, cycle_id=now.cycle["cycle_id"], work_id=f"w{len(said)}",
+            item_id="connected.demo", source="demo", subject=demo, observation=answer,
+            evidence=evidence)
+
+    await agree("describe_expectations")
+    await owner.ok("PUT", "/expectations", {"text": "It copies tables."})
+    await owner.upload("demo", "bad.mp4", b"no clip")
+    await owner.pool_run(_FILES + "state = 'rejected', reject_code = 'broken_file'")
+    await agree("upload_demo")
+    await owner.ready()
+    await agree("review_package")
+    await demo_says("contradicts")
+    await agree("fix_item")
+    await demo_says("supports")
+    logs = "UPDATE codaf.validation_work SET state = %s, leader_epoch = 1 WHERE kind = 'log_check'"
+    await owner.pool_run(logs, "running")
+    await agree("wait_for_checks")
+    await owner.pool_run(logs, "done")
+    await demo_says("supports", reasoning="It shows " + SECRETS["databricks_pat"])
+    await agree("look")
+    seen = (await owner.ok("GET", "/package"))["seen_secrets"][0]
+    await owner.ok("PUT", "/package/seen-secret", {
+        **{k: seen[k] for k in ("file_id", "start_s", "page", "kinds")}, "not_real": True})
+    approve = {"manifest_sha256": (await owner.ok("GET", "/package"))["manifest_sha256"]}
+    await owner.ok("POST", "/package/approve", approve)
+    await agree("send_package")
+    await owner.ok("POST", "/package/send", approve)
+    await agree("wait_for_databricks")
+    await owner.ok("POST", "/questions", {
+        "questions": [{"words": "Which tables?", "item_id": "connected.demo"}]})
+    await agree("answer_databricks")
+    assert len(set(said)) == len(said) == 9

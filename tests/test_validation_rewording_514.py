@@ -16,8 +16,9 @@ import httpx
 import pytest
 
 from codaf.api import validations
-from codaf.api.validations import _asked_otherwise, _manifest_view
+from codaf.api.validations import _manifest_view
 from codaf.validation import compared, gateway, package, record, rewording
+from codaf.validation.next_step import _asked_otherwise
 from test_validation_api_w6 import OWNER as SIGNED_IN
 from test_validation_api_w6 import _app, _client, _ok, empty_volumes  # noqa: F401 - fixture
 from test_validation_handlers_w9 import OWNER, Case, case, rig  # noqa: F401 - fixtures

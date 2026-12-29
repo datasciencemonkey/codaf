@@ -4,7 +4,7 @@ description: Questions from Databricks after a send (#451) - what a new check br
 # Questions from Databricks, and what a new check keeps (#451)
 
 Code: `_start_again`, `_carry_answers` and `add_questions` in `backend/codaf/validation/record.py`, `asked_the_same` in
-`compared.py`, `_answer_databricks` in `api/validations.py`. Tests: `tests/test_validation_questions_w13.py`.
+`compared.py`, `_answer_databricks` in `validation/next_step.py`. Tests: `tests/test_validation_questions_w13.py`.
 
 ## What a new check brings along
 - **Every new check on the same checklist brings along the answers that count**, not only one for a question: those about files,
