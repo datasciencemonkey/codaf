@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import fnmatch
 import re
+import runpy
 import sys
 import tomllib
 from pathlib import Path
@@ -495,17 +496,14 @@ def _is_binary_asset(rel: str, data: bytes) -> bool:
 ROOT_PROSE = frozenset({"LICENSE"})
 CORE_PREFIX = "backend/codaf/"
 
-# Same patterns as BundleChecker's worker-commit scan (codaf.publisher.bundle_checker), kept here
-# so the audit runs without importing the app, plus Databricks OAuth secrets and JWTs.
+# The app's own list of secrets, read from its file, so the audit runs without importing the app
+_secrets = runpy.run_path(
+    str(Path(__file__).resolve().parents[1] / CORE_PREFIX / "security/secret_patterns.py")
+)
 CREDENTIAL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("databricks_pat", re.compile(r"\bdapi[0-9a-fA-F]{24,}\b")),
-    ("databricks_oauth_secret", re.compile(r"\bdose[0-9a-fA-F]{24,}\b")),
-    ("github_token", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b")),
-    ("github_fine_grained", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
-    ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
-    ("private_key_pem", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
-    ("openai_or_anthropic_key", re.compile(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{24,}\b")),
-    ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")),
+    *_secrets["SECRET_PATTERNS"],
+    ("databricks_oauth_secret", _secrets["DATABRICKS_OAUTH_SECRET"]),
+    ("jwt", _secrets["SIGNED_TOKEN"]),
 )
 _LFS_POINTER = b"version https://git-lfs.github.com/spec/"
 _SAFE_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@{}^~-]{0,199}$")
