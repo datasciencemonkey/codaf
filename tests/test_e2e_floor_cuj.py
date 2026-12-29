@@ -2529,6 +2529,8 @@ def _check_validation_screens_379(
             page.wait_for_function("() => document.activeElement.value === 'See page 3.'")
             assert unsaved.count() == 0
             _shot("unsaved-back")
+            page.reload()  # the form is gone, so what was in it is named
+            unsaved.wait_for()
             page.get_by_role("button", name=re.compile("^Review")).click()
             unsaved.wait_for()
             _shot("unsaved-line")
