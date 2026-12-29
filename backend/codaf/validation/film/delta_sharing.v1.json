@@ -1,0 +1,40 @@
+{
+  "parts": [
+    "Set up the share",
+    "Give Databricks access",
+    "Sharing inside your product"
+  ],
+  "whole": {
+    "delta_sharing.demo": "Show the share and the recipient being created, and the shared table."
+  },
+  "when": {
+    "embeds_sharing": "If sharing is built into your product"
+  },
+  "film": {
+    "delta_sharing.privileges": {
+      "part": "Set up the share",
+      "film": "Show that your user holds CREATE SHARE and CREATE RECIPIENT, or creates both without an error."
+    },
+    "delta_sharing.test_share": {
+      "part": "Set up the share",
+      "film": "Show the validation share being created, with at least one table in it."
+    },
+    "delta_sharing.recipient": {
+      "part": "Give Databricks access",
+      "film": "Show the recipient being created, with the sharing identifier from Databricks' validation page."
+    },
+    "delta_sharing.grant": {
+      "part": "Give Databricks access",
+      "film": "Show SELECT on the share being granted to the recipient, and the grant."
+    },
+    "delta_sharing.guided_setup": {
+      "part": "Sharing inside your product",
+      "film": "Show a customer setting up sharing in your product's own screens, from start to finish."
+    },
+    "delta_sharing.patterns": {
+      "part": "Sharing inside your product",
+      "film": "Show a receiver signing in and being given access.",
+      "rest": "Which sharing pattern you use"
+    }
+  }
+}
