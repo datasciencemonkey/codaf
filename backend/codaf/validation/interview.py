@@ -17,7 +17,14 @@ from typing import Any, Literal
 
 from codaf.validation.checklist import Checklist
 from codaf.validation.file_checks import TAKEN_OUT, without_secrets
-from codaf.validation.interview_noes import denies, is_plain_no, names_it, only_others, with_we
+from codaf.validation.interview_noes import (
+    denies,
+    is_no_for_the_list,
+    is_plain_no,
+    names_it,
+    only_others,
+    with_we,
+)
 from codaf.validation.interview_words import (
     FOLLOWS_NO,
     FOLLOWS_YES,
@@ -46,7 +53,8 @@ class Answer:
     value: Value
     source: Source
     quote: str | None  # masked
-    file_id: str | None  # the clip, for what the demo shows
+    # The clip that shows it. Beside a no: what the demo shows all the same
+    file_id: str | None
     at_s: float | None
     heard_at: str
 
@@ -64,6 +72,9 @@ class Draft:
     answers: Mapping[str, Answer] = field(default_factory=dict)
     # Asked, or "not clear yet", but never on the list. The words, or "" when there are none
     hints: Mapping[str, str] = field(default_factory=dict)
+    # A no in the partner's words that does not count as said: it goes on the list with its quote,
+    # is not asked, and only the partner's press makes it a no
+    listed: Mapping[str, Answer] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,7 +116,8 @@ class Given:
 @dataclass(frozen=True, slots=True)
 class Refused:
     fact_id: str
-    code: Literal["unknown", "not_said", "not_about_this", "only_maybe"]
+    # "listed": it is on the list with the partner's words, so do not ask about it
+    code: Literal["unknown", "not_said", "not_about_this", "only_maybe", "listed"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,7 +148,7 @@ class Summary:
 
 _SENTENCE_END = re.compile(
     r"(?<!\be\.g)(?<!\bi\.e)(?<!\betc)(?<!\bvs)(?<!\bincl)"
-    r"(?:[.!;]+|\?(?! (?:no|nope|never)\b))\s|\n"  # "Genie? No." is one
+    r"(?:[.!;]+|\?(?! (?:yes|no|nope|never)\b))\s|\n"  # "Genie? No." is one
 )
 _EDGES = " \n.,;:!?\"'-"
 
@@ -225,6 +237,8 @@ def _why_not(given: Given, found: _Found | None, names: Sequence[str | None]) ->
         message = [with_we(s, names) for s in found.message]
         if is_plain_no(fact, message, found.quoted, asked=answers_it):
             return None
+        if is_no_for_the_list(fact, message, found.quoted):
+            return "listed"
         about = answers_it or any(names_it(fact, s) for s in found.sentences)
         half = any(half_no(s, fact) for s in found.sentences)
         return "only_maybe" if about and half else "not_about_this"
@@ -243,10 +257,11 @@ def _speaks_of(fact: str, text: str, names: Sequence[str | None]) -> bool:
     return any(names_it(fact, s) and not denies(fact, s) for s in found)
 
 
-def _is_the_partners(answer: Answer) -> bool:
-    """They said or chose it. An "unclear" without their words is only a doubt."""
-    doubt = answer.value == "unclear" and answer.source == "said" and answer.quote is None
-    return answer.source != "demo" and not doubt
+def _stands(answer: Answer) -> bool:
+    """The partner said it, or chose it on the card. The demo does not change that. "I don't know"
+    and a doubt are open to it."""
+    return answer.source != "demo" and not (
+        answer.value == "unclear" and answer.source in ("said", "description"))
 
 
 def _names_others(fact: str, found: _Found, names: Sequence[str | None]) -> bool:
@@ -262,16 +277,20 @@ def take(
     """The draft with the answers that hold, and why each of the others does not.
 
     ``points`` are the demo's moments, each with ``clip_withdrawn`` (``record.clip_withdrawn``).
-    A refused answer becomes a hint, so it is asked or stays open. A stored "no" does not stand
-    either when the partner now says maybe, or speaks of it again in words that were not found.
+    A refused answer becomes a hint, so it is asked or stays open. Call this in every turn, also
+    without notes: a no does not stand when the partner now speaks of the thing in another way.
     """
-    before = talk.draft.answers
-    answers, hints = dict(before), dict(talk.draft.hints)
+    answers, hints = dict(talk.draft.answers), dict(talk.draft.hints)
+    listed = dict(talk.draft.listed)
     places = list(_places(talk, turn_id))
     names = (talk.draft.product_name, talk.draft.partner_name)
-    now = places[0][1]
-    # For each answer of this call how old its words are, 0 for this turn's own message. The
-    # partner is believed: their words win over the demo
+    # What the partner already gave: only this turn's message changes it
+    given_before = {*listed, *(f for f, a in answers.items() if a.source != "demo")}
+    for fact, no in [*answers.items(), *listed.items()]:
+        if no.value == "no" and _speaks_of(fact, places[0][1], names):
+            listed.pop(fact, None)
+            answers[fact] = replace(no, value="unclear", source="said", quote=None, heard_at=at)
+    # For each answer of this call how old its words are, 0 for this turn's own message
     ages: dict[str, tuple[int, int]] = {}
     refused: list[Refused] = []
     for one in given:
@@ -279,41 +298,59 @@ def take(
         if fact not in LIST_WORDS:
             refused.append(Refused(fact, "unknown"))
             continue
+        kept = answers.get(fact) or listed.get(fact)
         if one.point_id is not None:
-            if fact in before and _is_the_partners(before[fact]):
-                continue
-            age, found = len(places), _in_the_moment(one, points)  # behind all their words
+            age, found = len(places), _in_the_moment(one, points)
         else:
             age, found = next(
                 ((i, _Found(source, *hit, answers=about))
                  for i, (source, text, about) in enumerate(places)
                  if (hit := _find(one.quote, text))), (0, None))
-            if found and age and fact in before and before[fact].source != "demo":
+            if found and age and fact in given_before:
                 continue  # the agent sent an old note again
         quote = (without_secrets(one.quote) or "").strip()
         code = _why_not(one, found, names)
-        if code is None:
+        if code in (None, "listed") and one.value == "no" and any(
+            _speaks_of(fact, text, names) for _, text, _ in places[:age]
+        ):
+            code = "only_maybe"  # they have spoken of it again since
+        if one.point_id is not None and kept and _stands(kept):
+            # The partner is believed. Where the demo shows it stays beside their answer
+            if code is None:
+                shown = replace(kept, file_id=found.file_id, at_s=found.at_s)
+                (listed if fact in listed else answers)[fact] = shown
+            continue
+        if code in (None, "listed"):
             value: Value = "unclear" if one.value == "unsure" else one.value
+            if kept and kept.source == "demo" and value == "unclear":
+                continue  # they do not know, and the demo shows it
+            clip = (found.file_id, found.at_s) if found.source == "demo" or not kept else (
+                kept.file_id, kept.at_s)
+            answer = Answer(value, found.source, quote, *clip, at)
+            if code == "listed":
+                refused.append(Refused(fact, "listed"))
             # The newest words win, whatever the order of the notes. In the same words a no is last
-            rank = age, ("unclear", "yes", "no").index(value)
-            if fact not in ages or rank <= ages[fact]:
+            rank = age, 3 if code else ("unclear", "yes", "no").index(value)
+            stays = code == "listed" and kept and kept.value == "no" and fact in answers
+            if stays or (found.source != "demo" and fact in ages and rank > ages[fact]):
+                continue
+            if found.source != "demo":
                 ages[fact] = rank
-                answers[fact] = Answer(value, found.source, quote, found.file_id, found.at_s, at)
-                hints.pop(fact, None)
+            for place in (answers, hints, listed):
+                place.pop(fact, None)
+            (listed if code else answers)[fact] = answer
             continue
         refused.append(Refused(fact, code))
         if fact in ages:
             continue
-        if fact in answers and answers[fact].value == "no":
-            if code == "only_maybe":
-                del answers[fact]
-            elif _speaks_of(fact, now, names):
-                answers[fact] = Answer("unclear", "said", None, None, None, at)
+        if code == "only_maybe" and kept and kept.value == "no":
+            listed.pop(fact, None)
+            answers[fact] = replace(kept, value="unclear", source="said", quote=None, heard_at=at)
         if one.value == "no" and code == "not_about_this" and _names_others(fact, found, names):
             continue  # "Only SQL": the partner confirms the others in the list
-        if fact not in answers:
+        if fact not in answers and fact not in listed:
             hints[fact] = quote if found else ""  # never words that nobody said
-    return replace(talk.draft, answers=answers, hints=hints), tuple(refused)
+    return replace(talk.draft, answers=answers, hints=hints, listed=listed), tuple(refused)
 
 
 # --- The summary, and what is asked next ---------------------------------------------------------
@@ -333,7 +370,7 @@ def _books(talk: Talk, checklist: Checklist | None) -> _Books:
     draft = talk.draft
     # Without a type nobody knows which questions there are: only what was said shows
     facts = tuple(f.id for f in checklist.facts) if checklist else tuple(
-        f for f in LIST_WORDS if f in draft.answers)
+        f for f in LIST_WORDS if f in draft.answers or f in draft.listed)
     answers = {f: a for f, a in draft.answers.items() if f in facts}
     for fact, other in FOLLOWS_YES.items():
         if other in facts and fact in answers and answers[fact].value == "yes":
@@ -343,7 +380,7 @@ def _books(talk: Talk, checklist: Checklist | None) -> _Books:
         and not any(f in answers and answers[f].value == "yes" for f in group))
     texts = [*(h.text for h in talk.heard), talk.described or "", draft.description or ""]
     waiting = {
-        f for f in facts if f not in answers and (
+        f for f in facts if f not in answers and f not in draft.listed and (
             f in draft.hints or any(f in group for group in undecided)
             or any(hint_in(f, text) for text in texts))
     }
@@ -373,7 +410,7 @@ def _line(facts: tuple[str, ...], answer: Answer | None, source: Literal["list"]
 
 def summary(talk: Talk, checklist: Checklist | None) -> Summary:
     """What the partner is asked to confirm. ``checklist`` is that of the draft's type."""
-    books = _books(talk, checklist)
+    books, draft = _books(talk, checklist), talk.draft
     parts: dict[str, list[str]] = {"yes": [], "no": [], "unclear": []}
     for fact in books.facts:
         answer = books.answers.get(fact)
@@ -388,11 +425,11 @@ def summary(talk: Talk, checklist: Checklist | None) -> Summary:
     for fact in no:
         if fact not in joined:
             both = (fact, *(f for f, other in joined.items() if other == fact))
-            does_not.append(_line(both, books.answers.get(fact), "list"))
+            line = _line(both, books.answers.get(fact) or draft.listed.get(fact), "list")
+            does_not.append(line if fact in books.answers else replace(line, source="list"))
     not_clear = parts["unclear"]
     if checklist:
         not_clear.sort(key=lambda fact: _rank((fact,), checklist, books.facts))
-    draft = talk.draft
     return Summary(
         does=tuple(
             _line((f,), books.answers[f], None) for f in sorted(parts["yes"], key=by_group)),
@@ -435,11 +472,12 @@ def next_question(talk: Talk, checklist: Checklist | None) -> tuple[str, ...]:
 
 def with_doubts(draft: Draft, doubts: Collection[str], *, may_ask: bool, at: str) -> Draft:
     """What the second reader doubts is asked about, or is not clear yet."""
-    answers, hints = dict(draft.answers), dict(draft.hints)
+    answers, hints, listed = dict(draft.answers), dict(draft.hints), dict(draft.listed)
     for fact in doubts:
         if fact not in LIST_WORDS:
             continue
-        before = answers.pop(fact, None)
+        before = answers.pop(fact, None) or listed.get(fact)
+        listed.pop(fact, None)
         quote = before.quote if before else None
         if may_ask:
             hints[fact] = quote or ""
@@ -447,4 +485,4 @@ def with_doubts(draft: Draft, doubts: Collection[str], *, may_ask: bool, at: str
             hints.pop(fact, None)
             answers[fact] = replace(before, value="unclear", heard_at=at) if before else Answer(
                 "unclear", "said", None, None, None, at)
-    return replace(draft, answers=answers, hints=hints)
+    return replace(draft, answers=answers, hints=hints, listed=listed)

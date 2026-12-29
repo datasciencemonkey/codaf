@@ -37,8 +37,23 @@ a no only in one of a few fixed forms, about the thing's own narrow name, with n
 The agent can send all its notes in every turn. So an answer that exists changes only with words from this turn's message,
 and an older note is passed over without a word. In one call the newest words win, whatever the order.
 
-**The partner's own words win over the demo**, in every order. The demo fills only what the partner did not speak about, and
-what they say replaces it. The disagreement is not lost: the comparison after the talk looks at the demo and shows it.
+**The partner's own words win over the demo**, in every order. The demo fills an empty fact and an "I don't know", never a
+yes or no of theirs, and never a "not sure" from the card.
+
+**Nothing else shows such a disagreement today:** the items of a "no" do not apply, so the comparison with the demo skips
+them. So `take` keeps the clip and time beside the partner's no, and its "does not" line has them (`file_id`, `at_s`). Store
+them with the answer, and show them on the list and in the package. A clip that is withdrawn later is not taken out here.
+
+**Call `take` in every turn, also without notes.** A no becomes "unclear" when the newest message speaks of the thing and
+is no plain no to it.
+
+## On the list with a quote (`Draft.listed`)
+Most plain noes stand in a description, among sentences such as "It loads CRM data every hour". Those do not count as said,
+but a question about each would be too much. So such a no goes on the list with its quote: `Refused` says `listed`, it is not
+asked, and only the partner's press makes it a no. Here `is_ordinary` does have a list of words that can limit a no, and
+after it only sentences of a known form pass: it moves data, or says how it connects. What nobody can tell stays open.
+`tests/interview_descriptions.py` has the descriptions. Of the 51 plain noes in them 2 count as said, 39 are on the list and
+10 are open. None of the exceptions is said or listed.
 
 ## Traps
 - **A wrong "no" takes a requirement away without a word, a wrong "yes" does not.** So a doubt leaves a point open.
@@ -51,8 +66,8 @@ what they say replaces it. The disagreement is not lost: the comparison after th
   Built-On. OpenSharing is searched by the names of its shares, and MCP has no search. A new search changes this by itself.
 
 ## Accepted limits
-- Only English. A plain no in an unusual form is refused, so it costs a question or stays "not clear yet". So does a plain
-  no with free text after it, such as "We don't use Genie. It loads CRM data every hour."
-- What stands **before** the no is not judged, unless it names the thing: "Admins see it. We don't use Genie." is kept.
-- Only this turn's message is compared with a new note. A partner who takes a no back in words that the agent does not note
-  is left to the second reader, and to their own press on the list.
+- Only English. A plain no in an unusual form costs a question or stays "not clear yet".
+- An exception that looks like an ordinary sentence about data can put a no on the list, where the partner sees it.
+- Before a no that was not just asked about, only a sentence with a word of limit, a group of people or "it" is noticed:
+  "Finance has a button. We don't use Genie." counts as said.
+- The second reader and the partner's own press on the list come after this.

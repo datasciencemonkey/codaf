@@ -4,9 +4,12 @@ only a plain no about exactly this thing is kept. All others are asked, or stay 
 from __future__ import annotations
 
 import re
+from collections import Counter
+from typing import Any
 
 import pytest
 
+import interview_descriptions as described
 from codaf.validation.interview import Asked, Draft, Given, Heard, Talk, take
 
 GENIE, SQL = "uses_genie", "uses_sql"
@@ -190,6 +193,13 @@ WRONG += [
     (GENIE, False, "We don't use Genie. Dashboards only."),
     (GENIE, True, "No. The dashboards."),
     (GENIE, True, "Only for admins. No."),
+    # Before the no
+    (GENIE, True, "Customers can enable it. We don't use Genie."),
+    (GENIE, True, "We sync stock levels. We don't use Genie."),
+    (GENIE, False, "Admins see it. We don't use Genie."),
+    (GENIE, True, "Yes, we do."),
+    (GENIE, True, "Yes, no."),
+    (SQL, False, "SQL yes, Genie no."),
 ]
 # 40 more, written before the rule was changed
 WRONG += [(GENIE, False, f"We don't use Genie. {after}") for after in (
@@ -253,6 +263,14 @@ PLAIN += [
     (GENIE, False, "We don't use Genie. Acme Sync uses SQL."),
     (SQL, False, "We don't use SQL. We never use JDBC."),
     (JDBC, True, "No. We use SQL."),
+    *((GENIE, True, m) for m in (
+        "Right, we don't use Genie.", "Correct, we don't use Genie.", "Yes, we don't use Genie.",
+        "As I said, we don't use Genie.", "Still no.", "No, as I said.", "No, we don't do that.",
+        "No, we don't have that.")),
+    *((GENIE, False, m) for m in (
+        "Neither Genie nor Genie One.", "Genie - no", "- Genie: no", "Nothing with Genie.",
+        "SQL yes, Genie no.")),
+    ("uses_genie_one", False, "Neither Genie nor Genie One."),
 ]
 
 
@@ -287,3 +305,44 @@ def test_a_product_that_is_called_after_the_thing_keeps_its_name() -> None:
     _, refused = take(
         talk, [Given(GENIE, "no", "We don't use Genie")], points=(), turn_id="t0", at="now")
     assert refused
+
+
+def _what_counts(text: str, fact: str, quote: str, *, asked: bool = False) -> str:
+    talk = Talk(
+        Draft(partner_name="Acme", product_name="Acme Sync"),
+        (Heard("t0", "Hello."), Heard("t1", text)),
+        (Asked("t0", (fact,)),) if asked else ())
+    draft, refused = take(talk, [Given(fact, "no", quote)], points=(), turn_id="t1", at="now")
+    if fact in draft.listed:
+        assert fact not in {*draft.answers, *draft.hints} and refused[0].code == "listed"
+        assert (draft.listed[fact].value, draft.listed[fact].quote) == ("no", quote)
+        return "on the list"
+    return "said" if fact in draft.answers else "open"
+
+
+def _each(plain: tuple[described.Described, ...], more: tuple[tuple[str, str], ...]) -> list[Any]:
+    return [
+        *((text, fact, quote) for text, noes in plain for fact, quote in noes),
+        *((text.replace("{}", described.THE_NO[fact]), fact, described.THE_NO[fact])
+          for fact, text in more)]
+
+
+def test_a_plain_no_in_an_ordinary_description_costs_no_question() -> None:
+    """Not every one: a sentence that nobody can tell leaves it open. This holds how many."""
+    counts = Counter(
+        _what_counts(*row) for row in _each(described.ORDINARY, described.MORE_ORDINARY))
+    assert counts["open"] <= 10 and counts.total() == 51, counts
+
+
+@pytest.mark.parametrize(
+    ("text", "fact", "quote"),
+    _each(described.WITH_EXCEPTION, described.MORE_WITH_EXCEPTION))
+def test_an_exception_in_a_description_leaves_it_open(text: str, fact: str, quote: str) -> None:
+    assert _what_counts(text, fact, quote) == "open"
+
+
+@pytest.mark.parametrize(("fact", "asked", "message"), WRONG)
+def test_no_wrong_no_gets_on_the_list_with_a_quote(fact: str, asked: bool, message: str) -> None:
+    ordinary = {"It loads CRM data into Delta every hour.", "We sync stock levels."}
+    expected = "on the list" if any(s in message for s in ordinary) else "open"
+    assert _what_counts(message, fact, message.strip(), asked=asked) == expected

@@ -241,7 +241,7 @@ def test_i_do_not_know_is_an_answer_and_a_later_answer_wins() -> None:
 @pytest.mark.parametrize(
     ("before", "message", "value", "after"),
     [
-        ("no", "Well, maybe Genie later.", "yes", None),  # the no does not stand any more
+        ("no", "Well, maybe Genie later.", "yes", "unclear"),  # the no does not stand any more
         ("yes", "No Genie, except for admins.", "no", "yes"),
         ("no", "Hello.", "yes", "no"),  # words that nobody said change nothing
         ("no", "Genie is there for admins.", "yes", "unclear"),  # but it is about this
@@ -332,7 +332,7 @@ def test_the_partners_words_win_over_the_demo(
         (Answer("no", "card", None, None, None, AT), "no"),
         (Answer("no", "stored", None, None, None, AT), "no"),
         (Answer("unclear", "card", None, None, None, AT), "unclear"),
-        (Answer("unclear", "said", "I don't know", None, None, AT), "unclear"),
+        (Answer("unclear", "said", "I don't know", None, None, AT), "yes"),
         (Answer("unclear", "said", None, None, None, AT), "yes"),  # only the second reader's doubt
         (Answer("unclear", "demo", "Genie", "f1", 80.0, AT), "yes"),
     ],
@@ -343,6 +343,78 @@ def test_the_demo_fills_only_what_the_partner_did_not_speak_about(
     talk = _talk("Hello.", draft=Draft(answers={"uses_genie": before}))
     draft, _ = take(talk, [SEEN], points=MOMENTS, turn_id="t0", at=AT)
     assert draft.answers["uses_genie"].value == value
+
+
+ORDINARY = "We don't use Genie. It loads CRM data every hour."
+
+
+@pytest.mark.parametrize("message", ["We don't use Genie.", ORDINARY])
+@pytest.mark.parametrize("backwards", [False, True])
+def test_where_the_demo_shows_it_stays_beside_the_no(message: str, backwards: bool) -> None:
+    """In the "does not" line, so that the partner and Databricks see both."""
+    calls = [[SEEN], [NO]] if backwards else [[NO], [SEEN]]
+    for notes in (calls, [calls[0] + calls[1]]):
+        talk = _talk(message, draft=_draft(**DECIDED))
+        for given in notes:
+            draft, _ = take(talk, given, points=MOMENTS, turn_id="t0", at=AT)
+            talk = replace(talk, draft=draft)
+        part, line = _line_of(summary(talk, CONNECTED), "uses_genie")
+        assert (part, line.quote) == ("does_not", "We don't use Genie")
+        assert (line.file_id, line.at_s) == ("f1", 80.0)
+        assert line.source == ("list" if message == ORDINARY else "said")
+
+
+def test_what_is_on_the_list_is_not_asked_and_opens_with_new_words() -> None:
+    talk = _talk(ORDINARY, draft=_draft(
+        **DECIDED, writes_data="yes", runs_unattended="yes"))
+    draft, refused = take(talk, [NO], points=(), turn_id="t0", at=AT)
+    assert [r.code for r in refused] == ["listed"] and "uses_genie" not in draft.answers
+    talk = replace(talk, draft=draft)
+    assert next_question(talk, CONNECTED) == ()
+    # The second reader doubts it
+    doubted = with_doubts(draft, {"uses_genie"}, may_ask=True, at="later")
+    assert next_question(replace(talk, draft=doubted), CONNECTED) == ("uses_genie",)
+    # The same note again changes nothing
+    talk = replace(talk, heard=(*talk.heard, Heard("t1", "Hello.")))
+    assert take(talk, [NO], points=(), turn_id="t1", at="later") == (draft, ())
+    yes = replace(talk, heard=(*talk.heard, Heard("t2", "In the app we do show Genie answers.")))
+    draft, _ = take(yes, [NO, YES], points=(), turn_id="t2", at="later")
+    assert draft.answers["uses_genie"].value == "yes" and not draft.listed
+
+
+def test_a_no_that_was_said_does_not_go_back_to_the_list() -> None:
+    talk = _talk(ORDINARY, draft=Draft(answers=_said(uses_genie="no")))
+    draft, _ = take(talk, [NO], points=(), turn_id="t0", at=AT)
+    assert draft == talk.draft
+
+
+@pytest.mark.parametrize("message", ["We don't use Genie.", ORDINARY])
+def test_a_no_does_not_stand_when_they_speak_of_it_again(message: str) -> None:
+    """Also when the agent notes nothing, and when it sends the old no again later."""
+    talk = _talk(message)
+    draft, _ = take(talk, [NO], points=(), turn_id="t0", at=AT)
+    talk = Talk(draft, (*talk.heard, Heard("t1", "Finance asked for Genie."), Heard("t2", "Ok.")))
+    draft, _ = take(talk, [], points=(), turn_id="t1", at="later")
+    assert draft.answers["uses_genie"].value == "unclear" and not draft.listed
+    again, _ = take(replace(talk, draft=draft), [NO], points=(), turn_id="t2", at="later")
+    assert again == draft
+    # It was never noted before: the newer words still open it
+    late, refused = take(replace(talk, draft=Draft()), [NO], points=(), turn_id="t2", at="later")
+    assert refused and not late.answers and not late.listed
+    # A plain no again is no reason
+    same = Talk(Draft(answers=_said(uses_genie="no")), (Heard("t0", "As we said: no Genie."),
+                                                        Heard("t1", "No Genie.")))
+    assert take(same, [], points=(), turn_id="t1", at="later")[0] == same.draft
+
+
+@pytest.mark.parametrize("backwards", [False, True])
+def test_the_demo_answers_what_they_do_not_know(backwards: bool) -> None:
+    unsure = Given("uses_genie", "unsure", "I don't know")
+    notes = [SEEN, unsure] if backwards else [unsure, SEEN]
+    draft, _ = take(
+        _talk("Hello.", "I don't know.", asked=GENIE), notes, points=MOMENTS, turn_id="t1", at=AT)
+    assert (draft.answers["uses_genie"].value, draft.answers["uses_genie"].source) == (
+        "yes", "demo")
 
 
 def test_a_token_is_in_no_quote() -> None:
