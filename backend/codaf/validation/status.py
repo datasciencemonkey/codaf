@@ -62,7 +62,8 @@ class ItemResult:
     # The questions nobody answered that decide whether it applies at all. While there is one, the
     # item is here by assumption, and what speaks against it is not held against the partner (#455)
     unanswered: tuple[str, ...] = ()
-    # The partner says that the product does this. The status stays what the app saw (#567)
+    # The partner says that the product does this, and it counts. The status stays what the app
+    # saw (#567)
     by_word: bool = False
 
 
@@ -174,6 +175,10 @@ def _status(
     return "open"
 
 
+def _is_scored(item: Item, status: Status) -> bool:
+    return status not in ("not_applicable", "databricks") and item.who != "partner_confirms"
+
+
 def evaluate(
     items: Sequence[Item], observations: Iterable[Observation], basis: Basis
 ) -> list[ItemResult]:
@@ -187,7 +192,7 @@ def evaluate(
         unanswered = () if status == "not_applicable" else tuple(
             fact for fact in item.applies_when if fact not in basis.facts
         )
-        by_word = "partner" in supporting and status not in ("not_applicable", "databricks")
+        by_word = "partner" in supporting and _is_scored(item, status)
         results.append(ItemResult(item, status, unmet, unanswered, by_word))
     return results
 
@@ -198,7 +203,7 @@ def score(results: Iterable[ItemResult]) -> Score:
     once, and the word has the rest, so the two parts always add up."""
     shown = earned = possible = 0
     for r in results:
-        if r.status in ("not_applicable", "databricks") or r.item.who == "partner_confirms":
+        if not _is_scored(r.item, r.status):
             continue
         weight = 3 if r.item.must_pass else 1
         seen = _HALF_CREDITS.get(r.status, 0)

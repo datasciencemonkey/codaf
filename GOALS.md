@@ -34,8 +34,10 @@ The goal is a delightful, intuitive experience that feels like playing a game or
 
 **Today (2026-12-29, #567):** a send needs the partner's description and type, the video and the diagram, and it waits for
 checks that run (`can_send` in `backend/codaf/validation/status.py`, `being_read` in `compared.py`). No score, item or answer
-stops it: the package names every gap and disagreement with both sides, for the partner engineer. There is no interview
-yet. A partner can say that an item is done, but cannot yet say that a finding is wrong and have the app look again.
+stops it: the package names every gap and disagreement with both sides, for the partner engineer. Confirming the
+moments of the demo is still a step for now. It holds no send, so a direct API call can approve without it, and the package
+then says that the demo was not compared. There is no interview yet. A partner can say that an item is done, but cannot yet
+say that a finding is wrong and have the app look again.
 
 ## The three tenets
 

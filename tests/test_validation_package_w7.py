@@ -856,6 +856,9 @@ async def test_an_unanswered_point_is_asked_again_in_a_new_check(
     now = await _snap(pool, vid)
     # It is the next step, and holds no send (#567)
     assert now.can_send and stage_and_next_step(now)[1].code == "confirm_points"
+    # Whoever approves without it has a package that says the clip was not compared
+    not_compared = (await _manifest(pool, vid))[0]["not_compared"]
+    assert "demo2" in {n["file_id"] for n in not_compared}
 
     await record.open_resubmit(pool, vid, owner=OWNER)
     now = await _snap(pool, vid)
