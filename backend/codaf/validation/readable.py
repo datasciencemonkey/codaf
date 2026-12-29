@@ -99,19 +99,30 @@ def _belongs(before: str, char: str, after: str) -> bool:
     return char == "\ufe0f" and (is_written(before) or after == _KEYCAP)
 
 
-def _text(value: Any) -> str:
-    """The only way for a value of the manifest onto a page. What would hide shows as its code."""
+def _visible(value: Any) -> str:
+    """The text with what would hide in it shown as its code."""
     def show(found: re.Match[str]) -> str:
         text, at, char = found.string, found.start(), found.group()
         belongs = _belongs(text[max(at - 1, 0):at], char, text[at + 1:at + 2])
         return char if belongs else f"U+{ord(char):04X}"
 
-    return html.escape(_HIDDEN_CHAR.sub(show, str(value)), quote=True)
+    return _HIDDEN_CHAR.sub(show, str(value))
+
+
+def _text(value: Any) -> str:
+    """The only way for a value of the manifest onto a page. What would hide shows as its code."""
+    return html.escape(_visible(value), quote=True)
 
 
 def _name(value: Any) -> str:
     """A value within a sentence: text that runs from right to left does not move what is around."""
     return f"<bdi>{_text(value)}</bdi>"
+
+
+def _marked(value: Any) -> str:
+    """The partner's words or the name of a file, within a sentence or alone, in a box of its own.
+    Whatever it says and whatever quotation marks it has, it cannot read as the app's words."""
+    return f"<q>{_name(value)}</q>"
 
 
 def _words(value: Any, whose: str) -> str:
@@ -177,8 +188,10 @@ def _from(row: Row) -> str:
 class _Names:
     """What the manifest calls its files and items, and the checklist its questions, by id."""
 
-    def __init__(self, manifest: Row, asked: Mapping[str, str]) -> None:
-        self._asked = asked
+    def __init__(
+        self, manifest: Row, asked: Mapping[str, str], said: Callable[[Any], str] = _name
+    ) -> None:
+        self._asked, self._said = asked, said
         self._files = {f["file_id"]: f["name"] for f in manifest["files"]}
         self._gone = {f["file_id"]: f["name"] for f in manifest["withdrawn_files"]}
         self._items = {i["id"]: i for i in manifest["items"]}
@@ -188,9 +201,9 @@ class _Names:
 
     def file(self, file_id: str | None) -> str:
         if file_id in self._files:
-            return _name(self._files[file_id])
+            return self._said(self._files[file_id])
         if file_id in self._gone:
-            return f"{_name(self._gone[file_id])}, which the partner withdrew"
+            return f"{self._said(self._gone[file_id])}, which the partner withdrew"
         return "a file that is not in this package"
 
     def question(self, fact_id: str) -> str:
@@ -484,8 +497,11 @@ def _evidence_page(manifest: Row, asked: Mapping[str, str]) -> str:
 # --- The page to open after that ------------------------------------------------------------------
 
 
-def _results_page(manifest: Row, asked: Mapping[str, str]) -> str:
-    names = _Names(manifest, asked)
+def _results_page(
+    manifest: Row, asked: Mapping[str, str], said: Callable[[Any], str] = _name,
+    style: str | None = None,
+) -> str:
+    names = _Names(manifest, asked, said)
     rows = [
         [names.of(item) + _note(_name(item["id"])),
          _STATUS.get(item["status"], _name(item["status"])) + _assumed(item, names),
@@ -510,6 +526,7 @@ def _results_page(manifest: Row, asked: Mapping[str, str]) -> str:
             _note("How complete the evidence is by the app's count. Claims add nothing to it."),
         ),
         _section("The checklist", _table(["Item", "Status", "What was looked at"], rows)),
+        said=said, style=style,
     )
 
 
@@ -542,13 +559,16 @@ h2,h3{break-after:avoid}li,tr,blockquote{break-inside:avoid}thead{display:table-
 """
 
 
-def _page(manifest: Row, title: str, *parts: str) -> str:
+def _page(
+    manifest: Row, title: str, *parts: str, said: Callable[[Any], str] = _name,
+    style: str | None = None,
+) -> str:
     # Never in a heading: a product can be called "Databricks has approved this"
     whose = _table(
         ["Product, as the partner calls it", "Company, as the partner calls it"],
-        [[_name(manifest["product_name"]), _name(manifest["partner_name"])]],
+        [[said(manifest["product_name"]), said(manifest["partner_name"])]],
     )
-    return _frame(title, whose, _STYLE, *parts)
+    return _frame(title, whose, style or _STYLE, *parts)
 
 
 def _frame(title: str, whose: str, style: str, *parts: str) -> str:
@@ -583,18 +603,22 @@ def _t(text: str) -> Row:
 
 
 def _n(text: Any) -> Row:
-    """Somebody else's words or name, within one of our sentences."""
-    return {"text": str(text), "kind": "name"}
+    """A name or words from the checklist or the record, not the partner's."""
+    return {"text": _visible(text), "kind": "name"}
+
+
+def _p(text: Any) -> Row:
+    """The partner's words or the name of a file. The page and the screen put it in a box."""
+    return {"text": _visible(text), "kind": "said"}
 
 
 _MUST: Final[Row] = {"text": "Must have", "kind": "strong"}
 
 
-def _said(text: Any) -> list[Row]:
-    """The partner's own words, in quotes, and not longer than the first screen has room for."""
+def _short(text: Any) -> Row:
+    """The partner's words, not longer than the first screen has room for."""
     whole = str(text or "")
-    cut = whole[:_CUT] + ("\u2026" if len(whole) > _CUT else "")
-    return [_t("\u201c"), _n(cut), _t("\u201d")]
+    return _p(whole[:_CUT] + ("\u2026" if len(whole) > _CUT else ""))
 
 
 def _joined(rows: Iterable[Sequence[Row]]) -> list[Row]:
@@ -660,7 +684,7 @@ class _Digest:
         source, file_id = evidence["source"], evidence.get("file_id")
         parts = [_t(_FROM[source]) if source in _FROM else _n(source)]
         if file_id:
-            parts += [_t(": "), _n(self.files[file_id]) if file_id in self.files
+            parts += [_t(": "), _p(self.files[file_id]) if file_id in self.files
                       else _t("a file that is not in this package")]
         if evidence.get("moments"):
             parts.append(_t(f", at {_times(evidence['moments'])}"))
@@ -696,6 +720,7 @@ class _Digest:
             *_lines([_t("There is something, but not every kind of proof that is asked for:")],
                     those("shown", "partly")),
             *_lines([_t("Something speaks against:")], those("conflict", "failed")),
+            *_lines([_t("The app cannot check these, only Databricks can:")], those("databricks")),
         ]
         other = "Every other must-have" if found else "None. Every must-have"
         return [*found, _line([_t(
@@ -720,8 +745,9 @@ class _Digest:
     def disputed(self) -> list[Row]:
         """A No with evidence about what it took off, whichever way that points."""
         return _lines([_t("There is evidence about:")], [
-            [*self.title(i, must=False), _t(". No to "), *_joined(
-                [*_said(self.terms.questions.get(q, q)), _t(", because "), *_said(self.no[q])]
+            [*self.title(i, must=False), _t(". No to: "), *_joined(
+                [_n(self.terms.questions.get(q, q)), _t(" The partner's reason: "),
+                 _short(self.no[q])]
                 for q in self.nos(i)
             ), _t(". Evidence: "), *_joined(about)]
             for i in self.off if (about := self.about(i))
@@ -735,9 +761,9 @@ class _Digest:
         found = []
         if rest:
             why = [
-                _t(" Reasons: " if len(reasons) > 1 else " Reason: " if len(rest) == 1
-                   else " Reason for each: "),
-                *_joined(_said(reason) for reason in reasons), _t("."),
+                _t(" The partner's reasons: " if len(reasons) > 1 else " The partner's reason: "
+                   if len(rest) == 1 else " The partner's reason for each: "),
+                *_joined([_short(reason)] for reason in reasons), _t("."),
             ] if len(reasons) <= 3 else [_t(f" There are {len(reasons)} different reasons.")]
             found = [
                 _line([_t(f"{len(rest)}, with nothing about {'it' if len(rest) == 1 else 'them'}"
@@ -746,8 +772,8 @@ class _Digest:
                 _line([*_joined(self.title(i, must=False) for i in rest), _t(".")]),
             ]
         nos = [
-            [*self.question(q), _t(" No, because \u201c"), _n(self.no[q] or ""),
-             _t("\u201d. It took off: "), *_joined(self.title(i, must=False) for i in took[q])]
+            [*self.question(q), _t(" No. The partner's reason: "), _p(self.no[q] or ""),
+             _t(". It took off: "), *_joined(self.title(i, must=False) for i in took[q])]
             for q in took if took[q]
         ]
         return [*found, *([_line([], nos, "Each No with its reason")] if nos else [])] or [
@@ -757,7 +783,7 @@ class _Digest:
         source, name = earlier["source"], earlier["name"]
         return [
             _t(_FROM[source]) if source in _FROM else _n(source),
-            *([_t(": "), _n(name)] if name is not None else []),
+            *([_t(": "), _p(name)] if name is not None else []),
             *([_t(" (not in this package)")]
               if name is not None and earlier["file_id"] not in self.files else []),
             *([_t(", commit "), _n(earlier["commit_sha"])] if earlier["commit_sha"] else []),
@@ -771,7 +797,7 @@ class _Digest:
             return []
         parts = [_t(" The same file is in this package")]
         if name != earlier["name"]:
-            parts += [_t(" as "), _n(name)]
+            parts += [_t(" as "), _p(name)]
         answers = []
         for before in earlier["items"]:
             said = next((
@@ -805,7 +831,7 @@ class _Digest:
             left = [i for i in f["contradicted"] if (f["sha256"], i) not in named]
             if left:
                 before.append([
-                    _n(f["name"]), _t(", which the partner withdrew, spoke against "),
+                    _p(f["name"]), _t(", which the partner withdrew, spoke against "),
                     *_joined(self.by_id(i) for i in left),
                 ])
         found = [*_lines([_t("Now:")], now),
@@ -849,6 +875,26 @@ class _Digest:
             [_t("Nothing seen in a demo, in the logs or in the code shows these:")], rows
         ) or [_line([_t("None.")])]
 
+    def left_out(self) -> list[Row]:
+        """Where to look for what the partner did not confirm. There are good reasons for that."""
+        points = self.manifest["left_out_points"]
+        clips: dict[Any, list[float]] = {}
+        for p in points:
+            clips.setdefault(None if p["clip_withdrawn"] else p["file_id"], []).append(p["start_s"])
+        places = []
+        for file_id, times in clips.items():
+            more = f" and {len(times) - SHOWN} more" if len(times) > SHOWN else ""
+            at = ", ".join(_clock(t) for t in times[:SHOWN] if t is not None)
+            places.append([
+                _t((f"at {at}{more} in " if at else "in ")
+                   + ("" if file_id in self.files else "a clip that is not in this package")),
+                *([_p(self.files[file_id])] if file_id in self.files else []),
+            ])
+        return [_line([
+            _t(f"{len(points)} that the app's reader saw and the partner did not confirm, "),
+            *_joined(places), _t(". Listed below."),
+        ])] if points else []
+
     def draft(self) -> list[Row]:
         if not self.terms.is_draft:
             return []
@@ -859,7 +905,8 @@ class _Digest:
 
 def summary(manifest: Row, terms: Terms) -> list[Row]:
     """What matters, for the first screen of the page and for the owner before they approve: rows
-    with a ``title`` and ``lines``. The texts are plain, not HTML; ``kind`` "name" is untrusted."""
+    with a ``title`` and ``lines``. The texts are plain, not HTML. ``kind`` "said" is what the
+    partner wrote or named: it is shown in a box, so that it never reads as the app's words."""
     digest = _Digest(manifest, terms)
     disputed = digest.disputed()
     rows = [
@@ -869,6 +916,7 @@ def summary(manifest: Row, terms: Terms) -> list[Row]:
         ("What speaks against an item", digest.against()),
         ("Not compared by the app", digest.not_compared()),
         ("Only a document or a diagram from the partner", digest.on_paper()),
+        ("Other demo points", digest.left_out()),
         ("The checklist", digest.draft()),
         # The longest, so it is last: all that is above it has to be on the first screen
         ("Other must-haves taken off by a No" if disputed else "Must-haves taken off by a No",
@@ -878,17 +926,19 @@ def summary(manifest: Row, terms: Terms) -> list[Row]:
 
 
 def summary_of(manifest: Row, terms: Terms) -> list[Row] | None:
-    """The summary that is on the manifest's own first page. None: that page has none."""
-    said = manifest.get("pages")
-    return summary(manifest, terms) if said and said["layout"] in LAYOUTS and (
-        said["layout"] > 1) else None
+    """The summary that is on the manifest's own first page. None: that page has none, or cannot be
+    made again, and then nobody can say what is on it."""
+    if of(manifest, terms) is None or manifest["pages"]["layout"] == 1:
+        return None
+    return summary(manifest, terms)
 
 
 # --- The page to read first, with the summary on top ---------------------------------------------
 
 
 def _parts(parts: Iterable[Row]) -> str:
-    show = {"text": _text, "name": _name, "strong": lambda text: f"<strong>{_text(text)}</strong>"}
+    show = {"text": _text, "name": _name, "said": _marked,
+            "strong": lambda text: f"<strong>{_text(text)}</strong>"}
     return "".join(show[part["kind"]](part["text"]) for part in parts)
 
 
@@ -903,7 +953,10 @@ def _summary(manifest: Row, terms: Terms) -> str:
         under = _list(_parts(entry) for entry in line["under"]) if line["under"] else ""
         return words + (_fold(_text(line["fold"]), under) if line["fold"] else under)
 
-    return '<section class="short"><h2>In short</h2>' + "".join(
+    return (
+        '<section class="short"><h2>In short</h2>'
+        '<p class="note">Text in a <q>box</q> is the partner\'s, also the names of files.</p>'
+    ) + "".join(
         f'<div class="row"><h3>{_text(row["title"])}</h3>'
         f"<div>{''.join(shown(line) for line in row['lines'])}</div></div>"
         for row in summary(manifest, terms)
@@ -936,7 +989,7 @@ def _other_answers(manifest: Row, terms: Terms, names: _Names) -> str:
     digest = _Digest(manifest, terms)
     told = {q for item in digest.off for q in digest.nos(item)}
     rows = [
-        [names.question(f["id"]), "Yes" if f["value"] else "No", _name(f["reason"] or "")]
+        [names.question(f["id"]), "Yes" if f["value"] else "No", _marked(f["reason"] or "")]
         for f in manifest["facts"] if f["id"] not in told
     ]
     return _fold(
@@ -950,13 +1003,13 @@ def _details(manifest: Row) -> str:
     checklist = manifest["checklist"] or {"id": "None", "sha256": ""}
     repeated = "First check" if manifest["origin"] == "first" else "Repeated check"
     prints = [
-        *((_name(f["name"]), f["sha256"]) for f in manifest["files"]),
-        *((f"{_name(f['name'])}<br>{_KINDS.get(f['kind'], 'File')}, {_size(f['size_bytes'])},"
+        *((_marked(f["name"]), f["sha256"]) for f in manifest["files"]),
+        *((f"{_marked(f['name'])}<br>{_KINDS.get(f['kind'], 'File')}, {_size(f['size_bytes'])},"
            " withdrawn", f["sha256"]) for f in manifest["withdrawn_files"]),
     ]
     here = {sha256 for _, sha256 in prints}
     prints += dict.fromkeys(
-        (_name(e["name"]), e["sha256"]) for e in manifest["earlier_contradictions"]
+        (_marked(e["name"]), e["sha256"]) for e in manifest["earlier_contradictions"]
         if e["sha256"] and e["sha256"] not in here
     )
     return _fold(
@@ -981,11 +1034,11 @@ def _details(manifest: Row) -> str:
 
 
 def _short_evidence_page(manifest: Row, terms: Terms) -> str:
-    names = _Names(manifest, terms.questions)
+    names = _Names(manifest, terms.questions, _marked)
     parts = {
         "Files": _section("Files", _table(["Name", "Kind", "Size", "Where in this package"], [
-            [_name(f["name"]), _KINDS.get(f["kind"], "File"), _size(f["size_bytes"]),
-             _name(f["entry"])]
+            [_marked(f["name"]), _KINDS.get(f["kind"], "File"), _size(f["size_bytes"]),
+             _marked(f["entry"])]
             for f in manifest["files"]
         ])) if manifest["files"] else None,
         "Confirmed points of a demo": _points(manifest, names) if manifest["points"] else None,
@@ -999,7 +1052,7 @@ def _short_evidence_page(manifest: Row, terms: Terms) -> str:
     none = [title for title, part in parts.items() if part is None]
     whose = _table(
         ["Product, as the partner calls it", "Company, as the partner calls it", "Type"],
-        [[_name(manifest["product_name"]), _name(manifest["partner_name"]),
+        [[_marked(manifest["product_name"]), _marked(manifest["partner_name"]),
           _name(_TRACKS.get(manifest["track"], manifest["track"] or "No type"))]],
     )
     return _frame(
@@ -1007,8 +1060,8 @@ def _short_evidence_page(manifest: Row, terms: Terms) -> str:
         '<p class="note"><strong>Read this page and open the files first.</strong> The app\'s own'
         f" statuses and score are in {RESULTS_PAGE}, for after that. The app PartyFact put this"
         " together. It is no verdict: only a Databricks partner engineer decides.</p>",
-        _summary(manifest, terms),
         _nothing_new(manifest),
+        _summary(manifest, terms),
         _questions(manifest),
         _section("Description", _words(manifest["expectations"] or "", PARTNER)),
         *(part for part in parts.values() if part is not None),
@@ -1019,7 +1072,11 @@ def _short_evidence_page(manifest: Row, terms: Terms) -> str:
     )
 
 
-_STYLE_2: Final = """
+# With a border, because paper has no background
+_MARK: Final = """q{quotes:none;padding:0 .25em;border:1px solid #8b949e;border-radius:3px;
+background:#f3f5f7;color:#1b1f23;-webkit-box-decoration-break:clone;box-decoration-break:clone}
+"""
+_STYLE_2: Final = _MARK + """
 :root{color-scheme:light}
 body{margin:0 auto;max-width:64rem;padding:1rem 1.25rem 2rem;color:#1b1f23;background:#fff;
 font:.9375rem/1.45 system-ui,sans-serif;overflow-wrap:anywhere}
@@ -1032,7 +1089,8 @@ li{margin:.15rem 0}
 .note,footer{color:#4a5159;font-size:.875rem}
 .short{border:2px solid #1b1f23;padding:.25rem .9rem;margin:.5rem 0;font-size:.875rem;
 line-height:1.4}
-.short h2{margin:0;padding:.15rem 0 .25rem;border:0}
+.short h2{display:inline-block;margin:0 .75rem 0 0;padding:.15rem 0 .25rem;border:0}
+.short>.note{display:inline-block}
 .row{display:grid;grid-template-columns:11rem minmax(0,1fr);gap:0 1rem;padding:.25rem 0;
 border-top:1px solid #dde1e5}
 .row p{margin:0}
@@ -1064,7 +1122,7 @@ def _layout_1(manifest: Row, terms: Terms) -> dict[str, str]:
 def _layout_2(manifest: Row, terms: Terms) -> dict[str, str]:
     return {
         EVIDENCE_PAGE: _short_evidence_page(manifest, terms),
-        RESULTS_PAGE: _results_page(manifest, terms.questions),
+        RESULTS_PAGE: _results_page(manifest, terms.questions, _marked, _STYLE + _MARK),
     }
 
 

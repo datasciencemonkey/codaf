@@ -1,12 +1,14 @@
 import type { PackageView } from "../api/validations";
-import { nameText } from "./words";
 
 type Rows = NonNullable<PackageView["summary"]>;
 type Part = Rows[number]["lines"][number]["parts"][number];
 
-/** A name or somebody's words within a sentence: always text, and it does not move what is around it. */
+/**
+ * What the partner wrote or named is in a box, as on the page: whatever it says, it cannot read as the app's words.
+ * The server has already shown what would hide in a text as its code, so that both places have the same.
+ */
 const Words = ({ parts }: { parts: readonly Part[] }) =>
-  parts.map((p, i) => (p.kind === "name" ? <bdi key={i}>{nameText(p.text)}</bdi> : p.kind === "strong" ? <strong key={i}>{p.text}</strong> : p.text));
+  parts.map((p, i) => (p.kind === "said" ? <q key={i}><bdi>{p.text}</bdi></q> : p.kind === "name" ? <bdi key={i}>{p.text}</bdi> : p.kind === "strong" ? <strong key={i}>{p.text}</strong> : p.text));
 
 function Line({ line }: { line: Rows[number]["lines"][number] }) {
   const list = line.under.length > 0 && <ul className="fp-val-titles">{line.under.map((parts, i) => <li key={i}><Words parts={parts} /></li>)}</ul>;
@@ -27,7 +29,7 @@ export function PackageSummary({ rows }: { rows: PackageView["summary"] }) {
   return (
     <section className="fp-val-first" aria-label="What Databricks reads first">
       <p className="fp-val-ask-title">What Databricks reads first</p>
-      <p className="fp-val-note">This is on top of the first page in your package, word for word. “The partner” is you.</p>
+      <p className="fp-val-note">This is on top of the first page in your package, word for word. “The partner” is you. Text in a <q>box</q> is yours, also the names of files.</p>
       <dl>
         {rows.map((row) => (
           <div key={row.title}>

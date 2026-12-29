@@ -2526,6 +2526,8 @@ def _check_validation_screens_379(
                 ".row > h3").evaluate_all(words)
             told = here.locator("dd").evaluate_all(words)
             assert told == first.locator(".row > div").evaluate_all(words)
+            assert here.locator("dd q").evaluate_all(words) == first.locator(
+                ".row q").evaluate_all(words)
             assert "is a draft" in str(told) and "only a service signs in." in str(told).lower()
             here.scroll_into_view_if_needed()
             _shot("summary")
