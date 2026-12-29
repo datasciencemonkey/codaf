@@ -18,6 +18,8 @@ Code: `backend/codaf/validation/readable.py`, `build_manifest` in `package.py`. 
   Storing the approved pages would remove this rule, but needs a new column.
 - **A new field in the manifest is not on a page until you name it there**, and the test that every value is on a page
   only knows the fields in its own `MANIFEST`. Add the field to that too.
+- **Layout 3 (#567) starts with "To go through with the partner"** and has the score in two parts. What differs from layout
+  2 is in the subclasses `_NamesOf3` and `_DigestOf3`, so that 1 and 2 cannot change by accident.
 - **The summary comes first (#508).** `summary` in `readable.py` makes its rows from the manifest and the
   checklist (`Terms`). The page and the approval screen (`PackageView.summary`) both show those rows word for word, so
   change words only there, and as a new layout. It is not in the manifest, so it changed no approved package.
