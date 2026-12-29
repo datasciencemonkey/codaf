@@ -18,6 +18,7 @@ from typing import Any, Literal
 from codaf.validation.checklist import Checklist
 from codaf.validation.file_checks import TAKEN_OUT, without_secrets
 from codaf.validation.interview_noes import (
+    corrects,
     denies,
     is_no,
     only_others,
@@ -242,7 +243,9 @@ def _find(given: Given, places: Sequence[_Place], points: Sequence[Row]) -> _Fou
     return None
 
 
-def _why_not(given: Given, found: _Found | None, places: Sequence[_Place]) -> str | None:
+def _why_not(
+    given: Given, found: _Found | None, places: Sequence[_Place], *, late: bool
+) -> str | None:
     """The code of ``Refused``, or None: it counts."""
     fact = given.fact_id
     if fact not in LIST_WORDS:
@@ -259,10 +262,7 @@ def _why_not(given: Given, found: _Found | None, places: Sequence[_Place]) -> st
             half = any(denies(fact, s) or no_or_unknown(s) for s in found.sentences)
         return "only_maybe" if half else None
     if is_no(fact, found.message, found.quoted, asked=asked):
-        again = any(
-            takes_back(fact, _message(places[i].text), right_after=(
-                i == found.age - 1 and found.place.source == "said"))
-            for i in range(found.age))
+        again = late and any(takes_back(fact, _message(p.text)) for p in places[:found.age])
         return "only_maybe" if again else None
     about = asked or any(hints_at(fact, s) for s in found.sentences)
     return "only_maybe" if about and half else "not_about_this"
@@ -280,23 +280,26 @@ def _opened(answer: Answer, at: str) -> Answer:
 
 
 def take(
-    talk: Talk, given: Sequence[Given], *, points: Sequence[Row], turn_id: str, at: str
+    talk: Talk, given: Sequence[Given], *, points: Sequence[Row], turn_id: str, at: str,
+    late: bool = False,
 ) -> tuple[Draft, tuple[Refused, ...]]:
     """The draft with the answers that hold, and why each of the others does not.
 
     ``points`` are the demo's moments, each with ``clip_withdrawn`` (``record.clip_withdrawn``).
-    A refused answer becomes a hint, so it is asked or stays open. Call this in every turn, also
-    without notes: a no does not stand when the partner now speaks of the thing in another way.
+    A refused answer becomes a hint, so it is asked or stays open.
+
+    Whether a later message takes a no back is for the second reader, or for ``taken_back`` when it
+    did not run. ``late``: it has read the talk already, so nobody reads this message again. Then a
+    no does not stand when the partner now speaks of the thing in another way. Call this in every
+    late turn, also without notes.
     """
     answers, hints = dict(talk.draft.answers), dict(talk.draft.hints)
     places = _places(talk, turn_id)
     # What the partner already gave: only this turn's message changes it
     given_before = {f for f, a in answers.items() if a.source != "demo"}
-    newest, before = _message(places[0].text), places[1:-1]  # the last one is the description
+    newest = _message(places[0].text) if late else ()
     for fact, no in answers.items():
-        if no.value == "no" and takes_back(
-            fact, newest, right_after=bool(before and _quoted(no.quote, before[0].text))
-        ):
+        if no.value == "no" and takes_back(fact, newest):
             answers[fact] = _opened(no, at)
 
     judged = []
@@ -304,11 +307,30 @@ def take(
         found = _find(one, places, points)
         if found and found.place.source != "demo" and found.age and one.fact_id in given_before:
             continue  # the agent sent an old note again
-        judged.append((one, found, _why_not(one, found, places)))
+        judged.append((one, found, _why_not(one, found, places, late=late)))
     for one, found, code in sorted(judged, key=_weight):
         _merge(answers, hints, one, found, code, at)
     return replace(talk.draft, answers=answers, hints=hints), tuple(
         Refused(one.fact_id, code) for one, _, code in judged if code)
+
+
+def taken_back(talk: Talk) -> frozenset[str]:
+    """The noes that a later message may take back, by fixed words: it names the thing in another
+    way, or it is the very next one and has a word of correction ("Sorry, that was wrong"). Only
+    for when the second reader did not run: it takes honest noes off too."""
+    said = _places(talk, "")[:-1]  # without the description
+
+    def is_back(fact: str, quote: str | None) -> bool:
+        found = [i for i, p in enumerate(said) if _quoted(quote, p.text)]
+        # "No" can stand in many: the one that answers the question about this. One in the
+        # description or from an earlier talk is older than all of them, and nobody knows when
+        at = next((i for i in found if fact in said[i].answers), found[0] if found else None)
+        later = [_message(p.text) for p in said[:at]]
+        return any(takes_back(fact, m) for m in later) or bool(at and corrects(later[-1]))
+
+    return frozenset(  # what they chose on the card can be newer than each message
+        f for f, answer in talk.draft.answers.items()
+        if answer.value == "no" and answer.source != "card" and is_back(f, answer.quote))
 
 
 def _weight(judged: tuple[Given, _Found | None, str | None]) -> tuple[int, bool, int]:

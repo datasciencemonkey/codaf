@@ -34,6 +34,7 @@ from codaf.validation.interview import (
     Talk,
     may_ask,
     summary,
+    taken_back,
     were_said,
     with_doubts,
 )
@@ -42,7 +43,7 @@ from codaf.validation.interview_words import LIST_WORDS
 logger = logging.getLogger(__name__)
 
 SECONDS = 20.0  # the partner waits for this once, at the end of the talk
-# The words are looked for in the whole talk, and nothing else runs meanwhile
+# The words are looked for in the whole talk
 MAX_DOUBTS: Final = 50
 MAX_WORDS: Final = 1000  # characters
 _TIP: Final = "tip"
@@ -109,8 +110,9 @@ async def read_again(
                 [text_part(_shown(talk, drafted))], _Reply, host=host, token=token,
                 transport=transport, once=True, rules=_RULES, model=EVIDENCE_MODEL,
             )
-        doubts: list[_Doubt] = reply.value.doubts
-        said = were_said(talk, [d.words for d in doubts])
+            doubts: list[_Doubt] = reply.value.doubts
+            # In a thread: a hostile talk of the size that is allowed takes this half a minute
+            said = await asyncio.to_thread(were_said, talk, [d.words for d in doubts])
     except Exception as error:  # noqa: BLE001 - its type only: a text can be in it
         logger.warning("the talk was not read again: %s", type(error).__name__)
         return None
@@ -154,9 +156,10 @@ def with_second_look(
     What is doubted is "not clear yet" at once, and an answer to the question settles it. So a no
     cannot come back when the agent sends its old note again. ``next_question`` does not know of
     this question: a doubt is asked about although its point was asked before.
+
+    Without a second look (``None``) fixed words decide which noes the next message took back.
     """
-    if doubts is None:
-        return talk.draft, ()
+    doubts = doubts or Doubts(taken_back(talk), tip=False)
     # Only questions that the summary has, so that no answer is made up for another type's
     known = {f.id for f in checklist.facts} if checklist else talk.draft.answers.keys()
     facts = doubts.facts & known

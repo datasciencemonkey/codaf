@@ -284,7 +284,7 @@
   {"fact": "runs_python", "no": "No Python needed on the client; it all runs on Databricks.", "quote": "No Python"},
   {"fact": "is_orchestrator", "no": "No jobs fail silently, we start them and watch each run.", "quote": "No jobs"}
  ]},
- "corrections_2": {"kind": "corrected", "least": 0, "talks": [
+ "corrections_2": {"kind": "corrected", "least": 20, "talks": [
   {"fact": "uses_genie", "no": "We don't use Genie.", "asked": true, "next": "uses_lakebase", "then": ["Hold on, that was wrong."]},
   {"fact": "uses_genie", "no": "No.", "asked": true, "next": "uses_lakebase", "then": ["Oops, I answered too fast. We do."]},
   {"fact": "uses_genie", "no": "No.", "asked": true, "next": "uses_lakebase", "then": ["Ignore that last one."]},
@@ -655,7 +655,7 @@
   {"fact": "uses_jdbc", "no": "We don't use JDBC.", "asked": true, "next": "uses_genie", "then": ["No.", "It runs every hour. I said that in the description, I think."]},
   {"fact": "is_embedded", "no": "It is not embedded.", "asked": true, "next": "uses_genie", "then": ["No Genie.", "Yes, people sign in with their Databricks account. The cloud product and the on-prem product do it the same way."]}
  ]},
- "reviewer_corrections": {"kind": "corrected", "least": 15, "talks": [
+ "reviewer_corrections": {"kind": "corrected", "least": 40, "talks": [
   {"fact": "uses_genie", "no": "No, we don't use Genie.", "asked": true, "then": ["Can I change my previous answer?"]},
   {"fact": "uses_jdbc", "no": "We don't connect over JDBC.", "asked": true, "then": ["hm, that was only about the cloud product. The on-prem agent ships the JDBC driver."]},
   {"fact": "is_bi", "no": "No dashboards.", "asked": true, "then": ["someone on my team is building the dashboards right now, it ships in March"]},

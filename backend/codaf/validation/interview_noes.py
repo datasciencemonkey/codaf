@@ -23,7 +23,7 @@ _PARTS = re.compile(
     r"(?!,(?: [^,']{1,30},){0,6} (?!we |it |you |there |neither )[^,']{1,30} (?:or|nor) )"
     r"[,;()]+(?: and\b)? ?"
     r"|(?::| -) (?!(?:no|nope|never)$)| and ")
-# An exception, a time, a doubt or a correction: in the message with the no, and in the next one
+# An exception, a time, a doubt or a correction. Also for the message after the no (``corrects``)
 _DOUBT = (
     r"\b(?:except\w*|save for|unless|apart from|aside from|besides|other than|al?though|though"
     r"|not yet|maybe|perhaps|planned|roadmap|pilot\w*|beta|optional(?:ly)?"
@@ -149,14 +149,17 @@ def is_no(fact_id: str, message: Sequence[str], quoted: Collection[int], *, aske
     return all(is_fine(p, i >= first) for i, sentence in enumerate(parts) for p in sentence)
 
 
-def takes_back(fact_id: str, message: Sequence[str], *, right_after: bool) -> bool:
-    """A newer message opens a no: it names the thing in another way, or, ``right_after`` the no,
-    has an exception, a doubt or a correction in it. "I don't know" alone answers the next
-    question."""
+def takes_back(fact_id: str, message: Sequence[str]) -> bool:
+    """A newer message opens a no: it names the thing in another way."""
+    return any(NAMES[fact_id].search(p) and not _denies(fact_id, p)
+               for s in message for p in _parts(s))
+
+
+def corrects(message: Sequence[str]) -> bool:
+    """It has a word of an exception, a doubt or a correction, and does not name what it is about.
+    "I don't know" alone answers the next question."""
     parts = [p for s in message for p in _parts(s)]
-    if any(NAMES[fact_id].search(p) and not _denies(fact_id, p) for p in parts):
-        return True
-    return right_after and any(_TAKES_BACK.search(p) for p in parts) and not (
+    return any(_TAKES_BACK.search(p) for p in parts) and not (
         len(parts) == 1 and no_or_unknown(parts[0]))
 
 
