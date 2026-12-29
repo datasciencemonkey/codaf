@@ -157,8 +157,8 @@ _STEPS: Final[dict[str, tuple[Literal["you", "app", "databricks"], str]]] = {
     # The app cannot see if they did, so this has to stay true if they have (#511)
     "wait_for_databricks": (
         "you",
-        "Your package is in your outbox. Tell your Databricks partner contact that it is ready, if"
-        " you have not yet.",
+        "Your package was put in your outbox. Tell your Databricks partner contact that it is"
+        " ready, if you have not yet.",
     ),
     # By their own word only: never that Databricks has it
     "told_databricks": (
@@ -218,7 +218,8 @@ def _upload(now: Snapshot, kind: str) -> NextStepView:
         return _step(f"upload_{kind}")
     step = _step(f"upload_{kind}", words=_STEPS[f"refused_{kind}"])
     return step.model_copy(update={"refused_file": RefusedFileView(
-        **{k: refused[-1][k] for k in RefusedFileView.model_fields})})
+        **{k: refused[-1][k] for k in ("file_id", "name", "reject_code")},
+        demo_limit_s=MAX_DEMO_SECONDS)})
 
 
 def _answer_databricks(now: Snapshot) -> NextStepView | None:

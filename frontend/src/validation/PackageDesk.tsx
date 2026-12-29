@@ -38,7 +38,7 @@ function Folded({ line, pkg, facts }: { line: string; pkg: PackageView; facts: r
       </summary>
       <div className="fp-val-review">
         <PackageContents manifest={pkg.manifest} facts={facts} />
-        {open && <PackagePages pages={pkg.pages} named={pkg.manifest.pages !== null} />}
+        {open && <PackagePages pages={pkg.pages} named={pkg.manifest.pages !== null} sent={pkg.state === "written"} />}
       </div>
     </details>
   );

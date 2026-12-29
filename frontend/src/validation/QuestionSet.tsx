@@ -1,15 +1,15 @@
-import { useContext, useEffect, useId, useRef, useState } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { ChecklistItem, Fact } from "../api/validations";
 import { usePage } from "./page";
 import { Go, Outcome, Panel } from "./parts";
 import { answerFirst, becauseOf, GROUP, itemsBehind, itemsLeft, mention, questionsFor } from "./questions";
-import { choose, drop, InStep, leave, takeOver, useChoices } from "./unsaved";
+import { choose, drop, focusField, InStep, leave, takeOver, useArrive, useChoices } from "./unsaved";
 import { useDoing } from "./useValidation";
 
 // The choices are shared (`unsaved.ts`): a question can be on the page twice, in an open row and in the list, and both show the
 // same choice, or the last one saved would win without a word (#480). Only the form it was made in saves it, asks for its reason,
-// and takes it along when it goes: a reason given in one place is never stored for a choice made in another. The one exception
-// is a step that changes by itself (#511): its choice goes on in the next form with that question, together with its reason.
+// and a reason given in one place is never stored for a choice made in another. When that form goes and nobody saved it or
+// gave it up, the choice goes on in the next form with that question, together with its reason (#511).
 
 function YesNo({ fact, value, because, elsewhere, said, saved, busy, onChange, onGone }: { fact: Fact; value: boolean | undefined; because?: string; elsewhere: boolean; said: boolean; saved: boolean; busy: boolean; onChange(value: boolean): void; onGone(): void }) {
   // Taken from what they showed us, and not answered by them: chosen, but said to be ours
@@ -17,7 +17,7 @@ function YesNo({ fact, value, because, elsewhere, said, saved, busy, onChange, o
   const id = useId();
   const gone = useRef(onGone);
   gone.current = onGone;
-  useEffect(() => () => gone.current(), []);
+  useLayoutEffect(() => () => gone.current(), []);
   return (
     <div className="fp-val-question" role="radiogroup" aria-labelledby={`${id}-q`}>
       {said ? <p>Your answer<span className="fp-visually-hidden" id={`${id}-q`}>{fact.question}</span></p> : <p id={`${id}-q`}>{fact.question}</p>}
@@ -96,13 +96,13 @@ export function Group({ facts, because, primary = false, note = "Not sure about 
     setReason(text);
     setReasonFor(nos);
   };
-  // Chosen in a step that has changed since: it goes on here, with its reason
-  useEffect(() => {
+  // Chosen in a form that is gone: it goes on here, with its reason. One with another reason waits until this one is saved
+  useLayoutEffect(() => {
     const left = facts.filter((f) => f.value === null && choices[f.fact_id]?.by === "").map((f) => f.fact_id);
-    if (left.length === 0) return;
-    onTouch?.();
-    takeOver(validation, left, form);
     const why = left.map((f) => choices[f].reason).find(Boolean);
+    if (left.length === 0 || (why && reason && why !== reason)) return;
+    onTouch?.();
+    takeOver(validation, left, form, inStep);
     if (!why || reason) return;
     setReason(why);
     setReasonFor(left);
@@ -141,8 +141,8 @@ export function Group({ facts, because, primary = false, note = "Not sure about 
         {facts.map((f) => (
           <YesNo key={f.fact_id} fact={f} value={answers[f.fact_id]} because={because?.[f.fact_id]} elsewhere={choices[f.fact_id] !== undefined && !mine(f)} said={primary} saved={partly && !changed.includes(f) && answers[f.fact_id] !== undefined} busy={busy} onChange={(v) => {
             onTouch?.();
-            choose(validation, f.fact_id, v, form);
-          }} onGone={() => (inStep ? leave(validation, f.fact_id, form, reason) : drop(validation, f.fact_id, form))} />
+            choose(validation, f.fact_id, v, form, inStep);
+          }} onGone={() => (f.value === null ? leave(validation, f.fact_id, form, reason) : drop(validation, f.fact_id, form))} />
         ))}
       </div>
       {no && (
@@ -200,9 +200,18 @@ export function QuestionsPanel({ open = false }: { open?: boolean }) {
   const askedAbove = useRef(new Set<string>());
   if (inStep) askedAbove.current.add(inStep);
   const answeredAbove = new Set(view.facts.filter((f) => f.fact_id === inStep || (f.value !== null && askedAbove.current.has(f.fact_id))).map((f) => f.fact_id));
-  // Chosen in a step that has changed before it was saved: first here, whatever else there is to ask
+  // Chosen in a form that is gone: first here, whatever else there is to ask
   const choices = useChoices(view.validation_id);
-  const left = view.facts.filter((f) => f.value === null && f.fact_id !== inStep && choices[f.fact_id]?.left);
+  // Until it is saved, also once a form here has it: or the group would change under the partner
+  const kept = useRef(new Set<string>());
+  for (const f of view.facts) if (choices[f.fact_id]?.by === "") kept.current.add(f.fact_id);
+    else if (!choices[f.fact_id]) kept.current.delete(f.fact_id);
+  const panel = useRef<HTMLElement>(null);
+  useArrive((l) => l.place === null, (going) => {
+    going.done();
+    focusField(() => panel.current);
+  });
+  const left = view.facts.filter((f) => f.value === null && f.fact_id !== inStep && kept.current.has(f.fact_id) && choices[f.fact_id]);
   const ask = [...left, ...all.ask.filter((f) => f.fact_id !== inStep && !left.includes(f))];
   const mentioned = all.mentioned.filter((m) => m.fact.fact_id !== inStep && !left.includes(m.fact));
   const { answered } = all;
@@ -229,6 +238,7 @@ export function QuestionsPanel({ open = false }: { open?: boolean }) {
   if (inStep && now.length + taken.facts.length + answered.length + later.length === 0) return null;
   return (
     <Panel
+      ref={panel}
       title={now.length > 0 ? "Make your list shorter" : "Your answers"}
       note={
         !editable ? undefined
@@ -238,7 +248,7 @@ export function QuestionsPanel({ open = false }: { open?: boolean }) {
       }
       action={
         now.length > 0 && editable ? (
-          <button type="button" className="fp-text-btn" onClick={() => { setLater([...later, ...now.map((f) => f.fact_id)]); asked.release(); setTook(null); }}>Skip these</button>
+          <button type="button" className="fp-text-btn" onClick={() => { now.forEach((f) => choices[f.fact_id] && drop(view.validation_id, f.fact_id, choices[f.fact_id].by)); setLater([...later, ...now.map((f) => f.fact_id)]); asked.release(); setTook(null); }}>Skip these</button>
         ) : later.length > 0 && editable ? (
           <button type="button" className="fp-val-quiet" onClick={() => setLater([])}>Ask me again</button>
         ) : undefined

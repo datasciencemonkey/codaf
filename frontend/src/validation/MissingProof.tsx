@@ -29,7 +29,7 @@ export function MissingProof({ manifest, onShowMore }: { manifest: Manifest; onS
       )}
       {none.length > 0 && (
         <div>
-          <p>{many(none.length, "must-have has", "must-haves have")} no evidence.</p>
+          <p>{many(none.length, "must-have has", "must-haves have")} no evidence. Databricks sees this too.</p>
           <Titles titles={none} />
         </div>
       )}

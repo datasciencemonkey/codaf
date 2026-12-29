@@ -298,7 +298,7 @@ describe("reading and sending the package", () => {
     fold(first);
     expect(frames()).toEqual([]);
     fold(first);
-    await press("Open the whole page");
+    await press("Read the whole page");
     const whole = screen.getByRole("dialog", { name: first });
     expect(whole.querySelector("iframe")!.getAttribute("sandbox")).toBe("");
     fireEvent.click(within(whole).getByRole("button", { name: `Close ${first}` }));
@@ -533,7 +533,7 @@ describe("a new check", () => {
     await press("Check my latest code");
     const box = screen.getByRole("group", { name: "Start a new check" });
     expect(document.activeElement).toBe(within(box).getByRole("button", { name: "Cancel" }));
-    expect(box.textContent).toMatch(/newest commit in acme\/reports.*told us in words stay, and so does what we already compared\. We look at your newest code again first\. Until that is done you cannot approve a package\. The package in your outbox stays as it is/);
+    expect(box.textContent).toMatch(/newest commit in acme\/reports.*told us in words stay, and so does what we already compared\. We look at your newest code again first\. Until that is done you cannot approve a package/);
     expect(count(api, "POST /api/validations/sent/cycles")).toBe(0);
     await act(async () => fireEvent.click(within(box).getByRole("button", { name: "Start a new check" })));
     await waitFor(() => expect(world(api, "sent")).toMatchObject({ cycle: 2, sentAt: null, commit: null }));

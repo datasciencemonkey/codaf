@@ -11,5 +11,5 @@ description: The lighter end of a validation (#512) - what may be folded before 
 - **`lighter.test.tsx` fails when a sentence is on a page twice.** It reads what is visible: not what is in a closed fold.
 - **The Chrome journey walks only the desktop size in CI.** Something about a phone has to set the size itself, or it is only checked in the
   screenshot run (`CODAF_CUJ_SCREENSHOT_DIR`).
-- **A press in the moment of a scroll can land in the page's frame**, in a scripted run: the frame then has the focus and Approve was not pressed. It shows
-  when the page got shorter or longer. The journey scrolls, waits 300 ms and then presses. `_presses_reach_approve` proves the case without a scroll.
+- **The frame with a page takes no pointer and no focus.** A press in the moment of a scroll lands in a frame that was there before, and Approve was
+  not pressed. No wait in the journey hides that. The page is read in its sheet.

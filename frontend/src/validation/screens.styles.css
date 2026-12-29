@@ -1521,7 +1521,7 @@ span.fp-val-time {
   display: block;
   box-sizing: border-box;
   width: 100%;
-  height: min(60vh, 520px);
+  height: 320px;
   border: 1px solid var(--rule);
   background: #fff;
 }
@@ -1532,11 +1532,14 @@ span.fp-val-time {
   padding-bottom: var(--space-4);
 }
 
-/* On a phone a swipe over the frame would scroll the frame, not the page: here it is only a look */
+/* Only a look at its start: a swipe or a press over it is for the page around it. It is read in the sheet */
+.fp-val-sheet .fp-val-paper {
+  pointer-events: none;
+}
+
 @media (max-width: 640px), (pointer: coarse) {
   .fp-val-sheet .fp-val-paper {
-    height: 160px;
-    pointer-events: none;
+    height: 144px;
   }
 }
 
@@ -1965,4 +1968,14 @@ span.fp-val-time {
   .fp-val-yesno > label[data-on] {
     forced-color-adjust: none;
   }
+}
+
+/* Under the stages, so it stands above the step and its button */
+.fp-val-unsaved {
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.fp-val-unsaved > .fp-text-btn {
+  flex: none;
 }

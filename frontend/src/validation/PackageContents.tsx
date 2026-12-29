@@ -112,6 +112,7 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
   const at = (p: { start_s: number | null; file_id: string | null; clip_withdrawn: boolean | null }) =>
     <span className="fp-val-seen">{whereIs(p.start_s, p.clip_withdrawn ? "a clip that you withdrew" : p.file_id && nameOf(p.file_id))}</span>;
   const told = m.items.filter((i) => i.claim !== null);
+  const byWord = told.filter((i) => i.status === "claimed").length;
   const asking = m.questions ?? [];
   const unanswered = asking.filter((q) => q.answer === null).length;
   const found = m.items.flatMap((i) => i.evidence);
@@ -244,6 +245,7 @@ export function PackageContents({ manifest: m, facts, changed = [] }: { manifest
       <details className="fp-val-part" open={REST.some((p) => changed.includes(p)) || undefined}>
         <summary>
           <span className="fp-val-part-title">Your description, files and answers</span>
+          <span className="fp-val-part-count">{[byWord > 0 && `${many(byWord, "item")} by your word only`, told.length > byWord && `${many(told.length - byWord, byWord > 0 ? "more answer" : "answer")} in your words`, "technical details"].filter(Boolean).join(", ")}</span>
         </summary>
         <div className="fp-val-part-body">
           <Fold part="description" title="Your description" count={typeName(m.track)} changed={changed}>

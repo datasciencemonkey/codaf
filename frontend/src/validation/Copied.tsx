@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import type { CopiedQuestion } from "../api/validations";
 import { ConfirmButton } from "../floor/ConfirmButton";
 import { EvidenceList, ItemStatusLine } from "./Item";
@@ -6,6 +6,7 @@ import { usePage } from "./page";
 import { Go, Outcome, Panel, Said } from "./parts";
 import { goToStep } from "./StepCard";
 import { UploadBox } from "./UploadBox";
+import { focusField, useArrive } from "./unsaved";
 import { useDoing, useDraft } from "./useValidation";
 import { nameText } from "./words";
 
@@ -39,11 +40,14 @@ function entriesOf(draft: string): Entry[] {
 /** Paste a question, or several, and say what each is about. `opens`: this opens the next check. */
 function CopyIn({ opens, onDone }: { opens: boolean; onDone?(): void }) {
   const { id: validation, view, write } = usePage();
-  const [draft, setDraft, saved] = useDraft(`${validation}:copied`, "");
+  const [draft, setDraft, saved] = useDraft(`${validation}:copied`, "", { kind: "pasted" });
   const entries = entriesOf(draft);
   const { busy, error, run } = useDoing();
   const id = useId();
-  const put = (at: number, over: Partial<Entry>) => setDraft(JSON.stringify(entries.map((e, i) => (i === at ? { ...e, ...over } : e))));
+  const put = (at: number, over: Partial<Entry>) => {
+    const next = entries.map((e, i) => (i === at ? { ...e, ...over } : e));
+    setDraft(next.some((e) => e.words.trim()) || next.length > 1 ? JSON.stringify(next) : "");
+  };
   // An item that a new checklist does not have is chosen again
   const known = (about: string) => about === NO_ITEM || view.items.some((i) => i.item_id === about);
   const ready = entries.every((e) => e.words.trim() && known(e.about));
@@ -84,7 +88,7 @@ function CopyIn({ opens, onDone }: { opens: boolean; onDone?(): void }) {
       <div className="fp-val-row fp-val-actions">
         <Go primary={false} busy={busy} busyLabel="Saving" disabled={!ready}>{opens ? "Open a new check on it" : many ? "Add these questions" : "Add this question"}</Go>
         {entries.length < AT_ONCE && <button type="button" className="fp-val-quiet" disabled={busy} onClick={() => setDraft(JSON.stringify([...entries, EMPTY]))}>{many ? "Add another question" : "They asked more than one"}</button>}
-        {onDone && <button type="button" className="fp-text-btn" disabled={busy} onClick={onDone}>Cancel</button>}
+        {onDone && <button type="button" className="fp-text-btn" disabled={busy} onClick={() => { saved(); onDone(); }}>Cancel</button>}
         {!ready && <p className="fp-val-note">Paste the text and choose what it is about first.</p>}
       </div>
       <Outcome error={error} />
@@ -98,7 +102,7 @@ export function AskedPanel() {
   return (
     <Panel
       title="Databricks asked for something"
-      note="Copy their question in here. A new check opens for you to answer it, with all that is here already, and your next package has the question and your answer."
+      note="Copy their question in here. A new check opens for you to answer it, with all that is here already. What you sent stays as it is, and your next package has the question and your answer."
     >
       <CopyIn opens />
       {view.cycle.repo && <p className="fp-val-note">If you changed {view.cycle.repo} for this, push that first.</p>}
@@ -110,7 +114,7 @@ const MORE = [["demo", "Add a clip"], ["other", "Add a document"], ["diagram", "
 
 function AnswerForm({ question, primary, onDone }: { question: CopiedQuestion; primary: boolean; onDone?(): void }) {
   const { id: validation, write } = usePage();
-  const [answer, setAnswer, saved] = useDraft(`${validation}:copied:${question.question_id}`, question.answer ?? "");
+  const [answer, setAnswer, saved] = useDraft(`${validation}:copied:${question.question_id}`, question.answer ?? "", { kind: "answer", question: question.question_id });
   const { busy, error, run } = useDoing();
   const id = useId();
   return (
@@ -180,8 +184,14 @@ export function AnswerCopied({ question }: { question: CopiedQuestion }) {
 function Row({ question }: { question: CopiedQuestion }) {
   const { editable } = usePage();
   const [changing, setChanging] = useState(false);
+  const row = useRef<HTMLLIElement>(null);
+  useArrive((l) => l.place?.kind === "answer" && l.place.question === question.question_id, (going) => {
+    setChanging(true);
+    going.done();
+    focusField(() => row.current);
+  });
   return (
-    <li>
+    <li ref={row}>
       <p className="fp-val-ask-title">{question.title ?? "Not about one item"}</p>
       <Said by="copied">{nameText(question.words)}</Said>
       {question.answer !== null && !changing && <Said by="partner">{question.answer}</Said>}
@@ -203,6 +213,12 @@ export function CopiedPanel() {
   const [adding, setAdding] = useState(false);
   // The step above has the one to answer now: not twice on one page
   const questions = (view.questions ?? []).filter((q) => q.question_id !== view.next_step.question_id);
+  const form = useRef<HTMLDivElement>(null);
+  useArrive((l) => l.place?.kind === "pasted", (going) => {
+    setAdding(true);
+    going.done();
+    focusField(() => form.current);
+  });
   if (view.last_sent_check === null || (questions.length === 0 && !editable)) return null;
   return (
     <Panel
@@ -210,7 +226,7 @@ export function CopiedPanel() {
       note={questions.length === 0 ? "If Databricks asks for something, copy it in here. PartyFact cannot see what they ask." : "From Databricks, as you got them. Your next package has each with your answer."}
       action={editable && !adding && <button type="button" className="fp-val-quiet" onClick={() => setAdding(true)}>Copy in a question</button>}
     >
-      {adding && <CopyIn opens={false} onDone={() => setAdding(false)} />}
+      {adding && <div ref={form}><CopyIn opens={false} onDone={() => { setAdding(false); }} /></div>}
       {questions.length > 0 && <ul className="fp-val-plain fp-val-copies">{questions.map((q) => <Row key={q.question_id} question={q} />)}</ul>}
     </Panel>
   );

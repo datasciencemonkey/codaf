@@ -47,7 +47,7 @@ it("names two unproven must-haves right above Approve, which stays available, an
 it("counts the only claimed ones apart", async () => {
   const { titles } = await review(1, 1);
   const [none, claimed] = [...notice().querySelectorAll("ul")].map((ul) => ul.parentElement!.textContent);
-  expect(none).toBe(`1 must-have has no evidence.${titles[0]}`);
+  expect(none).toBe(`1 must-have has no evidence. Databricks sees this too.${titles[0]}`);
   expect(claimed).toBe(`1 must-have has only your word. Databricks will check it.${titles[1]}`);
 });
 

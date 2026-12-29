@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi } from "../api/fake";
-import type { FakeValidation } from "../api/fake/validations.fake";
+import { noEvidence, type FakeValidation } from "../api/fake/validations.fake";
 import { FloorShell } from "../floor/FloorShell";
 
 // The ending says each thing once (#512): what is folded has a line that names it, and only what is
@@ -38,7 +38,7 @@ afterEach(() => {
 
 it("names on one line each what a partner must know before approving, and says no sentence twice", async () => {
   open("gapPackage", "validationWaits", (v) => {
-    v.evidence["connected.docs"] = [];
+    v.evidence["connected.docs"] = [noEvidence({ source: "partner", words: "We have them." })];
     v.lastSent = 1;
     v.questions = [{ question_id: "q", item_id: null, title: null, words: "Which regions?", answer: "All.", after_check: 1 }];
   });
@@ -51,7 +51,7 @@ it("names on one line each what a partner must know before approving, and says n
     ["What your demo shows4 points, 1 reworded, 1 left out", false],
     [expect.stringMatching(/^The checklist44 items, score \d+$/), false],
     ["Files you withdrew1 name", false],
-    ["Your description, files and answers", false],
+    ["Your description, files and answers1 item by your word only, 1 more answer in your words, technical details", false],
   ]);
   expect(document.querySelectorAll("iframe")).toHaveLength(1);
   expect(twice()).toEqual([]);
@@ -59,9 +59,9 @@ it("names on one line each what a partner must know before approving, and says n
 
 it.each(["review", "approved", "sent", "record"])("says no sentence twice: %s", async (id) => {
   open(id);
-  await screen.findByRole("region", { name: /^(Read exactly|Send the package|Your package is|Upload a recording)/ });
+  await screen.findByRole("region", { name: /^(Read exactly|Send the package|Your package was|Upload a recording)/ });
   if (id === "record") await click(await screen.findByRole("button", { name: "Skip to the list" }));
-  else await screen.findByText(/^(The pages Databricks reads, as sent|You approved this|Show it)/);
+  else await screen.findByText(/^(The pages Databricks reads, as they will be sent|You approved this|Show it)/);
   expect(twice()).toEqual([]);
 });
 

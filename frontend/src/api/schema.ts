@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:0e1b316362be652193c5e688bf7816763b6699be978a69354ae95f9cc5d6e9eb
+// shared/openapi.json sha256:377b01ac4fcb19a26976392dca966c9596a7d19895caf351af1ff127b19b173b
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -8263,6 +8263,11 @@ export interface components {
             name: string;
             /** Reject Code */
             reject_code: string | null;
+            /**
+             * Demo Limit S
+             * @description As in ValidationView, for demos_too_long
+             */
+            demo_limit_s: number | null;
         };
         /** RejectCommandRequest */
         RejectCommandRequest: {
