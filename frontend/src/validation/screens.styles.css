@@ -1704,23 +1704,35 @@ span.fp-val-time {
   }
 
   .fp-val-first > dl > div {
-    padding: 6px 0;
+    padding: 5px 0;
   }
 
   .fp-val-first > dl > div > dd {
     padding-left: 18px;
   }
 
-  /* The start of the words beside the row's name, unless it has more than one list to name */
-  .fp-val-first > dl > [data-beside] {
+  .fp-val-first > dl > [data-closed] > dd {
+    font-size: 13px;
+    line-height: 18px;
+    color: var(--ink-secondary);
+  }
+
+  /* The frame stays inside its line, or the one on the next line shows below the words */
+  .fp-val-first > dl > [data-closed] q {
+    padding-block: 0;
+    border-block-width: 0;
+    box-shadow: inset 0 1px var(--ink-muted), inset 0 -1px var(--ink-muted);
+  }
+
+  /* A few words need no line of their own */
+  .fp-val-first > dl > [data-brief] {
     display: flex;
     align-items: baseline;
     gap: var(--space-3);
   }
 
-  .fp-val-first > dl > [data-beside] > dd {
-    flex: 1 1 0;
-    min-width: 3.5rem;
+  .fp-val-first > dl > [data-brief] > dd {
+    flex: none;
     padding-left: 0;
     color: var(--ink-secondary);
   }

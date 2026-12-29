@@ -77,6 +77,7 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
   const approving = useDoing();
   const sending = useDoing();
   const top = useRef<HTMLDivElement>(null);
+  const end = useRef<HTMLDivElement>(null);
   const now = latest.view;
   // The first one read is the one shown
   useEffect(() => {
@@ -136,6 +137,11 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
   // What was read last: a reader can have found one since this package was put on screen
   const seen = late || stale ? [] : now?.seen_secrets ?? [];
   const stopped = unanswered(seen).length > 0;
+  // To what is around the button and not to the button: an Enter that is held down would press it
+  const goToApprove = () => {
+    end.current?.focus({ preventScroll: true });
+    end.current?.scrollIntoView?.({ block: "center" });
+  };
   const approve = () =>
     void approving.run(async () => {
       try {
@@ -192,7 +198,12 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
           <Go type="button" primary onClick={showNew}>Show what changed</Go>
         </div>
       )}
-      {changed.length > 0 && !stale && <p className="fp-val-took" role="status">This is the new version. The parts that changed are open and marked.</p>}
+      {changed.length > 0 && !stale && (
+        <div className="fp-val-row">
+          <p className="fp-val-took" role="status">This is the new version. The parts that changed are open and marked.</p>
+          {!late && !approved && <button type="button" className="fp-val-quiet" onClick={goToApprove}>Go to Approve</button>}
+        </div>
+      )}
       {ended && <ApprovalEnded ended={ended} version={shown.manifest.app_version} />}
       {/* Their own answer opens and marks nothing: it is right here, and the summary has it (#512) */}
       {/* First of all: it stops the package, and whoever starts to read should not find out at the end */}
@@ -208,13 +219,13 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
       {late && <button type="button" className="fp-val-quiet fp-val-start" onClick={() => { latest.read(); read(); }}>Check again</button>}
       {!late && !stale && !approved && open > 0 && (
         <p className="fp-val-note">
-          {open === 1 ? "One question has no answer, so it counts as a yes, and the package has its items" : `${open} questions have no answer, so each counts as a yes, and the package has their items`}. To take them off, answer no under Prove first.
+          {open === 1 ? "One question has no answer and counts as a yes. Answer no under Prove to take its items off." : `${open} questions have no answer and count as a yes. Answer no under Prove to take their items off.`}
         </p>
       )}
       {!late && !stale && !approved && seen.length === 0 && <p className="fp-val-note">{LOOK}</p>}
       {!late && !stale && !approved && <MissingProof manifest={shown.manifest} onShowMore={onShowMore} />}
       {!late && !stale && !approved && (
-        <div className="fp-val-row fp-val-actions">
+        <div className="fp-val-row fp-val-actions" ref={end} role="group" aria-label="Approve" tabIndex={-1}>
           <Go type="button" primary busy={approving.busy} busyLabel="Approving" disabled={!now?.can_send || stopped} onClick={approve}>Approve this package</Go>
           <p className="fp-val-note">{stopped ? "First answer for each place that is named at the top." : "Approving does not send it. That is the next step."}</p>
         </div>

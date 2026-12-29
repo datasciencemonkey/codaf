@@ -25,7 +25,7 @@ function Row({ row: { title, lines } }: { row: Rows[number] }) {
   const shown = (i: number) => (heads.includes(true) ? heads[i] : i === 0);
   const brief = lines.length === 1 && !heads[0] && lines[0].parts.reduce((sum, p) => sum + p.text.length, 0) < 20;
   return (
-    <div data-closed={(!open && !brief) || undefined} data-beside={(!open && heads.filter(Boolean).length < 2) || undefined}>
+    <div data-closed={(!open && !brief) || undefined} data-brief={brief || undefined}>
       <dt>{brief ? title : <button type="button" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>{title}</button>}</dt>
       <dd id={id}>
         {lines.map((line, i) => {

@@ -340,6 +340,12 @@ describe("reading and sending the package", () => {
     await press("Show what changed");
     expect(part("description").textContent).toContain("It also reads Genie answers.");
     expect([...document.querySelectorAll(".fp-val-part")].filter((p) => p.textContent!.includes("Changed")).map((p) => [p.getAttribute("data-part"), p.hasAttribute("open")])).toEqual([[null, true], ["description", true]]);
+    // The way down to Approve moves the focus beside the button, never onto it: a held Enter would press it
+    const approve = vi.spyOn(api.validations, "approvePackage");
+    await press("Go to Approve");
+    expect(document.activeElement).toBe(screen.getByRole("group", { name: "Approve" }));
+    expect(document.activeElement!.contains(screen.getByRole("button", { name: "Approve this package" }))).toBe(true);
+    expect(approve).not.toHaveBeenCalled();
     await press("Approve this package");
     await screen.findByRole("button", { name: "Hold to send" });
 
