@@ -20,6 +20,7 @@ import zlib
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import httpx2
@@ -1200,7 +1201,9 @@ async def test_no_order_clears_a_finding_by_uploading_the_same_bytes_again(
 ) -> None:
     """The reader is fickle (#533): asked once more about the same bytes, it takes back what it
     said against an item. No change of words or moments here, and nothing is asked again on
-    purpose: those may ask once more."""
+    purpose: those may ask once more. The moments of a clip that is gone are words in every later
+    check, and going back to a type asks again for other words. So there is no change of the type
+    where there are moments."""
     asked: collections.Counter[tuple[str, str]] = collections.Counter()
 
     def says(item: str, what: str) -> str:
@@ -1215,6 +1218,7 @@ async def test_no_order_clears_a_finding_by_uploading_the_same_bytes_again(
     for seed in range(SEEDS // 2):
         roll, did = random.Random(seed), list[str]()  # noqa: S311 - a test
         asked.clear()
+        world.points = seed % 2
         case.vid = await record.create_validation(
             case.db, partner_name="Acme", product_name=f"F{seed}", launched_by=OWNER)
         await record.confirm_track(case.db, case.vid, "delta_sharing", owner=OWNER)
@@ -1237,9 +1241,12 @@ async def test_no_order_clears_a_finding_by_uploading_the_same_bytes_again(
             came_back += sum("from_file" in o["evidence"] for o in now.observations)
 
         for _ in range(8):
+            broken = roll.random() < 0.25  # then no reader gives an answer until the next step
             what = roll.choice(("upload", "again", "again", "remove", "check", "new check", "type",
                                 "answer"))
-            did.append(what)
+            did.append(f"{what}, broken" if broken else what)
+            world.during = AsyncMock(
+                side_effect=PermanentFailure("http_400")) if broken else None
             now = await case.now()
             with contextlib.suppress(record.RecordError):
                 if what == "upload":
@@ -1253,7 +1260,7 @@ async def test_no_order_clears_a_finding_by_uploading_the_same_bytes_again(
                     await record.request_check(case.db, case.vid, owner=OWNER)
                 elif what == "new check":
                     await record.open_resubmit(case.db, case.vid, owner=OWNER)
-                elif what == "type":
+                elif what == "type" and not world.points:
                     await record.confirm_track(case.db, case.vid, roll.choice(
                         ("delta_sharing", "built_on")), owner=OWNER)
                 elif what == "answer" and now.checklist and now.checklist.facts:

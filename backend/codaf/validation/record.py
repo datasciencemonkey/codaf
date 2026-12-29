@@ -633,16 +633,17 @@ async def _carry_answers(
 
 
 async def _copy_answer(
-    conn: psycopg.AsyncConnection, answer: Row, cycle_id: str, subject: str, evidence: Row
+    conn: psycopg.AsyncConnection, answer: Row, cycle_id: str, subject: str, evidence: Row,
+    *, source: str | None = None,
 ) -> None:
     await conn.execute(
         "INSERT INTO codaf.validation_observations (observation_key, cycle_id, team_id,"
         " launched_by, factory_id, item_id, source, subject, observation, work_id, evidence,"
-        " observed_at) SELECT %s, %s, team_id, launched_by, factory_id, item_id, source, %s,"
+        " observed_at) SELECT %s, %s, team_id, launched_by, factory_id, item_id, %s, %s,"
         " observation, work_id, %s, observed_at FROM codaf.validation_observations"
         " WHERE observation_id = %s",
-        (f"{cycle_id}:{answer['observation_id']}", cycle_id, subject, Jsonb(evidence),
-         answer["observation_id"]),
+        (f"{cycle_id}:{subject}:{answer['observation_id']}", cycle_id,
+         source or answer["source"], subject, Jsonb(evidence), answer["observation_id"]),
     )
 
 
@@ -692,11 +693,13 @@ async def _bring_back(
 async def _bring_back_code(conn: psycopg.AsyncConnection, validation: Row) -> None:
     """The open check reads a commit that an earlier check read too: what was last found against an
     item there counts again, also if that check went on to other code before it ended. Otherwise
-    two changes of the code and a review that fails would clear it. It is asked again. Not what
-    spoke for an item: an old yes proves nothing, in the yearly check least of all. Call it as
-    soon as the commit is stored."""
+    two changes of the code and a review that fails would clear it. It is asked again, but not of
+    a bundle, which is an upload of the same bytes (``_take_over``). Not what spoke for an item:
+    an old yes proves nothing, in the yearly check least of all. Call it as soon as the commit is
+    stored."""
     now = (await _snapshots(conn, [validation], evidence=False))[0]
     commit = now.cycle["commit_sha"]
+    yearly = await _last_yearly(conn, validation["validation_id"])
     here = {o["item_id"] for o in now.observations if o["source"] == "repo"
             and o["subject"] == commit and o["observation"] != "unusable"}
     for o in await _all(
@@ -710,9 +713,99 @@ async def _bring_back_code(conn: psycopg.AsyncConnection, validation: Row) -> No
         [r.item.id for r in now.results if r.item.id not in here],
     ):
         if o["observation"] == "contradicts":
+            keeps = now.cycle["source_file_id"] is not None and o["number"] >= yearly and (
+                o["evidence"].get("asked_with") == compared.asked_with(now, "repo", commit))
             await _copy_answer(conn, o, now.cycle["cycle_id"], commit, {
                 "from_check": o["number"], **o["evidence"],
-                "code_of": _code_of(now.cycle, now.files), "ask_again": True})
+                "code_of": _code_of(now.cycle, now.files),
+                **({} if keeps else {"ask_again": True})})
+
+
+async def _last_yearly(conn: psycopg.AsyncConnection, validation_id: str) -> int:
+    """The number of the newest yearly check, or 0. It asks about everything again, so what was
+    found before it is no answer in it."""
+    row = await _one(
+        conn, "SELECT COALESCE(MAX(number), 0) AS number FROM codaf.validation_cycles"
+        " WHERE validation_id = %s AND origin = 'renewal'", validation_id)
+    assert row is not None
+    return int(row["number"])
+
+
+async def _take_over(conn: psycopg.AsyncConnection, now: Snapshot) -> bool:
+    """Give each checked file the moments and the answers that it lacks and that an earlier upload
+    of the same bytes has, so that an upload is no new try (#533). Whether anything changed. Call
+    it before work is planned. Nothing is stored for it when a file is removed: it is the row of
+    the first answer, copied."""
+    shas = [f["sha256"] for f in now.files if f["state"] == "checked"]
+    uploads = await _all(
+        conn,
+        "SELECT f.file_id, f.sha256 FROM codaf.validation_files f"
+        " JOIN codaf.validation_cycles c USING (cycle_id) WHERE c.validation_id = %s"
+        " AND f.sha256 = ANY(%s) AND c.number >= %s ORDER BY f.received_at, c.number, f.file_id",
+        now.validation["validation_id"], shas,
+        await _last_yearly(conn, now.validation["validation_id"]),
+    )
+    if len(uploads) == len({f["sha256"] for f in uploads}):
+        return False
+    changed = await _take_moments(conn, now, uploads)
+    if changed:
+        now = (await _snapshots(conn, [now.validation], evidence=False))[0]
+    known = await _all(
+        conn,
+        "SELECT o.*, f.sha256, c.number AS \"check\" FROM codaf.validation_observations o"
+        " JOIN codaf.validation_files f ON f.file_id = o.subject"
+        " JOIN codaf.validation_cycles c ON c.cycle_id = o.cycle_id"
+        " WHERE o.subject = ANY(%s) AND o.source = ANY(%s) AND o.observation <> 'unusable'"
+        " ORDER BY o.observation_id",
+        [f["file_id"] for f in uploads], list(FILE_SOURCE.values()),
+    )
+    for answer, file_id, source, evidence in compared.from_same_bytes(now, known):
+        changed = True
+        await _copy_answer(
+            conn, answer, now.cycle["cycle_id"], file_id, evidence, source=source)
+    # The first moments of a clip that came back are no other evidence. A later change of one is
+    for o in now.observations:
+        if o["evidence"].get("moments_to_come"):
+            own = compared.asked_with(now, o["source"], o["subject"]).partition(":")[0]
+            rest = (o["evidence"].get("asked_with") or "").partition(":")[2]
+            await conn.execute(
+                "UPDATE codaf.validation_observations SET evidence = CASE WHEN %s THEN"
+                " evidence - 'moments_to_come' ELSE evidence END || %s WHERE observation_id = %s",
+                (compared.moments_settled(now, o["subject"]),
+                 Jsonb({"asked_with": f"{own}:{rest}"} if rest else {}), o["observation_id"]),
+            )
+            changed = True
+    return changed
+
+
+async def _take_moments(
+    conn: psycopg.AsyncConnection, now: Snapshot, uploads: Sequence[Row]
+) -> bool:
+    """A demo that comes back has its moments again, with what the partner said to each: they are
+    about these very bytes. Those that the removal dismissed are asked about again."""
+    read = {p["file_id"] for p in now.points if p["source"] == "demo"}
+    changed = False
+    for file in now.files:
+        if file["state"] != "checked" or file["kind"] != "demo" or file["file_id"] in read:
+            continue
+        clip = next((
+            u["file_id"] for u in reversed(uploads)
+            if u["sha256"] == file["sha256"]
+            and any(clip_of(p) == u["file_id"] for p in now.points)
+        ), None)
+        if clip is None:
+            continue
+        await conn.execute(
+            "UPDATE codaf.validation_points SET file_id = %s, withdrawn_file_id = NULL,"
+            " state = CASE WHEN never_answered THEN 'proposed' ELSE state END,"
+            " reader_title = CASE WHEN never_answered THEN NULL ELSE reader_title END,"
+            " reader_detail = CASE WHEN never_answered THEN NULL ELSE reader_detail END,"
+            " never_answered = FALSE"
+            " WHERE cycle_id = %s AND COALESCE(file_id, withdrawn_file_id) = %s",
+            (file["file_id"], now.cycle["cycle_id"], clip),
+        )
+        changed = True
+    return changed
 
 
 def _code_of(cycle: Row, files: Sequence[Row]) -> str | None:
@@ -1961,95 +2054,6 @@ async def _change_approved(held: HeldForPackage, change: str, *args: Any) -> Non
     )
     if done.rowcount == 0:
         raise RecordError("not_approved")
-
-
-# --- The same bytes, uploaded again (#533) ------------------------------------------------------
-# What is known about them comes back with the file, so an upload is no new try. Nothing is stored
-# for it when a file is removed: it is the row of the first answer, copied. A yearly check starts
-# from nothing, so what was said before it does not come back.
-
-
-async def _take_over(conn: psycopg.AsyncConnection, now: Snapshot) -> bool:
-    """Give each checked file the moments and the answers that it lacks and that an earlier upload
-    of the same bytes has. Whether anything changed. Call it before work is planned."""
-    shas = [f["sha256"] for f in now.files if f["state"] == "checked"]
-    uploads = await _all(
-        conn,
-        "SELECT f.file_id, f.sha256 FROM codaf.validation_files f"
-        " JOIN codaf.validation_cycles c USING (cycle_id) WHERE c.validation_id = %s"
-        " AND f.sha256 = ANY(%s) AND c.number >= COALESCE((SELECT MAX(number)"
-        " FROM codaf.validation_cycles WHERE validation_id = %s AND origin = 'renewal'), 0)"
-        " ORDER BY f.received_at, c.number, f.file_id",
-        now.validation["validation_id"], shas, now.validation["validation_id"],
-    )
-    if len(uploads) == len({f["sha256"] for f in uploads}):
-        return False
-    changed = await _take_moments(conn, now, uploads)
-    if changed:
-        now = (await _snapshots(conn, [now.validation], evidence=False))[0]
-    known = await _all(
-        conn,
-        "SELECT o.*, f.sha256, c.number AS \"check\" FROM codaf.validation_observations o"
-        " JOIN codaf.validation_files f ON f.file_id = o.subject"
-        " JOIN codaf.validation_cycles c ON c.cycle_id = o.cycle_id"
-        " WHERE o.subject = ANY(%s) AND o.source = ANY(%s) AND o.observation <> 'unusable'"
-        " ORDER BY o.observation_id",
-        [f["file_id"] for f in uploads], list(FILE_SOURCE.values()),
-    )
-    for answer, file_id, source, evidence in compared.from_same_bytes(now, known):
-        changed = True
-        await conn.execute(
-            "INSERT INTO codaf.validation_observations (observation_key, cycle_id, team_id,"
-            " launched_by, factory_id, item_id, source, subject, observation, work_id, evidence,"
-            " observed_at) SELECT %s, %s, team_id, launched_by, factory_id, item_id, %s, %s,"
-            " observation, work_id, %s, observed_at FROM codaf.validation_observations"
-            " WHERE observation_id = %s",
-            (f"{file_id}:{answer['observation_id']}", now.cycle["cycle_id"], source, file_id,
-             Jsonb(evidence), answer["observation_id"]),
-        )
-    # The first moments of a clip that came back are no other evidence. A later change of one is
-    for o in now.observations:
-        if o["evidence"].get("moments_to_come"):
-            own = compared.asked_with(now, o["source"], o["subject"]).partition(":")[0]
-            rest = (o["evidence"].get("asked_with") or "").partition(":")[2]
-            await conn.execute(
-                "UPDATE codaf.validation_observations SET evidence = CASE WHEN %s THEN"
-                " evidence - 'moments_to_come' ELSE evidence END || %s WHERE observation_id = %s",
-                (compared.moments_settled(now, o["subject"]),
-                 Jsonb({"asked_with": f"{own}:{rest}"} if rest else {}), o["observation_id"]),
-            )
-            changed = True
-    return changed
-
-
-async def _take_moments(
-    conn: psycopg.AsyncConnection, now: Snapshot, uploads: Sequence[Row]
-) -> bool:
-    """A demo that comes back has its moments again, with what the partner said to each: they are
-    about these very bytes. Those that the removal dismissed are asked about again."""
-    read = {p["file_id"] for p in now.points if p["source"] == "demo"}
-    changed = False
-    for file in now.files:
-        if file["state"] != "checked" or file["kind"] != "demo" or file["file_id"] in read:
-            continue
-        clip = next((
-            u["file_id"] for u in reversed(uploads)
-            if u["sha256"] == file["sha256"]
-            and any(clip_of(p) == u["file_id"] for p in now.points)
-        ), None)
-        if clip is None:
-            continue
-        await conn.execute(
-            "UPDATE codaf.validation_points SET file_id = %s, withdrawn_file_id = NULL,"
-            " state = CASE WHEN never_answered THEN 'proposed' ELSE state END,"
-            " reader_title = CASE WHEN never_answered THEN NULL ELSE reader_title END,"
-            " reader_detail = CASE WHEN never_answered THEN NULL ELSE reader_detail END,"
-            " never_answered = FALSE"
-            " WHERE cycle_id = %s AND COALESCE(file_id, withdrawn_file_id) = %s",
-            (file["file_id"], now.cycle["cycle_id"], clip),
-        )
-        changed = True
-    return changed
 
 
 # --- Which background work ----------------------------------------------------------------------

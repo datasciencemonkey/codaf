@@ -359,8 +359,9 @@ def from_same_bytes(now: Snapshot, known: Iterable[Row]) -> list[tuple[Row, str,
 
     ``known``: the usable answers about files since the last yearly check, oldest first, each with
     the file's ``sha256`` and its ``check``. A file with no answer about an item takes the newest to
-    the description of now, or else the newest to any. After that the file is like any other: with
-    other words, or by another reader, the answer counts until it is asked again.
+    the question of now, whatever it says. If there is none, it takes what was last found against
+    the item, which counts until it is asked again. Not what spoke for it: a yes to another
+    question proves nothing once a new look is due. After that the file is like any other.
     """
     found = []
     by_item: dict[tuple[str, str], list[Row]] = {}
@@ -374,7 +375,12 @@ def from_same_bytes(now: Snapshot, known: Iterable[Row]) -> list[tuple[Row, str,
             its = by_item.get((file["sha256"], r.item.id), [])
             if not its or any(o["subject"] == file["file_id"] for o in its):
                 continue
-            answer = ([o for o in its if _same_words(now, o)] or its)[-1]
+            reader = asked_with(now, source, file["file_id"]).rpartition(":")[2]
+            same = [o for o in its if _same_words(now, o)
+                    and (o["evidence"].get("asked_with") or "").rpartition(":")[2] == reader]
+            answer = (same or its)[-1]
+            if not same and answer["observation"] != "contradicts":
+                continue
             # Of an item that this kind of file cannot prove, only what speaks against it
             if answer["observation"] == "contradicts" or any(
                 source in group for group in r.item.proof

@@ -7,10 +7,11 @@ that. So whoever gets it asked once more has cleared the finding.
 from __future__ import annotations
 
 import collections
+from unittest.mock import AsyncMock
 
 import pytest
 
-from codaf.validation import compared, record, repo_source
+from codaf.validation import compared, demo, record, repo_source
 from codaf.validation.gateway import PermanentFailure, TemporaryFailure
 from codaf.validation.package import build_manifest
 from test_validation_handlers_w9 import OWNER, Case, case, rig  # noqa: F401 - fixtures
@@ -147,10 +148,11 @@ async def test_a_finding_stays_when_the_new_kind_could_not_have_shown_the_item(
         r.item.id for r in now.results if any("diagram" in g for g in r.item.proof)} | {item}
 
 
-async def test_a_code_bundle_keeps_its_answers_in_the_same_check(
-    world: Fickle, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("between", ["nothing", "a new check", "a year"])
+async def test_a_code_bundle_keeps_what_spoke_against_an_item(
+    world: Fickle, monkeypatch: pytest.MonkeyPatch, between: str
 ) -> None:
-    """They go by the commit, not by the file."""
+    """It goes by the commit, not by the file."""
     case, item = world.case, "connected.oauth.u2m"  # noqa: F811
     asked: list[str] = []
 
@@ -168,8 +170,18 @@ async def test_a_code_bundle_keeps_its_answers_in_the_same_check(
         fid = await world.upload("repo_bundle", "code", name)
         await record.set_source(case.db, case.vid, file_id=fid, owner=OWNER)
         await world.settle()
-        assert (_status(await case.now(), item), asked.count(item)) == ("failed", 1)
+        again = name == "b" and between == "a year"
+        assert (_status(await case.now(), item), asked.count(item)) == (
+            ("verified", 2) if again else ("failed", 1))
         await world.remove(fid)
+        if between == "a new check":
+            await world.new_check()
+        elif between == "a year" and name == "a":
+            now = await case.now()
+            assert await record.mark_sent(case.db, now.cycle["cycle_id"], owner=OWNER)
+            await case.sql("UPDATE codaf.validations SET next_check_at = NOW()")
+            await world.settle()
+            await world.settle()
 
 
 # --- 2. The rules that are there already go on --------------------------------------------------
@@ -206,6 +218,26 @@ async def test_the_finding_counts_until_the_new_question_has_its_answer(world: F
     world.during = fail
     await world.give("other", name="b")
     assert await world.status() == "failed"
+
+
+@pytest.mark.parametrize("fails", ["the reader of moments", "the comparison"])
+async def test_a_finding_counts_also_when_the_new_upload_cannot_be_read(
+    world: Fickle, monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    """And a yes to an older question does not: the new look was due, and was not made."""
+    await world.remove(await world.give("clip"))
+    if fails == "the reader of moments":
+        monkeypatch.setattr(
+            demo, "read_points", AsyncMock(side_effect=PermanentFailure("http_400")))
+    else:
+        monkeypatch.setattr(compared, "READER_VERSION", 99)
+        world.during = AsyncMock(side_effect=PermanentFailure("http_400"))
+    await world.give("demo", name="b")
+    now = await world.case.now()
+    assert (_status(now, PATTERNS), world.asked["bad"]) == ("failed", 1)
+    said = {o["observation"] for o in compared.counting(now)
+            if o["item_id"] != PATTERNS and o["source"] == "demo"}
+    assert said == ({"supports"} if fails == "the reader of moments" else set())
 
 
 async def test_a_record_from_before_the_description_was_kept_apart(world: Fickle) -> None:
