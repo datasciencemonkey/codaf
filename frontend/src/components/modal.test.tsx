@@ -30,7 +30,7 @@ function Page({ opener = true, start = null }: { opener?: boolean; start?: strin
       <input aria-label="On the page" />
       <Overlay open={open === "first"} kind="sheet" title="First" onClose={() => setOpen(null)}>
         <button onClick={() => setOpen("other")}>Go to other</button>
-        <button onClick={() => setSecond(true)}>Open second</button>
+        {opener && <button onClick={() => setSecond(true)}>Open second</button>}
         <button onClick={() => setPalette(true)}>Palette from first</button>
         <button onKeyDown={(e) => e.key === "Escape" && e.stopPropagation()}>Steps back</button>
         <button disabled>Not now</button>
@@ -124,6 +124,12 @@ describe("a dialog", () => {
     escape();
     expect(document.activeElement).toBe(document.body);
     expect(inert(button("Open palette"))).toBe(false);
+    rerender(<Page />);
+    press("Open first");
+    press("Open second");
+    rerender(<Page opener={false} />);
+    escape();
+    expect(document.activeElement).toBe(dialog("First")); // never on nothing while a dialog is open
     unmount();
     render(<Page start="first" />);
     escape();

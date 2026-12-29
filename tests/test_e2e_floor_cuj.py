@@ -1405,7 +1405,7 @@ def _keeps_the_keyboard(page: Any, dialog: Any, opener: str) -> None:
     inside = "() => document.activeElement.closest('[role=dialog]') !== null"
     for key in ["Tab"] * 8 + ["Shift+Tab"] * 8:
         page.keyboard.press(key)
-        page.wait_for_function(inside)  # on its way through a frame the focus is nowhere for a moment
+        page.wait_for_function(inside)  # nowhere for a moment, on its way through a frame
         assert page.evaluate("document.getElementById('root').inert") is True
     at = dialog.bounding_box()
     # In the page of a sandboxed frame the app hears no key, so not from there
