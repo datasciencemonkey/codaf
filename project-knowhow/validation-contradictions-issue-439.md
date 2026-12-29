@@ -55,9 +55,8 @@ Code: `no_longer_counts` in `backend/codaf/validation/compared.py`, `_earlier_co
     not exist (`set_source`).
   - `compared.of_older_code` says which answers are about other code than the one named now. The package gives those a
     `commit_sha` of their own. They hold no yearly date if no code is named (`never_looked_at`).
-- **The step never says "show it another way" for such an item**, because more proof does not clear it. What it asks
-  for depends on why the code was not read: the name or a public repository only where that can be the cause. After two
-  tries it names the other way out, the repository that the code is in now. A wrong name is asked for at once.
+- **None of it holds a send, and no step asks for code (#567).** The item, the score and the first row of the page for
+  Databricks show it. The place of a finding names its commit if that is not the code named now.
 - **To repeat a rare failure of the random-order test:** keep the seed and the list of changes. A seed alone is not the same
   twice, because readers run at once. Force that order, and vary the seed for the details.
 - **Then ask: could the partner send in that state?** One such failure looked like a detail of the words, and was a known

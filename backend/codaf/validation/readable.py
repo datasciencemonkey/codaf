@@ -24,7 +24,7 @@ import base64
 import hashlib
 import html
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from typing import Any, Final, NamedTuple
 
 Row = dict[str, Any]
@@ -39,6 +39,7 @@ class Terms(NamedTuple):
     applies_when: Mapping[str, Sequence[str]] = {}  # the questions that decide on an item
     proof: Mapping[str, Sequence[Sequence[str]]] = {}  # the kinds of proof an item asks for
     is_draft: bool = False
+    not_scored: Collection[str] = ()  # the items that only the partner can confirm
 
 
 EVIDENCE_PAGE: Final = "read-first.html"
@@ -240,6 +241,10 @@ class _Names:
             + (f", at {_times(moments)}" if moments else "") + _from(evidence)
         )
 
+    def word_on(self, item: Row) -> str:
+        """From layout 3 on: that the partner says so, beside what the app saw."""
+        return ""
+
     def point(self, point: Row) -> str:
         """Where a point is in a demo."""
         clip = (
@@ -249,6 +254,27 @@ class _Names:
         if point["start_s"] is None:
             return _note(f"In {clip}" if clip else "Not in a demo")
         return _note(f"At {_clock(point['start_s'])}" + (f" in {clip}" if clip else ""))
+
+
+def _reworded(evidence: Row) -> str:
+    """Found with another description, and not compared again since (#514). From layout 3 on."""
+    return (
+        " (found before the description was changed)"
+        if evidence.get("found_before_rewording") else "")
+
+
+class _NamesOf3(_Names):
+    def __init__(self, manifest: Row, *given: Any) -> None:
+        super().__init__(manifest, *given)
+        self._claimed = {c["item_id"] for c in manifest["claims"]}
+
+    def place(self, evidence: Row) -> str:
+        return super().place(evidence) + _reworded(evidence)
+
+    def word_on(self, item: Row) -> str:
+        said = item["id"] in self._claimed and item["status"] not in (
+            "claimed", "not_applicable", "databricks")
+        return _note("The partner says that the product does this") if said else ""
 
 
 # --- The page to read first --------------------------------------------------------------------
@@ -507,12 +533,13 @@ def _evidence_page(manifest: Row, asked: Mapping[str, str]) -> str:
 
 def _results_page(
     manifest: Row, asked: Mapping[str, str], said: Callable[[Any], str] = _name,
-    style: str | None = None,
+    style: str | None = None, names_of: type[_Names] = _Names, score: str | None = None,
 ) -> str:
-    names = _Names(manifest, asked, said)
+    names = names_of(manifest, asked, said)
     rows = [
         [names.of(item) + _note(_name(item["id"])),
-         _STATUS.get(item["status"], _name(item["status"])) + _assumed(item, names),
+         _STATUS.get(item["status"], _name(item["status"])) + _assumed(item, names)
+         + names.word_on(item),
          _list(
              f"{names.place(e)}: {_SAYS.get(e['observation'], _name(e['observation']))}"
              for e in item["evidence"]
@@ -529,12 +556,34 @@ def _results_page(
             " and they can be wrong. It is no verdict: only a Databricks partner engineer decides."
         ),
         _nothing_new(manifest),
-        _section(
+        score or _section(
             "Score", f"<p>{_text(manifest['score'])} of 100</p>",
             _note("How complete the evidence is by the app's count. Claims add nothing to it."),
         ),
         _section("The checklist", _table(["Item", "Status", "What was looked at"], rows)),
         said=said, style=style,
+    )
+
+
+# As in ``status.py``, which this module may not import. A test holds the two together
+_HALF_CREDITS: Final = {"verified": 2, "partly": 1}
+
+
+def _score(manifest: Row, terms: Terms) -> str:
+    """The score in its two parts (#567), from layout 3 on. What is shown is worked out from the
+    items again, and the partner's word has the rest."""
+    counted = [
+        (3 if i["must_pass"] else 1, _HALF_CREDITS.get(i["status"], 0)) for i in manifest["items"]
+        if i["status"] not in ("not_applicable", "databricks") and i["id"] not in terms.not_scored
+    ]
+    possible = sum(2 * weight for weight, _ in counted)
+    shown = 100 * sum(weight * credit for weight, credit in counted) // possible if possible else 0
+    return _section(
+        "Score",
+        f"<p>{_text(manifest['score'])} of 100: {shown} shown, {_text(manifest['score'] - shown)}"
+        " by the partner's word.</p>",
+        _note("How complete the evidence is by the app's count. What is shown earns all the points"
+              " of an item, and the partner's word half of them."),
     )
 
 
@@ -609,6 +658,8 @@ _LOOKS: Final = {
     "labelled_password": "a password or a secret key",
     "labelled_token": "a token or a secret",
 }
+# ``compared.LOGS_NOT_SEARCHED``, which this module may not import. A test holds the two together
+LOGS_NOT_SEARCHED: Final = "No SQL warehouse was running."
 # How many entries of a list are shown before the rest is folded
 SHOWN: Final = 4
 # A reason or a name on the first screen. All of it is further down
@@ -844,6 +895,11 @@ class _Digest:
             for i in self.manifest["items"] for e in i["evidence"]
             if e["observation"] == "contradicts"
         ]
+        found = [*_lines([_t("Now:")], now), *self.before("Before, and it no longer counts:")]
+        return found or [_line([_t("Nothing, now or before.")])]
+
+    def before(self, words: str) -> list[Row]:
+        """What spoke against an item and no longer counts."""
         before = [
             [*self.source(e), _t(" spoke against "), *_joined(
                 [*self.title(i), *([_t(f", at {_times(i['moments'])}")] if i["moments"] else [])]
@@ -862,9 +918,7 @@ class _Digest:
                     _p(f["name"]), _t(", which the partner withdrew, spoke against "),
                     *_joined(self.by_id(i) for i in left),
                 ])
-        found = [*_lines([_t("Now:")], now),
-                 *_lines([_t("Before, and it no longer counts:")], before)]
-        return found or [_line([_t("Nothing, now or before.")])]
+        return _lines([_t(words)], before)
 
     def not_compared(self) -> list[Row]:
         found = []
@@ -876,7 +930,7 @@ class _Digest:
                 [*self.place(n), _t(f", with {len(n['item_ids'])}"
                                     f" item{'' if len(n['item_ids']) == 1 else 's'}")]
                 for n in rows
-            ), _t(".")]))
+            ), _t("."), *self.what_it_means(why, rows)]))
         if found:
             found.append(_line([], [
                 [*self.place(n), _t(": "), *_joined(self.by_id(i) for i in n["item_ids"])]
@@ -887,6 +941,9 @@ class _Digest:
                 "After a No, the app compares nothing with the items that it takes off."
             )]))
         return found or [_line([_t("None.")])]
+
+    def what_it_means(self, why: str, rows: list[Row]) -> list[Row]:
+        return []
 
     def on_paper(self) -> list[Row]:
         """Not for an item that asks for nothing else: there it is the right proof."""
@@ -959,17 +1016,92 @@ class _Digest:
         ])]
 
 
-def summary(manifest: Row, terms: Terms) -> list[Row]:
+class _DigestOf3(_Digest):
+    def __init__(self, manifest: Row, terms: Terms) -> None:
+        super().__init__(manifest, terms)
+        self.claims = {c["item_id"]: c for c in manifest["claims"]}
+
+    def place(self, evidence: Row) -> list[Row]:
+        words = _reworded(evidence)
+        return [*super().place(evidence), *([_t(words)] if words else [])]
+
+    def what_it_means(self, why: str, rows: list[Row]) -> list[Row]:
+        if why != LOGS_NOT_SEARCHED or all(n["source"] != "log" for n in rows):
+            return []
+        return [_t(
+            " This means that the logs were not checked. The app cannot tell whether there never"
+            " was a warehouse or it was stopped.")]
+
+    def said(self, item: Row) -> list[Row]:
+        if item["status"] == "not_applicable":
+            nos = [[_n(self.terms.questions.get(q, q)), _t(" No, because "), _short(self.no[q])]
+                   for q in self.nos(item)]
+            return [_t(". The partner says: "), *(_joined(nos) or [_t("that it does not apply")])]
+        claim = self.claims.get(item["id"])
+        if claim is None:
+            return [_t(". The partner said nothing about it")]
+        first = f" (from check {claim['from_check']})" if "from_check" in claim else ""
+        return [_t(". The partner says: "), _short(claim["words"]), *([_t(first)] if first else [])]
+
+    def saw(self, item: Row) -> list[Row]:
+        found = [[*self.place(e), _t(f", which {_SAYS.get(e['observation'], 'is about it')}")]
+                 for e in item["evidence"] if e["observation"] != "not_found"]
+        return [_t(". The app saw: "), *_joined(found)] if found else [
+            _t(". The app saw nothing that shows it")]
+
+    def to_go_through(self) -> list[Row]:
+        """Every gap and every disagreement, with both sides (#567): what the partner says, and
+        what the app saw and where. The people settle it when they meet."""
+        kinds: dict[str, list[list[Row]]] = {k: [] for k in ("against", "word", "part", "nothing")}
+        for item in sorted(self.manifest["items"], key=lambda i: not i["must_pass"]):
+            status = item["status"]
+            if any(e["observation"] == "contradicts" for e in item["evidence"]):
+                kind = "against"
+            elif status in ("shown", "partly"):
+                kind = "part"
+            elif status == "claimed":
+                kind = "word"
+            elif status in ("open", "unclear"):
+                kind = "nothing"
+            else:
+                continue
+            kinds[kind].append([
+                *self.title(item), *([] if kind == "nothing" else [*self.said(item),
+                                                                   *self.saw(item)]),
+                *([_t(". It may not apply. Not answered: "),
+                   *_joined(self.question(q) for q in item["unanswered"])]
+                  if item["unanswered"] else []),
+            ])
+        for_databricks = [self.title(i, must=False) for i in self.manifest["items"]
+                          if i["must_pass"] and i["status"] == "databricks"]
+        found = [
+            *_lines([_t("Something speaks against:")], kinds["against"]),
+            *_lines([_t("There is only the partner's word for:")], kinds["word"]),
+            *_lines([_t("There is something, but not every kind of proof that is asked for:")],
+                    kinds["part"]),
+            *_lines([_t("The partner said nothing about these, and the app found nothing that"
+                        " shows them:")], kinds["nothing"]),
+            *_lines([_t("The app cannot check these, only Databricks can:")], for_databricks),
+        ]
+        return [*found, _line([_t(
+            f"{'Every other item' if found else 'Nothing. Every item'} has each kind of proof that"
+            " is asked for, as the app counts it, or was taken off by a No."
+        )])]
+
+
+def summary(manifest: Row, terms: Terms, layout: int) -> list[Row]:
     """What matters, for the first screen of the page and for the owner before they approve: rows
     with a ``title`` and ``lines``. The texts are plain, not HTML. ``kind`` "said" is what the
     partner wrote or named: it is shown in a box, so that it never reads as the app's words."""
-    digest = _Digest(manifest, terms)
+    of_3 = _DigestOf3(manifest, terms)
+    digest = _Digest(manifest, terms) if layout < 3 else of_3
     disputed = digest.disputed()
     rows = [
         ("Questions answered", digest.answered()),
-        ("Open must-haves", digest.open()),
+        *([("Open must-haves", digest.open())] if layout < 3 else []),
         ("Must-haves taken off by a No", disputed),
-        ("What speaks against an item", digest.against()),
+        ("What speaks against an item", digest.against()) if layout < 3 else (
+            "What spoke against an item before", of_3.before("It no longer counts:")),
         ("Not compared by the app", digest.not_compared()),
         ("Only a document or a diagram from the partner", digest.on_paper()),
         ("Looks like a password or a token", digest.not_real()),
@@ -979,6 +1111,8 @@ def summary(manifest: Row, terms: Terms) -> list[Row]:
         ("Other must-haves taken off by a No" if disputed else "Must-haves taken off by a No",
          digest.taken_off()),
     ]
+    if layout >= 3:
+        rows.insert(0, ("To go through with the partner", of_3.to_go_through()))
     return [{"title": title, "lines": lines} for title, lines in rows if lines]
 
 
@@ -987,7 +1121,7 @@ def summary_of(manifest: Row, terms: Terms) -> list[Row] | None:
     made again, and then nobody can say what is on it."""
     if of(manifest, terms) is None or manifest["pages"]["layout"] == 1:
         return None
-    return summary(manifest, terms)
+    return summary(manifest, terms, manifest["pages"]["layout"])
 
 
 # --- The page to read first, with the summary on top ---------------------------------------------
@@ -1004,7 +1138,7 @@ def _fold(words: str, inner: str) -> str:
     return f"<details><summary>{words}</summary>{inner}</details>"
 
 
-def _summary(manifest: Row, terms: Terms) -> str:
+def _summary(manifest: Row, terms: Terms, layout: int) -> str:
     def shown(line: Row) -> str:
         words = f"<p>{_parts(line['parts'])}</p>" if line["parts"] else ""
         under = _list(_parts(entry) for entry in line["under"]) if line["under"] else ""
@@ -1016,7 +1150,7 @@ def _summary(manifest: Row, terms: Terms) -> str:
     ) + "".join(
         f'<div class="row"><h3>{_text(row["title"])}</h3>'
         f"<div>{''.join(shown(line) for line in row['lines'])}</div></div>"
-        for row in summary(manifest, terms)
+        for row in summary(manifest, terms, layout)
     ) + "</section>"
 
 
@@ -1091,8 +1225,10 @@ def _details(manifest: Row) -> str:
     )
 
 
-def _short_evidence_page(manifest: Row, terms: Terms) -> str:
-    names = _Names(manifest, terms.questions, _marked)
+def _short_evidence_page(
+    manifest: Row, terms: Terms, layout: int, names_of: type[_Names] = _Names
+) -> str:
+    names = names_of(manifest, terms.questions, _marked)
     parts = {
         "Files": _section("Files", _table(["Name", "Kind", "Size", "Where in this package"], [
             [_marked(f["name"]), _KINDS.get(f["kind"], "File"), _size(f["size_bytes"]),
@@ -1119,7 +1255,7 @@ def _short_evidence_page(manifest: Row, terms: Terms) -> str:
         f" statuses and score are in {RESULTS_PAGE}, for after that. The app PartyFact put this"
         " together. It is no verdict: only a Databricks partner engineer decides.</p>",
         _nothing_new(manifest),
-        _summary(manifest, terms),
+        _summary(manifest, terms, layout),
         _questions(manifest),
         _section("Description", _words(manifest["expectations"] or "", PARTNER)),
         *(part for part in parts.values() if part is not None),
@@ -1179,15 +1315,29 @@ def _layout_1(manifest: Row, terms: Terms) -> dict[str, str]:
 
 def _layout_2(manifest: Row, terms: Terms) -> dict[str, str]:
     return {
-        EVIDENCE_PAGE: _short_evidence_page(manifest, terms),
+        EVIDENCE_PAGE: _short_evidence_page(manifest, terms, 2),
         RESULTS_PAGE: _results_page(manifest, terms.questions, _marked, _STYLE + _MARK),
+    }
+
+
+def _layout_3(manifest: Row, terms: Terms) -> dict[str, str]:
+    """The second, with every gap and disagreement first, and the score in two parts (#567). An
+    answer that was found with another description says so (#514)."""
+    return {
+        EVIDENCE_PAGE: _short_evidence_page(manifest, terms, 3, _NamesOf3),
+        RESULTS_PAGE: _results_page(
+            manifest, terms.questions, _marked, _STYLE + _MARK, _NamesOf3,
+            _score(manifest, terms)),
     }
 
 
 LAYOUTS: Final[dict[int, Callable[[Row, Terms], dict[str, str]]]] = {
     1: _layout_1,  # its first page has no summary; only for what was approved with it
-    2: _layout_2,
+    2: _layout_2,  # the same: both were deployed, so neither is ever changed
+    3: _layout_3,
 }
+# The first with the partner's word in the score, so its manifest has the whole of it
+FIRST_WITH_WORD: Final = 3
 LAYOUT: Final = max(LAYOUTS)
 
 

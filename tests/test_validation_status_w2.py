@@ -10,6 +10,7 @@ from codaf.validation.status import (
     Basis,
     ItemResult,
     Observation,
+    Score,
     can_send,
     evaluate,
     score,
@@ -118,34 +119,63 @@ def test_score_weighs_must_pass_items_and_rounds_down() -> None:
         *((_results((s, True), ("verified", False)), 25)
           for s in ("conflict", "failed", "shown", "claimed", "unclear", "open")),
     ]
-    assert [score(results) for results, _ in table] == [want for _, want in table]
+    assert [score(results) for results, _ in table] == [Score(want, 0) for _, want in table]
     # Items the partner confirms never count, whatever their status
-    confirms = [ItemResult(_item((), **CONFIRMS), s, ()) for s in ("claimed", "open", "shown")]
-    assert score([*confirms, *_results(("verified", True))]) == 100
+    confirms = [ItemResult(_item((), **CONFIRMS), s, (), by_word=True)
+                for s in ("claimed", "open", "shown")]
+    assert score([*confirms, *_results(("verified", True))]) == Score(100, 0)
+
+
+def test_a_word_counts_half_whatever_was_found() -> None:
+    """#567: the partner is believed, also where something speaks against the item."""
+    basis = Basis({}, frozenset({"f1"}), COMMIT, UA)
+    for rows, status, want in [
+        ((), "claimed", Score(0, 50)),
+        ((("repo", COMMIT, "contradicts"),), "failed", Score(0, 50)),
+        ((("repo", COMMIT, "contradicts"), ("log", W1, "supports")), "conflict", Score(0, 50)),
+        ((("repo", COMMIT, "not_found"),), "claimed", Score(0, 50)),
+        ((("demo", "f1", "supports"),), "shown", Score(0, 50)),
+        ((("repo", COMMIT, "supports"),), "verified", Score(100, 0)),
+    ]:
+        (result,) = evaluate([_item()], _obs(*rows, CLAIM), basis)
+        assert (result.status, result.by_word, score([result])) == (status, True, want)
+        (without,) = evaluate([_item()], _obs(*rows), basis)
+        assert not without.by_word and score([without]).by_word == 0
+    # One of two kinds of proof is half already, so the word adds nothing
+    (half,) = evaluate(
+        [_item(AND, must_pass=False)], _obs(("document", "f1", "supports"), CLAIM), basis)
+    assert (half.status, score([half])) == ("partly", Score(50, 0))
+    # A word on an item that does not count is no word
+    for item in (_item(applies_when=("no",)), _item((), who="databricks", must_pass=False)):
+        (off,) = evaluate([item], _obs(CLAIM), dataclasses.replace(basis, facts={"no": False}))
+        assert not off.by_word and score([off]) == Score(0, 0)
+
+
+def test_the_two_parts_of_the_score_add_up() -> None:
+    """The whole is rounded once, and the word has the rest. Words alone give at most half."""
+    mixed = [*_results(("verified", False)),
+             *(dataclasses.replace(r, by_word=True) for r in _results(("claimed", False))),
+             *_results(("open", False))]
+    assert (score(mixed), score(mixed).total) == (Score(33, 17), 50)
+    words = [dataclasses.replace(r, by_word=True)
+             for r in _results(*[("claimed", True)] * 7, *[("failed", False)] * 4)]
+    assert score(words) == Score(0, 50)
 
 
 def test_can_send_names_everything_that_is_missing() -> None:
+    """Three things: what the partner said (with the type), the demo and the diagram (#567)."""
     ready: dict[str, Any] = {
         "checked_kinds": {"demo", "diagram"}, "track_confirmed": True,
         "expectations_confirmed": True,
     }
-    passing = _results(("verified", True), ("verified", True), ("open", True), ("failed", False))
-    assert score(passing) == 60
-    assert can_send(passing, **ready) == (True, [])
-    below = _results(*[("verified", False)] * 59, *[("open", False)] * 41)
-    assert (score(below), can_send(below, **ready)) == (59, (False, ["score_too_low"]))
-    high = [("verified", True)] * 9
-    assert can_send(_results(*high, ("failed", True)), **ready) == (False, ["must_pass_failed"])
-    assert can_send(_results(*high, ("conflict", True)), **ready) == (
-        False, ["must_pass_conflict"],
-    )
-    nothing = can_send(
-        [], checked_kinds={"other"}, track_confirmed=False, expectations_confirmed=False
-    )
-    assert nothing == (False, [
-        "track_not_confirmed", "expectations_not_confirmed", "no_demo", "no_diagram",
-        "score_too_low",
-    ])
+    assert can_send(**ready) == (True, [])
+    for change, stop in (
+        ({"track_confirmed": False}, "track_not_confirmed"),
+        ({"expectations_confirmed": False}, "expectations_not_confirmed"),
+        ({"checked_kinds": {"diagram", "other"}}, "no_demo"),
+        ({"checked_kinds": {"demo", "repo_bundle"}}, "no_diagram"),
+    ):
+        assert can_send(**{**ready, **change}) == (False, [stop])
 
 
 def test_missing_groups_say_what_is_still_worth_checking() -> None:
@@ -154,35 +184,18 @@ def test_missing_groups_say_what_is_still_worth_checking() -> None:
     assert evaluate([_item(AND, must_pass=False)], met, basis)[0].unmet == (("repo",),)
 
 
-def test_an_item_that_applies_only_by_assumption_needs_the_answer_and_never_fails_a_send() -> None:
-    """#455: what the app assumed is no evidence against the partner."""
-    basis = Basis({"yes": True, "no": False}, frozenset({"f1", "f2"}), COMMIT, UA)
+def test_an_item_that_applies_only_by_assumption_names_its_questions() -> None:
+    """#455: until they are answered it counts in the score, and a no needs no other answer."""
+    basis = Basis({"yes": True, "no": False}, frozenset({"f1"}), COMMIT, UA)
     item = _item((("demo",),), applies_when=("yes", "asked", "asked_too"))
     against = _obs(("demo", "f1", "contradicts"))
-    ready: dict[str, Any] = {
-        "checked_kinds": {"demo", "diagram"}, "track_confirmed": True,
-        "expectations_confirmed": True,
-    }
-    high = _results(*[("verified", True)] * 9)
 
-    def stops(facts: dict[str, bool], obs: list[Observation]) -> tuple[Any, ...]:
-        (result,) = evaluate([item], obs, dataclasses.replace(basis, facts=facts))
-        return result.status, result.unanswered, can_send([*high, result], **ready)[1]
+    def told(facts: dict[str, bool]) -> tuple[Any, ...]:
+        (result,) = evaluate([item], against, dataclasses.replace(basis, facts=facts))
+        return result.status, result.unanswered
 
-    some, both = {"yes": True, "asked": True}, _obs(("demo", "f1", "supports"),
-                                                    ("demo", "f2", "contradicts"))
-    assert stops({"yes": True}, against) == (
-        "failed", ("asked", "asked_too"), ["question_unanswered"])
-    assert stops(some, both) == ("conflict", ("asked_too",), ["question_unanswered"])
-    # Answered: today's rules, and a no needs no other answer
-    assert stops({**some, "asked_too": True}, against) == ("failed", (), ["must_pass_failed"])
-    assert stops({**some, "asked_too": True}, both) == ("conflict", (), ["must_pass_conflict"])
-    assert stops({"asked": False}, against) == ("not_applicable", (), [])
-    # Unanswered, it still counts in the score. One that is only not shown yet stops nothing
-    assert stops({}, []) == ("open", ("yes", "asked", "asked_too"), [])
+    assert told({"yes": True}) == ("failed", ("asked", "asked_too"))
+    assert told({"yes": True, "asked": True, "asked_too": True}) == ("failed", ())
+    assert told({"asked": False}) == ("not_applicable", ())
     unknown = evaluate([item], [], dataclasses.replace(basis, facts={}))
-    assert score([*high, *unknown]) == 90
-    # One the partner knows applies still fails the send, beside one that waits for an answer
-    two = [*high, *evaluate([item], against, dataclasses.replace(basis, facts={})),
-           *_results(("failed", True))]
-    assert can_send(two, **ready)[1] == ["must_pass_failed", "question_unanswered"]
+    assert score([*_results(*[("verified", True)] * 9), *unknown]).shown == 90

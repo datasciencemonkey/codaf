@@ -20,22 +20,22 @@ The goal is a delightful, intuitive experience that feels like playing a game or
 
 ## What we ask of a partner (owner, 2026-12-29)
 
-**This is the direction for what we build next. Today's app is stricter; see below.**
+**This is the direction for what we build next. What the app does today is below.**
 
 - **Only three things are required:** the interview, in which the partner explains what the app does and how;
   the video that shows the integration; and the architecture diagram. Everything else, code and logs too, is
   optional. It only helps us find out more without a person.
 - **The partner is believed.** If they say that the app is wrong, it looks again. If it still does not see it,
-  their word stands, marked "Partner claims this". What they said is kept. Whether their word earns points, and
-  how many, is not settled yet.
+  their word stands, marked "Partner claims this". What they said is kept. Their word earns half
+  the points of an item, whatever the app found (#567).
 - **People settle what is disputed:** the partner engineer, when they meet the partner.
 - **It is simple.** The agent asks, and the partner does not work through lists. Who completes these things can
   reach a score of about 60, and can start over.
 
-**Today (2026-12-29, not changed yet):** there is no interview. A partner can say that an item is done ("You told us
-this"), but cannot say that a finding is wrong and have their word stand. Their word alone earns no points. Besides the video and the diagram, a send needs, among other things, a score of 60 and no
-must-have that something speaks against (`can_send` in `backend/codaf/validation/status.py`). The checklist for a connected
-product has 26 yes/no questions. The owner answered all 26 in the deployed app and got a score of 36.
+**Today (2026-12-29, #567):** a send needs the partner's description and type, the video and the diagram, and it waits for
+checks that run (`can_send` in `backend/codaf/validation/status.py`, `being_read` in `compared.py`). No score, item or answer
+stops it: the package names every gap and disagreement with both sides, for the partner engineer. There is no interview
+yet. A partner can say that an item is done, but cannot yet say that a finding is wrong and have the app look again.
 
 ## The three tenets
 

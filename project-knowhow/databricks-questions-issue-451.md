@@ -4,7 +4,7 @@ description: Questions from Databricks after a send (#451) - what a new check br
 # Questions from Databricks, and what a new check keeps (#451)
 
 Code: `_start_again`, `_carry_answers` and `add_questions` in `backend/codaf/validation/record.py`, `asked_the_same` in
-`compared.py`, `_answer_databricks` in `validation/next_step.py`. Tests: `tests/test_validation_questions_w13.py`.
+`compared.py`, `_review` in `validation/next_step.py`. Tests: `tests/test_validation_questions_w13.py`.
 
 ## What a new check brings along
 - **Every new check on the same checklist brings along the answers that count**, not only one for a question: those about files,
@@ -27,7 +27,6 @@ Code: `_start_again`, `_carry_answers` and `add_questions` in `backend/codaf/val
 - **Nothing can be approved or sent before that new look** (`compared.unfinished`, the stop `still_checking`), in every check after
   the first. It counts once: a row that is done, failed for good, had no warehouse, or found no rows yet lets the partner go on, so a check that can never
   work locks nobody out. The package then says from which check the answer is, and that it was not compared again.
-  But a must-have that the last look spoke against still stops them, as in the check before.
 - **A search that ran and found no rows replaces what an earlier search said**, for or against, at once. The row goes on looking
   for a day, because logs come late (`NO_ROWS_YET`). The old contradiction is then in `earlier_contradictions` with "The logs were
   searched again and had no rows." A search that could not run replaces nothing.
@@ -62,8 +61,8 @@ Code: `_start_again`, `_carry_answers` and `add_questions` in `backend/codaf/val
   in". In the package the field is `questions_copied_by_partner`, and it is left out when there is none, so that a package
   approved before it existed keeps its hash.
 - **No reader gets the pasted text**, and the next step never repeats it, because the agent reads that. The agent gets it as `untrusted`.
-- **It stays open until the partner answers it in words.** The app cannot know if a file answers it. It blocks nothing on the
-  server; the step comes before the package.
+- **It stays open until the partner answers it in words.** The app cannot know if a file answers it. It blocks nothing, and is
+  only a sentence in the review step (#567).
 - **It goes on to the next check until a package was sent with it**, whatever opens that check. It keeps the checklist it was
   asked about, so its item has a title after a change of type.
 - **A question can be added while a check is open**, also to a yearly one: a page may not have heard of that one yet.

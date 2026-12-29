@@ -39,6 +39,7 @@ from codaf.validation.status import (
     Basis,
     ItemResult,
     Observation,
+    Score,
     can_send,
     counting,
     evaluate,
@@ -92,7 +93,7 @@ class Snapshot:
     package: Row | None  # the newest one approved in this cycle, without its manifest
     basis: Basis
     results: list[ItemResult]
-    score: int
+    score: Score
     can_send: bool
     stops: list[str]
     # The answers of the checks before this one, wherever one of them spoke against an item, with
@@ -850,7 +851,7 @@ async def add_questions(
 async def answer_question(
     db: DbTarget, validation_id: str, question_id: str, answer: str, *, owner: str
 ) -> None:
-    """The partner's answer, in their own words. It is sent, and earns no points."""
+    """The partner's answer, in their own words. It is sent. No points depend on it."""
     answer = _text("reply", answer, 4000)
     await _change_question(
         db, validation_id, question_id, "UPDATE codaf.validation_questions SET answer = %s",
@@ -1178,7 +1179,7 @@ async def set_source(
 async def add_claim(
     db: DbTarget, validation_id: str, item_id: str, words: str, *, owner: str
 ) -> None:
-    """Record what the partner says about an item. It never earns points."""
+    """Record what the partner says about an item. It earns half the points (``status.score``)."""
     words = _text("claim", words, 4000)
     async with _tx(db) as conn:
         _, cycle = await _lock_open(conn, validation_id, owner)
@@ -1844,11 +1845,9 @@ def _snapshot(
         basis,
     )
     sendable, stops = can_send(
-        results,
         checked_kinds={f["kind"] for f in checked},
         track_confirmed=validation["track_confirmed_at"] is not None,
         expectations_confirmed=validation["expectations_confirmed_at"] is not None,
-        points_answered=all(p["state"] != "proposed" for p in points),
     )
     now = Snapshot(
         validation=validation, cycle=cycle, checklist=checklist,
@@ -1860,7 +1859,7 @@ def _snapshot(
         wordings=wordings,
     )
     now = compared.with_known_words(now)
-    if compared.unfinished(now) or now.is_open and compared.searching(now):
+    if compared.being_read(now):
         now = replace(now, can_send=False, stops=[*stops, "still_checking"])
     return now
 

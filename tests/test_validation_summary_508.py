@@ -34,7 +34,7 @@ from test_validation_package_w7 import (
 )
 
 OFF, OTHERS = "Must-haves taken off by a No", "Other must-haves taken off by a No"
-OPEN, AGAINST = "Open must-haves", "What speaks against an item"
+TOGETHER, BEFORE = "To go through with the partner", "What spoke against an item before"
 NOT_COMPARED, PAPER = "Not compared by the app", "Only a document or a diagram from the partner"
 APPLIES = {"uses_sql", "uses_api", "touches_data", "writes_data", "has_users", "runs_unattended",
            "stages_files"}
@@ -163,6 +163,7 @@ async def looks_better(db: Any) -> str:
 async def answers(db: Any, vid: str | None = None) -> str:
     """The strong one was sent, and Databricks asked something."""
     vid = vid or await strong(db)
+    await _looked_at(db)
     await _approve(db, vid)
     await Volumes().send(db, vid)
     await record.add_questions(db, vid, [
@@ -176,10 +177,14 @@ async def answers(db: Any, vid: str | None = None) -> str:
 
 async def test_an_honest_strong_package_has_a_short_calm_summary(pool: Any) -> None:  # noqa: F811
     vid = await strong(pool)
-    assert (await _snap(pool, vid)).score == 100
+    assert (await _snap(pool, vid)).score.shown == 100
     said = _said((await _manifest(pool, vid))[0])
-    assert list(said) == [OPEN, AGAINST, NOT_COMPARED, PAPER, "The checklist", OFF]
-    assert said[OPEN].startswith("None.") and said[AGAINST] == "Nothing, now or before."
+    assert list(said) == [TOGETHER, NOT_COMPARED, PAPER, "The checklist", OFF]
+    assert said[TOGETHER].splitlines() == [
+        "The partner said nothing about these, and the app found nothing that shows them: Metadata"
+        " use follows the Acceptable Use Policy",
+        "Every other item has each kind of proof that is asked for, as the app counts it, or was"
+        " taken off by a No."]
     assert said[PAPER] == "None."  # its setup documents are the proof that is asked for
     assert said["The checklist"] == "connected_isv@1 is a draft. Its items can still change."
     assert said[OFF].startswith(
@@ -192,18 +197,21 @@ async def test_an_honest_strong_package_has_a_short_calm_summary(pool: Any) -> N
 
 async def test_a_weak_honest_package_names_what_is_open(pool: Any) -> None:  # noqa: F811
     said = _said((await _manifest(pool, await weak(pool)))[0])
-    assert said[OPEN].splitlines()[:2] == [
-        "The app found nothing that shows: Unattended work signs in with OAuth / A guided setup",
-        "There is only the partner's word for: Works without admin rights"]
-    assert said[AGAINST] == (
-        "Before, and it no longer counts: Document: <old-guide.pdf> (not in this package) spoke"
+    assert said[TOGETHER].splitlines()[:2] == [
+        "There is only the partner's word for: Works without admin rights Must have. The partner"
+        " says: <It needs only MODIFY.>. The app saw nothing that shows it",
+        "The partner said nothing about these, and the app found nothing that shows them:"
+        " Unattended work signs in with OAuth Must have / A guided setup Must have / Metadata use"
+        " follows the Acceptable Use Policy"]
+    assert said[BEFORE] == (
+        "It no longer counts: Document: <old-guide.pdf> (not in this package) spoke"
         " against People sign in with OAuth Must have, in check 1. The file was removed.")
     assert OTHERS not in said and "nothing about them in the evidence" in said[OFF]
 
 
 async def test_a_no_that_the_evidence_is_about_is_marked(pool: Any) -> None:  # noqa: F811
     vid = await looks_better(pool)
-    assert (await _snap(pool, vid)).score == 100
+    assert (await _snap(pool, vid)).score.shown == 100
     said = _said((await _manifest(pool, vid))[0])
     assert said[OFF] == (
         "There is evidence about: Writes to managed tables by default. No to: Does the product load"
@@ -218,7 +226,10 @@ async def test_a_no_that_the_evidence_is_about_is_marked(pool: Any) -> None:  # 
     others = _unfolded(said[OTHERS])
     assert "Genie answers show where they came from" in others
     assert "Writes to managed tables" not in others and "31, with nothing" in others
-    assert said[AGAINST].startswith("Now: Named Databricks Genie, with the logo Must have (taken")
+    assert said[TOGETHER].splitlines()[0] == (
+        "Something speaks against: Named Databricks Genie, with the logo Must have. The partner"
+        " says: Does the product show answers from Genie? No, because <Not in scope>. The app saw:"
+        " Demo: <demo.mp4>, at 1:10 to 1:15, which speaks against it")
     assert "After a No, the app compares nothing with the items that it takes off." in said[
         NOT_COMPARED]
     assert said[PAPER].startswith("Nothing seen in a demo, in the logs or in the code shows these:"
@@ -226,9 +237,9 @@ async def test_a_no_that_the_evidence_is_about_is_marked(pool: Any) -> None:  # 
     assert "Written setup documents" not in said[PAPER]  # it asks for nothing but a document
 
 
-async def test_an_answer_to_databricks_says_so_first(pool: Any) -> None:  # noqa: F811
+async def test_an_answer_to_databricks_says_so_near_the_top(pool: Any) -> None:  # noqa: F811
     said = _said((await _manifest(pool, await answers(pool)))[0])
-    assert next(iter(said.items())) == (
+    assert list(said.items())[1] == (
         "Questions answered", "2. The partner copied them in as questions from Databricks."
                               " Without an answer in words: 1.")
 
@@ -244,7 +255,7 @@ async def test_the_summary_gives_no_score_status_or_verdict(
     for word in ("score", " of 100", "passed", "failed", "verified", "suspicious", "warning",
                  "misleading", "hides", "claims", *readable._STATUS.values()):
         assert word.lower() not in top.lower(), word
-    # Every must-have that is open or taken off is named, and nothing is said of the others
+    # Every must-have that is open or taken off is named
     for item in manifest["items"]:
         if item["must_pass"] and item["status"] in ("open", "unclear", "claimed", "not_applicable"):
             assert item["title"].replace("'", "&#x27;") in top
@@ -275,8 +286,9 @@ def _with(**given: Any) -> dict[str, str]:
 def test_a_long_list_is_folded_after_the_first_ones() -> None:
     from test_validation_readable_450 import _item
     many = _with(items=[_item(f"i{n}", "open") for n in range(9)], claims=[])
-    assert many[OPEN].splitlines()[1].startswith("[and 5 more: Title of i4 / ")
-    assert "more" not in _with(items=[_item(f"i{n}", "open") for n in range(5)], claims=[])[OPEN]
+    assert many[TOGETHER].splitlines()[1].startswith("[and 5 more: Title of i4 Must have / ")
+    assert "more" not in _with(items=[_item(f"i{n}", "open") for n in range(5)], claims=[])[
+        TOGETHER]
 
 
 def test_what_a_no_took_off_is_not_also_named_for_having_only_a_document() -> None:
@@ -293,10 +305,10 @@ def test_a_withdrawn_file_is_told_of_once() -> None:
     from test_validation_readable_450 import MANIFEST
     (gone,) = MANIFEST["withdrawn_files"]
     assert "<old.png>, which the partner withdrew, spoke against Title of i.seen" in _with()[
-        AGAINST]
+        BEFORE]
     earlier = {**MANIFEST["earlier_contradictions"][0], "name": "old.png", "sha256": gone["sha256"],
                "items": [{"id": "i.seen", "title": "T", "must_pass": True, "moments": []}]}
-    said = _with(earlier_contradictions=[earlier])[AGAINST]
+    said = _with(earlier_contradictions=[earlier])[BEFORE]
     assert said.count("old.png") == 1
 
 
@@ -310,7 +322,7 @@ async def test_a_package_approved_before_the_summary_keeps_its_approval_and_page
         approved, _ = await _manifest(pool, vid)
         package_id = await _approve(pool, vid)
     assert [(f["id"], f["reason"]) for f in approved["facts"]] == [("uses_genie", None)]
-    assert (await _manifest(pool, vid))[0]["pages"]["layout"] == 2
+    assert (await _manifest(pool, vid))[0]["pages"]["layout"] == readable.LAYOUT
     assert await _stands(pool, vid)
     await volumes.send(pool, vid)
     sent_manifest = await record.get_manifest(pool, package_id, owner=OWNER)
@@ -370,9 +382,10 @@ async def test_the_first_screen_of_a_laptop_has_what_matters_in_real_chrome(
 def test_a_must_have_that_only_databricks_checks_is_not_called_proven() -> None:
     """No checklist has one yet. The sentence about all the others would not be true for it."""
     from test_validation_readable_450 import _item
-    said = _with(items=[_item("i.db", "databricks"), _item("i.ok", "verified")], claims=[])[OPEN]
+    said = _with(items=[_item("i.db", "databricks"), _item("i.ok", "verified")], claims=[])[
+        TOGETHER]
     assert said.startswith("The app cannot check these, only Databricks can: Title of i.db\nEvery"
-                           " other must-have has each")
+                           " other item has each")
 
 
 def test_a_checklist_is_changed_only_under_a_new_version() -> None:

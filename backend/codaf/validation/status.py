@@ -1,7 +1,7 @@
 """An item's status and a validation's score, from stored observations. Pure functions.
 
 No reader, tool or route sets a status: it is always computed here. The score is a guide to how
-complete the evidence is, never a verdict; the Databricks partner engineer decides.
+complete the evidence is, never a verdict and no gate; the Databricks partner engineer decides.
 """
 
 from __future__ import annotations
@@ -16,9 +16,9 @@ Status = Literal[
     "not_applicable", "databricks", "conflict", "failed", "verified", "partly", "shown",
     "claimed", "unclear", "open",
 ]
-PASS_SCORE = 60
 FILE_SOURCES = frozenset({"demo", "diagram", "document"})
 _HALF_CREDITS: dict[Status, int] = {"verified": 2, "partly": 1}
+_WORD_HALF_CREDITS = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +62,20 @@ class ItemResult:
     # The questions nobody answered that decide whether it applies at all. While there is one, the
     # item is here by assumption, and what speaks against it is not held against the partner (#455)
     unanswered: tuple[str, ...] = ()
+    # The partner says that the product does this. The status stays what the app saw (#567)
+    by_word: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Score:
+    """0 to 100 in two parts: what is shown, and what the partner's word adds to it."""
+
+    shown: int
+    by_word: int
+
+    @property
+    def total(self) -> int:
+        return self.shown + self.by_word
 
 
 def applies(item: Item, facts: Mapping[str, bool]) -> bool:
@@ -173,49 +187,40 @@ def evaluate(
         unanswered = () if status == "not_applicable" else tuple(
             fact for fact in item.applies_when if fact not in basis.facts
         )
-        results.append(ItemResult(item, status, unmet, unanswered))
+        by_word = "partner" in supporting and status not in ("not_applicable", "databricks")
+        results.append(ItemResult(item, status, unmet, unanswered, by_word))
     return results
 
 
-def score(results: Iterable[ItemResult]) -> int:
-    """0 to 100. Must-pass items weigh three times the others; claims never earn points."""
-    earned = possible = 0
+def score(results: Iterable[ItemResult]) -> Score:
+    """Must-pass items weigh three times the others. An item has the larger of two credits: what
+    is shown, or half for the partner's word, whatever the app found. The whole is rounded down
+    once, and the word has the rest, so the two parts always add up."""
+    shown = earned = possible = 0
     for r in results:
         if r.status in ("not_applicable", "databricks") or r.item.who == "partner_confirms":
             continue
         weight = 3 if r.item.must_pass else 1
-        earned += weight * _HALF_CREDITS.get(r.status, 0)
+        seen = _HALF_CREDITS.get(r.status, 0)
+        shown += weight * seen
+        earned += weight * max(seen, _WORD_HALF_CREDITS if r.by_word else 0)
         possible += weight * 2
-    return 100 * earned // possible if possible else 0
+    if not possible:
+        return Score(0, 0)
+    return Score(100 * shown // possible, 100 * earned // possible - 100 * shown // possible)
 
 
 def can_send(
-    results: Sequence[ItemResult],
-    *,
-    checked_kinds: Collection[str],
-    track_confirmed: bool,
-    expectations_confirmed: bool,
-    points_answered: bool = True,
+    *, checked_kinds: Collection[str], track_confirmed: bool, expectations_confirmed: bool
 ) -> tuple[bool, list[str]]:
-    """Whether the package may be sent, and a code for everything that stops it.
-
-    Evidence against an item that applies only by assumption is no failure: the answer to its
-    question is what is missing.
-    """
-    must_pass = {r.status for r in results if r.item.must_pass and not r.unanswered}
+    """Whether the package may be sent, and a code for everything that stops it: only what the
+    partner has to give (#567). No item, answer or score stops it. ``record`` adds the checks that
+    run (``compared.being_read``)."""
     stops = {
         "track_not_confirmed": not track_confirmed,
         "expectations_not_confirmed": not expectations_confirmed,
         "no_demo": "demo" not in checked_kinds,
         "no_diagram": "diagram" not in checked_kinds,
-        "points_not_confirmed": not points_answered,
-        "must_pass_failed": "failed" in must_pass,
-        "must_pass_conflict": "conflict" in must_pass,
-        "question_unanswered": any(
-            r.item.must_pass and r.unanswered and r.status in ("failed", "conflict")
-            for r in results
-        ),
-        "score_too_low": score(results) < PASS_SCORE,
     }
     codes = [code for code, stopped in stops.items() if stopped]
     return not codes, codes

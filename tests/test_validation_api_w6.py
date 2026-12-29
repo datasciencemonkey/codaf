@@ -83,7 +83,6 @@ def _snapshot(
         },
         [{"fact_id": fact, "value": value} for fact, value in (facts or {}).items()],
         [{"file_id": kind, "kind": kind, "state": state, "name": f"{kind}.bin",
-          "sha256": f"sha of {kind}",
           "reject_code": "broken_file" if state == "rejected" else None}
          for kind, state in files.items()],
         [{"state": state} for state in points],
@@ -110,227 +109,69 @@ MATCH = {**DEMO, "checklist": REF, "item_ids": ["connected.demo"]}
 LOGS = {"user_agent": "Acme", "checklist": REF, "item_ids": ["connected.telemetry.sql"]}
 REVIEW = {"repo": "acme/sync", "file_id": None, "commit_sha": COMMIT, "checklist": REF,
           "item_ids": ["connected.telemetry.sql"]}
-ASK_DEMO = ("prove", "prove_item", "connected.demo")
-AGAIN = ("prove", "check_again", None)
 UNCHECKED = {"demo": "checked", "diagram": "received"}
 MUST = {i.id: "supports" for i in load_ref(REF)[0].items if i.must_pass}
 READ_FAILED = ("read_diagram", "failed", {"file_id": "other", "checklist": REF, "item_ids": [*ALL]})
-TABLES = "connected.uc.managed_tables"
-FIRST_TWO = {i: "supports" for i in ("connected.demo", "connected.diagram")}
-ENOUGH = {i: answer for i, answer in MUST.items() if i != TABLES}
-STAGES: list[tuple[str, dict[str, Any], tuple[str, str, str | None]]] = [
-    ("new", {"said": False, "track": False, "files": {}},
-     ("describe", "describe_expectations", None)),
-    ("described", {"track": False, "files": {}}, ("show", "upload_demo", None)),
-    ("rejected demo", {"files": {"demo": "rejected"}}, ("show", "upload_demo", None)),
-    ("only a demo", {"files": {"demo": "received"}}, ("show", "upload_diagram", None)),
-    ("being checked first", {"files": UNCHECKED, "work": (("check_file", "ready", DIAGRAM),)},
-     ("show", "wait_for_files", None)),
-    ("file check waits", {"files": UNCHECKED, "work": (("check_file", "waiting", DIAGRAM),)},
-     ("show", "wait_for_files", None)),
-    ("file check failed", {"files": UNCHECKED, "work": (("check_file", "failed", DIAGRAM),)},
-     ("show", "check_again", None)),
-    ("nothing checks the file", {"files": UNCHECKED}, ("show", "check_again", None)),
-    ("file check failed, another file's runs",
-     {"files": UNCHECKED,
-      "work": (("check_file", "failed", DIAGRAM), ("check_file", "running", {"file_id": "x"}))},
-     ("show", "check_again", None)),
-    ("file check failed, then retried",
-     {"files": UNCHECKED,
-      "work": (("check_file", "failed", DIAGRAM), ("check_file", "ready", DIAGRAM))},
-     ("show", "wait_for_files", None)),
-    ("one failed file beside a good one",
-     {"files": {"demo": "checked", "diagram": "checked", "other": "received"},
-      "work": (("check_file", "failed", {"file_id": "other"}),)}, ASK_DEMO),
-    ("demo not read", {"track": False, "work": (("read_demo", "failed", DEMO),)},
-     ("show", "check_again", None)),
-    ("demo not read, points by hand",
-     {"track": False, "points": ("confirmed",), "work": (("read_demo", "failed", DEMO),)},
-     ("show", "confirm_track", None)),
-    ("demo not read, then retried",
-     {"track": False, "work": (("read_demo", "failed", DEMO), ("read_demo", "ready", DEMO))},
-     ("show", "wait_for_demo", None)),
-    ("reader failed", {"work": (("match_evidence", "failed", MATCH),)}, AGAIN),
-    ("reader failed, then retried",
-     {"work": (("match_evidence", "failed", MATCH), ("match_evidence", "running", MATCH))},
-     ("prove", "wait_for_checks", None)),
-    ("reader failed, then done",
-     {"work": (("match_evidence", "failed", MATCH), ("match_evidence", "done", MATCH))}, ASK_DEMO),
-    ("reader of a removed file failed",
-     {"work": (("match_evidence", "failed", {**MATCH, "file_id": "gone"}),)}, ASK_DEMO),
-    ("log search failed", {"work": (("log_check", "failed", LOGS),)}, AGAIN),
-    ("log search for an older name failed",
-     {"work": (("log_check", "failed", {**LOGS, "user_agent": "Old"}),)}, ASK_DEMO),
-    ("code review failed", {"work": (("repo_review", "failed", REVIEW),)}, AGAIN),
-    ("review of an older commit failed",
-     {"work": (("repo_review", "failed", {**REVIEW, "commit_sha": "d" * 40}),)}, ASK_DEMO),
-    ("failed reader's items are settled",
-     {"answers": {"connected.demo": "supports"}, "work": (("match_evidence", "failed", MATCH),)},
-     ("prove", "prove_item", "connected.diagram")),
-    # A failed or paused check never keeps an open question back (#480)
-    ("log search failed, and the next item has a question",
-     {"answers": FIRST_TWO, "work": (("log_check", "failed", LOGS),)},
-     ("prove", "answer_question", "connected.telemetry.sql")),
-    ("comparison paused, and the next item has a question",
-     {"answers": FIRST_TWO, "work": (("log_check", "waiting", LOGS, TIME_WAITS),)},
-     ("prove", "answer_question", "connected.telemetry.sql")),
-    ("log search failed, and the question has its answer",
-     {"answers": FIRST_TWO, "facts": {"uses_sql": True},
-      "work": (("log_check", "failed", LOGS),)}, AGAIN),
-    ("log search failed again",
-     {"answers": FIRST_TWO, "facts": {"uses_sql": True},
-      "work": (("log_check", "failed", LOGS),) * 2},
-     ("prove", "prove_item", "connected.telemetry.sql")),
-    ("log search failed again, one of the times for an older name",
-     {"answers": FIRST_TWO, "facts": {"uses_sql": True},
-      "work": (("log_check", "failed", {**LOGS, "user_agent": "Old"}),
-               ("log_check", "failed", LOGS))}, AGAIN),
-    ("log search failed before and after one that worked",
-     {"answers": FIRST_TWO, "facts": {"uses_sql": True},
-      "work": (("log_check", "failed", LOGS), ("log_check", "done", LOGS),
-               ("log_check", "failed", LOGS))}, AGAIN),
-    ("one check failed again, another once",
-     {"answers": FIRST_TWO, "facts": {"uses_sql": True},
-      "work": (("log_check", "failed", LOGS),) * 2 + (("repo_review", "failed", REVIEW),)},
-     AGAIN),
-    ("demo being read", {"track": False, "work": (("read_demo", "running"),)},
-     ("show", "wait_for_demo", None)),
-    ("points to confirm", {"track": False, "points": ("confirmed", "proposed")},
-     ("show", "confirm_points", None)),
-    ("no track", {"track": False, "points": ("confirmed",)}, ("show", "confirm_track", None)),
-    ("nothing proven", {}, ("prove", "prove_item", "connected.demo")),
-    ("being checked", {"work": (("match_evidence", "ready"),)},
-     ("prove", "wait_for_checks", None)),
-    # Waiting on the clock can take hours, so it does not hold the owner up
-    ("logs come later", {"work": (("log_check", "waiting"),)},
-     ("prove", "prove_item", "connected.demo")),
-    ("a failure comes first", {"answers": {**ALL, "connected.docs": "contradicts"},
-                               "work": (("match_evidence", "ready"),)},
-     ("prove", "fix_item", "connected.docs")),
-    # A question nobody answered comes before what depends on it (#455)
-    ("against an assumed item, while others are compared",
-     {"answers": {**ALL, TABLES: "contradicts"}, "work": (("match_evidence", "ready"),)},
-     ("prove", "answer_question", TABLES)),
-    ("against an assumed item and one that applies",
-     {"answers": {**ALL, "connected.demo": "contradicts", TABLES: "contradicts"}},
-     ("prove", "answer_question", TABLES)),
-    ("the question was answered with yes",
-     {"answers": {**ALL, TABLES: "contradicts"}, "facts": {"writes_data": True}},
-     ("prove", "fix_item", TABLES)),
-    ("the question was answered with no",
-     {"answers": {**ALL, TABLES: "contradicts"}, "facts": {"writes_data": False}, "not_yet": ()},
-     ("review", "review_package", None)),
-    ("an assumed item is next to show", {"answers": FIRST_TWO},
-     ("prove", "answer_question", "connected.telemetry.sql")),
-    ("a known item is next to show", {"answers": FIRST_TWO, "facts": {"uses_sql": True}},
-     ("prove", "prove_item", "connected.telemetry.sql")),
-    ("enough, with unanswered questions", {"answers": ENOUGH, "not_yet": ()},
-     ("review", "review_package", None)),
-    ("enough", {"answers": MUST, "not_yet": ()}, ("review", "review_package", None)),
-    ("enough, a file was never compared", {"answers": MUST, "not_yet": ("document",)},
-     ("review", "check_again", None)),
-    ("enough, and its reader failed once",
-     {"answers": MUST, "not_yet": ("document",), "work": (READ_FAILED,)},
-     ("review", "check_again", None)),
-    ("enough, and its reader failed again",
-     {"answers": MUST, "not_yet": ("document",), "work": (READ_FAILED,) * 2},
-     ("review", "review_package", None)),
-    ("enough, and the review of another repo failed twice",
-     {"answers": MUST, "not_yet": ("repo",),
-      "work": (("repo_review", "failed", {**REVIEW, "repo": "acme/old", "item_ids": [*ALL]}),) * 2},
-     ("review", "check_again", None)),
-    ("enough, logs come later",
-     {"answers": MUST, "not_yet": ("log",),
-      "work": (("log_check", "waiting", {**LOGS, "item_ids": [*ALL]}),)},
-     ("review", "review_package", None)),
-    ("enough, still checking", {"answers": MUST, "work": (("log_check", "running"),)},
-     ("review", "wait_for_checks", None)),
-    ("sent", {"answers": MUST, "sent": True}, ("send", "wait_for_databricks", None)),
-]
+REVIEWED = ("review", "review_package")
+WAITS = ("review", "wait_for_checks")
+#: By name: what is given, and the stage and step it leads to
+STAGES: dict[str, tuple[dict[str, Any], tuple[str, str]]] = {
+    "new": ({"said": False, "track": False, "files": {}}, ("describe", "describe_expectations")),
+    "described": ({"track": False, "files": {}}, ("show", "upload_demo")),
+    "rejected demo": ({"files": {"demo": "rejected"}}, ("show", "upload_demo")),
+    "only a demo": ({"files": {"demo": "received"}}, ("show", "upload_diagram")),
+    "being checked first": ({"files": UNCHECKED, "work": (("check_file", "ready", DIAGRAM),)},
+                            ("show", "wait_for_files")),
+    "file check waits": ({"files": UNCHECKED, "work": (("check_file", "waiting", DIAGRAM),)},
+                         ("show", "wait_for_files")),
+    "file check failed": ({"files": UNCHECKED, "work": (("check_file", "failed", DIAGRAM),)},
+                          ("show", "check_again")),
+    "nothing checks the file": ({"files": UNCHECKED}, ("show", "check_again")),
+    "file check failed, another file's runs": (
+        {"files": UNCHECKED, "work": (("check_file", "failed", DIAGRAM),
+                                      ("check_file", "running", {"file_id": "x"}))},
+        ("show", "check_again")),
+    "file check failed, then retried": (
+        {"files": UNCHECKED,
+         "work": (("check_file", "failed", DIAGRAM), ("check_file", "ready", DIAGRAM))},
+        ("show", "wait_for_files")),
+    "demo being read": ({"track": False, "work": (("read_demo", "running"),)},
+                        ("show", "wait_for_demo")),
+    "demo not read, then retried": (
+        {"track": False, "work": (("read_demo", "failed", DEMO), ("read_demo", "ready", DEMO))},
+        ("show", "wait_for_demo")),
+    # The rest does not need its moments
+    "demo not read": ({"track": False, "work": (("read_demo", "failed", DEMO),)},
+                      ("show", "confirm_track")),
+    "points to confirm": ({"track": False, "points": ("confirmed", "proposed")},
+                          ("show", "confirm_points")),
+    "no track": ({"track": False, "points": ("confirmed",)}, ("show", "confirm_track")),
+    "being compared": ({"work": (("match_evidence", "ready", MATCH),)}, WAITS),
+    "code being read": ({"work": (("repo_review", "running", REVIEW),)}, WAITS),
+    "logs being searched": ({"work": (("log_check", "running", LOGS),)}, WAITS),
+    # From here on nothing more is needed, whatever failed, waits, speaks against it or is missing
+    "nothing shown": ({}, REVIEWED),
+    "one failed file beside a good one": (
+        {"files": {"demo": "checked", "diagram": "checked", "other": "received"},
+         "work": (("check_file", "failed", {"file_id": "other"}),)}, REVIEWED),
+    "reader failed": ({"work": (("match_evidence", "failed", MATCH),)}, REVIEWED),
+    "log search failed": ({"work": (("log_check", "failed", LOGS),)}, REVIEWED),
+    "code review failed": ({"work": (("repo_review", "failed", REVIEW),)}, REVIEWED),
+    "logs come later": ({"work": (("log_check", "waiting", LOGS),)}, REVIEWED),
+    "comparison paused": ({"work": (("match_evidence", "waiting", MATCH, TIME_WAITS),)}, REVIEWED),
+    "a must-have speaks against it": ({"answers": {**ALL, "connected.demo": "contradicts"}},
+                                      REVIEWED),
+    "all shown": ({"answers": ALL, "not_yet": ()}, REVIEWED),
+    "sent": ({"answers": MUST, "sent": True}, ("send", "wait_for_databricks")),
+}
 
 
-@pytest.mark.parametrize(("given", "expected"), [s[1:] for s in STAGES], ids=[s[0] for s in STAGES])
-def test_the_stage_and_the_one_next_step(
-    given: dict[str, Any], expected: tuple[str, str, str | None]
-) -> None:
+@pytest.mark.parametrize("name", STAGES)
+def test_the_stage_and_the_one_next_step(name: str) -> None:
+    given, expected = STAGES[name]
     stage, step = stage_and_next_step(_snapshot(**given))
-    assert (stage, step.code, step.item_id) == expected
-
-
-@pytest.mark.parametrize(("item", "answers", "words"), [
-    ("connected.demo", {"demo": "contradicts"}, "A file you uploaded speaks against this item: {}."
-     " It counts until you remove it."),
-    ("connected.public_apis", {"repo": "contradicts", "document": "supports"},
-     "Your code speaks against this item: {}. Fix it, then check your latest code."),
-    ("connected.ingest.bulk", {"log": "contradicts"}, "Your logs speak against this item: {}. Fix"
-     " it, run the product again, then check your logs. What it did in the last 14 days counts."),
-    ("connected.ingest.bulk", {"log": "contradicts", "demo": "contradicts", "repo": "not_found"},
-     "Your files and your logs speak against this item: {}. Each of them counts until you fix or"
-     " remove it."),
-])
-def test_an_item_to_fix_says_what_clears_it(
-    item: str, answers: dict[str, str], words: str
-) -> None:
-    now = _snapshot(answers={item: "contradicts"}, facts={"writes_data": True})
-    subjects = {"demo": "demo", "document": "other", "repo": COMMIT}
-    now = _again(now, [
-        {"observation_id": n, "item_id": item, "source": source, "observation": answer,
-         "subject": subjects.get(source, "1/2"), "evidence": {}}
-        # An older commit, and an answer that was replaced, are nothing to clear
-        for n, (source, answer) in enumerate(answers.items(), 9)] + [
-        {"observation_id": 1, "item_id": item, "source": "repo", "observation": "contradicts",
-         "subject": "d" * 40, "evidence": {}}])
-    _, step = stage_and_next_step(now)
-    title = next(i.title for i in load_ref(REF)[0].items if i.id == item)
-    assert (step.code, step.item_id, step.text) == ("fix_item", item, words.format(title))
-
-
-def test_a_question_is_asked_in_its_own_words_before_the_words_of_the_partner_count() -> None:
-    """#455. Changed words ask for a Check, which costs model calls: the answer may save them."""
-    now = _snapshot(answers={**ALL, TABLES: "contradicts"})
-    now = dataclasses.replace(now, observations=[
-        {**o, "evidence": {"asked_with": "own:older:reader"}} if o["source"] == "demo" else o
-        for o in now.observations])
-    step = stage_and_next_step(now)[1]
-    assert (step.who, step.item_id, step.fact_id) == ("you", TABLES, "writes_data")
-    assert step.text == (
-        "Answer this first: Does the product load data into Databricks? This item depends on it:"
-        " Writes to managed tables by default.")
-    assert now.stops == ["question_unanswered"]
-    assert stage_and_next_step(_snapshot())[1].fact_id is None
-
-
-def test_an_uploaded_bundle_is_a_file_to_remove_and_two_files_are_two() -> None:
-    now = _snapshot(files={
-        "demo": "checked", "diagram": "checked", "clip": "checked", "bundle": "checked"})
-    now.cycle.update(repo=None, source_file_id="bundle")
-    against = [{"observation_id": n, "item_id": "connected.public_apis", "source": source,
-                "observation": "contradicts", "subject": subject,
-                "evidence": {"code_of": "sha of bundle"} if source == "repo" else {}}
-               for n, (source, subject) in enumerate((("repo", COMMIT), ("demo", "clip")))]
-    for answers, words in ((against[:1], "A file you uploaded speaks"),
-                           (against, "Files you uploaded speak")):
-        _, step = stage_and_next_step(_again(now, answers))
-        assert step.text.startswith(f"{words} against this item: ")
-
-
-def test_what_is_set_up_in_the_workspace_is_not_called_logs() -> None:
-    now = _snapshot()
-    ref = "delta_sharing@1"
-    now.cycle["checklist"] = ref
-    now = _again(now, [{"observation_id": 1, "item_id": "delta_sharing.grant", "source": "log",
-                        "observation": "contradicts", "subject": "1/2", "evidence": {}}])
-    _, step = stage_and_next_step(now)
-    assert step.text.startswith("What is set up in your workspace speaks against this item: ")
-    assert step.text.endswith(" Change it, then check your logs.") and "days" not in step.text
-
-
-def _again(now: record.Snapshot, observations: list[dict[str, Any]]) -> record.Snapshot:
-    """The same snapshot with these answers in place of its own."""
-    return record._snapshot(
-        now.validation, now.cycle, [*now.facts.values()], now.files, now.points,
-        sorted(observations, key=lambda o: o["observation_id"]), now.work, [],
-    )
+    assert (stage, step.code) == expected
+    assert (step.item_id, step.fact_id, step.question_id) == (None, None, None)
 
 
 @pytest.mark.parametrize("kind", ["demo", "diagram"])
@@ -356,7 +197,7 @@ def test_a_refused_file_is_named_until_a_good_one_is_there(kind: str) -> None:
         assert step_with(*files) == (None, f"upload_{kind}: {_STEPS[f'upload_{kind}'][1]}")
     for state in ("received", "checked"):
         refused, said = step_with({**new, "file_id": "ok", "state": state}, new)
-        assert refused is None and "upload" not in said
+        assert refused is None and not said.startswith("upload")
 
 
 def test_after_a_send_the_words_stay_true_whatever_the_partner_did_since() -> None:
@@ -405,49 +246,11 @@ def _paused(seconds: int, *, since: int = 0) -> dict[str, Any]:
          "wait_for_files", "app", "tries it again by itself"),
         ({"files": UNCHECKED, "work": (("check_file", "running", DIAGRAM),)},
          "wait_for_files", "app", "being checked"),
-        ({"track": False, "work": (("read_demo", "waiting", DEMO, _paused(10)),)},
-         "wait_for_demo", "app",
-         "Reading your demo hit a temporary problem. The app tries it again by itself within a"
-         " minute."),
-        ({"track": False, "work": (("read_demo", "waiting", DEMO, _paused(900)),)},
-         "wait_for_demo", "app", "within 15 minutes"),
         # Two are paused: the one that goes on first counts, although its pause is the longer one
         ({"files": {"demo": "received", "diagram": "received"},
           "work": (("check_file", "waiting", DEMO, _paused(60)),
                    ("check_file", "waiting", DIAGRAM, _paused(300, since=-280)))},
          "wait_for_files", "app", "within 5 minutes"),
-        # Added by hand, the points do as well, so the owner goes on meanwhile
-        ({"track": False, "points": ("confirmed",),
-          "work": (("read_demo", "waiting", DEMO, _paused(900)),)},
-         "confirm_track", "you", "Confirm the partner type"),
-        ({"work": (("match_evidence", "waiting", MATCH, _paused(300)),)},
-         "wait_for_checks", "app", "within 5 minutes"),
-        ({"answers": {"connected.demo": "supports"},
-          "work": (("match_evidence", "waiting", MATCH, _paused(300)),)},
-         "prove_item", "you", "Show more"),  # it can no longer change what is missing
-        # No warehouse holds nobody: many cannot start one (#480)
-        *(({"answers": FIRST_TWO, "facts": {"uses_sql": True}, "work": (
-            ("log_check", state, LOGS, {**_paused(60), "error_code": "no_running_warehouse"}),)},
-           "prove_item", "you", "Start one, then check your logs, or show this item another way")
-          for state in ("waiting", "ready", "running", "failed")),
-        # An older failure of another kind and a first pause are not two failures
-        ({"answers": FIRST_TWO, "facts": {"uses_sql": True}, "work": (
-            ("log_check", "failed", LOGS, {"error_code": "statement_failed"}),
-            ("log_check", "waiting", LOGS, {**_paused(60), "error_code": "needs_grant"}))},
-         "check_again", "you", "If that is not possible, check again anyway"),
-        # Both ways failed, so there is no other one to send the partner to
-        ({"answers": FIRST_TWO, "facts": {"uses_sql": True, "uses_api": False}, "only": True,
-          "work": (("log_check", "failed", LOGS, {"error_code": "http_503"}),) * 2
-          + (("repo_review", "failed", REVIEW, {"error_code": "repo_not_found"}),) * 2},
-         "prove_item", "you", "What can help: check your logs again later, or point to another"
-         " public repository."),
-        ({"answers": FIRST_TWO, "facts": {"uses_sql": True}, "only": True,
-          "work": (("log_check", "waiting", LOGS,
-                    {**_paused(60), "error_code": "no_running_warehouse"}),)
-          + (("repo_review", "failed", REVIEW, {"error_code": "needs_grant"}),) * 2},
-         "prove_item", "you", "start a SQL warehouse and check your logs, or ask an admin"),
-        ({"work": (("log_check", "waiting", LOGS, {**_paused(3600), "error_code": None}),)},
-         "prove_item", "you", "Show more"),
         ({"work": (("match_evidence", "running", MATCH),)},
          "wait_for_checks", "app", "0 of 1 item done."),
         ({"files": UNCHECKED,
@@ -459,54 +262,20 @@ def _paused(seconds: int, *, since: int = 0) -> dict[str, Any]:
          "confirm_track", "you", "A suggestion will be here"),
         ({"work": (("match_evidence", "waiting", MATCH, OWNER_WAITS),)},
          "wait_for_checks", "you", "Reload the page"),
+        # A pause holds nobody, and the review says how long it is
+        ({"work": (("match_evidence", "waiting", MATCH, _paused(300)),)},
+         "review_package", "you", "tries again by itself within 5 minutes"),
+        ({"work": (("read_demo", "waiting", DEMO, _paused(900)),)},
+         "review_package", "you", "tries again by itself within 15 minutes"),
         ({"work": (("match_evidence", "failed", MATCH, {"error_code": "needs_grant"}),)},
-         "check_again", "you", "Ask an admin"),
-        ({"work": (("log_check", "failed", LOGS, {"error_code": "statement_failed"}),)},
-         "check_again", "you", "show it another way"),
-        ({"answers": MUST, "not_yet": ("document", "repo")},
-         "check_again", "you", "A file and your code were not compared with"),
-        ({"answers": MUST, "not_yet": ("document",),
-          "work": ((*READ_FAILED, {"error_code": "needs_grant"}),)},
-         "check_again", "you", "Ask an admin"),
-        ({"answers": MUST, "not_yet": ("document",),
-          "work": (("read_diagram", "waiting", READ_FAILED[2], _paused(300)),)},
-         "wait_for_checks", "app", "within 5 minutes"),
-        ({"answers": MUST, "not_yet": ("document",),
-          "work": (("read_diagram", "waiting", READ_FAILED[2], OWNER_WAITS),)},
-         "wait_for_checks", "you", "Reload the page"),
-        # The comparison is paused while only something else is busy
-        *(({"files": files,
-            "work": ((kind, "running", what), ("match_evidence", "waiting", MATCH, _paused(300)))},
-           step, "app", "Comparing your evidence hit a temporary problem.")
-          for files, kind, what, step in (
-              (UNCHECKED, "check_file", DIAGRAM, "wait_for_files"),
-              (None, "read_demo", DEMO, "wait_for_demo"),
-              (None, "check_file", {"file_id": "other"}, "wait_for_checks"))),
-        ({"files": UNCHECKED, "work": (
-            ("check_file", "running", DIAGRAM), ("match_evidence", "waiting", MATCH, OWNER_WAITS))},
-         "wait_for_files", "app", "Your sign-in to Databricks has expired"),
-        # Nobody is told to do nothing when someone has to do something
-        *(({"files": UNCHECKED, "work": (
-            ("check_file", "running", DIAGRAM), ("match_evidence", "waiting", MATCH, _paused(60)),
-            ("log_check", "waiting", LOGS, {**_paused(60), "error_code": error}))},
-           "wait_for_files", "app", f"being checked. {next_step._WHY_FAILED[error][1]}")
-          for error in ("no_running_warehouse", "warehouse_not_running", "needs_grant")),
+         "review_package", "you", "You can check again, or go on"),
     ],
 )
 def test_a_wait_or_a_failure_says_why(
     given: dict[str, Any], code: str, who: str, words: str
 ) -> None:
-    given = dict(given)
-    only = given.pop("only", False)  # the item both checks are about is the only one left
-    now = _snapshot(**given)
-    if only:
-        now = dataclasses.replace(now, results=[
-            r if r.item.id == LOGS["item_ids"][0] or r.status not in next_step._UNPROVEN
-            else dataclasses.replace(r, status="not_applicable") for r in now.results])
-    _, step = stage_and_next_step(now)
+    _, step = stage_and_next_step(_snapshot(**given))
     assert (step.code, step.who) == (code, who) and words in step.text
-    if any(why in step.text for _, why in next_step._WHY_FAILED.values()):
-        assert "don't need to do anything" not in step.text
 
 
 @pytest.mark.parametrize(
@@ -549,97 +318,21 @@ def test_a_demo_that_never_names_the_product_is_asked_about_and_never_failed(
     assert ("another product" in step({**left, "state": "confirmed", "title": ""}).text) is asks
 
 
-NO_ACCESS = {"error_code": "needs_grant"}
+def test_what_failed_twice_is_not_offered_again_and_logs_and_code_are_never_asked_for() -> None:
+    """The check may never work, and nobody has to start a warehouse or show code (#480, #567)."""
+    def said(*work: tuple[Any, ...], not_yet: tuple[str, ...]) -> str:
+        _, step = stage_and_next_step(_snapshot(answers=MUST, not_yet=not_yet, work=work))
+        assert step.code == "review_package"
+        return step.text
 
-
-@pytest.mark.parametrize("state", ["waiting", "ready", "running", "failed"])
-def test_a_partner_who_cannot_start_a_warehouse_is_never_held(state: str) -> None:
-    """To the send, with the row as it is from its first pause to its last try (#480)."""
-    logs = [i.id for i in load_ref(REF)[0].items if any("log" in g for g in i.proof)]
-    row = ("log_check", state, {**LOGS, "item_ids": logs},
-           {**(_paused(900) if state == "waiting" else {}), "error_code": "no_running_warehouse"})
-    answers, asked = dict(FIRST_TWO), []
-    facts = {f.id: True for f in load_ref(REF)[0].facts}
-    for _ in range(100):
-        now = _snapshot(answers=answers, facts=facts, work=(row,), not_yet=("log",))
-        stage, step = stage_and_next_step(now)
-        if stage == "review":
-            break
-        assert step.code == "prove_item" and step.item_id not in answers
-        assert ("no SQL warehouse is running" in step.text) is (step.item_id in logs)
-        asked.append(step.item_id)
-        answers[step.item_id or ""] = "supports"
-    assert stage == "review" and step.code == "review_package" and logs[0] in asked
-    assert "Your logs were not searched, because no SQL warehouse is running." in step.text
-    how = "check again under Prove" if state == "failed" else "searches them by itself"
-    assert how in step.text and "Or go on: the package says" in step.text
-    # The package does say it, and in the same words in each state, so an approval lasts
-    whys = {m["why"] for m in compared.not_compared(now) if m["item_id"] in logs}
-    assert whys == {"No SQL warehouse was running."}
-    assert stage_and_next_step(now, package_approved=True)[1].code == "send_package"
-
-
-@pytest.mark.parametrize("error", ["needs_grant", "statement_failed"])
-def test_a_check_that_can_never_work_lets_the_partner_go_on(error: str) -> None:
-    """Follow the step to the end, as a partner whose logs can never be searched (#480)."""
-    failed = ("log_check", "failed", {**LOGS, "item_ids": [
-        r.item.id for r in _snapshot().results if any("log" in g for g in r.item.proof)]},
-        {"error_code": error})
-    answers, facts, tries, seen = dict(FIRST_TWO), {}, 1, []
-    questions = {i.id: i.applies_when for i in load_ref(REF)[0].items}
-    for _ in range(100):
-        now = _snapshot(answers=answers, facts=facts, work=(failed,) * tries, not_yet=("log",))
-        stage, step = stage_and_next_step(now)
-        seen.append(step.code)
-        if stage == "review" and step.code == "review_package":
-            break
-        if step.code == "check_again":
-            assert "goes on without it" in step.text or "another way" in step.text
-            tries += 1
-        elif step.code == "answer_question":
-            assert step.fact_id in questions[step.item_id or ""]
-            facts[step.fact_id or ""] = True
-        else:  # by code, a file or a clip: every item that logs can show has another way
-            assert step.code == "prove_item" and step.item_id not in answers
-            answers[step.item_id or ""] = "supports"
-    assert seen[-1] == "review_package" and seen.count("check_again") == 1
-
-
-def test_a_check_that_failed_twice_is_named_and_what_only_it_can_show_comes_last() -> None:
-    items = ["connected.demo", "connected.uc.namespace"]
-    failed = ("match_evidence", "failed", {**MATCH, "item_ids": items}, NO_ACCESS)
-    given: dict[str, Any] = {"work": (failed,) * 2, "facts": {"touches_data": True}}
-    now = _snapshot(**given)
-    named = []
-    for _ in now.results:
-        if (step := stage_and_next_step(now)[1]).code != "prove_item":
-            break
-        named.append(step.item_id)
-        assert ("failed twice" in step.text) is (step.item_id in items)
-        now = dataclasses.replace(now, results=[
-            dataclasses.replace(r, status="verified") if r.item.id == step.item_id
-            else dataclasses.replace(r, unanswered=()) for r in now.results])
-    # Another clip would fail too, and nothing but a clip shows a demo
-    assert "connected.demo" not in named and "connected.uc.namespace" in named
-    assert step.code == "check_again" and "Ask an admin" in step.text
-
-
-@pytest.mark.parametrize("error", ["needs_grant", "http_400"])
-def test_a_demo_that_cannot_be_read_can_be_told_by_hand(error: str) -> None:
-    _, step = stage_and_next_step(_snapshot(
-        track=False, work=(("read_demo", "failed", DEMO, {"error_code": error}),)))
-    assert step.code == "check_again" and "Add something we missed" in step.text
-
-
-def test_a_failed_reader_is_not_asked_again_for_what_it_answered() -> None:
-    """Check would not ask that again, so the step would stay the same for ever."""
-    now = _snapshot(work=(("match_evidence", "failed", MATCH),))
-    assert stage_and_next_step(now)[1].code == "check_again"
-    told = {"observation_id": 1, "item_id": "connected.demo", "source": "demo", "subject": "demo",
-            "observation": "not_found",
-            "evidence": {"asked_with": compared.asked_with(now, "demo", "demo")}}
-    now = dataclasses.replace(now, observations=[told])
-    assert stage_and_next_step(now)[1].code == "prove_item"
+    plain = said(not_yet=())
+    assert plain == "Read exactly what will be sent, then approve it."
+    assert "You can check again" in said(READ_FAILED, not_yet=("document",))
+    assert said(READ_FAILED, READ_FAILED, not_yet=("document",)) == plain
+    logs = {**LOGS, "item_ids": [*ALL]}
+    for state, wait in (("waiting", _paused(900)), ("ready", {}), ("failed", {})):
+        row = ("log_check", state, logs, {**wait, "error_code": "no_running_warehouse"})
+        assert said(row, not_yet=("log",)) == plain, state
 
 
 def test_logs_that_look_again_by_themselves_are_nothing_that_check_would_do() -> None:
@@ -680,42 +373,13 @@ def test_the_note_never_hides_a_check_that_could_help(
     assert bool(record.check_would(now)) is (says != "Nothing changed since the last check")
 
 
-def test_a_partner_who_only_told_us_is_moved_on_and_asked_again_last() -> None:
-    now, named = _snapshot(), []
-    for _ in now.results:
-        _, step = stage_and_next_step(now)
-        named.append(step.item_id)
-        now = dataclasses.replace(now, results=[
-            dataclasses.replace(r, status="claimed") if r.item.id == step.item_id else r
-            for r in now.results])
-        if named[-1] in named[:-1]:
-            break
-    unproven = [r.item.id for r in now.results if r.item.must_pass or r.item.proof]
-    # Every one is asked for once, those that must pass first, and only then the first again
-    assert sorted(named[:-1]) == sorted(unproven) and named[-1] == named[0]
-    must = {r.item.id for r in now.results if r.item.must_pass}
-    assert set(named[: len(must)]) == must
-
-
-def test_a_clip_sent_as_another_file_counts_as_a_demo_when_its_reader_failed() -> None:
-    clip = {"file_id": "other", "checklist": REF, "item_ids": ["connected.demo"]}
-    _, step = stage_and_next_step(_snapshot(work=(("match_evidence", "failed", clip),)))
-    assert step.code == "check_again"
-
-
 def test_an_approved_package_is_ready_to_send() -> None:
-    stage, step = stage_and_next_step(_snapshot(answers=MUST), package_approved=True)
-    assert (stage, step.code, step.who) == ("send", "send_package", "you")
-    # Something changed after the approval: back to what stops it, never on to Send
-    stage, _ = stage_and_next_step(_snapshot(), package_approved=True)
-    assert stage == "prove"
-
-
-def test_answers_that_rule_out_every_item_send_the_owner_back_to_them() -> None:
-    now = _snapshot()
-    none = [dataclasses.replace(r, status="not_applicable") for r in now.results]
-    stage, step = stage_and_next_step(dataclasses.replace(now, results=none))
-    assert (stage, step.code, step.who) == ("prove", "review_facts", "you")
+    """Also with moments that nobody confirmed. Not one whose diagram is gone."""
+    for given in ({"answers": MUST}, {"points": ("proposed",)}):
+        stage, step = stage_and_next_step(_snapshot(**given), package_approved=True)
+        assert (stage, step.code, step.who) == ("send", "send_package", "you")
+    now = _snapshot(files={"demo": "checked"})
+    assert stage_and_next_step(now, package_approved=True)[1].code == "upload_diagram"
 
 
 # --- The routes, on real Postgres -------------------------------------------------------------

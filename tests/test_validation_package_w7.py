@@ -99,6 +99,7 @@ async def _ready(db: Any) -> str:
                     {"start_s": 1.5, "end_s": 4, "what": "LEAK what", "on_screen": "LEAK screen"}
                 ]},
             )
+    await _looked_at(db)
     return vid
 
 
@@ -165,7 +166,7 @@ async def test_the_manifest_holds_what_the_design_lists_and_nothing_private(
 
     snap = await record.get_validation(db_conn, vid, owner=OWNER)
     assert (manifest["score"], manifest["expectations"], manifest["commit_sha"]) == (
-        snap.score, "It copies tables.", COMMIT,
+        snap.score.shown, "It copies tables.", COMMIT,
     )
     assert manifest["checklist"] == {
         "id": "connected_isv@1", "sha256": snap.cycle["checklist_sha256"],
@@ -486,7 +487,6 @@ async def test_an_earlier_contradiction_blocks_nothing_and_the_approval_covers_i
     vid, volumes = await _ready(pool), Volumes()
     await _approve(pool, vid)
     await _said_again(pool, vid, "contradicts")
-    assert not (await _snap(pool, vid)).can_send
     await _observe(pool, vid, DEMO_ITEM, "demo", "demo1", "supports")
     # Nothing else is different from what was approved
     assert (await _snap(pool, vid)).can_send and not await _stands(pool, vid)
@@ -507,12 +507,10 @@ async def test_a_no_takes_the_item_away_and_not_what_spoke_against_it(
     for file_id in ("demo1", "demo2"):
         await _observe(db_conn, vid, item, "demo", file_id, "contradicts")
     await record.remove_file(db_conn, vid, "demo2", owner=OWNER)
-    assert (await _snap(db_conn, vid)).stops == ["question_unanswered"]
     before = await _earlier(db_conn, vid)
     assert [(e["file_id"], e["items"][0]["id"]) for e in before] == [("demo2", item)]
 
     await record.set_fact(db_conn, vid, "has_users", False, "Nobody signs in", owner=OWNER)
-    assert (await _snap(db_conn, vid)).can_send
     manifest, _ = await _manifest(db_conn, vid)
     assert manifest["earlier_contradictions"] == before
     held = _items(manifest)[item]
@@ -632,8 +630,10 @@ async def test_a_package_says_which_points_were_reworded_or_left_out(
     await _answer(pool, vid, kept)
     await _answer(pool, vid, edited, title="Reads with OAuth")
     await _answer(pool, vid, left_out)
+    await _looked_at(pool)
     await _approve(pool, vid)
     await _answer(pool, vid, left_out, "dismissed")
+    await _looked_at(pool)
     assert (await _snap(pool, vid)).can_send
     await _refused("package_changed", volumes.send(pool, vid))
     await _approve(pool, vid)
@@ -706,6 +706,7 @@ async def test_a_secret_the_reader_copied_never_leaves_and_never_locks_the_partn
     await _answer(pool, vid, first)
     await _answer(pool, vid, second, title="Signs in")
     await _answer(pool, vid, first, "dismissed")
+    await _looked_at(pool)
     for at in (1, 2, 3):
         error = await _refused("secret_found", _approve(pool, vid))
         assert isinstance(error, package.SecretFound)
@@ -732,6 +733,7 @@ async def test_the_partners_words_with_a_token_are_refused_also_when_they_reword
     vid = await _ready(pool)
     (point,) = await _read_points(pool, vid, "Signs in")
     await _answer(pool, vid, point, title=f"Uses {SECRETS['databricks_pat']}")
+    await _looked_at(pool)
     error = await _refused("secret_found", _approve(pool, vid))
     assert isinstance(error, package.SecretFound)
     assert "Change your words" in error.words and "does not take it out" in error.words
@@ -806,6 +808,7 @@ async def test_a_withdrawn_clip_keeps_its_left_out_points_while_a_confirmed_one_
     a, b, c = [p["point_id"] for p in (await _snap(pool, vid)).points if p["source"] == "demo"]
     await _answer(pool, vid, a)
     await _answer(pool, vid, b, "dismissed")
+    await _looked_at(pool)
     await record.remove_file(pool, vid, "demo2", owner=OWNER)  # before "c" was answered
     own = [("At a time", False, None), ("By hand", False, False)]
     kept = [("a", False, True), *own], [("b", False, True, True), ("c", False, True, False)]
@@ -842,17 +845,17 @@ async def test_it_is_not_known_who_took_a_point_of_a_withdrawn_clip_out_before_t
     assert await _clips(db_conn, vid) == ([("a", False, True)], [(None, False, True, None)])
 
 
-async def test_an_unanswered_point_is_asked_again_in_a_new_check_and_stops_the_approval(
+async def test_an_unanswered_point_is_asked_again_in_a_new_check(
     pool: AsyncConnectionPool,
 ) -> None:
-    """Every way on works: answering all that a clip can have, or withdrawing the clip."""
     vid = await _ready(pool)
     await _add_file(pool, vid, "demo2", "demo")
     await record.propose_points(pool, "demo2", [
         {"start_s": n, "what": f"{n}", "evidence": "seen"} for n in range(MAX_POINTS)])
-    assert (await _snap(pool, vid)).stops == ["points_not_confirmed"]
-    error = await _refused("cannot_send", _approve(pool, vid))
-    assert isinstance(error, package.CannotSend) and error.stops == ["points_not_confirmed"]
+    await _looked_at(pool)
+    now = await _snap(pool, vid)
+    # It is the next step, and holds no send (#567)
+    assert now.can_send and stage_and_next_step(now)[1].code == "confirm_points"
 
     await record.open_resubmit(pool, vid, owner=OWNER)
     now = await _snap(pool, vid)
@@ -860,7 +863,6 @@ async def test_an_unanswered_point_is_asked_again_in_a_new_check_and_stops_the_a
     assert len(waiting) == MAX_POINTS and waiting[0]["evidence_text"] == "seen"
     (clip,) = {p["file_id"] for p in waiting}
     assert clip in {f["file_id"] for f in now.files}
-    assert "points_not_confirmed" in now.stops
     assert stage_and_next_step(now)[1].code == "confirm_points"
     # The clip is compared once, after its points are answered; the others at once
     assert clip not in {w["input"].get("file_id") for w in now.work}
@@ -868,13 +870,7 @@ async def test_an_unanswered_point_is_asked_again_in_a_new_check_and_stops_the_a
     for point in waiting:
         await _answer(pool, vid, point["point_id"])
     now = await _snap(pool, vid)
-    assert "points_not_confirmed" not in now.stops
     assert clip in {w["input"].get("file_id") for w in now.work}
-
-    await record.propose_points(pool, clip, [{"start_s": 1, "what": "late", "evidence": ""}])
-    assert "points_not_confirmed" in (await _snap(pool, vid)).stops
-    await record.remove_file(pool, vid, clip, owner=OWNER)
-    assert "points_not_confirmed" not in (await _snap(pool, vid)).stops
 
 
 # --- approve and send -------------------------------------------------------------------------
@@ -996,26 +992,6 @@ async def _set_file(db: AsyncConnectionPool, file_id: str, change: str) -> None:
     )
 
 
-async def _against(db: AsyncConnectionPool, vid: str, item: str, fact: str | None) -> None:
-    """The document speaks against ``item``, which applies if the answer to ``fact`` is yes."""
-    if fact:
-        await record.set_fact(db, vid, fact, True, owner=OWNER)
-    await _observe(db, vid, item, "document", "doc1", "contradicts")
-
-
-async def _score_59(db: AsyncConnectionPool, vid: str) -> None:
-    """Withdraw answers one at a time until the score is exactly 59."""
-    await record.set_fact(db, vid, "is_orchestrator", False, "It is not", owner=OWNER)  # 24 of 40
-    for (item,) in await _run(
-        db, "SELECT DISTINCT item_id FROM codaf.validation_observations ORDER BY 1"
-    ):
-        if (await record.get_validation(db, vid, owner=OWNER)).score <= 59:
-            break
-        await _run(db, "DELETE FROM codaf.validation_observations WHERE item_id = %s", item)
-    snap = await record.get_validation(db, vid, owner=OWNER)
-    assert (snap.score, snap.stops) == (59, ["score_too_low"])
-
-
 BLOCKERS: dict[str, tuple[Callable[[AsyncConnectionPool, str], Awaitable[Any]], str]] = {
     "diagram only received": (
         lambda db, vid: _set_file(db, "diagram1", "state = 'received'"), "no_diagram"),
@@ -1026,15 +1002,6 @@ BLOCKERS: dict[str, tuple[Callable[[AsyncConnectionPool, str], Awaitable[Any]], 
         lambda db, vid: record.remove_file(db, vid, "demo1", owner=OWNER), "no_demo"),
     "diagram is a bundle": (
         lambda db, vid: _set_file(db, "diagram1", "kind = 'repo_bundle'"), "no_diagram"),
-    "score of 59": (_score_59, "score_too_low"),
-    "failed must-pass item": (
-        lambda db, vid: _against(db, vid, "connected.jdbc.driver", "uses_jdbc"),
-        "must_pass_failed"),
-    "must-pass item in conflict": (
-        lambda db, vid: _against(db, vid, "connected.telemetry.sql", "uses_sql"),
-        "must_pass_conflict"),
-    "nobody said whether the failed item applies": (
-        lambda db, vid: _against(db, vid, "connected.jdbc.driver", None), "question_unanswered"),
 }
 
 
@@ -1061,6 +1028,7 @@ async def test_a_file_that_may_not_leave_cannot_be_approved_or_sent(
     vid, volumes = await _ready(pool), Volumes()
     for file_id, kind, name, state in INELIGIBLE:
         await _add_file(pool, vid, file_id, kind, name=name, state=state)
+    await _looked_at(pool)
     good, _ = await _manifest(pool, vid)
     package_id = await _approve(pool, vid)
     for file_id, kind, name, _state in INELIGIBLE:
@@ -1146,6 +1114,7 @@ async def test_a_secret_in_what_was_typed_stops_the_approval_and_names_the_field
     vid = await _ready(pool)
     secret = SECRETS["databricks_pat"]
     await put(pool, vid, f"Try {secret} here")
+    await _looked_at(pool)
     assert secret in json.dumps((await _manifest(pool, vid))[0])
     error = await _refused("secret_found", _approve(pool, vid))
     assert isinstance(error, package.SecretFound)
@@ -1200,6 +1169,7 @@ async def test_a_text_file_from_before_the_check_is_stopped_at_sending(
             volume_path=f"{PRIVATE}/{vid}/{file_id}", owner=OWNER,
         )
         assert await record.mark_file_checked(pool, file_id, media_type="text/plain")
+        await _looked_at(pool)
 
     secret = SECRETS["databricks_pat"]
     await add("old1", "x" * 690 + f" {secret}\n")  # across two of the chunks that are read
@@ -1500,6 +1470,7 @@ async def test_files_that_could_collide_in_the_zip_are_refused(
     package_id = await _approve(pool, vid)
     for file_id, name in files.items():
         await _add_file(pool, vid, file_id, "other", name=name)
+    await _looked_at(pool)
     await _refused(code, _approve(pool, vid))
     await _run(
         pool, "UPDATE codaf.validation_packages SET manifest_sha256 = %s WHERE package_id = %s",

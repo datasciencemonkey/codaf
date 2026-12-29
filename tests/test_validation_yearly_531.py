@@ -86,8 +86,8 @@ async def test_a_yearly_check_goes_from_its_date_to_a_sent_package(
 async def test_logs_that_speak_against_an_item_can_be_searched_again_while_others_wait(
     case: Case, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
-    """The step says "check your logs", and the row sleeps because other items have no rows yet. A
-    row answers an item once, so it can never clear this one: Check starts another."""
+    """The row sleeps because other items have no rows yet. A row answers an item once, so it can
+    never clear this one: Check starts another."""
     world = World(case, monkeypatch, lambda item, what: (
         "contradicts" if what.startswith("log") and item == SHARE else "supports"))
     logs = Logs(world, monkeypatch)
@@ -97,14 +97,13 @@ async def test_logs_that_speak_against_an_item_can_be_searched_again_while_other
     await _show(world)
     now = await case.now()
     (row,) = [w for w in now.work if w["kind"] == "log_check"]
-    step = stage_and_next_step(now)[1]
-    assert (row["state"], step.code, step.item_id) == ("waiting", "fix_item", SHARE)
-    assert "check your logs" in step.text and record.check_would(now) == {"log_check"}
+    assert (row["state"], _status(now, SHARE)) == ("waiting", "conflict")
+    assert record.check_would(now) == {"log_check"}
     world.says = lambda *_: "supports"
     await record.request_check(case.db, case.vid, owner=OWNER)
     await world.settle()
     now = await case.now()
-    assert stage_and_next_step(now)[1].code == "review_package" and now.can_send
+    assert _status(now, SHARE) == "verified" and now.can_send
     # Without that reason the logs keep their hour
     assert record.check_would(now) == set()
     rows = [w["work_id"] for w in now.work]
@@ -121,7 +120,7 @@ async def test_a_yearly_check_without_a_warehouse_holds_nothing(
     await _show(world)
     now = await case.now()
     step = stage_and_next_step(now)[1]
-    assert step.code == "review_package" and "no SQL warehouse is running" in step.text
+    assert step.code == "review_package" and "warehouse" not in step.text
     manifest, _ = build_manifest(now)
     assert {n["source"] for n in manifest["not_compared"]} == {"log"}
     await _send(case)
@@ -194,8 +193,8 @@ async def test_a_check_for_a_question_still_asks_no_model(
     await record.add_questions(
         case.db, case.vid, [{"words": "Why?", "item_id": None}], owner=OWNER)
     await world.settle()
-    assert world.calls == calls and stage_and_next_step(await case.now())[1].code == (
-        "answer_databricks")
+    step = stage_and_next_step(await case.now())[1]
+    assert world.calls == calls and "has no answer yet" in step.text
 
 
 @pytest.mark.parametrize("works", ["nothing", "gives no usable answer", "one look", "the logs"])
@@ -246,12 +245,12 @@ async def test_a_yearly_check_in_which_neither_the_code_nor_the_logs_can_be_look
     partner: Partner, monkeypatch: pytest.MonkeyPatch, applies: bool  # noqa: F811
 ) -> None:
     """#552 and #502 and #507 together. The search holds the send while it runs, and both failures
-    hold nobody up. The known problem in the code does, if its item applies this year. The new files
-    were looked at, so the date moves."""
+    hold nobody up. The known problem in the code is named, if its item applies this year. The new
+    files were looked at, so the date moves."""
     case = partner.case  # noqa: F811
     await partner.code("acme/a")
     await partner.answer(False, "uses_jdbc")
-    await partner.send()
+    await partner.send(problem=True)
     during: list[tuple[bool, bool]] = []
 
     async def broken(*_: Any, **__: Any) -> Any:
@@ -276,12 +275,8 @@ async def test_a_yearly_check_in_which_neither_the_code_nor_the_logs_can_be_look
     assert len(during) >= 2 and {*during} == {(False, True)}
     assert (now.cycle["origin"], now.cycle["commit_sha"]) == ("renewal", None)
     assert {w["state"] for w in now.work if w["kind"] in ("log_check", "repo_review")} == {"failed"}
-    if applies:
-        assert now.stops == ["must_pass_conflict"] and _status(now, DRIVER) == "conflict"
-        assert stage_and_next_step(now)[1].item_id == DRIVER
-        partner.no_head, partner.bad = None, set()  # fixed, and public again. Still no logs
-        await partner.again()
-    await partner.send()
+    assert _status(now, DRIVER) == ("conflict" if applies else "not_applicable")
+    await partner.send(problem=True)  # also with a No, which is shown beside it
     ((later,),) = await case.sql("SELECT next_check_at > NOW() + INTERVAL '330 days'"
                                  " FROM codaf.validations")
     assert later
@@ -295,7 +290,7 @@ async def test_a_yearly_check_with_no_look_at_all_moves_no_date(
     case = partner.case  # noqa: F811
     await partner.code("acme/a")
     await partner.answer(False, "uses_jdbc")
-    await partner.send()
+    await partner.send(problem=True)
     await case.sql("UPDATE codaf.validation_observations SET observed_at = NOW()"
                    " - INTERVAL '340 days'")
     await case.sql("UPDATE codaf.validations SET valid_until = NOW() + INTERVAL '20 days'")
@@ -310,7 +305,7 @@ async def test_a_yearly_check_with_no_look_at_all_moves_no_date(
     await partner.again()
     now = await case.now()
     assert (now.cycle["number"], now.cycle["commit_sha"]) == (2, None)
-    await partner.send()
+    await partner.send(problem=True)
     ((due,),) = await case.sql("SELECT next_check_at <= NOW() FROM codaf.validations")
     calls = partner.calls
     await partner.settle()
@@ -319,7 +314,7 @@ async def test_a_yearly_check_with_no_look_at_all_moves_no_date(
     now = await case.now()
     assert due and (now.cycle["number"], now.cycle["origin"]) == (3, "renewal")
     assert _status(now, DRIVER) in ("conflict", "failed") and partner.calls == calls
-    assert not now.can_send and "score_too_low" in now.stops
+    assert not now.can_send and now.stops == ["no_demo", "no_diagram"]
 
 
 async def test_a_finding_of_code_that_nobody_can_look_at_again_holds_no_date(
@@ -497,28 +492,22 @@ async def test_no_order_of_events_leads_to_a_step_without_its_press(
     opened: set[tuple[str, str]] = set()
     bulk: collections.Counter[str] = collections.Counter()
     told: collections.Counter[str] = collections.Counter()
-    asleep: collections.Counter[str] = collections.Counter()
     unknown: collections.Counter[str] = collections.Counter()  # the newest commit
     for seed in range(SEEDS):
         roll = random.Random(seed)  # noqa: S311 - a test
         gone = random.Random(-1 - seed)  # noqa: S311 - so that the other changes stay as they were
         track, salt = TYPES[seed % len(TYPES)], seed
-        # Logs that speak against one item while the search waits for others: seldom by chance
-        speaks = seed in (3, 7)  # of delta_sharing: in a first check, and in a yearly one
         # Mostly good, so that the later stages are reached too
         good, of_logs = roll.choice((30, 1000)), roll.choice((4, 1000))
 
         def says(
             item: str, what: str, salt: int = salt, good: int = good, of_logs: int = of_logs,
-            speaks: bool = speaks,
         ) -> str:
-            if speaks:
-                return "contradicts" if what.startswith("log") and item == SHARE else "supports"
             said = zlib.crc32(f"{salt}|{item}|{what}".encode()) % (
                 of_logs if what.startswith("log") else good)
             return {0: "contradicts", 1: "not_found", 2: "unusable"}.get(said, "supports")
 
-        world.says, logs.how, did = says, "partly quiet" if speaks else "work", []
+        world.says, logs.how, did = says, "work", []
         case.vid = await record.create_validation(
             case.db, partner_name="Acme", product_name=f"P{seed}", launched_by=OWNER)
 
@@ -527,8 +516,6 @@ async def test_no_order_of_events_leads_to_a_step_without_its_press(
             step = stage_and_next_step(now)[1]
             steps[step.code] += 1
             unknown[now.cycle["origin"]] += bool(compared.of_older_code(now))
-            asleep[now.cycle["origin"]] += "check your logs" in step.text and bool(
-                compared.answered_against(now))
             opened.add((now.cycle["checklist"] or "", now.cycle["origin"]))
             dates = [a["kind"] for a in now.alerts if a["kind"] in record._DATES]
             assert len(dates) < 2, f"seed {seed}: {did}, {dates}"
@@ -612,13 +599,13 @@ async def test_no_order_of_events_leads_to_a_step_without_its_press(
 
         await record.confirm_expectations(case.db, case.vid, "It syncs", owner=OWNER)
         await record.confirm_track(case.db, case.vid, track, owner=OWNER)
-        if speaks or roll.random() < 0.7:
+        if roll.random() < 0.7:
             await record.set_user_agent(case.db, case.vid, "Acme", owner=OWNER)
         await change("show")
         if seed // len(TYPES) % 2:  # half of them begin in a yearly check, whatever was sent
             cycle = (await case.now()).cycle["cycle_id"]
             await record.mark_sent(case.db, cycle, owner=OWNER)
-            for what in ("yearly", "show") if speaks else ("logs", "yearly", "show"):
+            for what in ("logs", "yearly", "show"):
                 await change(what)
                 await look()
         for _ in range(10):
@@ -649,12 +636,11 @@ async def test_no_order_of_events_leads_to_a_step_without_its_press(
     # Every partner type had a yearly check, and every kind of step that asks for something came up
     assert {ref.partition("@")[0] for ref, origin in opened if origin == "renewal"} == {*TYPES}
     assert told["first"] and told["renewal"], told
-    assert asleep["first"] and asleep["renewal"], asleep
     assert unknown["renewal"], unknown
     assert min(bulk["confirm the rest"], bulk["take back"]) > 5, bulk
     assert {*steps} >= {
-        "upload_demo", "upload_diagram", "wait_for_checks", "confirm_points", "answer_question",
-        "answer_databricks", "fix_item", "check_again", "review_package", "wait_for_databricks",
+        "upload_demo", "upload_diagram", "wait_for_checks", "confirm_points", "review_package",
+        "wait_for_databricks",
     }, steps
 
 

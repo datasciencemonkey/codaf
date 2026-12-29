@@ -142,7 +142,7 @@ async def test_after_a_small_change_nothing_settled_is_asked_again(edits: Edits)
     assert items > 2
     now = await edits.reword("It shares the tables with OAuth")
     assert edits.asked == [(FIRST, "It shares the tables with OAuth")]  # one call, for all items
-    assert _asked_otherwise(now) is None
+    assert _asked_otherwise(now) == ""
     assert [r.status for r in now.results] == [r.status for r in before.results]
     assert await edits.press_check() == 0
 
@@ -156,7 +156,7 @@ async def test_anything_but_small_is_compared_again(edits: Edits, verdict: Any) 
     await edits.start()
     items = edits.calls
     now = await edits.reword("It shares tables with a password")
-    assert _asked_otherwise(now) is not None
+    assert _asked_otherwise(now) != ""
     assert await edits.press_check() == items
 
 
@@ -170,16 +170,16 @@ async def test_a_judge_that_hangs_ends_as_no_verdict(
         await asyncio.sleep(30)
 
     monkeypatch.setattr(edits, "judge", hangs)
-    assert _asked_otherwise(await edits.reword("It shares the tables with OAuth")) is not None
+    assert _asked_otherwise(await edits.reword("It shares the tables with OAuth")) != ""
 
 
 async def test_no_judge_and_an_answer_from_before_the_app_kept_the_text_are_compared_again(
     edits: Edits
 ) -> None:
     await edits.start()
-    assert _asked_otherwise(await edits.reword("No judge", judge=False)) is not None
+    assert _asked_otherwise(await edits.reword("No judge", judge=False)) != ""
     await edits.case.sql("UPDATE codaf.validation_observations SET evidence = evidence - 'said'")
-    assert _asked_otherwise(await edits.reword("Another text")) is not None
+    assert _asked_otherwise(await edits.reword("Another text")) != ""
     assert edits.asked == []
 
 
@@ -187,7 +187,7 @@ async def test_spaces_and_line_breaks_need_no_model(edits: Edits) -> None:
     edits.verdict = "significant"
     await edits.start()
     now = await edits.reword("  It shares\n\n tables\u00a0with\tOAuth\n")
-    assert edits.asked == [] and _asked_otherwise(now) is None
+    assert edits.asked == [] and _asked_otherwise(now) == ""
     assert await edits.press_check() == 0
 
 
@@ -206,12 +206,12 @@ async def test_the_update_asks_nobody_again_about_a_text_with_line_breaks(
         hashed = package.build_manifest(await case.now())[1]
     await case.sql("UPDATE codaf.validation_observations SET evidence = evidence - 'said'")
     now = await case.now()
-    assert _asked_otherwise(now) is None and not record.check_would(now)
+    assert not _asked_otherwise(now) and not record.check_would(now)
     assert await edits.press_check() == 0
     assert package.build_manifest(await case.now())[1] == hashed
     await record.open_resubmit(case.db, case.vid, everything=False, owner=OWNER)
     await edits.settle()
-    assert _asked_otherwise(await case.now()) is None
+    assert _asked_otherwise(await case.now()) == ""
 
 
 async def test_many_small_changes_do_not_add_up_to_a_big_one(edits: Edits) -> None:
@@ -226,10 +226,10 @@ async def test_many_small_changes_do_not_add_up_to_a_big_one(edits: Edits) -> No
     for text, stands in (("x b c d", True), ("x y c d", True), ("x y z d", False)):
         now = await edits.reword(text)
         assert edits.asked[-1] == ("a b c d", text)
-        assert (_asked_otherwise(now) is None) is stands
+        assert (_asked_otherwise(now) == "") is stands
     # Back to a text that was judged small: that is known, and nobody is asked twice
     calls = len(edits.asked)
-    assert _asked_otherwise(await edits.reword("x y c d")) is None
+    assert _asked_otherwise(await edits.reword("x y c d")) == ""
     assert len(edits.asked) == calls
     # Once compared again, the answers are about the new text, and that is what counts from then on
     await edits.reword("x y z d")
@@ -255,7 +255,7 @@ async def test_what_speaks_against_an_item_and_what_is_open_is_always_asked_agai
     edits.during = note
     # Only a space: the same text, so nobody and nothing is asked
     now = await edits.reword("It shares\n tables  with OAuth")
-    assert compared.could_differ(now) == set() and _asked_otherwise(now) is None
+    assert compared.could_differ(now) == set() and _asked_otherwise(now) == ""
     assert await edits.press_check() == 0 and edits.asked == []
     now = await edits.reword("It shares the tables with OAuth")
     assert compared.could_differ(now) == {PATTERNS, SETUP}
@@ -286,7 +286,7 @@ async def test_a_changed_moment_is_not_covered_by_a_small_change_of_the_text(
     await edits.start()
     await record.add_point(edits.case.db, edits.case.vid, title="By hand", owner=OWNER)
     now = await edits.reword("It shares the tables with OAuth")
-    assert _asked_otherwise(now) is not None and edits.asked == []
+    assert _asked_otherwise(now) != "" and edits.asked == []
 
 
 async def test_a_verdict_goes_on_into_the_next_check(edits: Edits) -> None:
@@ -296,7 +296,7 @@ async def test_a_verdict_goes_on_into_the_next_check(edits: Edits) -> None:
     await record.open_resubmit(edits.case.db, edits.case.vid, everything=False, owner=OWNER)
     await edits.settle()
     now = await edits.case.now()
-    assert now.cycle["number"] == 2 and _asked_otherwise(now) is None
+    assert now.cycle["number"] == 2 and _asked_otherwise(now) == ""
     assert edits.calls == calls
     await edits.reword("It shares all the tables with OAuth")
     assert edits.asked[-1][0] == FIRST  # still the text that the answers were given with
@@ -311,11 +311,11 @@ async def test_a_clip_that_is_gone_in_the_next_check_does_not_undo_a_verdict(edi
     await edits.settle()
     await edits.reword("It shares the tables with OAuth")
     await record.remove_file(edits.case.db, edits.case.vid, other, owner=OWNER)
-    assert _asked_otherwise(await edits.case.now()) is None
+    assert _asked_otherwise(await edits.case.now()) == ""
     calls = edits.calls
     await record.open_resubmit(edits.case.db, edits.case.vid, everything=False, owner=OWNER)
     await edits.settle()
-    assert _asked_otherwise(await edits.case.now()) is None and edits.calls == calls
+    assert not _asked_otherwise(await edits.case.now()) and edits.calls == calls
 
 
 async def test_the_first_verdict_on_two_texts_stays(edits: Edits) -> None:
@@ -326,7 +326,7 @@ async def test_the_first_verdict_on_two_texts_stays(edits: Edits) -> None:
     await record.keep_verdict(
         edits.case.db, edits.case.vid, compared.text_key(FIRST),
         "It shares files with OAuth", "small", owner=OWNER)
-    assert _asked_otherwise(await edits.case.now()) is not None
+    assert _asked_otherwise(await edits.case.now()) != ""
 
 
 async def test_after_five_verdicts_on_one_text_the_judge_is_not_asked_again(edits: Edits) -> None:
@@ -337,13 +337,13 @@ async def test_after_five_verdicts_on_one_text_the_judge_is_not_asked_again(edit
         await edits.reword(f"It shares files, try {n}")
     assert len(edits.asked) == 5
     edits.verdict = "small"
-    assert _asked_otherwise(await edits.reword("It shares files, try 6")) is not None
+    assert _asked_otherwise(await edits.reword("It shares files, try 6")) != ""
     assert len(edits.asked) == 5
     # Not by two saves at once either
     await record.keep_verdict(
         edits.case.db, edits.case.vid, compared.text_key(FIRST),
         "It shares files, try 6", "small", owner=OWNER)
-    assert _asked_otherwise(await edits.case.now()) is not None
+    assert _asked_otherwise(await edits.case.now()) != ""
 
 
 async def test_a_verdict_holds_for_the_model_and_the_rules_that_gave_it(
@@ -351,11 +351,11 @@ async def test_a_verdict_holds_for_the_model_and_the_rules_that_gave_it(
 ) -> None:
     await edits.start()
     now = await edits.reword("It shares the tables with OAuth")
-    assert _asked_otherwise(now) is None
+    assert _asked_otherwise(now) == ""
     for name, value in (("JUDGE_VERSION", 99), ("JUDGE_MODEL", "another")):
         with monkeypatch.context() as patch:
             patch.setattr(compared, name, value)
-            assert _asked_otherwise(await edits.case.now()) is not None
+            assert _asked_otherwise(await edits.case.now()) != ""
     monkeypatch.setattr(compared, "JUDGE_VERSION", 99)
     await edits.reword("It shares the tables with OAuth")
     assert len(edits.asked) == 2  # the new one is asked about the same texts
@@ -402,7 +402,7 @@ async def test_the_date_of_a_yearly_check_asks_no_judge_and_a_small_edit_keeps_w
     calls = edits.calls
     now = await edits.reword("It shares all the tables with OAuth")
     assert [b for b, _ in edits.asked] == ["It shares the tables with OAuth"]
-    assert _asked_otherwise(now) is None and await edits.press_check() == 0
+    assert not _asked_otherwise(now) and await edits.press_check() == 0
     await edits.upload("diagram", "another")
     await edits.settle()
     now = await edits.case.now()
@@ -446,11 +446,11 @@ async def test_points_confirmed_at_once_and_a_small_edit(
     assert len(edits.asked) == 1  # one pair of texts, one verdict
     now = await edits.case.now()
     if verdict == "small":
-        assert _asked_otherwise(now) is None and edits.calls == calls
+        assert not _asked_otherwise(now) and edits.calls == calls
         assert await edits.press_check() == 0
     else:
         await edits.press_check()
-        assert edits.calls > calls and _asked_otherwise(await edits.case.now()) is None
+        assert edits.calls > calls and _asked_otherwise(await edits.case.now()) == ""
     await edits.check()
 
 
@@ -466,7 +466,7 @@ async def test_a_small_edit_keeps_no_answer_of_another_reader_when_all_is_asked(
     monkeypatch.setattr(compared, "READER_VERSION", 99)
     now = await edits.case.now()
     assert not compared.answered(now, "demo", file["file_id"]) & items
-    assert _asked_otherwise(now) is None
+    assert _asked_otherwise(now) == ""
 
 
 async def test_an_answer_that_counts_again_keeps_its_verdict(edits: Edits) -> None:
@@ -480,7 +480,7 @@ async def test_an_answer_that_counts_again_keeps_its_verdict(edits: Edits) -> No
     await record.confirm_track(db, vid, "delta_sharing", owner=OWNER)
     await edits.settle()
     now = await edits.case.now()
-    assert _asked_otherwise(now) is None and edits.calls == calls and now.score
+    assert not _asked_otherwise(now) and edits.calls == calls and now.score.shown
 
 
 async def test_the_verdicts_on_a_text_stay_when_the_text_goes(edits: Edits) -> None:
@@ -499,7 +499,7 @@ async def test_the_verdicts_on_a_text_stay_when_the_text_goes(edits: Edits) -> N
     edits.verdict = "small"
     now = await edits.reword("It shares files, try 6")
     assert await _kept(edits) == {FIRST}  # needed again, so it is back
-    assert len(edits.asked) == 5 and _asked_otherwise(now) is not None
+    assert len(edits.asked) == 5 and _asked_otherwise(now) != ""
     # A text without a verdict leaves nothing at all
     await edits.press_check()
     rows = await edits.case.sql("SELECT sha256, words FROM codaf.validation_wordings")
