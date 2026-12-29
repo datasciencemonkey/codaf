@@ -216,6 +216,12 @@ def _places(talk: Talk, turn_id: str) -> list[_Place]:
     return [*said[::-1], _Place("description", _readable(talk.described))]
 
 
+def were_said(talk: Talk, quotes: Sequence[str]) -> list[bool]:
+    """Which of these words are the partner's own, in a message or in their description."""
+    texts = [place.text for place in _places(talk, "")]
+    return [any(_quoted(quote, text) for text in texts) for quote in quotes]
+
+
 def _find(given: Given, places: Sequence[_Place], points: Sequence[Row]) -> _Found | None:
     """The newest text with the quote, or the moment of the demo."""
     if given.point_id is None:
@@ -458,11 +464,15 @@ def _searches_for_it(checklist: Checklist) -> bool:
     return any(i.id in CHECKS and CHECKS[i.id].tables for i in checklist.items)
 
 
+def may_ask(talk: Talk) -> bool:
+    # A turn in which the agent forgot to note its question counts too
+    return max(len(talk.asked), len(talk.heard) - 1) < MOST_QUESTIONS
+
+
 def next_question(talk: Talk, checklist: Checklist | None) -> tuple[str, ...]:
     """What to ask about now: ``TYPE``, fact ids that one question can settle, or ``USER_AGENT``.
     Empty: the talk is over."""
-    # A turn in which the agent forgot to note its question counts too
-    if max(len(talk.asked), len(talk.heard) - 1) >= MOST_QUESTIONS:
+    if not may_ask(talk):
         return ()
     asked = {point for a in talk.asked for point in a.about}
     if talk.draft.track is None and TYPE not in asked:
