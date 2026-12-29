@@ -22,16 +22,21 @@ Code: `interview.py` (`take`, `summary`, `next_question`, `with_doubts`), `inter
   before the search was made faster. A normal chat message is no problem.
 
 ## What counts as a no
-Code: `interview_noes.py`. **It has no list of what makes a no doubtful, since such a list always misses one.** A sentence is
-a no only in one of a few fixed forms, about the thing's own narrow name, with nothing left over. All else is refused.
-- After its question, a bare "No" counts only if the whole reply is plain: "No, but we use SQL" is, "No, admins only" is not.
-- **Every sentence after a no has to be plain too, however far away.** "We use SQL" is. "Except in dashboards", "But
-  dashboards" and all with "it" or "that" are not: each can be an exception.
+Code: `interview_noes.py`, with the names of the things in `interview_words.NAMES`. **Every no stands on the list that the
+partner confirms, with their own words beside it, and only their press stores it.** So there is one kind of no and a cheap
+test for it, no grammar. An earlier version had a grammar of 320 lines: it left 171 of 200 plain noes open in text that
+it had never seen, and each review found new holes.
+- A sentence is cut into parts at commas and "and". A no is a part with one word of denial and the thing's narrow name, or
+  the words of its line in the list. After its question "No" is enough.
+- It is open after all with a sign of an exception, a condition, a time or a doubt (`_SIGN`), with a limit behind the name
+  ("in Europe", `_LIMIT`), or if another part of the message speaks of the same thing.
+- What limits a no comes after it. So in a description the signs count only from the no on, while other words about the
+  thing count everywhere. In an answer to its question both count everywhere: "Only for admins. No."
 - "We don't use SQL. We use JDBC" is no no to SQL (`FOLLOWS_YES`).
-- To let more plain noes through, add a form or a name, then try to get around it. Put both kinds of sentence in
-  `tests/test_interview_noes.py`.
-- Asked about several things, "Only SQL" is no answer about the others. They go to the list, not to the hints, but only if
-  the whole reply is plain: "SQL, and one more that I forget" leaves them open.
+- Asked about several things, "Only SQL" is no answer about the others. They go to the list without a quote, not to the hints.
+- **To change the rule, first have new sentences written by somebody who does not know it**, run them once, and note that
+  number. In the sets that we had seen, the first version kept 94 of 105 plain noes; in the first unseen set 22 of 60. The
+  sentences of the last two unseen sets are in `tests/fixtures/interview_noes.json`, and a test holds their rates.
 
 ## Notes that come again
 The agent can send all its notes in every turn. So an answer that exists changes only with words from this turn's message,
@@ -44,16 +49,10 @@ yes or no of theirs, and never a "not sure" from the card.
 them. So `take` keeps the clip and time beside the partner's no, and its "does not" line has them (`file_id`, `at_s`). Store
 them with the answer, and show them on the list and in the package. A clip that is withdrawn later is not taken out here.
 
-**Call `take` in every turn, also without notes.** A no becomes "unclear" when the newest message speaks of the thing and
-is no plain no to it.
-
-## On the list with a quote (`Draft.listed`)
-Most plain noes stand in a description, among sentences such as "It loads CRM data every hour". Those do not count as said,
-but a question about each would be too much. So such a no goes on the list with its quote: `Refused` says `listed`, it is not
-asked, and only the partner's press makes it a no. Here `is_ordinary` does have a list of words that can limit a no, and
-after it only sentences of a known form pass: it moves data, or says how it connects. What nobody can tell stays open.
-`tests/interview_descriptions.py` has the descriptions. Of the 51 plain noes in them 2 count as said, 39 are on the list and
-10 are open. None of the exceptions is said or listed.
+**Call `take` in every turn, also without notes.** A no becomes "unclear" when the newest message names the thing in another
+way, or when the very next message has a word of correction or doubt ("sorry", "actually", "not sure") and is no plain no. A
+wide hint alone ("OAuth") does not open it. "I don't know" alone answers the next question. A yes becomes "unclear" after a
+no with a doubt in it.
 
 ## Traps
 - **A wrong "no" takes a requirement away without a word, a wrong "yes" does not.** So a doubt leaves a point open.
@@ -66,8 +65,8 @@ after it only sentences of a known form pass: it moves data, or says how it conn
   Built-On. OpenSharing is searched by the names of its shares, and MCP has no search. A new search changes this by itself.
 
 ## Accepted limits
-- Only English. A plain no in an unusual form costs a question or stays "not clear yet".
-- An exception that looks like an ordinary sentence about data can put a no on the list, where the partner sees it.
-- Before a no that was not just asked about, only a sentence with a word of limit, a group of people or "it" is noticed:
-  "Finance has a button. We don't use Genie." counts as said.
+- Only English. In the last unseen set 25 of 100 plain noes stayed open. Each costs a question or "not clear yet".
+- A few that are no plain no get on the list: 1 and 4 of 100 in the last two unseen sets. They show no word of a limit and describe the thing
+  without its name ("Finance has a button for that team"). In 79 descriptions made to trick the rule it is 34.
+- "Guests don't use Genie" and "we have no failed jobs" are on the list with these words: nobody checks who or which.
 - The second reader and the partner's own press on the list come after this.

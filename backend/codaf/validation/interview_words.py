@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 
 # What stands in "Just confirming: your app does not do these things". The longest list, that of a
 # connected product, has 26 lines, so each is a few words
@@ -129,9 +129,59 @@ _HINTS: Mapping[str, re.Pattern[str]] = {
         r"|freshness",
         "is_data_security": r"row filters?|column masks?|access (?:control|polic(?:y|ies)|rights?"
         r"|rules?)|permissions?|polic(?:y|ies)|entitlements?|who (?:may|can) (?:see|access|read)",
-        "is_data_privacy": r"encrypt\w*|tokeni[sz]\w+|mask(?:s|ed|ing)?|anonymi[sz]\w+"
+        "is_data_privacy": r"encrypt\w*|tokeni[sz]\w+|(?:by|for|into) tokens"
+        r"|mask(?:s|ed|ing)?|anonymi[sz]\w+"
         r"|pseudonymi[sz]\w+|redact\w*|pii|privacy|de-?identif\w+",
         "embeds_sharing": r"opensharing|shar(?:e|es|ed|ing)",
+    }.items()
+}
+
+_DATA = r"(?:[\w']+ )?(?:data|rows|tables)"
+
+
+def _start_of(line: str) -> str:
+    start = re.split(r", | \(", line.lower())[0]
+    return f"{re.escape(start)}|" if " " in start else ""  # not "read" alone
+
+
+# The thing itself: the start of its line in the list, or what people call it. Narrower than the
+# hints: no "SQL Server", "Jobs API", "User-Agent" or "Unity Catalog"
+NAMES: Mapping[str, re.Pattern[str]] = {
+    fact: re.compile(rf"(?<![\w-])(?:{_start_of(LIST_WORDS[fact])}{words})(?![\w-])")
+    for fact, words in {
+        "uses_sql": r"sql(?! server)",
+        "uses_api": r"(?<!jobs )apis?|sdks?|cli",
+        "uses_jdbc": r"jdbc",
+        "uses_lakebase": r"lakebase",
+        "uses_iceberg": r"iceberg(?: rest)?(?: catalog)?",
+        "is_embedded": r"(?:embedded )?(?:in|inside) (?:any ?|an)?(?:other|one else's) (?:[\w']+ )?"
+        r"(?:platform|product)s?|embedded",
+        "has_users": r"(?:sign|logg?)(?:s|ed|ing)?[ -]?in|logins?",
+        "runs_unattended": r"unattended|(?:on|by) its(?: own|elf)"
+        r"|without an? (?:[\w-]+ )?(?:person|user)",
+        "touches_data": rf"(?:touch|access|read|store|manage)(?:es|s)? {_DATA}",
+        "writes_data": rf"(?:load|ingest|write|import)s? {_DATA}"
+        r"|(?:writes?|written) (?:back )?to (?:databricks|the lakehouse)",
+        "stages_files": r"stages? (?:any )?files|staged files|staging(?: area)?|put (?:any )?files",
+        "has_connector_list": r"list of (?:connectors|sources)(?: to (?:pick|choose) from)?"
+        r"|pick a connector|connector (?:list|gallery|page)",
+        "uses_genie": r"(?:answers from )?genie(?! one\b)",
+        "uses_genie_one": r"genie one",
+        "is_agent": r"ai(?: agents?)?|(?<!user-)(?<!user )agents?|chat(?: ?bots?)?",
+        "is_guardrail": r"guard-?rails?",
+        "is_bi": r"dashboards?|report(?:s|ing)?|bi",
+        "runs_python": r"python(?: code)?",
+        "uses_metric_views": r"metric views?",
+        "is_transform": rf"transforms? {_DATA}|transformations?",
+        "is_reverse_etl": rf"reverse etl|(?:move|export|send|sync)s? {_DATA} (?:out of|from)"
+        r" databricks(?: to other systems)?",
+        "is_orchestrator": r"jobs?",
+        "is_catalog": r"(?:data )?(?<!unity )(?<!rest )catalogs?|lineage",
+        "is_observability": r"monitor(?:s|ing)?|observability",
+        "is_data_security": r"access management|manages? (?:(?:data )?access|permissions)"
+        r"|who (?:can|may) (?:see|access)",
+        "is_data_privacy": r"encrypt(?:s|ion)?|tokeni[sz](?:es?|ation)",
+        "embeds_sharing": r"opensharing|(?:delta )?sharing",
     }.items()
 }
 
@@ -167,14 +217,14 @@ def plain(text: str) -> str:
     return out.strip().lower()
 
 
-def hints_of(fact_id: str, sentence: str) -> Iterator[re.Match[str]]:
-    pattern = _HINTS.get(fact_id)
-    return pattern.finditer(sentence) if pattern else iter(())
+def hints_at(fact_id: str, sentence: str) -> bool:
+    """Something in it can be about this. ``sentence`` is from ``plain``."""
+    return fact_id in _HINTS and _HINTS[fact_id].search(sentence) is not None
 
 
 def hint_in(fact_id: str, text: str) -> str | None:
     """The first word in ``text`` that hints at this question, in lower case."""
-    found = next(hints_of(fact_id, plain(text)), None)
+    found = _HINTS[fact_id].search(plain(text)) if fact_id in _HINTS else None
     return found.group() if found else None
 
 
