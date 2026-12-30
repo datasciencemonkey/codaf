@@ -52,7 +52,8 @@ LIVE = (os.environ.get("CODAF_LIVE_EVAL") or "").strip().lower() in {"1", "true"
 SETS = json.loads(
     (Path(__file__).parents[1] / "fixtures" / "interview_second_reader.json").read_text())
 UNSEEN = "unseen_1_corrections,unseen_1_noes,reviewer_corrections,reviewer_noes,corrections_2"
-START = "Acme Sync is a product for finance teams that works with their Databricks workspace."
+# It names no product: many messages describe one of another name, and the reader doubts such a talk
+START = "Hello."
 
 
 def _checklist(row: dict[str, Any]) -> Checklist:

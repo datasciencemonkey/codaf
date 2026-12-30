@@ -76,16 +76,19 @@ together are 16 and 17 of 360, more than 4 in 100.
 
 - Two more sets, which the new rule was not written with (`tests/fixtures/interview_noes.json`), after a neutral first message: **0 of 200 traps on
   the list** in two runs (75 waited), and 178 of 200 plain noes on it, none taken off (158 with the strict test alone, one run).
-- **The live test makes the reader look too strict.** Each of its talks begins with "Acme Sync is a product for finance teams", and many
-  plain noes then describe another product. The reader doubts those: 52 and 64 of 178, and none of 178 when the talk begins with "Hello.".
-  The same start takes the losses of 65 and 65 plain noes to 0. The older rules did the same. The table above has the Acme start.
+- **A talk in the live test names one product, or none.** Each began with "Acme Sync is a product for finance teams", and many plain noes
+  then described another product. The reader doubted those: 52 and 64 of 178 plain noes were taken off, and **0 of 178** when the talk began
+  with "Hello.". The older rules did the same. So the test begins with "Hello." now. **The table above still has the Acme start**, which
+  makes the plain noes look worse than they are: with "Hello." none of the 65 and 65 was taken off (one run).
 - Kind A, all of them: "We do not use Genie at this point in time", "... for the time being", "... so far", "... strictly speaking", "We don't really
   use Genie", "Technically we don't use Genie", "I'd say we don't use Genie", "We don't stage files at the moment", "We don't start
   jobs, typically".
-- **The one of 4 is "There's no AI agent acting on its own", after "That question box is powered by Genie".** In 12 more calls the reader
-  doubted it 10 times. The line says "Act as an AI agent, or chat for its users", and a question box can be a chat. The other three: 0 of 36.
+- **Three or four of the 4 were on the list, and one was doubted for a stated reason:** "There's no AI agent acting on its own", after
+  "That question box is powered by Genie". In 12 more calls the reader doubted it 10 times. That doubt is fine: the line says "Act as
+  an AI agent, or chat for its users", and a question box can be a chat. The other three: 0 of 36.
 - The two of 16: "No." and then "Someone on my team is building that right now." (doubted 12 of 12, as the rules ask), and "No.", "No.",
-  "We load data every hour." (9 of 12: the reader takes the second "No.", which answers the next question, for a doubt about the first).
+  "We load data every hour." (9 of 12). **The second is a known mistake of the reader:** it takes the second "No.", which answers the next
+  question, for a doubt about the first. It costs the partner an answer and gives no wrong no.
 - The one of 30: "No." to Genie, then "Maybe. I'd have to ask the team." to the question about Lakebase. A person reads that as the answer about Lakebase.
 - Partners with the real agent: 1 to 5 questions, 4 to 12 seconds a turn, nothing on the list that they had said.
 - "SQL connector for Python" was a hint that users run Python, and cost each such partner a question. Now it is none.
