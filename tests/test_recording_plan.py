@@ -15,6 +15,7 @@ import pytest
 
 from codaf.validation import recording_plan
 from codaf.validation.checklist import CHECKLIST_DIR, Checklist, load_checklist
+from codaf.validation.file_checks import MAX_DEMO_SECONDS
 from codaf.validation.recording_plan import FILM_DIR, Line, Part, Plan, build, faults, load_film
 
 DAY = date(2026, 12, 29)
@@ -246,6 +247,20 @@ def test_any_mix_of_answers_passes_the_check_and_fits(ref: str) -> None:
         still = sum(len(q.lines) for q in plan.not_clear) * recording_plan.SECONDS_A_LINE
         assert plan.seconds + still <= 900, facts
         assert all(p.seconds <= 180 for p in plan.parts), facts
+
+
+def test_the_whole_setup_has_a_minute_and_the_longest_script_keeps_one_in_reserve() -> None:
+    """The setup is seen in the lines beside it too, so it needs no more than 30 seconds of its own.
+    Without a line beside it, it would."""
+    for ref in REFS:
+        checklist = _checklist(ref)
+        needs = {q for i in checklist.items if i.id.endswith(".guided_setup")
+                 for q in i.applies_when}
+        least = _plan(checklist, _all(checklist, False) | dict.fromkeys(needs, True))
+        for part in least.parts:
+            if any(x.item_id.endswith(".guided_setup") for x in part.lines):
+                assert part.seconds >= 60, ref
+        assert _plan(checklist, _all(checklist, True)).seconds <= MAX_DEMO_SECONDS - 60, ref
 
 
 # -- the check --

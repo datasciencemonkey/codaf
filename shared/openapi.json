@@ -3670,6 +3670,77 @@
         }
       }
     },
+    "/api/validations/{validation_id}/recording-plan": {
+      "get": {
+        "tags": [
+          "validations"
+        ],
+        "parameters": [
+          {
+            "name": "validation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,128}$",
+              "title": "Validation Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingPlanView"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/validations/settings": {
       "get": {
         "tags": [
@@ -12220,6 +12291,251 @@
           "answer"
         ],
         "title": "QuestionAnswerBody"
+      },
+      "RecordingLineView": {
+        "properties": {
+          "item_id": {
+            "type": "string",
+            "title": "Item Id"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "page": {
+            "type": "string",
+            "title": "Page",
+            "description": "Its page in the public partner framework"
+          },
+          "must": {
+            "type": "boolean",
+            "title": "Must",
+            "description": "A must-have. False: good to have"
+          },
+          "proof": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "repo",
+                "log",
+                "demo",
+                "diagram",
+                "document"
+              ]
+            },
+            "type": "array",
+            "title": "Proof",
+            "description": "On a line of elsewhere: what can show it. Empty on all others"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "item_id",
+          "text",
+          "page",
+          "must",
+          "proof"
+        ],
+        "title": "RecordingLineView",
+        "description": "One thing to show. The words are the app's own."
+      },
+      "RecordingOpenView": {
+        "properties": {
+          "fact_id": {
+            "type": "string",
+            "title": "Fact Id"
+          },
+          "when": {
+            "type": "string",
+            "title": "When",
+            "description": "How its lines begin, such as: If it uses Lakebase"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/RecordingLineView"
+            },
+            "type": "array",
+            "title": "Lines"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "fact_id",
+          "when",
+          "lines"
+        ],
+        "title": "RecordingOpenView",
+        "description": "A question without an answer, and what to film if it is a yes."
+      },
+      "RecordingPartView": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "seconds": {
+            "type": "integer",
+            "title": "Seconds",
+            "description": "About how long it takes"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/RecordingLineView"
+            },
+            "type": "array",
+            "title": "Lines"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title",
+          "seconds",
+          "lines"
+        ],
+        "title": "RecordingPartView",
+        "description": "One clip of the demo script."
+      },
+      "RecordingPlanView": {
+        "properties": {
+          "plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordingScriptView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null with full_checklist false: the partner type is not confirmed yet"
+          },
+          "full_checklist": {
+            "type": "boolean",
+            "title": "Full Checklist",
+            "description": "True: a script was made that cannot be trusted, or none could be made. Show the full checklist in its place"
+          },
+          "changed": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Changed",
+            "description": "One sentence on what made this plan another one than the plan before it"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "plan",
+          "full_checklist",
+          "changed"
+        ],
+        "title": "RecordingPlanView",
+        "description": "The partner's demo script (#568). It is made on each read, from accepted answers only."
+      },
+      "RecordingScriptView": {
+        "properties": {
+          "number": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Number",
+            "description": "Goes up with each changed answer or partner type. Null: the answers are from before plans had numbers"
+          },
+          "made_on": {
+            "type": "string",
+            "title": "Made On",
+            "description": "The day of the newest changed answer, as 2026-12-29"
+          },
+          "seconds": {
+            "type": "integer",
+            "title": "Seconds",
+            "description": "Of all parts. Never more than 15 minutes"
+          },
+          "whole": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordingLineView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What all clips together show"
+          },
+          "parts": {
+            "items": {
+              "$ref": "#/components/schemas/RecordingPartView"
+            },
+            "type": "array",
+            "title": "Parts",
+            "description": "In the order to record them"
+          },
+          "elsewhere": {
+            "items": {
+              "$ref": "#/components/schemas/RecordingLineView"
+            },
+            "type": "array",
+            "title": "Elsewhere",
+            "description": "What no video shows"
+          },
+          "not_clear": {
+            "items": {
+              "$ref": "#/components/schemas/RecordingOpenView"
+            },
+            "type": "array",
+            "title": "Not Clear",
+            "description": "At most three, must-haves first"
+          },
+          "more_open": {
+            "type": "integer",
+            "title": "More Open",
+            "description": "How many more questions about the demo are open and not in not_clear"
+          },
+          "more_must": {
+            "type": "integer",
+            "title": "More Must",
+            "description": "How many must-haves wait for an answer and are in no line of not_clear"
+          },
+          "tip": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tip",
+            "description": "Untrusted: a line of advice that the agent wrote"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "number",
+          "made_on",
+          "seconds",
+          "whole",
+          "parts",
+          "elsewhere",
+          "not_clear",
+          "more_open",
+          "more_must",
+          "tip"
+        ],
+        "title": "RecordingScriptView"
       },
       "RefusedFileView": {
         "properties": {
