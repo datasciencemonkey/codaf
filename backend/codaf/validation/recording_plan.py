@@ -21,6 +21,8 @@ from codaf.validation.checklist import Checklist, Item, ProofSource, load_ref
 from codaf.validation.file_checks import MAX_DEMO_SECONDS
 
 FILM_DIR = Path(__file__).parent / "film"
+# Also for the whole setup. It is filmed once: the sign-in and the choice of a connector are seen in
+# it and have seconds of their own, so more for it would count the same minutes twice
 SECONDS_A_LINE = 30
 MOST_SECONDS_A_CLIP = 180  # 24 MB is about 3 minutes
 MOST_OPEN = 3
@@ -73,7 +75,7 @@ class Open:
 
 @dataclass(frozen=True, slots=True)
 class Plan:
-    number: int
+    number: int | None  # None: the answers are older than the numbers (``plan_number``)
     made_on: date
     whole: Line | None
     parts: tuple[Part, ...]
@@ -119,7 +121,8 @@ def _clips(title: str, lines: list[Line]) -> Iterator[Part]:
 
 
 def build(
-    checklist: Checklist, facts: Mapping[str, bool], *, number: int, made_on: date, tip: str | None
+    checklist: Checklist, facts: Mapping[str, bool], *, number: int | None, made_on: date,
+    tip: str | None,
 ) -> Plan:
     """The script from the answers. A question that is not in ``facts`` is open.
 
