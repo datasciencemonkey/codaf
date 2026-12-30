@@ -303,8 +303,7 @@ p.fp-val-basis > a.fp-link {
 }
 
 .fp-val-plan-title,
-.fp-val-plan-part,
-.fp-val-plan-new {
+.fp-val-plan-part {
   margin: 0;
   font-size: 15px;
   line-height: 24px;
@@ -314,8 +313,12 @@ p.fp-val-basis > a.fp-link {
 /* What made this plan another one stands above it, for as long as it is news */
 .fp-val-plan-new {
   max-width: 42em;
+  margin: 0;
   padding-left: var(--space-3);
   border-left: 2px solid var(--ink);
+  font-size: 15px;
+  line-height: 24px;
+  font-weight: 500;
   text-wrap: pretty;
 }
 

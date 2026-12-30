@@ -177,7 +177,7 @@ function Plan({ full, onFull, onCard }: Ways) {
         <h4 className="fp-val-plan-title">Record this{plan.parts.length > 0 && `: ${howMuch(plan)}`}</h4>
         <p className="fp-val-note">{planName(plan)}</p>
       </div>
-      {more && <div className="fp-val-row"><p className="fp-val-note" data-tone="warn">{more}</p>{toCard}</div>}
+      {more && <div className="fp-val-row"><p className="fp-val-note">{more}</p>{toCard}</div>}
       {plan.whole && <p className="fp-val-lede"><Line line={plan.whole} /></p>}
       {plan.parts.length > 0 && (
         <ol className="fp-val-plan-parts">
