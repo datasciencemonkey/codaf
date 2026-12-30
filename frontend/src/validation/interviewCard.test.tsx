@@ -351,9 +351,11 @@ describe("the press is for the card that was read", () => {
     expect(selection.toString()).toBe("Acme Sync");
   });
 
-  it("leaves somebody who types in the chat there, after a save, a refusal and the press", async () => {
-    const { api, v } = await filledIn();
-    await press("Change something");
+  it.each(["describe", "prove"])("leaves somebody who types in the chat there, after a save, a refusal and the press: %s", async (id) => {
+    const { api, v } = id === "describe" ? await filledIn() : open(id);
+    if (id === "prove") await press(/^Describe/);
+    await (id === "describe" ? press("Change something") : changeIt());
+    fireEvent.click(within(await screen.findByRole("radiogroup", { name: "Use Lakebase" })).getByRole("radio", { name: "Does it" }));
     const chat = document.body.appendChild(document.createElement("textarea"));
     onTestFinished(() => chat.remove());
     const during = async (name: string) => {
@@ -371,7 +373,7 @@ describe("the press is for the card that was read", () => {
     await during(ACCEPT);
     await screen.findByText(CHANGED);
     await during(ACCEPT);
-    await screen.findByRole("heading", { level: 3, name: /^Upload a recording/ });
+    await waitFor(() => expect(v.facts.uses_lakebase?.value).toBe(true));
     expect(api.fake.requests.filter((r) => r.endsWith("/confirm"))).toHaveLength(2);
   });
 
