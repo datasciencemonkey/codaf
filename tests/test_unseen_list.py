@@ -398,20 +398,19 @@ async def test_it_is_empty_until_the_demo_was_compared(partner: Partner) -> None
     await empty()  # no demo
     await partner.upload("demo", "a demo")
     await empty()  # not checked
-    await world.settle()
-    await empty()  # its moments are not confirmed, so it is not compared
-    await partner.confirm_moments()
-    await empty()  # not compared yet
     during: list[Any] = []
 
     async def look(item: str, read: str) -> None:
         during.append((await partner.view())["unseen"])
 
     world.during = look
-    await world.settle()
+    await world.settle()  # it is compared as soon as it was read (#567)
     world.during = None
     assert during and not any(during)
-    assert (await partner.view())["unseen"]
+    listed = (await partner.view())["unseen"]
+    assert listed
+    await partner.confirm_moments()
+    assert (await partner.view())["unseen"] == listed  # a yes to a moment asks for nothing
     # A paused look goes on by itself, and may see it
     await world.case.sql("UPDATE codaf.validation_work SET state = 'waiting', waiting_for = 'time',"
                          " error_code = 'http_503', due_at = NOW() + INTERVAL '5 minutes'"
