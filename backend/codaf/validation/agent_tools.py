@@ -3,7 +3,7 @@
 None can set a status, claim, approve, send, upload or remove: the only thing they reach besides
 ``agent_state.read_state`` (READ ONLY) and a public web page is ``ValidationRunner.kick``, which
 takes no content. The descriptions carry the rules, because the developer app's instructions do
-not name these tools.
+not name these tools. ``note_product``, which writes a draft, is in ``interview_tool.py``.
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ TOOLS = {
     ),
     "propose_validation": ToolWords(220, "Filling in a new validation…", "Suggesting a validation"),
     "lookup_guidance": ToolWords(230, "Reading Databricks' guidance…", "Reading guidance"),
+    "note_product": ToolWords(240, "Noting what you said…", "Noting what you said"),
 }
 _RULES = (
     " Only a Databricks partner engineer decides: never say passed, certified or verified by"

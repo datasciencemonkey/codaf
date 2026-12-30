@@ -24,7 +24,8 @@ Code: `interview.py` (`take`, `summary`, `next_question`, `with_doubts`), `inter
 ## What counts as a no
 Code: `interview_noes.py`, with the names of the things in `interview_words.NAMES`. **Every no stands on the list that the
 partner confirms, with their own words beside it, and only their press stores it.** So there is one kind of no and a cheap
-test for it, no grammar. An earlier version had a grammar of 320 lines: it left 171 of 200 plain noes open in text that
+test for it, no grammar. A no whose own words fail it can still count after the second
+reader read it: [`agent-talk-issue-568.md`](agent-talk-issue-568.md). An earlier version had a grammar of 320 lines: it left 171 of 200 plain noes open in text that
 it had never seen, and each review found new holes.
 - A sentence is cut into parts at commas and "and". A no is a part with one word of denial and the thing's narrow name, or
   the words of its line in the list. After its question "No" is enough.
@@ -45,16 +46,20 @@ and an older note is passed over without a word. In one call the newest words wi
 **The partner's own words win over the demo**, in every order. The demo fills an empty fact and an "I don't know", never a
 yes or no of theirs, and never a "not sure" from the card.
 
+**Every answer needs words about the thing, or it answers the question about it**, and one from the card changes only with words about
+the thing: [`agent-talk-issue-568.md`](agent-talk-issue-568.md).
+
 **Nothing else shows such a disagreement today:** the items of a "no" do not apply, so the comparison with the demo skips
 them. So `take` keeps the clip and time beside the partner's no, and its "does not" line has them (`file_id`, `at_s`). Store
 them with the answer, and show them on the list and in the package. A clip that is withdrawn later is not taken out here.
 
-**Call `take` in every turn, also without notes.** A no becomes "unclear" when the newest message names the thing in another
-way, or when the very next message has a word of correction, exception or doubt (`_DOUBT`: "sorry", "except", "though", "we do"),
-also if it has a no in it. A correction without such a word is missed: 16 of 40 in an unseen set ("we're building it right
-now"). 5 of 40 ordinary answers open the no without need. With all of `_SIGN` it would be 2 and 30. A
-wide hint alone ("OAuth") does not open it. "I don't know" alone answers the next question. A yes becomes "unclear" after a
-no with a doubt in it.
+**Whether a later message takes a no back is for the second reader.** `take` leaves it until then. When there was no second look,
+`taken_back` decides with fixed words: a message that names the thing in another way, or the very next one with a word of
+correction, exception or doubt (`_DOUBT`: "sorry", "except", "though", "we do"), also if it has a no in it. That misses a correction
+without such a word, 16 of 40 in an unseen set ("we're building it right now"), and opens a no without need after 5 of 40 ordinary
+answers. With all of `_SIGN` it would be 2 and 30. A wide hint alone ("OAuth") does not open it. "I don't know" alone answers the
+next question. After the second look, call `take` with `late=True` in every turn, also without notes: then a new name opens a no
+at once. A yes becomes "unclear" after a no with a doubt in it.
 
 ## Traps
 - **A wrong "no" takes a requirement away without a word, a wrong "yes" does not.** So a doubt leaves a point open.

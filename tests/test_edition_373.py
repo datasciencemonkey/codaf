@@ -60,11 +60,12 @@ TOOL_ORDER = (
     "list_factories", "list_sandboxes", "query_runs", "get_run", "invoke_mcp_tool",
     "draft_tickets", "render_surface", "genie_ask", "dispatch_run", "run_status",
     "read_evidence", "list_skills", "load_skill", "read_skill_files", "get_validation",
-    "continue_validation", "propose_validation", "lookup_guidance",
+    "continue_validation", "propose_validation", "lookup_guidance", "note_product",
 )
 # #380: in both apps, but the developer instructions stay as they are and do not name them
 OF_VALIDATIONS = {
     "get_validation", "continue_validation", "propose_validation", "lookup_guidance",
+    "note_product",
 }
 VALIDATION_TOOLS = {
     "render_surface", "genie_ask", "list_skills", "load_skill", "read_skill_files",
