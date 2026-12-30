@@ -13,7 +13,8 @@
   ``validation/package.py``, the one door to the outbox; only this module may import it.
 * ``GET .../package/content`` is the package that was sent, for the partner to hand over (#515).
 * ``POST .../claims`` is one yes to all that the app did not see (``unseen``, #567).
-* The interview has its own module, ``api/validation_interview.py`` (#568).
+* The interview has its own module, ``api/validation_interview.py`` (#568), and so has the
+  demo script, ``api/validation_recording_plan.py``.
 * ``POST .../questions`` takes what the partner copied in from Databricks after a send. It opens
   the next check, or adds to the open one. The app itself has no link to Databricks.
 * ``POST .../check`` creates work for everything that is not settled. A change that creates work,

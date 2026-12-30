@@ -1401,6 +1401,69 @@ class InterviewView(View):
     confirmed_at: str | None = Field(description="The last press. Null: there was none")
 
 
+class RecordingLineView(View):
+    """One thing to show. The words are the app's own."""
+
+    item_id: str
+    text: str
+    page: str = Field(description="Its page in the public partner framework")
+    must: bool = Field(description="A must-have. False: good to have")
+    proof: list[Literal["repo", "log", "demo", "diagram", "document"]] = Field(
+        description="On a line of elsewhere: what can show it. Empty on all others"
+    )
+
+
+class RecordingPartView(View):
+    """One clip of the demo script."""
+
+    title: str
+    seconds: int = Field(description="About how long it takes")
+    lines: list[RecordingLineView]
+
+
+class RecordingOpenView(View):
+    """A question without an answer, and what to film if it is a yes."""
+
+    fact_id: str
+    when: str = Field(description="How its lines begin, such as: If it uses Lakebase")
+    lines: list[RecordingLineView]
+
+
+class RecordingScriptView(View):
+    number: int | None = Field(
+        description="Goes up with each changed answer or partner type. Null: the answers are from"
+        " before plans had numbers"
+    )
+    made_on: str = Field(description="The day of the newest changed answer, as 2026-12-29")
+    seconds: int = Field(description="Of all parts. Never more than 15 minutes")
+    whole: RecordingLineView | None = Field(description="What all clips together show")
+    parts: list[RecordingPartView] = Field(description="In the order to record them")
+    elsewhere: list[RecordingLineView] = Field(description="What no video shows")
+    not_clear: list[RecordingOpenView] = Field(description="At most three, must-haves first")
+    more_open: int = Field(
+        description="How many more questions about the demo are open and not in not_clear"
+    )
+    more_must: int = Field(
+        description="How many must-haves wait for an answer and are in no line of not_clear"
+    )
+    tip: str | None = Field(description="Untrusted: a line of advice that the agent wrote")
+
+
+class RecordingPlanView(View):
+    """The partner's demo script (#568). It is made on each read, from accepted answers only."""
+
+    plan: RecordingScriptView | None = Field(
+        description="Null with full_checklist false: the partner type is not confirmed yet"
+    )
+    full_checklist: bool = Field(
+        description="True: a script was made that cannot be trusted, or none could be made. Show"
+        " the full checklist in its place"
+    )
+    changed: str | None = Field(
+        description="One sentence on what made this plan another one than the plan before it"
+    )
+
+
 class PointView(View):
     """An integration point: something the product does with Databricks."""
 
