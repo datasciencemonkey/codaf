@@ -305,9 +305,10 @@ def _in_full(
         "score_by_word": now.score.by_word,
         "items_with_evidence": f"{proven} of {counted}",
         "items_to_work_on": list(_items(now)),
+        # They all count, and none needs an answer (#567). So never "proposed", which asks for one
         "points_in_the_demo": {
-            state: sum(p["state"] == state for p in now.points)
-            for state in ("proposed", "confirmed")
+            said: sum(p["state"] == state for p in now.points)
+            for said, state in (("seen_and_need_no_answer", "proposed"), ("confirmed", "confirmed"))
         },
         "files": [
             {

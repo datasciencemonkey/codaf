@@ -220,8 +220,8 @@ async def test_a_no_that_the_evidence_is_about_is_marked(pool: Any) -> None:  # 
         " answers from Genie? The partner's reason: <Not in scope>. Evidence: Demo: <demo.mp4>, at"
         " 1:10 to 1:15, which speaks against it")
     assert said["Other demo points"] == (
-        "1 that the app's reader saw and the partner did not confirm, at 0:09 in <demo.mp4>."
-        " Listed below.")
+        "1 that the app saw and the partner left out or withdrew with the clip, at 0:09 in"
+        " <demo.mp4>. Listed below.")
     # Only looked for and not found is no evidence about it
     others = _unfolded(said[OTHERS])
     assert "Genie answers show where they came from" in others

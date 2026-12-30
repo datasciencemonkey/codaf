@@ -244,7 +244,7 @@ async def test_a_file_that_did_not_pass_its_check_is_never_opened(case: Case, st
     assert case.fake.tokens == set()  # nothing was asked of the volume or the model
 
 
-async def test_a_demo_is_compared_with_its_own_confirmed_points(case: Case) -> None:
+async def test_a_demo_is_compared_with_its_own_moments_but_for_those_left_out(case: Case) -> None:
     await case.open()
     fid, other = [
         await case.upload("demo", f"{n}.mp4", CLIP + b"\0\0\0\x08free" * n, checked=True)
@@ -259,7 +259,7 @@ async def test_a_demo_is_compared_with_its_own_confirmed_points(case: Case) -> N
     await case.work("match_evidence", SQL, file_id=fid)
     await case.run()
     (asked,) = case.fake.asked
-    assert [n for n in range(5) if f"Point {n}" in asked] == [0, 1]
+    assert [n for n in range(5) if f"Point {n}" in asked] == [0, 1, 3]
 
 
 async def test_points_that_cannot_be_stored_are_dropped(

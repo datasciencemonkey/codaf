@@ -387,11 +387,12 @@ async def test_from_a_demo_to_a_confirmed_track_each_event_creates_its_work(
     assert (len(second["title"]), second["detail"], len(second["evidence_text"])) == (
         200, "x" * 201, 500,
     )
+    assert await _live(db_conn, vid) == {}  # nobody said yet what it is
     await record.confirm_expectations(db_conn, vid, "Syncs tables", owner=OWNER)
-    await record.update_point(
-        db_conn, vid, first["point_id"], state="confirmed", title="Reads", owner=OWNER
-    )
-    assert await _live(db_conn, vid) == {}  # one point is still open
+    assert await _live(db_conn, vid) == {("propose_track", ""): []}  # no moment is answered (#567)
+    await _finish_work(db_conn)
+    await record.update_point(db_conn, vid, first["point_id"], state="confirmed", owner=OWNER)
+    assert await _live(db_conn, vid) == {}  # it changed no word
     await record.update_point(db_conn, vid, second["point_id"], state="dismissed", owner=OWNER)
     assert await _live(db_conn, vid) == {("propose_track", ""): []}
     await record.store_proposed_track(db_conn, vid, "connected_isv", "It connects")

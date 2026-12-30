@@ -5,8 +5,9 @@ agent get it through ``api/validations.py``, which adds what only ``package.py``
 may not import that one: it is the door out, and only the owner's request handler may open it.
 
 The partner gives three things: what they say, the demo and the diagram (#567). So the only steps
-are those, waits, confirming, the review and the send. Nothing asks for an item, an answer, code or
-logs, and what was not compared is a sentence at the review.
+are those, waits, the partner type, the review and the send. What the app saw in the demo is no
+step: it is compared at once, and the partner may correct it. Nothing asks for an item, an answer,
+code or logs, and what was not compared is a sentence at the review.
 """
 
 from __future__ import annotations
@@ -37,7 +38,6 @@ _STEPS: Final[dict[str, tuple[Literal["you", "app", "databricks"], str]]] = {
     ),
     "wait_for_files": ("app", "Your files are being checked."),
     "wait_for_demo": ("app", "Your demo is being read."),
-    "confirm_points": ("you", "Confirm what the demo shows, or correct it."),
     "confirm_track": ("you", "Confirm the partner type. It decides which checklist applies."),
     "wait_for_checks": ("app", "Your evidence is being compared with the checklist."),
     "check_again": (
@@ -116,6 +116,11 @@ _ANOTHER_NAME = (
     " product, remove it under Your files and upload the right one. If your product has another"
     " name there, just go on, and say so in your description."
 )
+# The same at the review, where Approve has to stay near on a phone (#512)
+_ANOTHER_NAME_SHORT = (
+    " The name of your product was not found in your recording. If it is the wrong recording,"
+    " remove it under Your files."
+)
 # Words that many product names have, so that they do not tell one product from another
 _ANY_PRODUCT = frozenset(
     "databricks the and for with app apps application data cloud connector connect integration"
@@ -128,8 +133,8 @@ def _not_named(now: Snapshot) -> bool:
     """Whether nothing read in a demo names the product or the partner.
 
     It is only ever a question: a product can be renamed or have two names, and a short clip need
-    not name it, so one clip that does is enough. Any telling word of either name counts. It is
-    asked once: the first answer about a moment of a clip that is still here is the answer to this.
+    not name it, so one clip that does is enough. Any telling word of either name counts. The first
+    answer about a moment of a clip that is still here is the answer to this.
     """
     read = [p for p in now.points
             if p.get("source") == "demo" and p.get("file_id") in now.basis.checked_files]
@@ -217,6 +222,8 @@ def _review(now: Snapshot) -> NextStepView:
     """The package, with a word about what the partner could still do. Nothing of it is needed."""
     step = _step("review_package")
     step.text += _not_compared(now) or _asked_otherwise(now)
+    if _not_named(now):
+        step.text += _ANOTHER_NAME_SHORT
     if any(q["answer"] is None for q in now.questions):
         step.text += " A question you copied in from Databricks has no answer yet."
     return step
@@ -313,15 +320,11 @@ def _stands(
     look = ("review", _step("review_package", words=_LOOK_FIRST)) if has_open_place(now) else None
     if package_approved:
         return look or ("send", _step("send_package"))
-    if any(p["state"] == "proposed" for p in now.points):
-        step = _step("confirm_points")
+    if "track_not_confirmed" in now.stops:
+        step = _step("confirm_track", words=_SUGGESTION_COMES if "propose_track" in busy else None)
         if _not_named(now):
             step.text += _ANOTHER_NAME
         return "show", step
-    if "track_not_confirmed" in now.stops:
-        return "show", _step(
-            "confirm_track", words=_SUGGESTION_COMES if "propose_track" in busy else None
-        )
     if rows := compared.being_read(now):
         return "review", _wait(now, rows)
     return look or ("review", _review(now))

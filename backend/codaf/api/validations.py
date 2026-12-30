@@ -76,6 +76,7 @@ from codaf.api.views import (
     PackageItemView,
     PackageLeftOutPointView,
     PackageManifestView,
+    PackageNotAnsweredPointView,
     PackageNotRealView,
     PackagePagesView,
     PackagePageView,
@@ -448,6 +449,9 @@ def _manifest_view(manifest: dict[str, Any]) -> PackageManifestView:
         ],
         left_out_points=[PackageLeftOutPointView(**p) for p in manifest["left_out_points"]]
         if "left_out_points" in manifest else None,
+        points_not_answered=[
+            PackageNotAnsweredPointView(**p) for p in manifest["points_not_answered"]
+        ] if "points_not_answered" in manifest else None,
         questions=[
             PackageQuestionView(**q) for q in manifest["questions_copied_by_partner"]
         ] if "questions_copied_by_partner" in manifest else None,

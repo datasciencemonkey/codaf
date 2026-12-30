@@ -188,7 +188,9 @@ async def test_a_new_check_asks_no_model_about_what_did_not_change(
     await record.remove_file(case.db, case.vid, clip["file_id"], owner=OWNER)
     left = [e for e in build_manifest(await case.now())[0]["earlier_contradictions"]
             if e["name"] == clip["name"]]
-    assert left and all((e["check"], e["why"]) == (1, "The file was removed.") for e in left)
+    # Its moments got other words after they were compared as the reader wrote them (#567)
+    assert {(e["check"], e["why"]) for e in left} == {
+        (1, "The file was removed."), (1, compared._REWORDED)}
     # Newer code is read
     monkeypatch.setattr("test_validation_order_w9._commit", lambda source: "e" * 40)
     await record.open_resubmit(case.db, case.vid, owner=OWNER)

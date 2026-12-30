@@ -279,11 +279,13 @@ async def _alert_on_changes(
 
 
 def _demo_to_come(now: record.Snapshot) -> bool:
-    """Whether the demo is still to be uploaded, or its points to be answered. The logs and the
-    code are looked at before that, and what they do not show the demo may (#531)."""
+    """Whether the demo is still to be uploaded, or compared. The logs and the code are looked at
+    before that, and what they do not show the demo may (#531). One that was read before #567 is
+    not compared by itself while the partner did not answer a moment of it."""
+    asked = {w["input"].get("file_id") for w in now.work if w["kind"] == "match_evidence"}
     return not any(
         f["state"] == "checked" and compared.source_of(f) == "demo" for f in now.files
-    ) or any(p["state"] == "proposed" for p in now.points)
+    ) or any(p["state"] == "proposed" and p["file_id"] not in asked for p in now.points)
 
 
 def _unsettled_items(now: record.Snapshot) -> set[str]:

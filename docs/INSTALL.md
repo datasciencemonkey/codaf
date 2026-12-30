@@ -120,10 +120,12 @@ it should follow it. The app's checklist covers the main public requirements, no
 your partner type at the start, and the app lists what to record before you make the demo.
 
 1. **Describe** what the integration should do, in your own words.
-2. **Upload** the demo and the diagram. The app checks each file, then reads the demo and lists what
-   it shows. You can play the recording at each of those moments before you confirm it.
-3. **Confirm your partner type.** The app then compares your files with the checklist, one item at a
-   time. A short demo takes a minute or two; more items and longer clips take longer.
+2. **Upload** the demo and the diagram. The app checks each file, then reads the demo and compares it
+   with the checklist. You do not have to confirm what it saw there. The package says of each such
+   moment that you did not say anything about it.
+3. **Confirm your partner type**, if you have not yet. The app needs it to know what to compare your
+   files with. It goes one item at a time: a short demo takes a minute or two; more items and longer
+   clips take longer.
 4. **Add more only if you want to.** The description, the demo and the diagram are enough. What
    you say about an item earns half its points, and another clip or file that shows it earns all.
    Your public code and your logs can raise the score too, and you do not need them. **Check again**

@@ -1650,6 +1650,15 @@ class PackageLeftOutPointView(View):
     start_s: float | None
 
 
+class PackageNotAnsweredPointView(View):
+    """What the reader saw in a demo of this package, and the partner said nothing about. It stops
+    nothing, and is never the partner's word."""
+
+    read_as: str = Field(description="Untrusted: what the reader wrote")
+    file_id: str
+    start_s: float | None
+
+
 class PackageFactView(View):
     fact_id: str
     value: bool
@@ -1788,6 +1797,10 @@ class PackageManifestView(View):
     points: list[PackagePointView]
     left_out_points: list[PackageLeftOutPointView] | None = Field(
         description="Null: a package from before it said so"
+    )
+    points_not_answered: list[PackageNotAnsweredPointView] | None = Field(
+        description="Seen by the app, and the partner did not say anything about them. Null: there"
+        " are none, or a package from before it said so"
     )
     questions: list[PackageQuestionView] | None = Field(
         description="Questions from Databricks, as the partner copied them in. Null: there are none"

@@ -10874,6 +10874,21 @@
             "title": "Left Out Points",
             "description": "Null: a package from before it said so"
           },
+          "points_not_answered": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PackageNotAnsweredPointView"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Points Not Answered",
+            "description": "Seen by the app, and the partner did not say anything about them. Null: there are none, or a package from before it said so"
+          },
           "questions": {
             "anyOf": [
               {
@@ -10967,6 +10982,7 @@
           "earlier_contradictions",
           "points",
           "left_out_points",
+          "points_not_answered",
           "questions",
           "not_real",
           "facts",
@@ -11003,6 +11019,39 @@
           "end_s"
         ],
         "title": "PackageMomentView"
+      },
+      "PackageNotAnsweredPointView": {
+        "properties": {
+          "read_as": {
+            "type": "string",
+            "title": "Read As",
+            "description": "Untrusted: what the reader wrote"
+          },
+          "file_id": {
+            "type": "string",
+            "title": "File Id"
+          },
+          "start_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start S"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "read_as",
+          "file_id",
+          "start_s"
+        ],
+        "title": "PackageNotAnsweredPointView",
+        "description": "What the reader saw in a demo of this package, and the partner said nothing about. It stops\nnothing, and is never the partner's word."
       },
       "PackageNotRealView": {
         "properties": {

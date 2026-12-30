@@ -58,7 +58,7 @@ Said = Callable[[str, str], str]
 
 STEPS = {
     "describe_expectations", "upload_demo", "upload_diagram", "wait_for_files", "wait_for_demo",
-    "confirm_points", "confirm_track", "wait_for_checks", "check_again", "review_package",
+    "confirm_track", "wait_for_checks", "check_again", "review_package",
     "send_package", "wait_for_databricks",
 }
 
@@ -125,7 +125,7 @@ class World:
             return changed
 
         monkeypatch.setattr(record, "set_source", named)
-        moments = compared.confirmed_moments
+        moments = compared.moments_that_count
 
         def of_the_clip(now: record.Snapshot, file_id: str | None = None) -> Any:
             """One without a clip (by hand, or of a clip that is gone) is asked with, but it is no
@@ -133,7 +133,7 @@ class World:
             own = [p for p in now.points if file_id is None or p["file_id"] == file_id]
             return moments(dataclasses.replace(now, points=own), file_id)
 
-        monkeypatch.setattr(compared, "confirmed_moments", of_the_clip)
+        monkeypatch.setattr(compared, "moments_that_count", of_the_clip)
         monkeypatch.setattr(handlers._Handlers, "_open", opened)
         monkeypatch.setattr(demo, "read_points", points)
         monkeypatch.setattr(demo, "propose_track", track)
@@ -249,7 +249,7 @@ class World:
                 what = self.names[f["volume_path"]]
                 read.append((source, f["file_id"], _watched(what, [
                     p["detail"] or p["title"] for p in now.points
-                    if p["state"] == "confirmed" and p["file_id"] == f["file_id"]
+                    if p["state"] != "dismissed" and p["file_id"] == f["file_id"]
                 ]) if source == "demo" else what, None))
         if now.cycle["repo"]:
             commit = _commit(now.cycle["repo"])
@@ -335,9 +335,6 @@ class World:
             assert view.check_note is None and now.is_open, said
             assert would is None and state & {"waiting", "ready", "running"} or would, said
         there = {
-            # The page asks about these only (#532)
-            "confirm_points": any(p.state == "proposed" and p.source == "demo"
-                                  and not p.clip_withdrawn for p in view.points),
             "review_package": view.can_send, "send_package": view.can_send,
         }
         assert there.get(step.code, True), said
@@ -878,7 +875,8 @@ async def test_a_moment_changed_back_during_one_comparison_is_compared_as_it_is(
     without = dataclasses.replace(
         now, observations=[o for o in now.observations if o is not back[-1]])
     assert next(iter(reads)) not in compared.compared(without, "demo", point["file_id"])
-    assert len([w for w in (await case.now()).work if w["kind"] == "match_evidence"]) == 1
+    # One for the moment as it was read, and this one
+    assert len([w for w in (await case.now()).work if w["kind"] == "match_evidence"]) == 2
 
 
 async def test_a_changed_question_makes_check_ask_again(
@@ -1275,10 +1273,13 @@ async def test_any_order_ends_like_comparing_everything_at_once(
             for _ in range(2):  # a demo that could not be read is read first
                 await record.request_check(case.db, case.vid, owner=OWNER)
                 await world.settle()
-                await world.confirm_points()
-                await world.settle()
             now = await world.check()
             before = world.calls
+            # The moments that are still open count already: a yes to them asks nobody (#567)
+            done["open at the end"] += any(p["state"] == "proposed" for p in now.points)
+            await world.confirm_points()
+            await world.settle()
+            assert world.calls == before
             # Check also asked again what was answered before the words changed
             due = {r.item.id for r in now.results if r.status != "not_applicable"}
             newest = {(o["item_id"], o["subject"]): o["evidence"]["words"]
@@ -1304,7 +1305,7 @@ async def test_any_order_ends_like_comparing_everything_at_once(
             assert world.calls == before
         except AssertionError as error:
             raise AssertionError(f"seed {seed}: {did}\n{error}") from error
-    assert len(done) == 36 and min(done.values()) >= 1, done  # each change, at both times
+    assert len(done) == 37 and min(done.values()) >= 1, done  # each change, at both times
 
 
 async def test_no_order_clears_a_finding_by_uploading_the_same_bytes_again(

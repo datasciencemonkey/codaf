@@ -423,8 +423,13 @@ def build_manifest(
     evidence, claims = _evidence(snapshot)
     files = shareable_files(snapshot)
     included = {f["file_id"] for f in files}
+
+    def is_before(first: int) -> bool:
+        """Whether this is for the pages of a package that was approved before layout ``first``."""
+        return layout in readable.LAYOUTS and layout < first
+
     # Not in a package that was approved before there was a place for it on the page
-    in_the_demo = {} if layout in readable.LAYOUTS and layout < readable.FIRST_WITH_NO_AND_DEMO \
+    in_the_demo = {} if is_before(readable.FIRST_WITH_NO_AND_DEMO) \
         else interview_store.against_a_no(snapshot)
     # The clips that the confirmed points are from: also one that was withdrawn, or is not known
     spoken_for = {
@@ -451,8 +456,8 @@ def build_manifest(
         if checklist else None,
         # Before the partner's word earned points, the score was what is shown (#567). A package
         # that was approved then keeps that number, and so its hash
-        "score": snapshot.score.shown if layout in readable.LAYOUTS
-        and layout < readable.FIRST_WITH_WORD else snapshot.score.total,
+        "score": snapshot.score.shown if is_before(readable.FIRST_WITH_WORD)
+        else snapshot.score.total,
         # Of what the code says below: an earlier check's, if the newest could not be looked up
         "commit_sha": snapshot.basis.commit_sha,
         "expectations": validation["expectations"],
@@ -481,6 +486,13 @@ def build_manifest(
             if p["state"] == "dismissed" and p["source"] == "demo"
             and (p["file_id"] in included or record.clip_of(p) in spoken_for)
         ],
+        # What the reader saw and the partner did not answer (#567): never among their points. Left
+        # out when there is none, and in a package that was approved before there was a place for it
+        **({"points_not_answered": seen} if (seen := [
+            {"read_as": without_secrets(p["detail"] or p["title"]), "file_id": p["file_id"],
+             "start_s": p["start_s"]}
+            for p in snapshot.points if p["state"] == "proposed" and p["file_id"] in included
+        ]) and not is_before(readable.FIRST_WITH_NOT_ANSWERED) else {}),
         "facts": [
             {"id": fact_id, "value": f["value"], "reason": None if f["value"] else f["reason"],
              # Where the demo seems to show what the partner says no to (#568). Their answer
@@ -585,7 +597,7 @@ def as_approved(now: Snapshot, approved: dict[str, Any]) -> tuple[dict[str, Any]
 # Fields that are only there when they say something. One that comes or goes is another value
 _SOMETIMES: Final = {
     "questions_copied_by_partner", "from_check", "partner_says_not_real", "found_before_rewording",
-    "commit_sha"}
+    "commit_sha", "points_not_answered"}
 
 
 def _in_both(value: Any, other: Any) -> Any:
@@ -629,7 +641,7 @@ def changes(approved: dict[str, Any], manifest: dict[str, Any]) -> list[Row]:
     what looks like a token. The app knows more of them since, so an update did that (#510).
     """
     hidden = {
-        field for field in ("points", "left_out_points")
+        field for field in ("points", "left_out_points", "points_not_answered")
         if field in approved and approved[field] != manifest.get(field) == _hides(approved[field])
     }
     found = [

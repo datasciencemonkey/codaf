@@ -639,7 +639,7 @@ async def test_no_order_of_events_leads_to_a_step_without_its_press(
     assert unknown["renewal"], unknown
     assert min(bulk["confirm the rest"], bulk["take back"]) > 5, bulk
     assert {*steps} >= {
-        "upload_demo", "upload_diagram", "wait_for_checks", "confirm_points", "review_package",
+        "upload_demo", "upload_diagram", "wait_for_checks", "review_package",
         "wait_for_databricks",
     }, steps
 

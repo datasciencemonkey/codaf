@@ -85,7 +85,7 @@ async def test_an_upload_is_checked_and_read_and_check_starts_the_rest(
         return view if view["points"] and done and not busy else None
 
     view = await _until(read)
-    assert view["next_step"]["code"] == "confirm_points"
+    assert view["next_step"]["code"] == "confirm_track"
 
     seen: list[str] = []
 
@@ -98,8 +98,6 @@ async def test_an_upload_is_checked_and_read_and_check_starts_the_rest(
 
     monkeypatch.setattr(handlers.demo, "match", match)
     monkeypatch.setattr(handlers.diagram, "read_diagram", diagram)
-    point = view["points"][0]["point_id"]
-    await owner.ok("PUT", f"/points/{point}", {"state": "confirmed"})
     await owner.ok("PUT", "/track", {"track": "connected_isv"})
 
     async def proven() -> Any:

@@ -416,6 +416,9 @@ def _sent_from(shown: dict[str, Any]) -> dict[str, Any]:
     # Only a package that answers some has them (test_validation_questions_w13.py)
     asked = {} if shown["questions"] is None else {
         "questions_copied_by_partner": shown["questions"]}
+    # Only one with a point that the partner did not answer (#567)
+    if plain["points_not_answered"] is None:
+        del plain["points_not_answered"]
     if shown["not_real"] is not None:
         asked["partner_says_not_real"] = shown["not_real"]
     earlier = [{**renamed(e, check_number="check"),
@@ -456,8 +459,9 @@ async def test_the_package_shown_is_the_one_that_is_sent(owner: Owner) -> None:
     await record.propose_points(owner.pool, demo, [
         {"start_s": 1, "what": "Signs in", "evidence": "secret"},
         {"start_s": 2, "what": "Shows a name", "evidence": "secret"},
+        {"start_s": 3, "what": "Opens a menu", "evidence": "secret"},
     ])
-    first, second = [
+    first, second, _ = [
         p for p in (await owner.ok("GET", ""))["points"] if p["state"] == "proposed"
     ]
     assert (first["edited"], first["read_as"]) == (False, None)
@@ -470,7 +474,7 @@ async def test_the_package_shown_is_the_one_that_is_sent(owner: Owner) -> None:
     view = await owner.ok("PUT", f"/points/{second['point_id']}", {"state": "dismissed"})
     assert [(p["title"], p["edited"], p["read_as"]) for p in view["points"]] == [
         ("Uses OAuth", True, "Signs in"), ("Shows a name", False, "Shows a name"),
-        ("Reads a table", False, None),
+        ("Reads a table", False, None), ("Opens a menu", False, None),
     ]
 
     shown = (await owner.ok("GET", "/package"))["manifest"]
@@ -500,6 +504,8 @@ async def test_the_package_shown_is_the_one_that_is_sent(owner: Owner) -> None:
         {"title": None, "read_as": "Shows a name", "answered": True, "file_id": demo,
          "clip_withdrawn": False, "start_s": 2.0}
     ]
+    assert shown["points_not_answered"] == [
+        {"read_as": "Opens a menu", "file_id": demo, "start_s": 3.0}]
     items = {i["item_id"]: i for i in shown["items"]}
     assert items["connected.docs"]["claim"] == "We do"
     assert {i: r["status"] for i, r in items.items()} == {
