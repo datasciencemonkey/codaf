@@ -8,22 +8,18 @@ import { Panel } from "./parts";
 import { QuestionsPanel } from "./QuestionSet";
 import { focusField, useArrive } from "./unsaved";
 
-export type ListPart = "questions" | "copied";
-
 /**
  * Behind one quiet link (#567): the checklist with its questions, and code and logs. Nothing in it is needed to send, and no
- * step leads here. `asked`: something above it did, so that is where the reader goes.
+ * step leads here. `asked`: something above it did, so the reader goes to the copied questions. Each press counts.
  */
-export function FullChecklist({ open, onOpen, asked }: { open: boolean; onOpen(open: boolean): void; asked: { at: ListPart } | null }) {
+export function FullChecklist({ open, onOpen, asked }: { open: boolean; onOpen(open: boolean): void; asked: number }) {
   const { view } = usePage();
   const id = useId();
-  const questions = useRef<HTMLElement>(null);
   const copied = useRef<HTMLElement>(null);
   useEffect(() => {
     if (!asked) return;
-    const to = (asked.at === "copied" ? copied : questions).current;
-    to?.focus({ preventScroll: true });
-    to?.scrollIntoView?.({ block: "start" });
+    copied.current?.focus({ preventScroll: true });
+    copied.current?.scrollIntoView?.({ block: "start" });
   }, [asked]);
   // It is chosen for the partner type, so there is none before that
   if (view.items.length === 0) return null;
@@ -38,7 +34,7 @@ export function FullChecklist({ open, onOpen, asked }: { open: boolean; onOpen(o
           <>
             <CopiedPanel ref={copied} />
             <ChecklistPanel />
-            <QuestionsPanel ref={questions} />
+            <QuestionsPanel />
             <CodePanel />
             <Share />
           </>

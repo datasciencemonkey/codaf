@@ -1355,8 +1355,9 @@ async def claim_all(
             raise RecordError("draft_changed")
         day, demos = f"{datetime.now(UTC):%Y-%m-%d}", sorted(_demos(now))
         for item in items:
+            # No full stop: the package's pages set one after what the partner says
             says: tuple[str, Row] = ("supports", {
-                "words": f'Confirmed in the list after the demo, {day}: "{plain_words(item)}".',
+                "words": f'Confirmed in the list after the demo, {day}: "{plain_words(item)}"',
             }) if item.id in yes else ("unusable", {
                 "words": f"Left out of the list after the demo, {day}.", "demos": demos})
             await add_observation(

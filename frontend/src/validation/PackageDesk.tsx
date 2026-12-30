@@ -4,7 +4,6 @@ import { ApiError } from "../api/views";
 import { ALREADY_SENT, NOT_READY, type Fact, type PackageView } from "../api/validations";
 import { HoldButton } from "../components/HoldButton";
 import { ApprovalEnded, partsSince } from "./ApprovalEnded";
-import type { ListPart } from "./FullChecklist";
 import { NewCheck } from "./NewCheck";
 import { NoAnswer } from "./NoAnswer";
 import { changedBesides, changedParts, PackageContents, Stops, type Part } from "./PackageContents";
@@ -66,10 +65,10 @@ function usePackage() {
  * both name the hash of what is on screen, so nobody can send something they were not shown: another
  * tab may have changed and approved the package since, and this tab may not have heard of it.
  * `sent` is the package of this check once it went out: that stays true, whatever is read later.
- * `onShowMore` opens the full checklist, where a question is answered.
+ * `onShowMore` opens the full checklist, where a copied question is answered, and `onCard` the card of what the product does.
  * `onLate` hears that another one went out before this one: then there is nothing left to send here.
  */
-export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: PackageView | null; onShowMore(at: ListPart): void; onSent(sent: PackageView): void; onLate(error: ApiError): void }) {
+export function PackageDesk({ sent, onShowMore, onCard, onSent, onLate }: { sent: PackageView | null; onShowMore(): void; onCard(): void; onSent(sent: PackageView): void; onLate(error: ApiError): void }) {
   const { id, view, read, setOlder } = usePage();
   const { validations } = useApi();
   const latest = usePackage();
@@ -233,7 +232,7 @@ export function PackageDesk({ sent, onShowMore, onSent, onLate }: { sent: Packag
       {/* Sent already, and what was sent could not be read yet: all there is to do is to read it */}
       {late && <button type="button" className="fp-val-quiet fp-val-start" onClick={() => { latest.read(); read(); }}>Check again</button>}
       {!late && !stale && !approved && seen.length === 0 && <p className="fp-val-note">{LOOK}</p>}
-      {!late && !stale && !approved && <NoAnswer manifest={shown.manifest} assumed={open} onShowMore={onShowMore} />}
+      {!late && !stale && !approved && <NoAnswer manifest={shown.manifest} assumed={open} onShowMore={onShowMore} onCard={onCard} />}
       {!late && !stale && !approved && (
         <div className="fp-val-row fp-val-actions" ref={end} role="group" aria-label="Approve" tabIndex={-1}>
           <Go type="button" primary busy={approving.busy || adding} busyLabel={adding ? "Adding your answers" : "Approving"} disabled={!now?.can_send || stopped} onClick={approve}>Approve this package</Go>
