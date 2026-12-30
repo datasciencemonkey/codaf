@@ -123,6 +123,12 @@ async def test_the_partner_type_is_suggested_once_the_demo_is_read(
     await world.answer_all("proposed")
     await world.answer_all("confirmed")
     assert world.suggested == 1
+    # Nor is the same demo once more
+    (clip,) = [f["file_id"] for f in (await case.now()).files if f["kind"] == "demo"]
+    await record.remove_file(case.db, case.vid, clip, owner=OWNER)
+    await world.upload("demo", "clip", "again")
+    await world.settle()
+    assert (world.suggested, world.reads) == (1, 1)
     await world.answer_point(1, title="Writes")
     assert world.suggested == 2
     await record.confirm_track(case.db, case.vid, "delta_sharing", owner=OWNER)
@@ -193,6 +199,21 @@ async def test_the_same_demo_twice_is_compared_once(world: Seen) -> None:
     await world.settle()
     now = await world.check()
     assert world.asked == asked and {p["state"] for p in now.points} == {"proposed"}
+    await world.answer_all("confirmed")
+    assert world.asked == asked
+
+
+async def test_confirming_in_a_new_check_asks_no_other_reader(
+    world: Seen, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """That check has the answers and no comparison of its own, and the app was updated since."""
+    await world.upload("demo", "clip")
+    await world.settle()
+    asked = world.asked
+    monkeypatch.setattr(compared, "READER_VERSION", 99)
+    await record.open_resubmit(world.case.db, world.case.vid, owner=OWNER)
+    await world.settle()
+    assert not [w for w in (await world.case.now()).work if w["kind"] == "match_evidence"]
     await world.answer_all("confirmed")
     assert world.asked == asked
 
@@ -340,6 +361,22 @@ async def test_it_is_never_shown_as_the_partners_word(world: Seen) -> None:
     assert "points_not_answered" not in package.build_manifest(await world.case.now())[0]
     assert _manifest_view(package.build_manifest(
         await world.case.now())[0]).points_not_answered is None
+
+
+async def test_an_answer_after_the_approval_is_named_as_the_partners_change(world: Seen) -> None:
+    await world.upload("demo", "clip")
+    await world.settle()
+    approved, _ = package.build_manifest(await world.case.now())
+    await world.answer_all("confirmed")
+    now, _ = package.build_manifest(await world.case.now())
+    changed = {c["field"]: c["by_update"] for c in package.changes(approved, now)}
+    assert changed == {"points": False, "points_not_answered": False}
+    # Words that the app hides since then are no change by the partner (#510)
+    token = f"Types {SECRETS['databricks_pat']} there"
+    seen = [{**approved["points_not_answered"][0], "read_as": token}]
+    hidden = {**approved, "points_not_answered": package._hides(seen)}
+    assert package.changes({**approved, "points_not_answered": seen}, hidden) == [
+        {"field": "points_not_answered", "hides_secret": True, "by_update": True}]
 
 
 async def test_a_withdrawn_clip_has_no_unanswered_moments(world: Seen) -> None:
