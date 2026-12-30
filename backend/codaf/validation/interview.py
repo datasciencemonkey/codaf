@@ -29,6 +29,7 @@ from codaf.validation.interview_words import (
     FOLLOWS_YES,
     LIST_GROUPS,
     LIST_WORDS,
+    NAMES,
     ONE_OF,
     SHOWN,
     SWITCHED_OFF,
@@ -36,6 +37,7 @@ from codaf.validation.interview_words import (
     hint_in,
     hints_at,
     no_or_unknown,
+    only_thanks,
     plain,
     says_no,
 )
@@ -71,10 +73,12 @@ class Draft:
     # The agent's text, or the partner's after an edit. Never a source for a quote: see ``Talk``
     description: str | None = None
     track: str | None = None
-    track_quote: str | None = None
     user_agent: str | None = None
     tip: str | None = None
     answers: Mapping[str, Answer] = field(default_factory=dict)
+    # "track" and "user_agent" while they are only the agent's. The partner's own are not changed by
+    # the talk: what they saved on the card, or accepted
+    suggested: tuple[str, ...] = ()
     # Asked, or "not clear yet", but never on the list. The words, or "" when there are none
     hints: Mapping[str, str] = field(default_factory=dict)
 
@@ -247,19 +251,25 @@ def _find(given: Given, places: Sequence[_Place], points: Sequence[Row]) -> _Fou
 
 
 def _why_not(
-    given: Given, found: _Found | None, places: Sequence[_Place], *, late: bool
+    given: Given, found: _Found | None, places: Sequence[_Place], *, chosen: bool, late: bool
 ) -> str | None:
     """The code of ``Refused``, "waits" for a no that the second reader has to read first, or None:
-    it counts."""
+    it counts. ``chosen``: they answered it on the card before."""
     fact = given.fact_id
     if fact not in LIST_WORDS:
         return "unknown"
     # What a demo does not show can still be there
     if found is None or (found.place.source == "demo" and given.value != "yes"):
         return "not_said"
+    asked = fact in found.place.answers and not only_thanks(found.place.text)
+    # Each answer is about the thing, or answers the question about it. A choice on the card is
+    # changed only by words about the thing: "Yes" can mean anything there. What the demo shows in
+    # other words is a yes of the demo's, which the card says, and never changes theirs
+    about = any(hints_at(fact, s) or NAMES[fact].search(s) for s in found.sentences)
+    if found.place.source != "demo" and not about and (chosen or not asked):
+        return "not_about_this"
     if given.value == "unsure":
         return None
-    asked = fact in found.place.answers
     half = any(half_no(s, fact) for s in found.sentences)
     if given.value == "yes":
         if asked:
@@ -268,15 +278,14 @@ def _why_not(
     if is_no(fact, found.message, found.quoted, asked=asked):
         again = late and any(takes_back(fact, _message(p.text)) for p in places[:found.age])
         return "only_maybe" if again else None
-    about = asked or any(hints_at(fact, s) for s in found.sentences)
     # Its wording is not plain, and the partner reads that in the quote beside the line. What only
     # the rest of the message shows they could miss, so then it stays open
-    if about and not late and all(
+    if not late and all(
         says_no(" ".join(words)) and not is_no(fact, words, range(len(words)), asked=asked)
         for words in (found.sentences, [plain(given.quote)])
     ):
         return "waits"
-    return "only_maybe" if about and half else "not_about_this"
+    return "only_maybe" if half else "not_about_this"
 
 
 def _stands(answer: Answer | None) -> bool:
@@ -313,6 +322,7 @@ def take(
     places = _places(talk, turn_id)
     # What the partner already gave: only this turn's message changes it
     given_before = {f for f, a in answers.items() if a.source != "demo"}
+    chosen = {f for f, a in answers.items() if a.source in ("card", "stored")}
     newest = _message(places[0].text) if late else ()
     for fact, no in answers.items():
         if no.value == "no" and takes_back(fact, newest):
@@ -323,7 +333,8 @@ def take(
         found = _find(one, places, points)
         if found and found.place.source != "demo" and found.age and one.fact_id in given_before:
             continue  # the agent sent an old note again
-        judged.append((one, found, _why_not(one, found, places, late=late)))
+        judged.append((one, found, _why_not(
+            one, found, places, chosen=one.fact_id in chosen, late=late)))
     for one, found, code in sorted(judged, key=_weight):
         _merge(answers, hints, one, found, code, at)
     return replace(talk.draft, answers=answers, hints=hints), tuple(

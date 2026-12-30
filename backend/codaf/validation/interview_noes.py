@@ -49,7 +49,7 @@ _SIGN = re.compile(
     r"|preview|premium|enterprise|tier|edition|version|release|trial|paid|legacy|add-?ons?"
     r"|extras?|flags?|(?:enabl|disabl|activat|turn|switch|toggl)\w*"
     # A doubt, the words of others
-    r"|mean|meant|think|believe|guess|know|sure|check|probably|idea|yes|yeah|yep|says?|told"
+    r"|mean|meant|think|believe|guess|know(?:ledge)?|sure|check|probably|idea|yes|yeah|yep|says?|told"
     r"|(?<!i )(?<!we )said)\b"
     # "Customers asked for it"
     r"|\b(?:can|has|have|is|are)$|\.\."

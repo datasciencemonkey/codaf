@@ -65,7 +65,10 @@ _WHY: Final = {
     "not_said": "these words are not in their messages: copy them exactly, or leave it",
     "not_about_this": "these words are no plain answer to this question: leave it",
     "only_maybe": "their words have a doubt or an exception in them: it stays open",
-    "theirs": "the partner wrote or chose this themselves: only their newest message changes it",
+    "theirs": "the partner wrote, chose or accepted this on the page, and the talk does not change"
+    " it. If they now ask for another one, say that they can change it there, with \"Change"
+    " something\"",
+    "older": "a newer message of theirs says otherwise: only their newest message changes it",
     "no_user_agent": "this is no name and version of a product, such as Acme_Sync/1.2",
 }
 _CONNECTS, _WHO, _DATA = ONE_OF
@@ -266,7 +269,8 @@ def _given(args: Mapping[str, Any]) -> tuple[list[Given], list[dict[str, str]]]:
             given.append(Given(fact, value, _words(one.get("quote")),
                                point if isinstance(point, str) and point else None))
         else:
-            refused.append(_refusal(clip(str(fact), 40), "unknown"))
+            # Not its text: it can be a token
+            refused.append(_refusal("one of the answers", "unknown"))
     return given, refused
 
 
@@ -276,17 +280,18 @@ def _refusal(what: str, code: str) -> dict[str, str]:
 
 def _type_and_agent(
     talk: Talk, args: Mapping[str, Any]
-) -> tuple[dict[str, str], list[dict[str, str]]]:
-    """The two fields that need the partner's words. What they chose before, here or on the card,
-    changes only with words from their newest message."""
-    fields: dict[str, str] = {}
+) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    """The type is the agent's conclusion from their words, and the User-Agent stands in them. Both
+    are suggestions for the card. What the partner saved or accepted there stays."""
+    fields: dict[str, Any] = {}
     refused = []
+    suggested = set(talk.draft.suggested)
     newest = Talk(heard=talk.heard[-1:])
-    for name, before in (("partner_type", talk.draft.track), ("user_agent", talk.draft.user_agent)):
-        one = args.get(name)
+    for name, field in (("partner_type", "track"), ("user_agent", "user_agent")):
+        one, before = args.get(name), getattr(talk.draft, field)
         if not isinstance(one, dict) or not (value := _words(one.get("value"))):
             continue
-        code = None
+        quote, code = _words(one.get("quote")), None
         if name == "partner_type" and value not in TRACKS:
             code = "unknown"
         elif name == "user_agent":
@@ -296,18 +301,20 @@ def _type_and_agent(
                 code = "no_user_agent"
         if value == before:
             continue
-        quote = _words(one.get("quote"))
-        if code is None and not were_said(talk, [quote])[0]:
+        if code is None and before and field not in suggested:
+            code = "theirs"
+        said = were_said(talk, [quote])[0] and (name == "partner_type" or re.search(
+            rf"(?<![\w.-]){re.escape(value)}(?![\w.-])", quote))
+        if code is None and not said:
             code = "not_said"
         if code is None and before and not were_said(newest, [quote])[0]:
-            code = "theirs"
+            code = "older"
         if code:
             refused.append(_refusal(name, code))
-        elif name == "partner_type":
-            fields |= {"track": value, "track_quote": quote}
         else:
-            fields["user_agent"] = value
-    return fields, refused
+            fields[field] = value
+            suggested.add(field)
+    return {**fields, "suggested": tuple(sorted(suggested))}, refused
 
 
 def _checklist_of(track: str | None, interview: Interview) -> Checklist | None:
@@ -499,7 +506,8 @@ def _properties() -> dict[str, Any]:
         },
         "partner_type": quoted(
             {"type": "string", "enum": list(TRACKS)},
-            "The type, as soon as their words make it clear. connected_isv: their own product"
+            "The type, as soon as their words make it clear, with the words that you conclude it"
+            " from. connected_isv: their own product"
             " connects to a customer's Databricks. built_on: it runs on Databricks. delta_sharing:"
             " they share data. mcpm: an MCP server for the Marketplace."),
         "user_agent": quoted(

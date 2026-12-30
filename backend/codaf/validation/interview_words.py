@@ -94,8 +94,9 @@ _HINTS: Mapping[str, re.Pattern[str]] = {
         "has_users": r"sign(?:s|ed|ing)?[ -](?:in|on)|log(?:s|ged|ging)?[ -]?(?:in|on)|logins?|sso"
         r"|oauth|u2m|per[ -]user|on behalf of|own (?:databricks )?(?:account|identity|login)s?",
         "runs_unattended": r"service (?:principal|account)s?|m2m|unattended|headless|schedul\w+"
-        r"|overnight|nightly|hourly|daily|weekly|every (?:[\w-]+ )?(?:second|minute|hour|day|night"
-        r"|morning|week|month)s?|(?:in the )?background|continuous(?:ly)?|automatic(?:ally)?|cron"
+        r"|overnight|nightly|hourly|daily|weekly"
+        r"|(?:every|each) (?:[\w-]+ )?(?:second|minute|hour|day|night|morning|week|month)s?"
+        r"|(?:in the )?background|continuous(?:ly)?|automatic(?:ally)?|cron"
         r"|(?:on|by) (?:its own|itself)|own account"
         r"|(?:with )?no (?:person|user|human|one)|nobody"
         r"|without (?:an?y? ?)?(?:person|people|user|users|human|one|anyone|anybody)",
@@ -244,19 +245,21 @@ _SAYS_NO = re.compile(
 _ONLY_MAYBE = re.compile(
     r"\b(?:except(?:ions?|ing)?|apart from|other than|unless|if|plan(?:s|ned|ning)?|future|soon"
     r"|later|roadmap|may|maybe|might|could|perhaps|possibly|probably|depends|optional(?:ly)?"
-    r"|unsure|not (?:sure|certain)|no idea|(?:do not|don't|dont|not) know|i (?:think|guess))\b"
+    r"|unsure|not (?:sure|certain)|no idea|(?:do not|don't|dont|not) know|i (?:think|guess)"
+    r"|(?:far as|that) i know|my knowledge)\b"
 )
 # A limit, which ``_ONLY_MAYBE`` does not have: a yes can have one
 _ONLY_THERE = re.compile(
     # "No, only metadata" names what it does do
     r"(?:^|[,;:.-] ?)(?:only|just)\b"
     r"|\b(?:(?:only|just) (?:for|in|on|by|with|when|during)|most(?:ly)?|usually|normally|generally"
-    r"|yet|but|however|until|currently|today|now|by default|believe)\b"
+    r"|but|however|until|by default|believe)\b"
 )
 _BARE_NO = re.compile(
     r"(?:no|nope|nah|never|not at all|not really)"
     r"(?:,? (?:we|it|they) (?:[a-z]+n't|do not|does not))?"
 )
+_THANKS = re.compile(r"(?:(?:thanks|thank you|okay|ok|great|perfect|cool|nice)\b[ ,.!]*)+")
 _DO_NOT_KNOW = re.compile(r"\b(?:(?:do not|don't|dont) know|not (?:sure|certain)|no idea|unsure)\b")
 _MARKS = str.maketrans("‘’‚‛′`´“”„‟″«»‐‑‒–—−", "'''''''\"\"\"\"\"\"\"------")
 
@@ -291,8 +294,14 @@ def no_or_unknown(sentence: str) -> bool:
     return bool(_BARE_NO.fullmatch(text) or _DO_NOT_KNOW.search(text))
 
 
+def only_thanks(text: str) -> bool:
+    """ "Ok thanks": it answers nothing. "Great" alone can be a yes. ``text`` is from ``plain``."""
+    return "thank" in text and _THANKS.fullmatch(text) is not None
+
+
 def says_no(sentence: str) -> bool:
-    """It has a word of denial, and none of an exception, a limit or a doubt. Whether it is a no
+    """It has a word of denial, and none of an exception, a limit or a doubt. "Not now" is a no: the
+    question is what the product does today. "Not sure" is none. Whether it is a no
     to this thing is for the second reader."""
     text = plain(sentence)
     return bool(_SAYS_NO.search(text)) and not (
