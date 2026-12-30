@@ -153,7 +153,7 @@ async def test_what_still_stands_on_the_list(name: str) -> None:
 
 @pytest.mark.parametrize(("name", "listed", "left"), [
     ("corrections_2", 30, 0), ("unseen_1_corrections", 39, 37), ("reviewer_corrections", 53, 18),
-    ("practice_noes", 16, 16), ("unseen_1_noes", 39, 38), ("reviewer_noes", 53, 49),
+    ("practice_noes", 15, 15), ("unseen_1_noes", 39, 38), ("reviewer_noes", 53, 49),
 ])
 def test_without_a_second_look_the_fixed_words_decide(name: str, listed: int, left: int) -> None:
     """``left``: as many as when ``take`` opened a no in each turn, before there was a reader."""
