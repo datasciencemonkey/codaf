@@ -387,6 +387,16 @@ async def test_a_withdrawn_clip_has_no_unanswered_moments(world: Seen) -> None:
     assert "points_not_answered" not in manifest and manifest["left_out_points"] == []
 
 
+async def test_only_moments_of_a_clip_in_the_package_are_named(world: Seen) -> None:
+    """Whatever the state of a moment is: its file has to be one that is sent."""
+    await world.upload("demo", "clip")
+    await world.settle()
+    await world.case.sql("UPDATE codaf.validation_files SET state = 'removed'")
+    now = await world.case.now()
+    assert {p["state"] for p in now.points} == {"proposed"}
+    assert "points_not_answered" not in package.build_manifest(now)[0]
+
+
 async def test_a_moment_with_a_token_is_masked_and_still_stops_the_package(world: Seen) -> None:
     token = SECRETS["databricks_pat"]
     world.seen[1]["what"] = f"Types {token} there"
