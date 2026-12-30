@@ -84,8 +84,8 @@ describe("what the package shows", () => {
     const body = (name: string) => new RegExp(`\\ndef ${name}\\([\\s\\S]*?(?=\\n(?:def |async def |class |# ---))`).exec({ by_evidence: compared, listed: readable, _hashes: readable }[name] ?? builder)![0];
     const keys = [...["build_manifest", "_withdrawn", "_item_of", "_earlier_contradictions", "moment_times", "by_evidence", "listed", "_hashes"].map(body).join("\n").matchAll(/"(\w+)": |manifest\["(\w+)"\] = /g)].map((m) => m[1] ?? m[2]);
     const evidence = [...body("_evidence").matchAll(/entry(?:\["(\w+)"\]| = \{([^}]*)\})/g)].flatMap((m) => (m[1] ? [m[1]] : [...m[2].matchAll(/"(\w+)":/g)].map((k) => k[1])));
-    // #465: the server writes this one before the page shows it. The screen's change takes this out
-    const next = new Set(["must_haves_not_met"]);
+    // #567: the server writes this one before the page shows it. The screen's change takes this out
+    const next = new Set(["points_not_answered"]);
     expect([...new Set([...keys, ...evidence])].filter((k) => !next.has(k)).sort()).toEqual(Object.keys(FIELDS).sort());
     const shown = textOf(manifest);
     for (const [field, text] of Object.entries(FIELDS)) expect(shown, field).toContain(text);
