@@ -46,6 +46,9 @@ and an older note is passed over without a word. In one call the newest words wi
 **The partner's own words win over the demo**, in every order. The demo fills an empty fact and an "I don't know", never a
 yes or no of theirs, and never a "not sure" from the card.
 
+**Every answer needs words about the thing, or it answers the question about it**, and one from the card changes only with words about
+the thing: [`agent-talk-issue-568.md`](agent-talk-issue-568.md).
+
 **Nothing else shows such a disagreement today:** the items of a "no" do not apply, so the comparison with the demo skips
 them. So `take` keeps the clip and time beside the partner's no, and its "does not" line has them (`file_id`, `at_s`). Store
 them with the answer, and show them on the list and in the package. A clip that is withdrawn later is not taken out here.
