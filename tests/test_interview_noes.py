@@ -22,13 +22,14 @@ UNSEEN = json.loads(
 
 
 def _is_no(fact: str, text: str, quote: str, asked: bool) -> bool:
+    """A no at once. One that waits for the second reader is none yet."""
     talk = Talk(
         Draft(partner_name="Acme", product_name="Acme Sync"),
         (Heard("t0", "Hello."), Heard("t1", text)), (Asked("t0", (fact,)),) if asked else ())
     draft, refused = take(talk, [Given(fact, "no", quote)], points=(), turn_id="t1", at="now")
     assert (fact in draft.answers) is not bool(refused)
     assert fact in {*draft.answers, *draft.hints}  # else it is open, and asked about
-    return fact in draft.answers
+    return fact in draft.answers and draft.answers[fact].value == "no"
 
 
 def test_most_plain_noes_are_kept_and_few_others() -> None:

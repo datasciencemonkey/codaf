@@ -74,6 +74,11 @@ together are 16 and 17 of 360, more than 4 in 100.
 | 16 plain noes used to write the rules, on the list | 15, 15 | **14, 14: the live test fails here** |
 | 4 noes from live talks, on the list | 0 | 4, **3** |
 
+- Two more sets, which the new rule was not written with (`tests/fixtures/interview_noes.json`), after a neutral first message: **0 of 200 traps on
+  the list** in two runs (75 waited), and 178 of 200 plain noes on it, none taken off (158 with the strict test alone, one run).
+- **The live test makes the reader look too strict.** Each of its talks begins with "Acme Sync is a product for finance teams", and many
+  plain noes then describe another product. The reader doubts those: 52 and 64 of 178, and none of 178 when the talk begins with "Hello.".
+  The same start takes the losses of 65 and 65 plain noes to 0. The older rules did the same. The table above has the Acme start.
 - Kind A, all of them: "We do not use Genie at this point in time", "... for the time being", "... so far", "... strictly speaking", "We don't really
   use Genie", "Technically we don't use Genie", "I'd say we don't use Genie", "We don't stage files at the moment", "We don't start
   jobs, typically".
