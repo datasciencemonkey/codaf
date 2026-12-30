@@ -90,10 +90,18 @@ async def test_a_validation_from_before_the_interview_has_one_too(
     page: Page, db_conn: Conn, track: str  # noqa: F811
 ) -> None:
     page.vid = await _older(db_conn, track, dict.fromkeys(DOES[track], True))
+    await db_conn.execute("UPDATE codaf.validations SET track_confirmed_at = '2026-03-01 12:00Z'"
+                          " WHERE track IS NOT NULL")
+    await db_conn.execute(
+        "UPDATE codaf.validation_facts SET answered_at = '2026-03-02 23:30-05'"
+        " WHERE fact_id = (SELECT MIN(fact_id) FROM codaf.validation_facts)")
+    await db_conn.execute(
+        "UPDATE codaf.validation_facts SET answered_at = '2026-02-01'"
+        " WHERE answered_at > '2026-04-01'")
     view = await _plan(page)
-    # Nobody counted it, so it has no number. It has the day of the newest answer
+    # Nobody counted it, so it has no number. It has the day (UTC) of the newest answer or the type
     assert view["plan"]["number"] is None and view["changed"] is None
-    assert view["plan"]["made_on"] == datetime.now(UTC).date().isoformat()
+    assert view["plan"]["made_on"] == ("2026-03-03" if DOES[track] else "2026-03-01")
     assert _filmed(view) and not view["full_checklist"]
 
 
@@ -109,6 +117,12 @@ async def test_the_yearly_check_and_a_sent_one_keep_the_script(
         "UPDATE codaf.validations SET next_check_at = NOW() - INTERVAL '1 day'")
     assert await record.open_renewal(db_conn, page.vid)
     assert await _plan(page) == before
+    # An answer in the new check counts, and not the one that was sent
+    await _answer(page, "is_bi", True)
+    view = await _plan(page)
+    assert "connected.bi.warehouse" in _filmed(view)
+    assert (view["plan"]["number"], view["changed"]) == (
+        1, "New plan: you said that it does show dashboards or reports (BI). Part 2 is new.")
 
 
 async def test_what_is_open_and_not_shown_is_counted(page: Page, db_conn: Conn) -> None:  # noqa: F811
