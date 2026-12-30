@@ -367,6 +367,9 @@ ORDINARY = [
     "gh" + "p_" + "1234567890abcdefghij1234example",
     "sk-" + "proj-1234567890abcdef1234567890-example",
     "github_" + "pat_" + "11ABCDEFG_your_token_here_2026",
+    "ey" + "JhbGciOiJSUzI1NiJ9.ey" + "JzdWIiOiJhY21lIn0." + "x" * 20,
+    "gh" + "p_" + "ReplaceThisToken2026example", "task-admin-v1b2c3-FY25Q3-final-list",
+    "gh" + "p_" + "0123456789ABCDEFhereYOUR", "sk-" + "ant-api03-key_0123456789ABCDEF_your",
     "gh" + "p_" + "ReplaceThisWithYourOwnToken2026",
     "risk-or-v1-2026-review-of-all-shared-tables",
     "disk-Q3b2X1-2026-Review-Of-All-Tables", "MKT" + "AK" + "IA" + "LPDAQFEVVHSLAKWKR",
@@ -420,6 +423,7 @@ REAL = {
     "databricks_pat": SECRETS["databricks_pat"], "aws_access_key": SECRETS["aws_access_key"],
     "github_token": "gh" + "p_" + "q7RtZ2mKx9" * 4,
     "github_fine_grained": "github_" + "pat_" + "11Aq7RtZ2mKx9WbN4cVd8E_" + "q7RtZ2mKx9" * 6,
+    "signed_token": SECRETS["signed_token"],
     "openai_or_anthropic_key": "sk-" + "ant-api03-" + "q7RtZ2mKx9_Wb-N4cVd8E" * 4,
 }
 
@@ -430,7 +434,8 @@ def test_a_placeholder_word_after_a_token_or_a_sample_before_it_hides_nothing(
 ) -> None:
     secret = REAL[first]
     for text in (
-        f"{secret}example", f"{secret}_redacted", f"{secret}-your-token", f"sk-your-key_{secret}",
+        f"{secret}example", f"{secret}_redacted", f"{secret}_{'x' * 20}", f"{secret}-your-token",
+        f"sk-your-key_{secret}", f"sk-{'1234567890' * 3}-example{secret}",
         f"sk-your-key-goes-right-here_{secret}", f"github_pat_your_token_goes_right_here_{secret}",
         f"ghp_{'abcdefghij' * 3}{secret}",
     ):
@@ -450,13 +455,21 @@ def test_two_secrets_in_a_row_are_both_removed_to_their_ends(first: str) -> None
                 assert not [p for p in parts if p in left], (second, between)
 
 
+def test_a_sample_word_after_a_key_of_small_letters_and_digits_hides_nothing() -> None:
+    key = "sk-" + "or-v1-" + hashlib.sha256(b"a").hexdigest()
+    assert file_checks.secret_in(f"{key}_example") == "openai_or_anthropic_key"
+
+
 def test_what_follows_a_token_after_a_dot_is_removed_only_as_far_as_it_can_belong_to_it() -> None:
     pat, gone = SECRETS["databricks_pat"], file_checks.TAKEN_OUT
     left = file_checks.without_secrets(pat + ".and.so.on" * 50)
     assert left is not None and left.startswith(gone) and left.count(".and.so.on") > 45
     big = ".".join(("ey" + "J" + "aB3" * 60, "ey" + "J" + "cD4" * 4000, "eF5" * 200))
-    for text in (f"{pat}_{big}", "_".join([big] * 5), f"{pat}/{big}={big}"):
-        assert file_checks.without_secrets(f"a {text} b") == f"a {gone} b"
+    for nth, text in enumerate((
+        f"{pat}_{big}", "_".join([big] * 5), f"{pat}/{big}={big}", f"{big}._{big}._{big}--{big}",
+    )):
+        same = file_checks.without_secrets(f"a {text} b") == f"a {gone} b"
+        assert same, nth  # not the texts: pytest would compare them for minutes
 
 
 def test_a_secret_inside_another_one_is_removed_with_all_of_it() -> None:

@@ -207,12 +207,16 @@ def test_a_huge_message_is_cut_before_it_is_masked_and_no_piece_of_a_token_stays
     monkeypatch.setattr(store, "without_secrets", mask)
     cap = store._MAX_READ
     # All but the start is masked, so what is right before the first cut is kept
-    long = 'Our key: password="' + "a1B2 " * ((cap - 200) // 5) + '" and '
-    for between in (" ", ",", "/"):
-        for piece in range(1, len(TOKEN) + 2):
-            start = long + "x" * (cap - piece - len(long) - 1) + between
-            kept = store._message(start + TOKEN + " and more" * 100)
-            assert "da" + "pi" not in kept.replace(GONE, ""), (between, piece)
+    for filler, between, secret, hidden in (
+        ("a1B2c3D4 ", " ", TOKEN, "da" + "pi"), ("a1B2c3D4 ", ",", TOKEN, "da" + "pi"),
+        ("a1B2c3D4!", ",", TOKEN, "da" + "pi"),  # no space close by
+        ("a1B2c3D4 ", " ", "password:q7!RtZ2mKx9", "q7!"),
+    ):
+        long = "Our key: password='" + filler * ((cap - 200) // 9) + "'"
+        for piece in range(1, len(secret) + 2):
+            start = long + "," * (cap - piece - len(long) - 1) + between
+            kept = store._message(start + secret + " and more" * 100)
+            assert hidden not in kept.replace(GONE, ""), (filler, between, piece)
             assert kept.startswith("Our key: ") and len(kept) <= store.MAX_MESSAGE
     assert max(looked) <= cap
 

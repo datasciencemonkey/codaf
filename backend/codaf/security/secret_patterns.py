@@ -17,7 +17,7 @@ import re
 _KINDS_OF_KEY = r"(?:ant|proj|svcacct|admin|None)-"
 # Of an OpenAI or Anthropic key, up to where the next one starts: a sample before it hides nothing
 _REST_OF_KEY = (
-    rf"(?:(?!sk-(?:{_KINDS_OF_KEY}|or-v1-))(?:[A-Za-z0-9]|[_-](?!sk-))){{23,}}[A-Za-z0-9_]"
+    rf"(?:(?!sk-(?:{_KINDS_OF_KEY}|or-v1-))(?:[A-Za-z0-9]|[_-](?!sk-))){{24,}}(?<!-)"
 )
 # After a word that ends in "sk", digits with letters between them in two places, once with a
 # capital and more: random text has that, FY25Q3, 2026-12-29T10 and v2 have not
