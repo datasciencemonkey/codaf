@@ -7,6 +7,7 @@ import { CheckAgain } from "./Item";
 import { usePage } from "./page";
 import { Go, Mark, Outcome } from "./parts";
 import { PackageDesk } from "./PackageDesk";
+import { SeenNote } from "./Points";
 import { UploadBox } from "./UploadBox";
 import { WhatToRecord } from "./WhatToRecord";
 import { AskAdmin, ComparisonBar } from "./Waits";
@@ -69,6 +70,7 @@ export function NextStepDesk({ onShowMore, onCard }: { onShowMore(): void; onCar
       </h3>
       <p className="fp-visually-hidden" role="status">{said}</p>
       {refused && <p className="fp-val-error">{refused}</p>}
+      <SeenNote />
       {/* Approving and sending are about one package: what was on screen stays there between them */}
       <Task key={packing ? `package:${view.cycle_number}` : key} step={step} onShowMore={onShowMore} onCard={onCard} sent={sent} onSent={setOut} onLate={(error) => setLate({ check: view.cycle_number, error })} />
       {late?.check === view.cycle_number && <Outcome error={late.error} />}

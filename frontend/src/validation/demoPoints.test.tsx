@@ -74,6 +74,15 @@ describe("what the app saw", () => {
     expect(rows()[1].textContent).toContain("You confirmed this.");
   });
 
+  it("is named in the next step, for whoever was asked to confirm it before", async () => {
+    const line = /^What the app saw in your demo is listed under Your demo\. You do not have to confirm it\.$/;
+    const { v } = await open("points", "validations");
+    expect(within(document.querySelector<HTMLElement>(".fp-val-desk")!).getByText(line)).toBeTruthy();
+    v.points.forEach((p) => { p.state = "confirmed"; });
+    await act(async () => void window.dispatchEvent(new Event("focus")));
+    await waitFor(() => expect(screen.queryByText(line)).toBeNull());
+  });
+
   it("says nothing false while there is nothing to list", async () => {
     await open("points", "validations", (v) => { v.points = []; });
     expect(panel().textContent).not.toMatch(/appears here|This is what the app saw/);
@@ -117,7 +126,7 @@ describe("what a change does is said before it", () => {
   const note = () => panel().querySelector(".fp-val-note")!.textContent!;
   it.each([
     ["nothing, before there is a checklist", "points", () => {}, /anything here\.$/],
-    ["the clip is compared again", "review", () => {}, /If you change or leave out what the app saw, it compares the clip again\.$/],
+    ["the clip is compared again", "review", () => {}, /If you change or leave out what the app saw, the clip is compared again\.$/],
     ["the approval ends", "review", (v: Stored) => { v.code = "send_package"; }, /Any change here ends your approval, and the app can compare the clip again\.$/],
     ["a comparison that is still to come starts", "review", (v: Stored) => {
       v.notCompared = [{ source: "demo", file_id: "demo1", item_ids: ["connected.uc.managed_tables"], why: "It was not looked at." }] as unknown as Stored["notCompared"];

@@ -925,6 +925,10 @@ select.fp-val-input {
   margin-top: var(--space-1);
 }
 
+.fp-val-reword {
+  margin: var(--space-3) 0;
+}
+
 .fp-val-point .fp-val-said + .fp-val-note {
   margin-top: var(--space-1);
 }

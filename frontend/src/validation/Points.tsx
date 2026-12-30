@@ -51,7 +51,7 @@ export function effectOf(view: ValidationView): string | null {
   if (view.track === null) return null;
   const demos = view.files.filter((f) => f.kind === "demo").map((f) => f.file_id);
   if (view.not_compared?.some((n) => n.file_id && demos.includes(n.file_id))) return "Any answer here can start the comparison of your clip.";
-  return "If you change or leave out what the app saw, it compares the clip again.";
+  return "If you change or leave out what the app saw, the clip is compared again.";
 }
 
 /** The offer to confirm all that was seen (#532), and the way back from it. It names the points it covers to the server, so one
@@ -85,7 +85,7 @@ function ConfirmAll({ waiting, editing }: { waiting: readonly Point[] | null; ed
             {left > 0 && ` It leaves out ${many(left)} that you are changing or that ${left === 1 ? "needs" : "need"} a look of ${left === 1 ? "its" : "their"} own.`}
           </p>
           <button type="button" className="fp-val-quiet" disabled={busy} onClick={() => say("confirmed", covered.map((p) => p.point_id))}>
-            {left > 0 ? `Confirm the other ${many(covered.length)}` : covered.length === 1 ? "Confirm this point" : `Confirm all ${many(covered.length)}`}
+            {left > 0 ? `Confirm the other ${covered.length === 1 ? "point" : many(covered.length)}` : covered.length === 1 ? "Confirm this point" : `Confirm all ${many(covered.length)}`}
           </button>
         </>
       )}
@@ -109,7 +109,7 @@ function Reword({ point, onDone }: { point: Point; onDone(): void }) {
   };
   return (
     <form
-      className="fp-val-form"
+      className="fp-val-form fp-val-reword"
       ref={box}
       onSubmit={(e) => {
         e.preventDefault();
@@ -171,9 +171,9 @@ function AddPoint({ file, now, onDone }: { file: ValidationFile | undefined; now
   );
 }
 
-/** `mark`: say that this one is confirmed, because others are not. `undo`: it was left out just now, and what it was before. */
-function PointRow({ point, onPlay, mark = false, editing = false, onEdit, undo, onOut, onBack }: {
-  point: Point; onPlay: (() => void) | null; mark?: boolean; editing?: boolean; onEdit?(open: boolean): void; undo?: Point["state"]; onOut?(): void; onBack?(): void;
+/** `full`: with what was on screen, which somebody who confirms it has to see. `mark`: say that this one is confirmed, because others are not. `undo`: it was left out just now, and what it was before. */
+function PointRow({ point, onPlay, full = false, mark = false, editing = false, onEdit, undo, onOut, onBack }: {
+  point: Point; onPlay: (() => void) | null; full?: boolean; mark?: boolean; editing?: boolean; onEdit?(open: boolean): void; undo?: Point["state"]; onOut?(): void; onBack?(): void;
 }) {
   const { id: validation, write, editable } = usePage();
   const { busy, error, run } = useDoing();
@@ -219,7 +219,7 @@ function PointRow({ point, onPlay, mark = false, editing = false, onEdit, undo, 
         <Said by={point.source === "partner" || point.edited ? "partner" : point.edited === null ? "either" : "agent"}>
           <p>{fullText(point)}</p>
           {besides(point) && <p className="fp-val-seen">{besides(point)}</p>}
-          {point.state === "proposed" && point.evidence_text && <p className="fp-val-seen">On screen: {point.evidence_text}</p>}
+          {full && point.state === "proposed" && point.evidence_text && <p className="fp-val-seen">On screen: {point.evidence_text}</p>}
         </Said>
         {point.edited && point.read_as && <Said by="agent"><p className="fp-val-seen">{point.read_as}</p></Said>}
         {mark && point.state === "confirmed" && <p className="fp-val-note">You confirmed this.</p>}
@@ -240,6 +240,13 @@ function PointRow({ point, onPlay, mark = false, editing = false, onEdit, undo, 
       </div>
     </li>
   );
+}
+
+/** In the step after the reading: the moments that waited for a yes before #567 are not forgotten, and ask for none. */
+export function SeenNote() {
+  const { view } = usePage();
+  if (view.next_step.code !== "confirm_track" || !view.points.some((p) => p.state === "proposed" && !p.clip_withdrawn)) return null;
+  return <p className="fp-val-note">What the app saw in your demo is listed under Your demo. You do not have to confirm it.</p>;
 }
 
 /** The demo with everything the app saw in it, answered or not (#567), and what the partner added. Nothing has to be done here. */
@@ -303,7 +310,7 @@ export function DemoPanel() {
       {shown.length > 0 && (
         <ul className="fp-val-points" aria-label="What your demo shows" ref={list}>
           {shown.map((p) => (
-            <PointRow key={p.point_id} point={p} onPlay={playOf(p)} mark={waiting.length > 0 && p.source === "demo" && !p.edited} undo={undoOf(p)}
+            <PointRow key={p.point_id} point={p} onPlay={playOf(p)} full={!short} mark={waiting.length > 0 && p.source === "demo" && !p.edited} undo={undoOf(p)}
               editing={editing.includes(p.point_id)}
               onEdit={(open) => setEditing((now) => [...now.filter((k) => k !== p.point_id), ...(open ? [p.point_id] : [])])}
               onOut={() => { setEditing((now) => now.filter((k) => k !== p.point_id)); setJustOut((now) => ({ ...now, [p.point_id]: p.state })); }}
