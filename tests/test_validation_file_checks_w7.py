@@ -436,7 +436,8 @@ def test_a_placeholder_word_after_a_token_or_a_sample_before_it_hides_nothing(
     for text in (
         f"{secret}example", f"{secret}_redacted", f"{secret}_{'x' * 20}", f"{secret}-your-token",
         f"sk-your-key_{secret}", f"sk-{'1234567890' * 3}-example{secret}",
-        f"sk-your-key-goes-right-here_{secret}", f"github_pat_your_token_goes_right_here_{secret}",
+        "sk-" + f"your-key-goes-right-here_{secret}",
+        "github_" + f"pat_your_token_goes_right_here_{secret}",
         f"ghp_{'abcdefghij' * 3}{secret}",
     ):
         assert file_checks.secret_in(text) is not None, text[:12]
