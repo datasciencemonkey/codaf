@@ -34,6 +34,10 @@ export type UnseenLine = NonNullable<ValidationView["unseen"]>[number];
 export type InterviewCard = Schemas["InterviewView"];
 export type InterviewLine = Schemas["InterviewLineView"];
 export type InterviewChoice = NonNullable<Schemas["InterviewCardBody"]["choices"]>[string];
+/** The partner's demo script (#568), made from what they accepted. No plan and no `full_checklist`: they accepted nothing yet. */
+export type RecordingPlan = Schemas["RecordingPlanView"];
+export type RecordingScript = Schemas["RecordingScriptView"];
+export type RecordingLine = Schemas["RecordingLineView"];
 export type NotCompared = NonNullable<ValidationView["not_compared"]>[number];
 export type Work = ValidationView["work"][number];
 export type Stop = ValidationView["stops"][number];
@@ -64,6 +68,7 @@ export interface ValidationsApi {
   saveInterview(id: string, body: Schemas["InterviewCardBody"]): Promise<InterviewCard>;
   /** The partner accepts the card with this digest: all of it is stored, or nothing (`card_changed`). The same press again changes nothing. */
   confirmInterview(id: string, body: Schemas["InterviewConfirmBody"]): Promise<ValidationView>;
+  getRecordingPlan(id: string): Promise<RecordingPlan>;
   /** A no needs a reason. */
   setFact(id: string, factId: string, value: boolean, reason?: string): Promise<ValidationView>;
   addPoint(id: string, body: Schemas["PointBody"]): Promise<ValidationView>;
@@ -187,6 +192,7 @@ export function createValidationsApi(http: Http, session: SessionApi): Validatio
     getInterview: (id) => read(at(id, "/interview")),
     saveInterview: (id, body) => write("PUT", at(id, "/interview"), body),
     confirmInterview: (id, body) => write("POST", at(id, "/interview/confirm"), body),
+    getRecordingPlan: (id) => read(at(id, "/recording-plan")),
     setFact: (id, factId, value, reason) => write("PUT", at(id, `/facts/${enc(factId)}`), { value, reason: reason ?? null }),
     addPoint: (id, body) => write("POST", at(id, "/points"), body),
     answerPoint: (id, pointId, body) => write("PUT", at(id, `/points/${enc(pointId)}`), body),

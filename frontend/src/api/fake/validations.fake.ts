@@ -2,6 +2,7 @@ import type { ChecklistItem, CopiedQuestion, Evidence, FileKind, Manifest, NextS
 import { sha256Bytes } from "./sha256.fake";
 import { CONNECTED_FACTS, CONNECTED_ITEMS, type FakeItem } from "./checklist.fake";
 import { confirmCard, factViews, interviewView, saveCard, type FakeCard } from "./interview.fake";
+import { numbered, planView, type FakePlan } from "./recordingPlan.fake";
 
 /**
  * The validation half of the fake backend (#379): what `api/validations.py`, `status.py` and the
@@ -67,6 +68,10 @@ export interface FakeValidation {
   seen?: SeenSecret[];
   /** The card of the interview, once the partner saved it (#568). */
   card?: FakeCard;
+  /** The number of the demo script and what made it another one. None for one that is older than the numbers (#568). */
+  plan?: FakePlan;
+  /** The server made a script that it does not trust. */
+  planFault?: boolean;
 }
 
 export interface ValidationsWorld {
@@ -650,6 +655,10 @@ export function validationRoutes(world: ValidationsWorld, changed: (id: string) 
       const v = world.list.find((x) => x.id === decodeURIComponent(m[1]));
       return v ? { status: 200, body: interviewView(v, hex) } : GONE;
     }],
+    ["GET", on("/recording-plan"), (m) => {
+      const v = world.list.find((x) => x.id === decodeURIComponent(m[1]));
+      return v ? { status: 200, body: planView(v, validationView(v).items) } : GONE;
+    }],
     // Also after a send: nothing counts before the press
     ["PUT", on("/interview"), (m, body) => {
       const v = world.list.find((x) => x.id === decodeURIComponent(m[1]));
@@ -662,7 +671,7 @@ export function validationRoutes(world: ValidationsWorld, changed: (id: string) 
       const v = world.list.find((x) => x.id === decodeURIComponent(m[1]));
       if (!v) return GONE;
       if (v.sentAt && body.new_check !== true) return refuse(409, "no_open_cycle", "A package of this check is already in your outbox. Start a new check to change anything.");
-      const refused = confirmCard(v, body.digest, hex);
+      const refused = numbered(v, () => confirmCard(v, body.digest, hex));
       if (refused) return refuse(...refused);
       if (v.sentAt) startAgain(v);
       changed(v.id);
@@ -672,7 +681,7 @@ export function validationRoutes(world: ValidationsWorld, changed: (id: string) 
       if (!String(body.text ?? "").trim()) return refuse(422, "expectations_empty", "The description is empty. Fill it in and try again.");
       v.expectations = String(body.text).trim();
     })],
-    ["PUT", on("/track"), write((v, _m, body) => void (v.track = body.track as FakeValidation["track"]))],
+    ["PUT", on("/track"), write((v, _m, body) => numbered(v, () => void (v.track = body.track as FakeValidation["track"])))],
     ["PUT", on("/user-agent"), write((v, _m, body) => {
       if (!/^[A-Za-z0-9._-]{1,128}$/.test(String(body.product)))
         return refuse(422, "bad_user_agent", "Use up to 128 letters, digits, dots, dashes or underscores, without a version.");
@@ -681,7 +690,7 @@ export function validationRoutes(world: ValidationsWorld, changed: (id: string) 
     ["PUT", on("/facts/([^/]+)"), write((v, m, body) => {
       if (body.value === false && !String(body.reason ?? "").trim())
         return refuse(422, "reason_needed", "Say why this does not apply. The partner engineer will read it.");
-      v.facts[m[2]] = { value: body.value === true, reason: (body.reason as string) ?? null, at: AT };
+      numbered(v, () => void (v.facts[m[2]] = { value: body.value === true, reason: (body.reason as string) ?? null, at: AT }));
     })],
     ["POST", on("/points"), write((v, _m, body) => {
       v.points.push({

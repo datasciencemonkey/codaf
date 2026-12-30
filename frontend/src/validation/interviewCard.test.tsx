@@ -5,7 +5,7 @@ import { createFakeApi, type FakeApi } from "../api/fake";
 import { LIST_WORDS } from "../api/fake/interview.fake";
 import { ApiError } from "../api/views";
 import { FloorShell } from "../floor/FloorShell";
-import { JUST_CONFIRMING, TAKEN_OUT } from "./InterviewCard";
+import { ACCEPT, ACCEPT_TEXTS, JUST_CONFIRMING, TAKEN_OUT } from "./InterviewCard";
 import { ON_ITS_WAY_MS } from "./UnseenList";
 
 // The card of what the product does (#568), with no talk: the fields, the one confirmation, and what is stored.
@@ -31,10 +31,10 @@ const press = async (name: string | RegExp) => {
   await act(async () => void fireEvent.click(found));
 };
 /** Once the summary was in sight long enough to count as read. */
-const accept = async () => {
-  await screen.findByRole("button", { name: "Accept" });
+const accept = async (name = ACCEPT) => {
+  await screen.findByRole("button", { name });
   await act(async () => new Promise((done) => setTimeout(done, ON_ITS_WAY_MS + 50)));
-  await press("Accept");
+  await press(name);
 };
 /** On a page that has the list after the demo too. */
 const changeIt = async () => {
@@ -96,7 +96,7 @@ describe("a new validation", () => {
     expect(within(no).getAllByRole("group").map((g) => g.querySelector("h5")!.textContent)).toEqual(["People and AI", "Data", "How it connects", "Running and protecting"]);
     expect(within(no).queryByText(/more/)).toBeNull();
     // Exactly two ways on, and the first promises only what it does
-    expect(within(document.querySelector<HTMLElement>(".fp-val-desk")!).getAllByRole("button").map((b) => b.textContent)).toEqual(["Accept", "Change something"]);
+    expect(within(document.querySelector<HTMLElement>(".fp-val-desk")!).getAllByRole("button").map((b) => b.textContent)).toEqual(["Accept and generate demo script", "Change something"]);
 
     await accept();
     expect(document.activeElement).toBe(await screen.findByRole("heading", { level: 3, name: /^Upload a recording/ }));
@@ -263,7 +263,7 @@ describe("the press is for the card that was read", () => {
     await settle(ON_ITS_WAY_MS + 50);
     await elsewhere(change(api));
     await screen.findByText(NOTE);
-    await press("Accept");
+    await press(ACCEPT);
     await screen.findByText(CHANGED);
     expect(v.facts).toEqual({});
     await settle();
@@ -276,7 +276,7 @@ describe("the press is for the card that was read", () => {
 
   it("takes the first press for a changed card that was in sight, but none behind another window, nor a double click", async () => {
     const { api, v } = await filledIn();
-    await press("Accept"); // the second click of "Show the summary"
+    await press(ACCEPT); // the second click of "Show the summary"
     expect(v.facts).toEqual({});
     await settle(ON_ITS_WAY_MS + 50);
     const sight = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
@@ -305,7 +305,7 @@ describe("the press is for the card that was read", () => {
     await press("Show the summary");
     await screen.findByRole("heading", { level: 3, name: "Change the name first, then accept." });
     expect(screen.getByText("The product name had what looks like a password or a token. Take it out under “Change something”, then you can accept.")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
+    expect(screen.queryByRole("button", { name: ACCEPT })).toBeNull();
     await press("Change something");
     fireEvent.change(name(), { target: { value: `Acme ${TAKEN_OUT}` } });
     expect(button("Show the summary").disabled).toBe(true);
@@ -320,11 +320,81 @@ describe("the press is for the card that was read", () => {
     expect(v.product).toBe("Acme Two");
   });
 
+  it("gives a card that is new its own wait, also when the one before it was just about to count as read", async () => {
+    const waits: (() => void)[] = [];
+    const real = window.setTimeout.bind(window);
+    const spy = vi.spyOn(window, "setTimeout").mockImplementation(((run: () => void, ms?: number, ...rest: unknown[]) => {
+      if (ms === ON_ITS_WAY_MS) waits.push(run);
+      return real(run, ms, ...rest);
+    }) as typeof window.setTimeout);
+    onTestFinished(() => spy.mockRestore());
+    const { api, v } = await filledIn();
+    expect(waits).toHaveLength(1);
+    await elsewhere(change(api));
+    await act(async () => waits[0]()); // it was on its way when the other card came
+    await press(ACCEPT);
+    await settle();
+    expect(v.facts).toEqual({});
+  });
+
+  it("takes away what a double click selected on the card, and nothing that is selected elsewhere", async () => {
+    await filledIn();
+    const selection = window.getSelection()!;
+    selection.selectAllChildren(document.querySelector(".fp-val-card li")!);
+    await settle(ON_ITS_WAY_MS + 50);
+    expect(selection.rangeCount).toBe(0);
+    await press("Change something");
+    await press("Show the summary");
+    await list();
+    selection.selectAllChildren(document.querySelector(".fp-val-name-big")!);
+    await settle(ON_ITS_WAY_MS + 50);
+    expect(selection.toString()).toBe("Acme Sync");
+  });
+
+  it("leaves somebody who types in the chat there, after a save, a refusal and the press", async () => {
+    const { api, v } = await filledIn();
+    await press("Change something");
+    const chat = document.body.appendChild(document.createElement("textarea"));
+    onTestFinished(() => chat.remove());
+    const during = async (name: string) => {
+      const found = await screen.findByRole("button", { name });
+      await act(async () => {
+        fireEvent.click(found);
+        chat.focus(); // while it is saved
+      });
+      await settle(ON_ITS_WAY_MS + 50);
+      expect(document.activeElement).toBe(chat);
+    };
+    await during("Show the summary");
+    await list();
+    v.card = { ...v.card!, answers: { ...v.card!.answers, is_bi: "yes" } }; // and nobody told the page
+    await during(ACCEPT);
+    await screen.findByText(CHANGED);
+    await during(ACCEPT);
+    await screen.findByRole("heading", { level: 3, name: /^Upload a recording/ });
+    expect(api.fake.requests.filter((r) => r.endsWith("/confirm"))).toHaveLength(2);
+  });
+
+  it("promises a script only for a press that makes one", async () => {
+    await filledIn();
+    await accept();
+    await press(/^Describe/);
+    await changeIt();
+    await describeIt("It cleans rows and columns.");
+    await press("Show the summary");
+    await screen.findByRole("button", { name: ACCEPT_TEXTS });
+    expect(screen.queryByRole("button", { name: ACCEPT })).toBeNull();
+    await changeIt();
+    fireEvent.click(within(await screen.findByRole("radiogroup", { name: "Use Lakebase" })).getByRole("radio", { name: "Does it" }));
+    await press("Show the summary");
+    await screen.findByRole("button", { name: ACCEPT });
+  });
+
   it("reads the card again after a refusal, though this page heard of no change", async () => {
     const { api, v } = await filledIn();
     await settle(ON_ITS_WAY_MS + 50);
     v.card = { ...v.card!, answers: { ...v.card!.answers, is_bi: "yes" } }; // and nobody told the page
-    await press("Accept");
+    await press(ACCEPT);
     await screen.findByText(CHANGED);
     expect(lines(await list("What it does"))).toContain("Show dashboards or reports (BI) New");
     expect(api.fake.requests.at(-1)).toBe("GET /api/validations/describe/interview");
@@ -333,18 +403,18 @@ describe("the press is for the card that was read", () => {
   it("puts the focus back on the button when the press failed, and says why beside it", async () => {
     const { api, v } = await filledIn();
     await settle(ON_ITS_WAY_MS + 50);
-    button("Accept").focus();
+    button(ACCEPT).focus();
     vi.spyOn(api.validations, "confirmInterview").mockImplementationOnce(async () => {
       (document.activeElement as HTMLElement).blur(); // a browser does this to a button that is off, jsdom does not
       throw new ApiError(503, "Try again in a minute.");
     });
-    await press("Accept");
+    await press(ACCEPT);
     const why = await screen.findByText("Try again in a minute.");
     await settle();
-    expect(document.activeElement).toBe(button("Accept"));
-    expect(why.compareDocumentPosition(button("Accept")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(document.activeElement).toBe(button(ACCEPT));
+    expect(why.compareDocumentPosition(button(ACCEPT)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(why.previousElementSibling).toBe(screen.getByRole("region", { name: JUST_CONFIRMING }));
-    await press("Accept");
+    await press(ACCEPT);
     await waitFor(() => expect(v.track).toBe("connected_isv"));
   });
 
@@ -353,7 +423,7 @@ describe("the press is for the card that was read", () => {
     await settle(ON_ITS_WAY_MS * 0.6);
     await elsewhere(() => {});
     await settle(ON_ITS_WAY_MS * 0.6);
-    await press("Accept");
+    await press(ACCEPT);
     await waitFor(() => expect(v.track).toBe("connected_isv"));
   });
 
@@ -380,7 +450,7 @@ describe("a validation that has answers", () => {
     await press(/^Describe/);
     const no = await list("What it does not do");
     expect(within(no).getAllByText("You said: We only read.").length).toBe(lines(no).length);
-    expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
+    expect(screen.queryByRole("button", { name: ACCEPT })).toBeNull();
     await changeIt();
     expect((await screen.findByLabelText<HTMLTextAreaElement>(says)).value).toBe(v.expectations);
     fireEvent.click(within(screen.getByRole("radiogroup", { name: /^Use Lakebase/ })).getByRole("radio", { name: "Does it" }));
@@ -400,7 +470,7 @@ describe("a validation that has answers", () => {
     await screen.findByText("This is what you changed. All the rest stays as you accepted it.");
     expect(lines(await list("What it does"))).toEqual(["Read, write or manage data in Databricks", "Load data into Databricks"]);
     expect(screen.queryByRole("region", { name: JUST_CONFIRMING })).toBeNull();
-    expect(button("Accept").className).not.toContain("fp-next-action"); // the step above has the one Lava fill
+    expect(button(ACCEPT).className).not.toContain("fp-next-action"); // the step above has the one Lava fill
   });
 
   it("says that a change is not accepted yet, in every stage and after a reload, until it is", async () => {
@@ -410,7 +480,7 @@ describe("a validation that has answers", () => {
     await changeIt();
     fireEvent.click(within(await screen.findByRole("radiogroup", { name: "Use Lakebase" })).getByRole("radio", { name: "Does it" }));
     await press("Show the summary");
-    await screen.findByRole("button", { name: "Accept" });
+    await screen.findByRole("button", { name: ACCEPT });
     expect(screen.queryByText(/^You approved a package/)).toBeNull(); // there is none here
     await press(/^Show (done|in progress)/);
     await screen.findByText(NOT_YET);
@@ -437,7 +507,7 @@ describe("a validation that has answers", () => {
     fireEvent.change(await screen.findByLabelText("Your product"), { target: { value: "Acme Alarms" } });
     await press("Show the summary");
     await screen.findByText(ENDS);
-    await accept();
+    await accept(ACCEPT_TEXTS);
     await screen.findByRole("heading", { level: 3, name: /then approve it/ });
     expect(v.product).toBe("Acme Alarms");
   });
