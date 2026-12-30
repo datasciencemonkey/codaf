@@ -473,6 +473,13 @@ def test_what_follows_a_token_after_a_dot_is_removed_only_as_far_as_it_can_belon
         assert same, nth  # not the texts: pytest would compare them for minutes
 
 
+def test_the_masked_parts_after_a_token_are_four_and_a_token_at_their_end_is_followed_too() -> None:
+    pat, signed, gone = SECRETS["databricks_pat"], SECRETS["signed_token"], file_checks.TAKEN_OUT
+    assert file_checks.without_secrets(f"see {pat}.a.b.c.d.e end") == f"see {gone}.e end"
+    chain = f"{signed}.V.{signed}_{signed}"
+    assert file_checks.without_secrets(f"see {chain} end") == f"see {gone} end"
+
+
 def test_a_secret_inside_another_one_is_removed_with_all_of_it() -> None:
     pat, aws, signed = (
         SECRETS[k] for k in ("databricks_pat", "aws_access_key", "signed_token"))

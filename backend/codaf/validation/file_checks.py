@@ -385,7 +385,7 @@ def _spans(
                 continue
         if name == "signed_token":  # the pattern takes in what is glued before it
             start = text.index("eyJ", start)
-        if end <= done:  # in the one before, which was followed to its end
+        if end < done:  # in the one before, which was followed to its end
             end = done
         elif name == "private_key_pem":  # the pattern is only its first line
             foot = _END_OF_KEY.search(text, end)
