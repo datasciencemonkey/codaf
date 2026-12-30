@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AskedPanel } from "./Copied";
 import { DescribePanel } from "./Describe";
 import { FilesPanel } from "./Files";
-import { FullChecklist, type ListPart } from "./FullChecklist";
+import { FullChecklist } from "./FullChecklist";
 import { NextStepDesk } from "./NextStepDesk";
 import { PageContext, usePage, type Page } from "./page";
 import { Copy, Outcome, Panel, StageTrack } from "./parts";
@@ -22,13 +22,14 @@ import { ALERT, nameText, stageOf, typeName, type Stage } from "./words";
 /** One validation, `#validations/<id>` (#379): where it stands, the one next step, and its stage. */
 export function ValidationPage({ id, href, listHref, onCard }: { id: string; href: string; listHref: string; onCard(card: ReactNode): void }) {
   const { view, error, read, write, live } = useValidation(id);
-  useStepCard(view, href, onCard);
+  const [stepWords, setStepWords] = useState<string | null>(null);
+  useStepCard(view, stepWords, href, onCard);
   const settings = useSettings();
   const [atOnce, setAtOnce] = useState<readonly string[]>([]);
   const [older, setOlder] = useState(false);
   const page = useMemo<Page | null>(
-    () => view && { id, view, write, read, atOnce, setAtOnce, older, setOlder, editable: view.cycle.is_open, settings: settings.view, settingsError: settings.error, readSettings: settings.read, onSettings: settings.put },
-    [id, view, write, read, atOnce, older, settings.view, settings.error, settings.read, settings.put]
+    () => view && { id, view, write, read, atOnce, setAtOnce, stepWords, setStepWords, older, setOlder, editable: view.cycle.is_open, settings: settings.view, settingsError: settings.error, readSettings: settings.read, onSettings: settings.put },
+    [id, view, write, read, atOnce, stepWords, older, settings.view, settings.error, settings.read, settings.put]
   );
   const back = (
     <a className="fp-val-back" href={listHref}>
@@ -159,10 +160,10 @@ function Body() {
     window.setTimeout(() => { if (focusIsFree() || document.activeElement!.matches(".fp-val-took")) goToStep(); }, 0);
   }, [done]);
   // What leads to it is far above it, so the reader is taken there. Each press counts
-  const [asked, setAsked] = useState<{ at: ListPart } | null>(null);
-  const showMore = (at: ListPart) => {
+  const [asked, setAsked] = useState(0);
+  const showMore = () => {
     setFull(true);
-    setAsked({ at });
+    setAsked((n) => n + 1);
   };
   const toCard = () => show("describe", opened + 1);
   const accepted = () => {
@@ -177,7 +178,7 @@ function Body() {
     <GoingTo value={going}>
       <header className="fp-val-top">
         <h2 className="fp-val-name-big" id="val-name">{nameText(view.product_name)}</h2>
-        <p className="fp-val-sub">{nameText(view.partner_name)}, {typeName(view.track).toLowerCase()}</p>
+        <p className="fp-val-sub">{nameText(view.partner_name)}{view.track && `, ${typeName(view.track).toLowerCase()}`}</p>
         {(step === "describe_expectations" || step === "upload_demo") && <ReviewedAgainst type={view.track} />}
       </header>
       <Alerts />
@@ -202,7 +203,7 @@ function Body() {
           <Stops stops={view.stops} />
         </Panel>
       )}
-      {late && view.sent_at !== null && <><AskedPanel onOpened={() => showMore("copied")} /><SentPanel /></>}
+      {late && view.sent_at !== null && <><AskedPanel onOpened={showMore} /><SentPanel /></>}
       {/* In the review the summary of the package names the rest */}
       {(full || (late && (!packing || namesCheck(view) || namesReload(view)))) && <ChecksPanel part="prove" />}
       <FullChecklist open={full} onOpen={setFull} asked={asked} />

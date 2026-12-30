@@ -731,7 +731,7 @@ export function validationRoutes(world: ValidationsWorld, changed: (id: string) 
       if (body.digest !== digestOf(lines) || named.size !== listed.length + left.length || named.size !== lines.length || !lines.every((l) => named.has(l.item_id)))
         return refuse(409, "draft_changed", "This list changed since you saw it, so nothing was saved. Look at the list again.");
       for (const { item_id, words } of lines) {
-        if (listed.includes(item_id)) v.evidence[item_id] = [...(v.evidence[item_id] ?? []), noEvidence({ source: "partner", words: `Confirmed in the list after the demo, 2026-12-29: "${words}".` })];
+        if (listed.includes(item_id)) v.evidence[item_id] = [...(v.evidence[item_id] ?? []), noEvidence({ source: "partner", words: `Confirmed in the list after the demo, 2026-12-29: "${words}"` })];
         else v.leftOut = { ...v.leftOut, [item_id]: demosOf(v) };
       }
     })],

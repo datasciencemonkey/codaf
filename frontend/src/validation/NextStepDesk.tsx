@@ -10,7 +10,6 @@ import { PackageDesk } from "./PackageDesk";
 import { PointReview } from "./Points";
 import { UploadBox } from "./UploadBox";
 import { WhatToRecord } from "./WhatToRecord";
-import type { ListPart } from "./FullChecklist";
 import { AskAdmin, ComparisonBar } from "./Waits";
 import { atAbout, comparisonPaused, SIGNED_OUT, stepRetriesAt, waitsOf } from "./waits";
 import { focusIsFree } from "./StepCard";
@@ -26,8 +25,8 @@ const PACKAGE: readonly NextStep["code"][] = ["review_package", "send_package"];
  * The one thing to do now, done right here (#379). The server says what it is, in its own words;
  * this gives it the one action. It is the page's only box and holds its only Lava fill.
  */
-export function NextStepDesk({ onShowMore, onCard }: { onShowMore(at: ListPart): void; onCard(): void }) {
-  const { view } = usePage();
+export function NextStepDesk({ onShowMore, onCard }: { onShowMore(): void; onCard(): void }) {
+  const { view, stepWords } = usePage();
   const step = view.next_step;
   const desk = useRef<HTMLElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
@@ -50,11 +49,9 @@ export function NextStepDesk({ onShowMore, onCard }: { onShowMore(at: ListPart):
   const [out, setOut] = useState<PackageView | null>(null);
   // Another package of this check went out first: said here, because the desk below is gone by then
   const [late, setLate] = useState<{ check: number; error: ApiError } | null>(null);
-  // The card is filled in, and there to be read
-  const [filled, setFilled] = useState(false);
   const packing = PACKAGE.includes(step.code);
   const sent = packing && out?.manifest.cycle_number === view.cycle_number ? out : null;
-  const [who, text] = sent ? (["you", SENT] as const) : [step.who, filled ? "Read this once, then accept it." : step.text];
+  const [who, text] = sent ? (["you", SENT] as const) : [step.who, stepWords ?? step.text];
   const mine = who === "you";
   // What could still be done before the review is smaller: Approve has to stay near on a phone (#512)
   const [, first, more] = (step.code === "review_package" && /^(.*?then approve [^.]*\.) (.+)$/.exec(text)) || [null, text, null];
@@ -74,7 +71,7 @@ export function NextStepDesk({ onShowMore, onCard }: { onShowMore(at: ListPart):
       <p className="fp-visually-hidden" role="status">{said}</p>
       {refused && <p className="fp-val-error">{refused}</p>}
       {/* Approving and sending are about one package: what was on screen stays there between them */}
-      <Task key={packing ? `package:${view.cycle_number}` : key} step={step} onShowMore={onShowMore} onCard={onCard} onSummary={setFilled} sent={sent} onSent={setOut} onLate={(error) => setLate({ check: view.cycle_number, error })} />
+      <Task key={packing ? `package:${view.cycle_number}` : key} step={step} onShowMore={onShowMore} onCard={onCard} sent={sent} onSent={setOut} onLate={(error) => setLate({ check: view.cycle_number, error })} />
       {late?.check === view.cycle_number && <Outcome error={late.error} />}
     </section>
   );
@@ -107,21 +104,20 @@ function Waiting() {
 
 interface TaskProps {
   step: NextStep;
-  onShowMore(at: ListPart): void;
+  onShowMore(): void;
   /** To the card, with its fields open. */
   onCard(): void;
-  onSummary(on: boolean): void;
   sent: PackageView | null;
   onSent(sent: PackageView): void;
   onLate(error: ApiError): void;
 }
 
-function Task({ step, onShowMore, onCard, onSummary, sent, onSent, onLate }: TaskProps) {
+function Task({ step, onShowMore, onCard, sent, onSent, onLate }: TaskProps) {
   const { view, settings } = usePage();
   switch (step.code) {
     case "describe_expectations":
     case "confirm_track":
-      return <InterviewCard primary onSummary={onSummary} />;
+      return <InterviewCard primary />;
     case "upload_demo":
       return (
         <>
@@ -161,7 +157,7 @@ function Task({ step, onShowMore, onCard, onSummary, sent, onSent, onLate }: Tas
       return (
         <>
           {sent && <HandOver sha256={sent.package_sha256} />}
-          <PackageDesk sent={sent} onShowMore={onShowMore} onSent={onSent} onLate={onLate} />
+          <PackageDesk sent={sent} onShowMore={onShowMore} onCard={onCard} onSent={onSent} onLate={onLate} />
         </>
       );
     case "wait_for_databricks":
