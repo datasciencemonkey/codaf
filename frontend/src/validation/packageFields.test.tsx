@@ -53,7 +53,7 @@ describe("what the package shows", () => {
     name: "file-x.mp4", kind: "Demo", size_bytes: "7.7 MB", entry: "files/fid-1-file-x.mp4", withdrawn_files: "gone-x.png", contradicted: "It spoke against: Item X",
     not_compared: "What was not compared", why: "Why X", item_ids: "Item X",
     earlier_contradictions: "What spoke against an item before", check: "in check 41",
-    edited: "You changed the words here", read_as: "Read X", left_out_points: "You left these out", clip_withdrawn: "in a clip that you withdrew", answered: "You withdrew the clip before you answered these", unanswered: "You did not answer: fact.open.x",
+    edited: "You changed the words here", read_as: "Read X", left_out_points: "You left these out", clip_withdrawn: "in a clip that you withdrew", answered: "You withdrew the clip before you answered these", points_not_answered: "Seen by the app. The partner did not say anything about it.", unanswered: "You did not answer: fact.open.x",
     questions_copied_by_partner: "Questions you copied in", from_check: ", from check 40", found_before_rewording: ", found before the description was changed", after_check: "Copied in after check 41", answer: "Reply X",
     pages: "page-x.html", layout: "Layout 71",
     partner_says_not_real: "you said that it is not a real one", page: "on or near page 7", kinds: "a Databricks token and a GitHub token",
@@ -64,6 +64,7 @@ describe("what the package shows", () => {
     product_name: "Product X", track: "mcpm" as const, checklist: "mcpm@7", checklist_sha256: "sha-of-list", score: 77, commit_sha: "c0ffee", expectations: "Expect X",
     points: [{ title: "Point X", detail: "Detail X", source: "demo" as const, edited: false, read_as: null, file_id: "fid-1", clip_withdrawn: false, start_s: 61 },
       { title: "Mine X", detail: null, source: "demo" as const, edited: true, read_as: "Read X", file_id: "fid-1", clip_withdrawn: false, start_s: 62 }],
+    points_not_answered: [{ read_as: "Silent X", file_id: "fid-1", start_s: 64 }],
     left_out_points: [
       { title: null, read_as: "Left X", answered: true, file_id: "fid-1", clip_withdrawn: false, start_s: 63 },
       { title: null, read_as: "Asked X", answered: false, file_id: null, clip_withdrawn: true, start_s: 65 }], facts: [{ fact_id: "fact.id.x", value: false, reason: "Reason X" }],
@@ -84,9 +85,7 @@ describe("what the package shows", () => {
     const body = (name: string) => new RegExp(`\\ndef ${name}\\([\\s\\S]*?(?=\\n(?:def |async def |class |# ---))`).exec({ by_evidence: compared, listed: readable, _hashes: readable }[name] ?? builder)![0];
     const keys = [...["build_manifest", "_withdrawn", "_item_of", "_earlier_contradictions", "moment_times", "by_evidence", "listed", "_hashes"].map(body).join("\n").matchAll(/"(\w+)": |manifest\["(\w+)"\] = /g)].map((m) => m[1] ?? m[2]);
     const evidence = [...body("_evidence").matchAll(/entry(?:\["(\w+)"\]| = \{([^}]*)\})/g)].flatMap((m) => (m[1] ? [m[1]] : [...m[2].matchAll(/"(\w+)":/g)].map((k) => k[1])));
-    // #567: the server writes this one before the page shows it. The screen's change takes this out
-    const next = new Set(["points_not_answered"]);
-    expect([...new Set([...keys, ...evidence])].filter((k) => !next.has(k)).sort()).toEqual(Object.keys(FIELDS).sort());
+    expect([...new Set([...keys, ...evidence])].sort()).toEqual(Object.keys(FIELDS).sort());
     const shown = textOf(manifest);
     for (const [field, text] of Object.entries(FIELDS)) expect(shown, field).toContain(text);
   });
@@ -124,7 +123,9 @@ describe("what the package shows", () => {
 
   it("shows each point as what it is: the reader's, reworded with both texts, or left out with its time (#442)", () => {
     const shown = textOf(manifest);
-    expect(shown).toContain("2 points, 1 reworded, 1 left out, 1 not answered");
+    expect(shown).toContain("2 points, 1 reworded, 1 left out, 2 not answered");
+    expect(shown).toContain("Points that you did not answer. The package says: Seen by the app. The partner did not say anything about it.Silent XAt 1:04 in file-x.mp4Agent-written text");
+    expect(changedParts({ ...manifest, points_not_answered: [] }, manifest)).toEqual(["points"]);
     expect(shown).toMatch(/before you answered these.*Asked XAt 1:05 in a clip that you withdrewAgent-written text/);
     expect(shown).toContain("Point XDetail XAt 1:01 in file-x.mp4Agent-written text");
     expect(shown).toContain("Mine XAt 1:02 in file-x.mp4Your wordsRead XAgent-written text");

@@ -360,6 +360,7 @@ function manifestOf(v: FakeValidation, view: ValidationView): Manifest {
   const files = (state: ValidationFile["state"]) =>
     v.files.filter((f) => f.kind !== "repo_bundle" && f.state === state)
       .map((f) => ({ file_id: f.file_id, kind: f.kind, name: f.name, size_bytes: f.size_bytes, sha256: hex(f.file_id) }));
+  const silent = v.points.filter((p) => p.state === "proposed" && !gone(p.file_id));
   const manifest: Manifest = {
     partner_name: v.partner, product_name: v.product, track: v.track ?? "connected_isv", cycle_number: v.cycle, checklist: `${v.track}@1`,
     checklist_sha256: hex("checklist"), score: view.score, expectations: v.expectations ?? "", files: files("checked").map((f) => ({ ...f, contradicted: null, entry: `files/${f.file_id}-${f.name}` })),
@@ -371,6 +372,7 @@ function manifestOf(v: FakeValidation, view: ValidationView): Manifest {
       .map(({ title, read_as, file_id, start_s, neverAnswered }) => ({
         title: read_as === null ? title : null, read_as, answered: !neverAnswered, file_id: gone(file_id) ? null : file_id, clip_withdrawn: gone(file_id), start_s,
       })),
+    points_not_answered: silent.length ? silent.map(({ title, detail, file_id, start_s }) => ({ read_as: detail || title, file_id: file_id!, start_s })) : null,
     questions: v.questions.length ? v.questions.map(({ question_id: _, ...q }) => q) : null,
     not_real: seenIn(v).some((s) => s.not_real) ? seenIn(v).filter((s) => s.not_real).map(({ file_id, start_s, page, kinds }) => ({ file_id, start_s, page, kinds })) : null,
     facts: Object.entries(v.facts).map(([fact_id, f]) => ({ fact_id, value: f.value, reason: f.value ? null : f.reason })),
@@ -496,15 +498,14 @@ function unseenOf(v: FakeValidation, items: readonly ChecklistItem[], reading: b
 /** `record.digest_of`: the lines as they are read. */
 const digestOf = (lines: NonNullable<ValidationView["unseen"]>) => hex(JSON.stringify(lines.map((l) => [l.item_id, l.words]))).slice(0, 16);
 
-/** Not the steps about single items: the contract still names them, and no server has them (#567). */
-type Step = Exclude<NextStep["code"], "fix_item" | "prove_item" | "answer_question" | "answer_databricks" | "review_facts">;
+/** Not the steps about single items or moments: the contract still names them, and no server has them (#567). */
+type Step = Exclude<NextStep["code"], "fix_item" | "prove_item" | "answer_question" | "answer_databricks" | "review_facts" | "confirm_points">;
 const TEXT: Record<Step, [NextStep["who"], string]> = {
   describe_expectations: ["you", "Say in your own words what the integration should do."],
   upload_demo: ["you", "Upload a recording that shows the product working with Databricks."],
   upload_diagram: ["you", "Upload an architecture diagram of the integration."],
   wait_for_files: ["app", "Your files are being checked."],
   wait_for_demo: ["app", "Your demo is being read."],
-  confirm_points: ["you", "Confirm what the demo shows, or correct it."],
   confirm_track: ["you", "Confirm the partner type. It decides which checklist applies."],
   wait_for_checks: ["app", "Your evidence is being compared with the checklist."],
   check_again: ["you", "Your file could not be checked. Check again. If that does not help, upload it again."],
@@ -544,7 +545,6 @@ export function validationView(v: FakeValidation): ValidationView {
     : !has("diagram", "received", "checked") ? ["show", "upload_diagram"]
     : !has("demo", "checked") || !has("diagram", "checked") ? ["show", "wait_for_files"]
     : v.work.some((w) => w.kind === "read_demo" && w.state === "running") ? ["show", "wait_for_demo"]
-    : v.points.some((p) => p.state === "proposed") ? ["show", "confirm_points"]
     : !v.track ? ["show", "confirm_track"]
     : stops.length ? ["review", "wait_for_checks"]
     : seenIn(v).some((s) => !s.not_real) ? ["review", "review_package"]

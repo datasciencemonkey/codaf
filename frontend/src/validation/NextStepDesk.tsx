@@ -7,7 +7,6 @@ import { CheckAgain } from "./Item";
 import { usePage } from "./page";
 import { Go, Mark, Outcome } from "./parts";
 import { PackageDesk } from "./PackageDesk";
-import { PointReview } from "./Points";
 import { UploadBox } from "./UploadBox";
 import { WhatToRecord } from "./WhatToRecord";
 import { AskAdmin, ComparisonBar } from "./Waits";
@@ -146,8 +145,6 @@ function Task({ step, onShowMore, onCard, sent, onSent, onLate }: TaskProps) {
         );
       }
       return <Waiting />;
-    case "confirm_points":
-      return <PointReview />;
     case "check_again":
       return (
         <AskAndCheck />
@@ -163,6 +160,6 @@ function Task({ step, onShowMore, onCard, sent, onSent, onLate }: TaskProps) {
     case "wait_for_databricks":
       return <HandOver sha256={view.package_sha256} />;
     default:
-      return null; // the contract still names steps about single items, and no server has them any more (#567)
+      return null; // the contract still names steps about single items and moments, and no server has them any more (#567)
   }
 }

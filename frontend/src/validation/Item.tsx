@@ -99,7 +99,7 @@ export function EvidenceList({ item }: { item: ChecklistItem }) {
       <ul className="fp-val-evidence-list" aria-label="What we have for this">
         {item.evidence.map((e, i) => (
           <EvidenceRow key={i} evidence={e} file={nameOf(e.file_id)}
-            onPlay={e.source === "demo" && view.files.some((f) => f.file_id === e.file_id) ? (at) => setOpen({ fileId: e.file_id!, cue: { at, play: true } }) : null} />
+            onPlay={e.source === "demo" && view.files.some((f) => f.file_id === e.file_id) ? (at) => setOpen({ fileId: e.file_id!, cue: { at } }) : null} />
         ))}
       </ul>
     </div>

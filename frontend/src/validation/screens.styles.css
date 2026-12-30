@@ -803,11 +803,6 @@ select.fp-val-input {
   border: 1px solid var(--console-border);
 }
 
-/* A still frame to look at: a press plays it */
-.fp-val-video[data-still] {
-  cursor: pointer;
-}
-
 .fp-val-player[data-failed] {
   place-items: center;
   align-content: center;
@@ -909,11 +904,6 @@ select.fp-val-input {
   background: var(--ink);
 }
 
-.fp-val-ruler-mark[data-state="now"]::before {
-  border-color: var(--ink);
-  box-shadow: 0 0 0 4px var(--surface), 0 0 0 5.5px var(--ink);
-}
-
 .fp-val-ruler-mark:hover::before {
   transform: scale(1.3);
 }
@@ -925,19 +915,18 @@ select.fp-val-input {
   scroll-margin-top: calc(var(--bar-h) + var(--space-4));
 }
 
-.fp-val-rest {
+.fp-val-all {
   display: grid;
-  gap: var(--space-3);
-  margin-top: var(--space-4);
+  justify-items: start;
+  gap: var(--space-2);
+}
+
+.fp-val-point-do {
+  margin-top: var(--space-1);
 }
 
 .fp-val-point .fp-val-said + .fp-val-note {
   margin-top: var(--space-1);
-}
-
-.fp-val-took-all {
-  margin-bottom: var(--space-3);
-  scroll-margin-top: calc(var(--bar-h) + var(--space-4));
 }
 
 .fp-val-deck > button {
@@ -974,15 +963,6 @@ select.fp-val-input {
   font-size: 15px;
   line-height: 24px;
   font-weight: 500;
-}
-
-.fp-val-ask-n {
-  font-family: var(--font-mono);
-  font-size: 13px;
-  line-height: 20px;
-  font-weight: 400;
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-secondary);
 }
 
 /* A moment in the demo: always the same small mono button, wherever it stands */
@@ -1092,7 +1072,7 @@ span.fp-val-time {
 
 .fp-val-point {
   display: grid;
-  grid-template-columns: 52px minmax(0, 1fr) auto;
+  grid-template-columns: 52px minmax(0, 1fr);
   align-items: start;
   gap: var(--space-3);
   padding: var(--space-3) 0;
@@ -2421,15 +2401,6 @@ span.fp-val-time {
   span.fp-val-time {
     height: auto;
     line-height: 24px;
-  }
-
-  .fp-val-point {
-    grid-template-columns: 52px minmax(0, 1fr);
-  }
-
-  .fp-val-point > button:last-child {
-    grid-column: 2;
-    justify-self: start;
   }
 
   .fp-val-yesno > label {

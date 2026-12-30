@@ -22,7 +22,7 @@ const partsOf = (m: Manifest): Record<Part, unknown> => ({
   description: [m.partner_name, m.product_name, m.track, m.expectations],
   asked: m.questions ?? [],
   files: [m.files, m.not_real ?? []],
-  points: [m.points, m.left_out_points ?? []],
+  points: [m.points, m.left_out_points ?? [], m.points_not_answered ?? []],
   facts: m.facts,
   uncompared: m.not_compared ?? [],
   earlier: m.earlier_contradictions ?? [],
@@ -126,7 +126,7 @@ export function PackageContents({ manifest: m, facts, summed = false, changed = 
   const uncompared = m.not_compared ?? [];
   const earlier = m.earlier_contradictions ?? [];
   const by = (author: ReturnType<typeof authorOf>) => m.points.filter((p) => authorOf(p) === author);
-  const [edited, leftOut] = [by("edited"), m.left_out_points ?? []];
+  const [edited, leftOut, silent] = [by("edited"), m.left_out_points ?? [], m.points_not_answered ?? []];
   const asked = leftOut.filter((p) => p.answered === false).length;
   const at = (p: { start_s: number | null; file_id: string | null; clip_withdrawn: boolean | null }) =>
     <span className="fp-val-seen">{whereIs(p.start_s, p.clip_withdrawn ? "a clip that you withdrew" : p.file_id && nameOf(p.file_id))}</span>;
@@ -213,7 +213,7 @@ export function PackageContents({ manifest: m, facts, summed = false, changed = 
   ) : null;
   const pointsPart = (
     <Fold part="points" title="What your demo shows" changed={changed}
-      count={[many(m.points.length, "point"), edited.length > 0 && `${edited.length} reworded`, leftOut.length > asked && `${leftOut.length - asked} left out`, asked > 0 && `${asked} not answered`].filter(Boolean).join(", ")}
+      count={[many(m.points.length, "point"), edited.length > 0 && `${edited.length} reworded`, leftOut.length > asked && `${leftOut.length - asked} left out`, asked + silent.length > 0 && `${asked + silent.length} not answered`].filter(Boolean).join(", ")}
     >
       {(["agent", "partner", "either"] as const).map((author) => by(author).length > 0 && (
         <Fragment key={author}>
@@ -236,6 +236,14 @@ export function PackageContents({ manifest: m, facts, summed = false, changed = 
               </li>
             ))}
           </ul>
+        </>
+      )}
+      {silent.length > 0 && (
+        <>
+          <p className="fp-val-note">Points that you did not answer. The package says: Seen by the app. The partner did not say anything about it.</p>
+          <Said by="agent">
+            <ul className="fp-val-plain">{silent.map((p, i) => <li key={i}>{p.read_as}{at({ ...p, clip_withdrawn: false })}</li>)}</ul>
+          </Said>
         </>
       )}
       {leftOut.length > 0 && (
