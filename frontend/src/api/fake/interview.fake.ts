@@ -87,7 +87,7 @@ const storedOf = (v: FakeValidation): Record<Field, string | null> =>
   ({ partner_name: v.partner, product_name: v.product, description: v.expectations, track: v.track, user_agent: v.userAgent });
 const baseOf = (v: FakeValidation) => ({ ...storedOf(v), ...Object.fromEntries(Object.entries(v.facts).map(([f, a]) => [`fact:${f}`, a.value])) });
 
-const IN_THE_LIST = "Confirmed in the list before the demo script, 2026-12-29.";
+const IN_THE_LIST = "Confirmed in the list before the demo script, 2026-12-29";
 
 export function interviewView(v: FakeValidation, hash: (text: string) => string): InterviewCard {
   const [card, stored] = [v.card, storedOf(v)];

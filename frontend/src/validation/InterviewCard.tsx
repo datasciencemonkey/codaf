@@ -36,17 +36,14 @@ function grouped(lines: readonly InterviewLine[]): { group: string | null; lines
  *
  * `opened` counts the presses elsewhere on the page that ask for the fields.
  */
-export function InterviewCard({ primary, opened = 0, onSummary, onAccepted }: { primary: boolean; opened?: number; onSummary?(on: boolean): void; onAccepted?(): void }) {
-  const { view } = usePage();
+export function InterviewCard({ primary, opened = 0, onAccepted }: { primary: boolean; opened?: number; onAccepted?(): void }) {
+  const { view, setStepWords } = usePage();
   const { card, error, read, again, save } = useInterview();
   const { typed, change, put, done } = useTyped();
   // What another tab changed while the fields were open here: facts and texts that are not as the fields had them
   const [theirs, setTheirs] = useState<ReadonlySet<string>>(new Set());
   const heading = useRef<HTMLHeadingElement>(null);
-  const toHeading = () => void window.setTimeout(() => {
-    heading.current?.focus({ preventScroll: true });
-    heading.current?.scrollIntoView?.({ block: "start" });
-  }, 0);
+  const toHeading = () => void window.setTimeout(() => toTop(heading.current), 0);
   const open = () => {
     if (!card) return;
     change({ open: true, ...(card.track && card.missing.length === 0 && { was: card.track }) });
@@ -59,10 +56,13 @@ export function InterviewCard({ primary, opened = 0, onSummary, onAccepted }: { 
     open();
   }, [card, opened]);
   const editing = card !== null && (typed.open === true || isTyped(typed) || card.missing.length > 0);
+  // As the page's step, it says what is on it. The first time that is what the server says
+  const token = card && tokenIn(card);
+  const words = !primary || !card || (editing && !typed.was) ? null : editing ? "Change what is not right, then read it once more." : token ? `Change the ${token.names} first, then accept.` : "Read this once, then accept it.";
   useEffect(() => {
-    onSummary?.(card !== null && !editing);
-    return () => onSummary?.(false);
-  }, [card === null, editing]);
+    setStepWords(words);
+    return () => setStepWords(null);
+  }, [words, setStepWords]);
   if (!card) {
     return error
       ? <div className="fp-val-form"><Outcome error={error} /><button type="button" className="fp-val-quiet fp-val-start" onClick={read}>Try again</button></div>
@@ -77,6 +77,22 @@ export function InterviewCard({ primary, opened = 0, onSummary, onAccepted }: { 
         : <Summary card={card} theirs={theirs} primary={primary} again={again} heading={heading} pending={typed.pending === true} onChange={open} onAccepted={(there) => { done(); if (there) onAccepted?.(); }} key={view.validation_id} />}
     </div>
   );
+}
+
+/** The card is to be read from its start. As the page's step, that is the step's own title, right above. */
+function toTop(heading: HTMLElement | null) {
+  heading?.focus({ preventScroll: true });
+  (heading?.closest(".fp-val-desk") ?? heading)?.scrollIntoView?.({ block: "start" });
+}
+
+/** What the server puts in place of what looks like a token (`TAKEN_OUT`). It refuses a name with it. */
+export const TAKEN_OUT = "[a password or token was removed]";
+
+/** Which name has that, in words. */
+function tokenIn(names: Pick<Card, "partner_name" | "product_name">) {
+  const [company, product] = [names.partner_name, names.product_name].map((n) => n.includes(TAKEN_OUT));
+  if (company && product) return { had: "Both names had", names: "names", it: "them" };
+  return company || product ? { had: `The ${company ? "company" : "product"} name had`, names: "name", it: "it" } : null;
 }
 
 type Save = ReturnType<typeof useInterview>["save"];
@@ -104,12 +120,14 @@ function Fields({ card, typed, primary, change, save, onDone }: { card: Card; ty
   const choose = (l: InterviewLine, value: InterviewChoice) => change({ choices: { ...typed.choices, [l.fact_ids[0]]: value } });
 
   const agent = readUserAgent(text("user_agent"));
+  const token = tokenIn({ partner_name: text("partner_name"), product_name: text("product_name") });
   const names = text("partner_name").trim() !== "" && text("product_name").trim() !== "";
   const wants =
     text("description").trim() === "" ? "Write a sentence or two first."
     : track === null ? "Choose how it works with Databricks first."
     : !here ? "The list for this type comes first."
     : !names ? "Fill in both names first."
+    : token ? `${token.had} what looks like a password or a token. Take “${TAKEN_OUT}” out of ${token.it} first.`
     : agent && "problem" in agent ? "Correct the User-Agent first, or leave it empty."
     : null;
   // The fields are locked while they are saved, which drops the focus: after a refusal it goes back
@@ -148,7 +166,7 @@ function Fields({ card, typed, primary, change, save, onDone }: { card: Card; ty
   const compared = view.items.some((i) => i.evidence.some((e) => e.source !== "partner"));
   const left = MOST - text("description").length;
   // Open for whoever comes to change something, or has typed in it
-  const [more] = useState(!first || typed.partner_name !== undefined || typed.product_name !== undefined || typed.user_agent !== undefined);
+  const [more] = useState(!first || token !== null || typed.partner_name !== undefined || typed.product_name !== undefined || typed.user_agent !== undefined);
   return (
     <form
       className="fp-val-form"
@@ -269,13 +287,16 @@ type Text = "partner_name" | "product_name" | "description" | "track" | "user_ag
 const LISTS = ["does", "does_not", "not_clear"] as const;
 
 function Summary({ card, theirs, primary, again, heading, pending, onChange, onAccepted }: { card: Card; theirs: ReadonlySet<string>; primary: boolean; again(): Promise<Card>; heading: RefObject<HTMLHeadingElement | null>; pending: boolean; onChange(): void; onAccepted(pressed: boolean): void }) {
-  const { write, editable } = usePage();
+  const { view, write, editable } = usePage();
   const id = useId();
+  const actions = useRef<HTMLDivElement>(null);
   const { busy, error, run, clear } = useDoing();
   const open = card.changes.length > 0 && (editable || card.state === "ready");
   // The card that the partner reads. What is on screen follows the server, but the press is only ever for a card that was in sight
   // for a moment, with the note and "New" at what is another now. As in `UnseenList`. So a double click on "Show the summary"
   // accepts nothing, and a press that was on its way when the card changed is for the one before, and is refused
+  const latest = useRef(card);
+  latest.current = card;
   const [begun, setBegun] = useState<Card | null>(null);
   const [before, setBefore] = useState<Card | null>(null);
   const changed = begun !== null && begun.digest !== card.digest;
@@ -288,8 +309,10 @@ function Summary({ card, theirs, primary, again, heading, pending, onChange, onA
       window.clearTimeout(soon);
       if (document.visibilityState !== "visible") return;
       soon = window.setTimeout(() => {
+        if (latest.current.digest !== card.digest) return; // another one by now, with a wait of its own
+        if (!begun && pending) window.getSelection()?.removeAllRanges(); // of a double click on "Show the summary"
         setBefore((b) => b ?? begun);
-        setBegun(card);
+        setBegun(latest.current);
       }, ON_ITS_WAY_MS);
     };
     count();
@@ -298,7 +321,7 @@ function Summary({ card, theirs, primary, again, heading, pending, onChange, onA
       window.clearTimeout(soon);
       document.removeEventListener("visibilitychange", count);
     };
-  }, [begun, card]);
+  }, [begun, card.digest]); // not the card: one that is read again and has nothing new does not start the wait again
   // It was accepted in another tab, or the reply to this press got lost and it is stored all the same
   const gone = !open && (pending || error !== null);
   useEffect(() => {
@@ -323,13 +346,13 @@ function Summary({ card, theirs, primary, again, heading, pending, onChange, onA
       await write((api, v) => api.confirmInterview(v, { digest: begun.digest, new_check: !editable }));
       onAccepted(true);
     } catch (err) {
-      if (err instanceof ApiError && err.code === CARD_CHANGED) {
-        await again().catch(() => {});
-        window.setTimeout(() => {
-          heading.current?.focus({ preventScroll: true });
-          heading.current?.scrollIntoView?.({ block: "start" });
-        }, 0);
-      }
+      const other = err instanceof ApiError && err.code === CARD_CHANGED;
+      if (other) await again().catch(() => {});
+      // The button was off while it was busy, and that took the focus from it. Another card is to be read from its heading on
+      window.setTimeout(() => {
+        if (!other && focusIsFree()) actions.current?.querySelector("button")?.focus({ preventScroll: true });
+        if (other) toTop(heading.current);
+      }, 0);
       throw err;
     }
   });
@@ -344,9 +367,11 @@ function Summary({ card, theirs, primary, again, heading, pending, onChange, onA
     );
   };
   const nos = lines("does_not");
+  const token = open ? tokenIn(card) : null;
+  const refused = error?.code === CARD_CHANGED;
   return (
     <>
-      <Outcome error={error} />
+      {refused && <Outcome error={error} />}
       {some && <p className="fp-val-note">This is what you changed. All the rest stays as you accepted it.</p>}
       {(renamed || says("track") || says("description") || (card.user_agent && says("user_agent"))) && (
         <dl className="fp-val-facts">
@@ -359,10 +384,22 @@ function Summary({ card, theirs, primary, again, heading, pending, onChange, onA
       {list("does", "What it does")}
       {list("does_not", !open ? "What it does not do" : nos.length === 1 ? "Just confirming: your app does not do this" : JUST_CONFIRMING)}
       {list("not_clear", "Not clear yet", "This stays open. You can say it later.")}
-      {(known !== null || theirs.size > 0) && error?.code !== CARD_CHANGED && <p className="fp-val-note" role="status">This summary changed while you were here. Look at it again.</p>}
-      <div className="fp-val-row fp-val-actions">
-        {open && <Go type="button" primary={primary} busy={busy} busyLabel="Saving" onClick={() => void accept()}>{editable ? ACCEPT : ACCEPT_AFTER_A_SEND}</Go>}
-        <button type="button" className="fp-val-quiet" disabled={busy} onClick={onChange}>Change something</button>
+      {(known !== null || theirs.size > 0) && !refused && <p className="fp-val-note" role="status">This summary changed while you were here. Look at it again.</p>}
+      {/* Beside the button: from here the start of the list is out of sight */}
+      {!refused && <Outcome error={error} />}
+      {token && <p className="fp-val-note" data-tone="warn">{token.had} what looks like a password or a token. Take it out under “Change something”, then you can accept.</p>}
+      {open && !token && view.next_step.code === "send_package" && (
+        <p className="fp-val-note" data-tone="warn">
+          You approved a package that is not sent yet. If you accept this, that approval {card.changes.some((c) => c !== "user_agent")
+            ? "ends and the package needs a new one."
+            : "can end, because what your logs show counts only for the User-Agent that was searched for. The package then needs a new approval."}
+        </p>
+      )}
+      <div className="fp-val-row fp-val-actions" ref={actions}>
+        {open && !token && <Go type="button" primary={primary} busy={busy} busyLabel="Saving" onClick={() => void accept()}>{editable ? ACCEPT : ACCEPT_AFTER_A_SEND}</Go>}
+        {token
+          ? <Go type="button" primary={primary} onClick={onChange}>Change something</Go>
+          : <button type="button" className="fp-val-quiet" disabled={busy} onClick={onChange}>Change something</button>}
       </div>
     </>
   );
