@@ -2520,8 +2520,9 @@ def _the_fullest_review_fits(page: Any, pg_dsn: str, shot: Any) -> None:
         page.locator("#val-next > span").evaluate(
             "(e, words) => { e.lastChild.data = words }",
             "Some of your evidence is not compared yet. The app tries again by itself within 15"
-            " minutes. You can wait, or go on. A question you copied in from Databricks has no"
-            " answer yet.")
+            " minutes. You can wait, or go on. The name of your product was not found in your"
+            " recording. If it is the wrong recording, remove it under Your files. A question you"
+            " copied in from Databricks has no answer yet.")
         page.get_by_text("1 copied question has no answer yet.").wait_for()
         # Every line of the list is in sight (#567): nobody can say yes to one that is folded away.
         # So it is as long as its lines are, and all the rest stays within the two screens. A usual
@@ -2640,8 +2641,16 @@ def _the_card_comes_first(page: Any, pg_dsn: str, shot: Callable[[str], None]) -
     ways = [b.inner_text() for b in desk.get_by_role("button").all()]
     assert ways == ["Accept", "Change something"]
     assert _facts(pg_dsn, "Second") == {}  # nothing counts yet
+    desk.get_by_role("heading", name="Read this once, then accept it.").wait_for()
+    in_sight = """() => {
+        const y = document.getElementById('val-next').getBoundingClientRect().top;
+        return y > 56 && y < innerHeight;  // and not under the bar
+    }"""
+    page.wait_for_function(in_sight)
     shot("card-summary")
     desk.get_by_role("button", name="Change something").press("Enter")
+    desk.get_by_role("heading", name="Change what is not right, then read it once more.").wait_for()
+    page.wait_for_function(in_sight)
     desk.get_by_role("radiogroup", name="Use Lakebase").get_by_role(
         "radio", name="Not sure").check()
     desk.get_by_role("radiogroup", name="Load data into Databricks").get_by_role(
@@ -2689,6 +2698,15 @@ def _the_card_comes_first(page: Any, pg_dsn: str, shot: Callable[[str], None]) -
     desk.get_by_role("button", name="Change something").click()
     desk.get_by_role("radiogroup", name="Act as an AI agent, or chat for its users").get_by_role(
         "radio", name="Does it").check()
+    # The server takes a token out of a name, and what is left is no name to accept
+    named = desk.get_by_role("textbox", name="Your product", exact=True)
+    named.fill("Third dapi" + "0123456789abcdef" * 2)
+    show.click()
+    desk.get_by_role("heading", name="Change the name first, then accept.").wait_for()
+    assert desk.get_by_role("button", name="Accept").count() == 0
+    shot("card-token")
+    desk.get_by_role("button", name="Change something").click()
+    named.fill("Third")
     show.click()
     desk.get_by_role("region", name="What it does").get_by_text("Act as an AI agent").wait_for()
     shot("card-built-on")
@@ -2845,30 +2863,45 @@ def _check_validation_screens_379(
             )
             _step("Your demo is being read.")  # both files passed their real check
             readers.read.set()
-            _step("Confirm what the demo shows, or correct it.")
-            # The page plays the uploaded clip back, at the moment it asks about
-            page.wait_for_function(
-                "() => { const v = document.querySelector('video');"
-                " return v && v.readyState >= 2 && v.duration === 60 && v.currentTime === 6 }"
-            )
-            _shot("points")
-            _one_clip_too_many(page, _shot)
-            # All at once and back, by keyboard: none of them is answered after that (#532)
-            page.get_by_role("button", name="Confirm the rest: 3 points").press("Enter")
-            _step("Confirm the partner type. It decides which checklist applies.")
-            page.get_by_text("You confirmed 3 points at once.").wait_for()
-            _shot("confirmed-at-once")
-            page.get_by_role("button", name="Take that back").press("Enter")
-            _step("Confirm what the demo shows, or correct it.")
-            page.get_by_text("1 of 3, at 0:06").wait_for()
-            page.get_by_role("button", name="Yes, that is right").click()
-            page.get_by_text("2 of 3, at 0:21").wait_for()
-            page.get_by_role("button", name="Change the words").click()
-            page.get_by_role("textbox", name="What it really does here").fill("Lists my tables")
-            page.get_by_role("button", name="Save and confirm").click()
-            page.get_by_text("3 of 3, at 0:44").wait_for()
-            page.get_by_role("button", name="No, leave it out").click()
-            _step("Confirm the partner type. It decides which checklist applies.")
+            asks = page.get_by_role("heading", name="Confirm what the demo shows, or correct it.")
+            of_type = "Confirm the partner type. It decides which checklist applies."
+            asks.or_(page.get_by_role("heading", name=of_type, level=3)).wait_for()
+            if asks.count():
+                _step("Confirm what the demo shows, or correct it.")
+                # The page plays the uploaded clip back, at the moment it asks about
+                page.wait_for_function(
+                    "() => { const v = document.querySelector('video');"
+                    " return v && v.readyState >= 2 && v.duration === 60 && v.currentTime === 6 }"
+                )
+                _shot("points")
+                _one_clip_too_many(page, _shot)
+                # All at once and back, by keyboard: none of them is answered after that (#532)
+                page.get_by_role("button", name="Confirm the rest: 3 points").press("Enter")
+                _step("Confirm the partner type. It decides which checklist applies.")
+                page.get_by_text("You confirmed 3 points at once.").wait_for()
+                _shot("confirmed-at-once")
+                page.get_by_role("button", name="Take that back").press("Enter")
+                _step("Confirm what the demo shows, or correct it.")
+                page.get_by_text("1 of 3, at 0:06").wait_for()
+                page.get_by_role("button", name="Yes, that is right").click()
+                page.get_by_text("2 of 3, at 0:21").wait_for()
+                page.get_by_role("button", name="Change the words").click()
+                page.get_by_role("textbox", name="What it really does here").fill("Lists my tables")
+                page.get_by_role("button", name="Save and confirm").click()
+                page.get_by_text("3 of 3, at 0:44").wait_for()
+                page.get_by_role("button", name="No, leave it out").click()
+            else:
+                # The server compares at once and asks nothing (#567). Until the page has a place
+                # for the moments again, their answers go in as the page would send them
+                _one_clip_too_many(page, _shot)
+                with psycopg.connect(pg_dsn) as db:
+                    ids = [i for i, in db.execute(
+                        "SELECT point_id FROM codaf.validation_points ORDER BY start_s")]
+                for point, answer in zip(ids, (
+                    {"state": "confirmed"}, {"state": "confirmed", "title": "Lists my tables"},
+                    {"state": "dismissed"}), strict=True):
+                    _send(page, f"/points/{point}", answer)
+            _step(of_type)
             page.get_by_role("textbox", name=_IN_OWN_WORDS).wait_for()
             _shot("card-type")
             _send(page, "/track", {"track": "connected_isv"})
@@ -3008,12 +3041,17 @@ def _check_validation_screens_379(
             no_answer.get_by_text(
                 re.compile(r"^\d+ unanswered questions? counts? as a yes")).click()
             no_answer.get_by_role("button", name=re.compile("^Answer (it|them)$")).click()
+            # To the card, with its fields open (#568)
             page.wait_for_function(
-                "() => document.activeElement.getAttribute('aria-label')"
-                " === 'Make your list shorter'"
+                "() => document.activeElement.textContent === 'Acme Sync, by Acme'"
                 " && document.activeElement.getBoundingClientRect().top < innerHeight / 2"
             )
-            page.get_by_role("button", name="Hide the full checklist").click()
+            card = page.get_by_role("region", name="What your product does")
+            assert card.get_by_role("radio", name="Not sure", checked=True).count() > 0
+            _shot("card-from-review")
+            card.get_by_role("button", name="Cancel").click()
+            card.get_by_role("button", name="Accept").wait_for()
+            page.get_by_role("button", name=re.compile("^Review")).click()
             _one_yes_to_what_was_not_seen(page, _shot)
             page.get_by_text("Your checklist, files and answers").click()
             _everything_was_shown(pg_dsn)

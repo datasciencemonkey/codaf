@@ -519,7 +519,8 @@ async def _store_answers(
             # Their own words about this very thing, or that they accepted its line
             reason = (was["reason"] if was is not None and was["value"] is False else None) or (
                 own.quote[:MAX_REASON] if own is not None and own.quote else
-                f"{_IN_THE_LIST}{datetime.now(UTC):%Y-%m-%d}.")
+                # No full stop: the package's pages set one after a reason
+                f"{_IN_THE_LIST}{datetime.now(UTC):%Y-%m-%d}")
         await record.set_fact(
             conn, validation_id, fact, value, reason, shown=shown, owner=owner)
 

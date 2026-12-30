@@ -17,7 +17,7 @@ from codaf.auth.middleware import issue_csrf_token
 from codaf.validation import record
 from codaf.validation.checklist import current_version, load_checklist
 from codaf.validation.gateway import PermanentFailure
-from codaf.validation.package import build_manifest
+from codaf.validation.package import build_manifest, summary_of
 from codaf.validation.unseen_words import HEADINGS, PLAIN_WORDS
 from test_validation_file_routes_w7 import (  # noqa: F401 - files_api is a fixture
     OUTBOX,
@@ -202,11 +202,16 @@ async def test_one_press_is_one_claim_each_with_date(partner: Partner) -> None:
     for line in before["unseen"]:
         said = [e for e in _item(after, line["item_id"])["evidence"] if e["source"] == "partner"]
         assert [e["words"] for e in said] == ([] if line["item_id"] == GRANT else [
-            f'Confirmed in the list after the demo, {day}: "{line["words"]}".'])
+            f'Confirmed in the list after the demo, {day}: "{line["words"]}"'])
     # Databricks reads whose word it is
     now = await partner.world.case.now()
     manifest, _ = build_manifest(now)
     assert {c["item_id"] for c in manifest["claims"]} == {*_ids(before)} - {GRANT}
+    told = [text for title in summary_of(manifest) or [] for line in title["lines"]
+            for parts in line["under"]
+            if "in the list after" in (text := "".join(p["text"] for p in parts))]
+    assert len(told) == len(manifest["claims"])
+    assert not [text for text in told if '".. ' in text]
     # The same press again is about another list
     assert await partner.browser.refused("POST", "/claims", json={
         "listed": _ids(before), "left_out": [], "digest": before["unseen_digest"]}) == CHANGED

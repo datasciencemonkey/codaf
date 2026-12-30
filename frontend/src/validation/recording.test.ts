@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import agentState from "../../../backend/codaf/validation/agent_state.py?raw";
+import fileChecks from "../../../backend/codaf/validation/file_checks.py?raw";
 import serverWords from "../../../backend/codaf/validation/interview_words.py?raw";
 import builtOn from "../../../backend/codaf/validation/checklists/built_on.v1.json";
 import connected from "../../../backend/codaf/validation/checklists/connected_isv.v1.json";
@@ -8,6 +9,7 @@ import sharing from "../../../backend/codaf/validation/checklists/delta_sharing.
 import mcp from "../../../backend/codaf/validation/checklists/mcpm.v2.json";
 import { LIST_WORDS } from "../api/fake/interview.fake";
 import type { PartnerType, ValidationView } from "../api/validations";
+import { TAKEN_OUT } from "./InterviewCard";
 import { FRAMEWORK_PAGE, reviewedAgainst, REVIEWS_PAGE } from "./framework";
 import { clipsInWords, ONLY_IF, OTHER_PART, planText, recordingPlan } from "./recording";
 
@@ -96,4 +98,8 @@ it("says what the review is based on in the agent's own words, for every type", 
 
 it("has the lines of the card (#568) in the server's own words on the fake backend", () => {
   for (const [fact, words] of Object.entries(LIST_WORDS)) expect(serverWords).toContain(`"${fact}": "${words}"`);
+});
+
+it("knows what the server puts in place of a token in a name", () => {
+  expect(/^TAKEN_OUT.*= "(.*)"$/m.exec(fileChecks)?.[1]).toBe(TAKEN_OUT);
 });

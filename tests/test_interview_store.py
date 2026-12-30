@@ -30,7 +30,7 @@ from test_validation_record_w2 import OWNER, _insert, _live, _new, _refused, _up
 
 TABLES = [t for t in ALL_TABLES if t != "validation_interviews"]
 TODAY = f"{datetime.now(UTC):%Y-%m-%d}"
-IN_THE_LIST = f"Confirmed in the list before the demo script, {TODAY}."
+IN_THE_LIST = f"Confirmed in the list before the demo script, {TODAY}"
 TOKEN = "dapi" + "0123456789abcdef" * 2
 GONE = "[a password or token was removed]"
 Conn = psycopg.AsyncConnection
@@ -629,11 +629,16 @@ async def test_a_no_against_the_video_is_shown_to_both_and_stands(db_conn: Conn)
         lines = _go_through(manifest)
         page = (package.pages_of(manifest) or {})[readable.EVIDENCE_PAGE]
         assert (NO_AND_DEMO in page) is bool(lines)
+        text = ["".join(p["text"] for p in entry)
+                for title in package.summary_of(manifest) or [] for line in title["lines"]
+                for entry in (line["parts"], *line["under"])]
+        assert any(f"{IN_THE_LIST}. It took off: " in entry for entry in text)
+        assert not [entry for entry in text if ".." in entry]
         return [entry.partition(" The partner says No, because ")[2] for entry in lines]
 
     # The same No in other words keeps what the talk found
     await record.set_fact(db_conn, vid, "uses_genie", False, "We never use Genie", owner=OWNER)
-    views = f"{IN_THE_LIST} The demo seems to show it: Demo: demo1.bin, at 3:20"
+    views = f"{IN_THE_LIST}. The demo seems to show it: Demo: demo1.bin, at 3:20"
     assert await said() == [
         "We never use Genie. The demo seems to show it: Demo: demo1.bin, at 2:14", views]
     # A new check has a copy of the clip

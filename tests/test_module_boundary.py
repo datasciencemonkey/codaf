@@ -63,7 +63,8 @@ DEVELOPER = (
     "worker",
 )
 VALIDATION = (
-    "api._validation_signals", "api.validation_interview", "api.validations", "validation")
+    "api._validation_signals", "api.validation_interview", "api.validation_recording_plan",
+    "api.validations", "validation")
 CORE_INSIDE_A_PART = ("github.public_repo",)
 # The one module that may import both parts: it decides which of them loads
 CHOOSES_THE_PARTS = "editions"

@@ -156,5 +156,8 @@ it("says before the approval which answers were only assumed, and leads to them"
   const box = await screen.findByRole("region", { name: "Questions without an answer" });
   expect(box.textContent).toMatch(/1 unanswered question counts as a yes\.A no takes its items off your list\./);
   fireEvent.click(within(box).getByRole("button", { name: "Answer it", hidden: true }));
-  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("region", { name: "Make your list shorter" })));
+  // In the card, with its fields open: there it is one press more, and not a list to go through
+  const card = await screen.findByRole("region", { name: "What your product does" });
+  await waitFor(() => expect(document.activeElement).toBe(within(card).getByRole("heading", { level: 4, name: /, by / })));
+  expect(within(card).getByRole<HTMLInputElement>("radio", { name: "Not sure", checked: true }).closest("[role=radiogroup]")!.textContent).toContain("Connect with JDBC");
 });
