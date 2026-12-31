@@ -695,6 +695,25 @@ def test_a_bare_reply_is_said_in_passing_about_nothing(message: str) -> None:
     assert _take(talk, "is_bi", "yes", message)[1] == "not_about_this"
 
 
+@pytest.mark.parametrize("message", [
+    "Okay.", "Sounds fine, carry on.", "Nice one!", "Good question.",
+    "Thanks, next question please.", "Got it, go ahead.", "Perfect, that makes sense.",
+])
+@pytest.mark.parametrize("asked", [False, True])
+def test_a_reply_that_only_acknowledges_gives_no_answer(message: str, asked: bool) -> None:
+    talk = _talk("Hello.", message, asked=GENIE if asked else ())
+    for value in ("yes", "unsure"):
+        assert _take(talk, "uses_genie", value, message)[1] == "not_about_this"
+
+
+@pytest.mark.parametrize("message", ["That is how we built it.", "Fine by me."])
+def test_a_direct_answer_is_a_plain_yes_or_words_about_the_thing(message: str) -> None:
+    assert _take(_talk("Hello.", message, asked=GENIE), "uses_genie", "yes", message)[1] == (
+        "not_about_this")
+    for said in ("Yes, that is how we built it.", "That is how we built the Genie page."):
+        assert _take(_talk("Hello.", said, asked=GENIE), "uses_genie", "yes", said)[1] is None
+
+
 @pytest.mark.parametrize("source", ["card", "stored"])
 def test_a_yes_in_passing_does_not_change_what_they_chose(source: Any) -> None:
     fact, message = IN_PASSING[0]

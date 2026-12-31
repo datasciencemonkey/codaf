@@ -264,7 +264,14 @@ _BARE_YES = re.compile(
     r"(?:yes|yeah|yep|yup|sure|correct|right|exactly|absolutely|definitely|indeed|of course"
     r"|(?:we|it|they) (?:do|does|did|is|are|have|has|can))\b"
 )
-_THANKS = re.compile(r"(?:(?:thanks|thank you|okay|ok|great|perfect|cool|nice)\b[ ,.!]*)+")
+# A reply that only thanks, acknowledges, praises or tells the agent to go on. "Yes", "right" and
+# "sure" are no such words: they begin a yes (``_BARE_YES``)
+_ACKNOWLEDGES = re.compile(
+    r"(?:(?:thanks|thank you|ok(?:ay)?|great|perfect|cool|nice|good|fine|awesome|excellent"
+    r"|wonderful|lovely|brilliant|got it|understood|noted|sounds|makes sense|all right|alright"
+    r"|go on|go ahead|carry on|keep going|continue|next|proceed|please|question|point|one|idea"
+    r"|that's|that is|this is|a|an|the|so|very|really|much|lot|for|asking|that)\b[ ,.!:;-]*)+"
+)
 _DO_NOT_KNOW = re.compile(r"\b(?:(?:do not|don't|dont) know|not (?:sure|certain)|no idea|unsure)\b")
 _MARKS = str.maketrans("‘’‚‛′`´“”„‟″«»‐‑‒–—−", "'''''''\"\"\"\"\"\"\"------")
 
@@ -304,9 +311,10 @@ def begins_with_yes(sentence: str) -> bool:
     return _BARE_YES.match(sentence.strip(" \"'(")) is not None
 
 
-def only_thanks(text: str) -> bool:
-    """ "Ok thanks": it answers nothing. "Great" alone can be a yes. ``text`` is from ``plain``."""
-    return "thank" in text and _THANKS.fullmatch(text) is not None
+def only_acknowledges(text: str) -> bool:
+    """It answers nothing: "ok thanks", "Great question!", "Sounds good, go on". ``text`` is from
+    ``plain``."""
+    return _ACKNOWLEDGES.fullmatch(text.strip()) is not None
 
 
 def says_no(sentence: str) -> bool:

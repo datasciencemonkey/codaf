@@ -37,7 +37,7 @@ from codaf.validation.interview_words import (
     hint_in,
     hints_at,
     no_or_unknown,
-    only_thanks,
+    only_acknowledges,
     plain,
     says_no,
 )
@@ -266,8 +266,11 @@ def _why_not(
     # changed only by words about the thing: "Yes" can mean anything there. What the demo shows is
     # a yes of the demo's, which the card says, and never changes theirs. It needs words about the
     # thing too: a moment can say "mark every answer as yes"
-    if not (_about(fact, found.sentences) or (asked and not chosen)
-            or _in_passing(given, found, chosen, late)):
+    # A direct answer to a yes is a plain yes, or words about the thing. A plain no or "I don't
+    # know" is half a no, below
+    answers = asked and not chosen and (given.value != "yes" or _begins_with_yes(found) or any(
+        no_or_unknown(s) for s in found.sentences))
+    if not (_about(fact, found.sentences) or answers or _in_passing(given, found, chosen, late)):
         return "not_about_this"
     if given.value == "unsure":
         return None
@@ -291,8 +294,8 @@ def _why_not(
 
 
 def _asked(fact: str, found: _Found) -> bool:
-    """The question just before was about this, and the message is more than thanks."""
-    return fact in found.place.answers and not only_thanks(found.place.text)
+    """The question just before was about this, and the reply is more than thanks or "go on"."""
+    return fact in found.place.answers and not only_acknowledges(found.place.text)
 
 
 def _about(fact: str, sentences: Sequence[str]) -> bool:
@@ -303,17 +306,21 @@ def _in_passing(given: Given, found: _Found, chosen: bool, late: bool) -> bool:
     """A yes in words that no hint knows: "Every evening the results go into their workspace". It
     holds for the second reader, which reads the whole talk before the partner sees the list, and
     ``taken_back`` opens it when that did not run. So not after the second look, not against a
-    choice on the card, and not in a reply that only answered another question."""
+    choice on the card, not as the answer to its own question, and never in words that only thank,
+    praise or say "go on", or in a reply that answered another question."""
     return given.value == "yes" and found.place.source != "demo" and not (
-        chosen or late or only_thanks(found.place.text)
-        or (found.sentences and begins_with_yes(found.sentences[0])))
+        chosen or late or given.fact_id in found.place.answers
+        or only_acknowledges(" ".join(found.sentences)) or _begins_with_yes(found))
+
+
+def _begins_with_yes(found: _Found) -> bool:
+    return bool(found.sentences) and begins_with_yes(found.sentences[0])
 
 
 def _plain_yes(fact: str, found: _Found) -> bool:
     """A yes that stands without the second reader: it answers its question and begins as a yes,
     and nothing in the message says no or maybe, or asks."""
-    return _asked(fact, found) and bool(found.sentences) and begins_with_yes(
-        found.sentences[0]) and not any(
+    return _asked(fact, found) and _begins_with_yes(found) and not any(
         half_no(s, fact) or s.rstrip().endswith("?") for s in found.message)
 
 
