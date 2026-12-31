@@ -219,29 +219,33 @@ def test_a_huge_message_is_cut_before_it_is_masked_and_no_piece_of_a_token_stays
             start = long + "," * (cap - piece - len(long) - 1) + between
             kept = store._message(start + secret + " and more" * 100)
             assert hidden not in kept.replace(GONE, ""), (filler, between, piece)
-            assert kept.startswith("Our key: ") and len(kept) <= store.MAX_MESSAGE
+            assert kept.startswith("Our key:") and len(kept) <= store.MAX_MESSAGE
     assert max(looked) <= cap
 
 
-def test_a_cut_in_a_long_run_without_a_space_leaves_no_piece_of_a_token() -> None:
-    # Masking makes the text short, so the end of the first cut is kept. Nothing but token
-    # characters is between the words and the cut
-    cap, cut_at = store._MAX_READ, re.compile(r"[^A-Za-z0-9_+/=.-]")
+def test_a_cut_in_a_long_text_keeps_nothing_after_the_last_space() -> None:
+    # Masking makes the text short, so the end of the first cut is kept. A password can hold
+    # any character but a space or a line break, so the cut goes back to the last of them
+    cap, space = store._MAX_READ, re.compile(r"[ \n]")
     words = "We sync the data every night. " * 258
     head, signature = "ey" + "JhbGciOiJSUzI1NiJ9", "c2ln" * 9
     second = ".".join((head, "ey" + "JzdWIiOiJhY21lIn0", signature))
-    cases = [(second, len(second) - len(signature) + 5), (SECRETS["github_token"], 14)]
-    cases += [(s, n) for s in SECRETS.values() for n in range(1, len(s) + 1, 3)]
-    for secret, into in cases:
-        payload = "a" * (cap - into - len(words) - len(head) - len(signature) - 12 - 11)
+    odd = ("postgresql://admin:" + "Wint3rTime2026!" + "@db.example.test/main",
+           "pwd=" + "Gr33n&Apple_Tree", "tok" + "en=" + "s6m~Qx9pL2vR7tY4")
+    cases = [(".a.b.c.d.e.", second, len(second) - len(signature) + 5),
+             (".a.b.c.d.e.", SECRETS["github_token"], 14)]
+    cases += [(";", s, n) for s in (*SECRETS.values(), *odd) for n in range(1, len(s) + 1)]
+    for joiner, secret, into in cases:
+        payload = "a" * (cap - into - len(words) - len(head) - len(signature) - 12 - len(joiner))
         big = ".".join((head, "ey" + "JzdWIiOi" + payload, signature))
-        start = words + big + ".a.b.c.d.e."
+        start = words + big + joiner
         assert len(start) + into == cap and len(big) > 20000
         kept = store._message(start + secret + " and more" * 100)
-        assert len(kept) <= store.MAX_MESSAGE and kept.startswith(words.strip())
-        tail = cut_at.split(secret[:into])[-1]
-        assert ("ey" + "J") not in kept and not (len(tail) > 2 and tail in kept), (secret, into)
-        if not cut_at.search(secret[:into]):  # what goes is only the run at the cut
+        assert kept.startswith(words.strip()) and len(kept) <= store.MAX_MESSAGE
+        rest, value = kept[len(words.strip()):], space.split(secret)[-1]  # value: no label
+        assert ("ey" + "J") not in rest, (secret, into)
+        assert not any(value[n:n + 3] in rest for n in range(len(value) - 2)), (secret, into)
+        if not space.search(secret[:into]):
             assert kept == words.strip(), (secret, into)
 
 
