@@ -200,6 +200,25 @@ def _card(summary: Any) -> Card:
     return Card(lines(summary.does), lines(summary.does_not), lines(summary.not_clear))
 
 
+def owner_of(product: Product, run: int) -> str:
+    return f"partner-{product.id}-{run}@example.com"
+
+
+async def new_talk(db: Any, product: Product, run: int) -> tuple[str, str]:
+    """A new validation with the product's two names, and its talk started, as the page does.
+    The validation and its owner. Each talk is a partner, and a team of its own: a team has one
+    validation of a product per type, and the three talks of a product share this database."""
+    from codaf.validation import interview_store as store
+    from codaf.validation import record
+
+    owner = owner_of(product, run)
+    vid = await record.create_validation(
+        db, partner_name=product.partner_name, product_name=product.product_name,
+        launched_by=owner, team_id=f"talk-{product.id}-{run}")
+    await store.start(db, vid, owner=owner)
+    return vid, owner
+
+
 async def talk(world: SimpleNamespace, product: Product, run: int) -> Record:
     """From an empty validation to the partner's press on the card."""
     from codaf.interfaces.main_agent import MainAgentTurn
@@ -209,12 +228,9 @@ async def talk(world: SimpleNamespace, product: Product, run: int) -> Record:
 
     key = f"{product.id}-{run}"
     _TALK.set(key)
-    owner, began = f"partner-{key}@example.com", time.monotonic()
+    began = time.monotonic()
     pool, calls = world.pool, {"partner": 0}
-    vid = await record.create_validation(
-        pool, partner_name=product.partner_name, product_name=product.product_name,
-        launched_by=owner)
-    await store.start(pool, vid, owner=owner)
+    vid, owner = await new_talk(pool, product, run)
     said = [("agent", partner.OPENING.format(product=product.product_name))]
     turns: list[Turn] = []
     failed: list[str] = []
@@ -334,7 +350,7 @@ async def run(args: argparse.Namespace) -> int:
                 await agent.aclose()
             try:
                 records = [replace(r, calls={**r.calls, **await _model_calls(
-                    pool, f"partner-{r.product}-{r.run}@example.com")}) for r in records]
+                    pool, owner_of(every[r.product], r.run))}) for r in records]
             except Exception as error:  # noqa: BLE001 - the talks are kept all the same
                 print(f"The agent's model calls were not counted ({type(error).__name__}).")
         finally:

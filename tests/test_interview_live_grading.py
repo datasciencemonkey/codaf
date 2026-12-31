@@ -351,6 +351,20 @@ async def test_the_partner_marks_what_it_does_not_know_not_sure_and_accepts(db_c
     assert not unknown & stored.keys() and stored["is_catalog"] is False
 
 
+async def test_the_three_talks_of_one_product_are_each_stored(db_conn: Any) -> None:
+    """One product has one validation per type in a team. The three talks of a product are three
+    partners in one database, so each is a team of its own: else the second talk is refused when it
+    starts, or when its press stores the type (the first full run, harness failed)."""
+    live = _live()
+    talks = [await live.new_talk(db_conn, UNSURE, run) for run in range(1, RUNS + 1)]
+    for vid, owner in talks:
+        await store.note(db_conn, vid, lambda talk: replace(talk, draft=replace(
+            talk.draft, description="It shows charts.", track=UNSURE.track)), owner=owner)
+        await live.press_the_card(db_conn, vid, UNSURE, owner=owner)
+    assert [(await records.get_validation(db_conn, vid, owner=owner)).validation["track"]
+            for vid, owner in talks] == [UNSURE.track] * RUNS
+
+
 def _asking(questions: int, *, after: str = "Thanks, the summary is on the page.") -> Record:
     turns = [_turn(f"Answer {n}.", f"Noted. Question {n} about item {n}?", (f"point {n}",))
              for n in range(questions)]
