@@ -568,7 +568,8 @@ async def test_the_agent_finds_the_runner_on_the_app_it_is_part_of() -> None:
     class Pool: ...
 
     pool, runner = Pool(), Runner()
-    agent = PART.agent(SimpleNamespace(pool=pool, settings=SETTINGS))  # type: ignore[arg-type]
+    agent = PART.agent(SimpleNamespace(
+        pool=pool, settings=SETTINGS, workspace_host=HOST, broker=None))  # type: ignore[arg-type]
     assert isinstance(agent, ValidationAgent) and agent._kick() is False
     app = SimpleNamespace(state=SimpleNamespace())
     runtime = ValidationRuntime(SimpleNamespace(context=SimpleNamespace(pool=pool)))  # type: ignore[arg-type]

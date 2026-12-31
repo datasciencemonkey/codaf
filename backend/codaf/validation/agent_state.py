@@ -157,12 +157,14 @@ async def read_state(
     running: bool,
     validation_id: str | None = None,
     told_before: frozenset[str] | None = None,
+    first_talk: dict[str, Any] | None = None,
 ) -> State:
     """The validation with ``validation_id``, else the open one that something happened in last,
     and one line about each of a few others.
 
     ``running``: this app has a runner. ``told_before``: the ``finished`` of the turns that were
     answered. None after a restart: then the time of the newest stored turn decides.
+    ``first_talk``: where the talk about this product stands (``interview_tool.told``).
     """
     async with acquire_connection(db) as conn, conn.transaction():
         await conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
@@ -204,6 +206,8 @@ async def read_state(
     ]
     if len(others) > MAX_OTHERS:
         told["other_validations_not_listed"] = len(others) - MAX_OTHERS
+    if first_talk is not None:
+        told["first_talk"] = first_talk
     told = _fit(told)
     # A row that is only counted, or that did not fit, stays news
     listed = _newest(main, is_news)[: len(told["finished_since_last_message"])]

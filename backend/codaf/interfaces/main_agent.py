@@ -20,7 +20,9 @@ Invariants every implementation keeps:
   In the validation app (developer mode off, #373) none of ``DEVELOPER_TOOLS`` is offered, and
   the instructions name none of them. ``get_validation``, ``continue_validation``,
   ``propose_validation`` and ``lookup_guidance`` (#380) are offered in both apps; none can set a
-  status, claim, approve or send.
+  status, claim, approve or send. ``note_product`` (#568), also in both, writes only the draft of
+  the interview, for the validation in ``MainAgentTurn.validation_id``. It counts for nothing until
+  the owner accepts it on the page.
 * **The Gate is never skipped.** ``dispatch_run(repo, intent)`` (#221) only creates a pending
   launch row naming one **unapproved** chat ticket (plus the repo's factory when the owner has
   none); the owner approves in the UI and the 6-check Gate runs as today. No tool can approve,
@@ -73,6 +75,8 @@ MAIN_AGENT_TOOLS: frozenset[str] = frozenset(
         "continue_validation",
         "propose_validation",
         "lookup_guidance",
+        # #568: drafts what the product does, for the validation on the page. The owner accepts it.
+        "note_product",
     }
 )
 
@@ -120,6 +124,8 @@ class MainAgentTurn:
     principal: str = OWNER_BROWSER
     # #220: the agent turn's id (its A2UI surface), so a run it proposes links back to it
     turn_id: str | None = None
+    # #568: the validation that is open on the owner's page. None: none, or an older client
+    validation_id: str | None = None
 
     def __post_init__(self) -> None:
         if self.principal != OWNER_BROWSER:

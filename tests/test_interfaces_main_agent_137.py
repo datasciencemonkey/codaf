@@ -42,6 +42,8 @@ def test_tool_allowlist_is_exactly_spec_5_1() -> None:
             "continue_validation",
             "propose_validation",
             "lookup_guidance",
+            # #568: writes only the draft of the interview
+            "note_product",
         }
     )
 

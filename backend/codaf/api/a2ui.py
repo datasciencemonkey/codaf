@@ -100,6 +100,10 @@ class TurnRequest(BaseModel):
     factory_id: str | None = None
     conversation_id: str | None = None
     async_mode: bool | None = None
+    validation_id: str | None = Field(
+        default=None, pattern=r"^[A-Za-z0-9._-]{1,128}$",
+        description="The validation that is open on the page, if one is",
+    )
 
 
 class A2UIEventRequest(BaseModel):
@@ -386,6 +390,7 @@ async def create_a2ui_turn(payload: TurnRequest, request: Request) -> Any:
                                 request.scope["state"].get("principal") or "owner_browser"
                             ),
                             turn_id=surface_id,
+                            validation_id=payload.validation_id,
                         ),
                         push_live=_push_live,
                         push_ephemeral=_push_ephemeral,
