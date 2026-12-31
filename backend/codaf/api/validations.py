@@ -863,7 +863,9 @@ class PointBody(_Body):
 
 
 class PointAnswerBody(_Body):
-    state: Literal["confirmed", "dismissed"]
+    state: Literal["confirmed", "dismissed", "proposed"] = Field(
+        description="proposed: a moment of a demo that was left out has no answer again (#567)"
+    )
     title: str | None = Field(default=None, description="Left out: unchanged")
     detail: str | None = Field(
         default=None,

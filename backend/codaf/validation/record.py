@@ -1646,7 +1646,7 @@ async def update_point(
     validation_id: str,
     point_id: str,
     *,
-    state: Literal["confirmed", "dismissed"],
+    state: Literal["confirmed", "dismissed", "proposed"],
     title: str | None = None,
     detail: str | None = None,
     owner: str,
@@ -1655,6 +1655,9 @@ async def update_point(
     title for what a demo shows also replaces the reader's detail, which is the longer form of the
     old one; a detail of the partner's stays. The reader's own text is kept, and typing it again
     brings all of it back.
+
+    ``proposed`` puts a moment of a demo that was left out back to no answer, in the reader's words
+    (#567): never a yes that the partner did not give. ``points_changed`` for anything else.
     """
     title = _text("title", title, 200) if title is not None else None
     if detail is not None:
@@ -1668,6 +1671,10 @@ async def update_point(
         )
         if point is None:
             raise RecordError("not_found")
+        if state == "proposed":
+            given = title is not None or detail is not None
+            await _back_to_no_answer(conn, cycle, point, words_given=given)
+            return
         reader = point["reader_title"], point["reader_detail"]
         if point["state"] == "proposed":  # nobody but the reader has written in it yet
             reader = point["title"], point["detail"]
@@ -1692,6 +1699,27 @@ async def update_point(
         await create_work_for(
             conn, "points_confirmed", cycle_id=cycle["cycle_id"], file_id=point["file_id"]
         )
+
+
+async def _back_to_no_answer(
+    conn: psycopg.AsyncConnection, cycle: Row, point: Row, *, words_given: bool
+) -> None:
+    """A moment that the partner left out has no answer again, with the words the reader wrote."""
+    files = await _all(
+        conn, "SELECT file_id, state FROM codaf.validation_files WHERE cycle_id = %s",
+        cycle["cycle_id"])
+    if (words_given or point["source"] != "demo" or point["state"] != "dismissed"
+            or point["never_answered"] or clip_withdrawn(point, files) is not False):
+        raise RecordError("points_changed")
+    words = (point["reader_title"], point["reader_detail"]) if point["reader_title"] is not None \
+        else (point["title"], point["detail"])
+    await conn.execute(
+        "UPDATE codaf.validation_points SET state = 'proposed', title = %s, detail = %s,"
+        " reader_title = NULL, reader_detail = NULL, never_answered = FALSE WHERE point_id = %s",
+        (*words, point["point_id"]),
+    )
+    await create_work_for(
+        conn, "points_confirmed", cycle_id=cycle["cycle_id"], file_id=point["file_id"])
 
 
 # --- Alerts -----------------------------------------------------------------------------------
