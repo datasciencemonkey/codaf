@@ -48,6 +48,7 @@ State = Literal["none", "talking", "ready", "confirmed"]
 SecondLook = Literal["done", "not_run"]
 # As long as a message in the chat can be. Masking and matching read all of it for each answer
 MAX_MESSAGE: Final = 8000
+_MAX_READ: Final = 4 * MAX_MESSAGE  # of a message, when it is looked at for tokens
 MAX_MESSAGES: Final = 40
 MAX_TIP: Final = 200
 MAX_REASON: Final = 1000
@@ -113,6 +114,12 @@ def _clean(text: str | None) -> str | None:
 def _message(text: str) -> str:
     """A message to keep. Masked before it is cut: half a token would not be found. The cut is
     between two words, or a "nothing" could end as a "no", if there is a space close by."""
+    if len(text) > _MAX_READ:
+        # After the last space or line break, however far back: a password can hold any other
+        # character, and masking can make the rest short, so the end of this cut can be kept.
+        # With neither, nothing of the text is kept
+        text = text[:_MAX_READ]
+        text = text[: max(text.rfind(" "), text.rfind("\n"), 0)]
     text = _clean(text) or ""
     if len(text) <= MAX_MESSAGE:
         return text
