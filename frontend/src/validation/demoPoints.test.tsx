@@ -63,15 +63,31 @@ describe("what the app saw", () => {
     expect(document.activeElement!.textContent).toBe("That's not right");
   });
 
-  it("goes under what was left out when the page is opened again, and what is put back is confirmed", async () => {
-    const { api, page, states } = await open();
+  it("goes under what was left out when the page is opened again, and what is put back has no answer, never a yes", async () => {
+    const { api, page, states, sent } = await open();
     await press(/^That's not right: .*part 2$/);
     page.unmount();
     render(<ApiProvider api={api}><FloorShell /></ApiProvider>);
-    expect((await screen.findByText("1 left out")).closest("details")!.textContent).toContain("What you put back counts as confirmed.");
+    expect((await screen.findByText("1 left out")).closest("details")!.textContent).toContain("What you put back is listed again. What the app saw then has no answer.");
     await press(/^Put back: .*part 2$/);
-    expect(states().m2).toBe("confirmed");
-    expect(rows()[1].textContent).toContain("You confirmed this.");
+    expect(states().m2).toBe("proposed");
+    expect(rows()[1].textContent).not.toContain("You confirmed this.");
+    expect(sent).toEqual([]); // one call for the moment, and no yes on the way
+  });
+
+  it("stays left out when going back fails, and says so beside a button that tries again", async () => {
+    const { api, states } = await open();
+    await press(/^That's not right: .*part 2$/);
+    const answerPoint = api.validations.answerPoint;
+    let fails = true;
+    api.validations.answerPoint = (of, point, body) => (fails ? ((fails = false), Promise.reject(new TypeError("Failed to fetch"))) : answerPoint(of, point, body));
+    await press(/^Undo: .*part 2$/);
+    expect(states().m2).toBe("dismissed");
+    expect(rows()[1].textContent).toContain("You left this out.");
+    expect(rows()[1].textContent).not.toContain("You confirmed this.");
+    expect(within(rows()[1]).getByRole("alert").textContent).toMatch(/Try again/);
+    await press(/^Undo: .*part 2$/);
+    expect(states().m2).toBe("proposed");
   });
 
   it("is named in the next step, for whoever was asked to confirm it before", async () => {

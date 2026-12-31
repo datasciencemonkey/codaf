@@ -713,6 +713,14 @@ export function validationRoutes(world: ValidationsWorld, changed: (id: string) 
     ["PUT", on("/points/([^/]+)"), write((v, m, body) => {
       const point = v.points.find((p) => p.point_id === m[2]);
       if (!point) return GONE;
+      // Back to no answer, as the server does it (#567): only what the app saw and was left out, in the reader's words
+      if (body.state === "proposed") {
+        if (point.source !== "demo" || point.state !== "dismissed" || body.title !== undefined || body.detail !== undefined)
+          return refuse(409, "points_changed", "This moment changed since you saw it, so nothing was saved. Look at the list again.");
+        Object.assign(point, { state: "proposed", title: point.read_as ?? point.title, detail: point.read_as ? null : point.detail, read_as: null, neverAnswered: false });
+        if (point.edited !== null) point.edited = false;
+        return;
+      }
       if (point.source === "demo" && point.state === "proposed") point.read_as = point.detail || point.title;
       point.state = body.state as Point["state"];
       point.neverAnswered = false;

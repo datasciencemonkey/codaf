@@ -2238,9 +2238,10 @@ def _a_refused_file_is_named_in_the_step(
     why.wait_for()
 
 
-def _what_the_app_saw(page: Any, shot: Callable[[str], None]) -> None:
-    """Three moments: a yes to all and back, by keyboard (#532), one left out and back, one left
-    out, and one in other words. The first is left without an answer (#567)."""
+def _what_the_app_saw(page: Any, shot: Callable[[str], None], seen: _Seen) -> None:
+    """Three moments: a yes to all and back, by keyboard (#532), one left out and back, also after
+    a failed try, one left out, and one in other words. The first is left without an answer
+    (#567)."""
     demo = page.get_by_role("region", name="Your demo", exact=True)
     demo.get_by_text("You do not have to do anything here.").wait_for()
     shot("seen")
@@ -2261,8 +2262,17 @@ def _what_the_app_saw(page: Any, shot: Callable[[str], None]) -> None:
     # The focus moves to Undo once the row shows it, a moment after the text
     page.wait_for_function("() => document.activeElement?.dataset.do === 'undo'")
     shot("left-out")
+    # Going back that does not reach the server leaves it left out, with Undo to try again
+    page.route(re.compile(r"/points/[^/?]+$"), lambda route: route.abort(), times=1)
     page.keyboard.press("Enter")
+    row.get_by_role("alert").wait_for()
+    told = row.inner_text()
+    assert "You left this out." in told and "You confirmed this." not in told, told
+    shot("undo-failed")
+    row.get_by_role("button", name=re.compile("^Undo")).click()
     row.get_by_text("You left this out.").wait_for(state="detached")
+    assert "You confirmed this." not in row.inner_text()  # no answer again, never a yes
+    seen.console[:] = [c for c in seen.console if c != "Failed to load resource: net::ERR_FAILED"]
     row.get_by_role("button", name=re.compile("^That's not right")).click()
     demo.get_by_role("button", name=re.compile("^Change the words: Lists all tables")).click()
     demo.get_by_role("textbox", name="What it really does here").fill("Lists my tables")
@@ -2952,7 +2962,7 @@ def _check_validation_screens_379(
             readers.read.set()
             # It is compared at once, and what the app saw is listed and asks for nothing (#567)
             _step("Confirm the partner type. It decides which checklist applies.")
-            _what_the_app_saw(page, _shot)
+            _what_the_app_saw(page, _shot, seen)
             _one_clip_too_many(page, _shot)
             page.get_by_role("textbox", name=_IN_OWN_WORDS).wait_for()
             _shot("card-type")
@@ -3189,6 +3199,29 @@ def _check_validation_screens_379(
             page.get_by_role("button", name=re.compile("^Show")).click()
             page.get_by_text("Any change here ends your approval").wait_for()
             _shot("seen-approved")
+            # A moment left out now ends the approval and the page goes to the step. Put back, it
+            # has no answer again, never a yes that the partner did not give, and the package is
+            # the approved one again (#567)
+            demo = page.get_by_role("region", name="Your demo", exact=True)
+            at_6 = page.get_by_role("button", name=re.compile("^Play the demo at 0:06"))
+            demo.get_by_role("listitem").filter(has=at_6).get_by_role(
+                "button", name=re.compile("^That's not right")).click()
+            _step("Read exactly what will be sent, then approve it.")
+            page.wait_for_function("() => document.activeElement?.id === 'val-next'")
+            _shot("approval-ended")
+            stage = r"\s*(done|in progress|to come)$"
+            page.get_by_role("button", name=re.compile("^Show" + stage)).click()
+            fold = demo.locator("details", has=page.locator("summary", has_text="left out"))
+            fold.locator("summary").click()
+            fold.get_by_role("listitem").filter(has=at_6).get_by_role(
+                "button", name=re.compile("^Put back")).click()
+            _step("Send the package you approved.")
+            page.wait_for_function("() => document.activeElement?.id === 'val-next'")
+            _shot("approved-again")
+            with psycopg.connect(pg_dsn) as db:
+                assert db.execute(
+                    "SELECT state FROM codaf.validation_points ORDER BY start_s"
+                ).fetchall() == [("proposed",), ("confirmed",), ("dismissed",)]
             page.get_by_role("button", name="Send in progress").click()
             assert files_api.within("/Volumes/main/partyfact/partyfact_outbox") == {}
             hold.hover()

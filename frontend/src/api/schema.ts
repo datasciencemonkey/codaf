@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:5e87e19b8b4631594870819f7e2139b33e55141a485a38146b793e361bea45a8
+// shared/openapi.json sha256:c0f6191a38870dcd5a6ab02446c14e438c82b036c0d4953a4206f205f32b17c3
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -9016,9 +9016,10 @@ export interface components {
         PointAnswerBody: {
             /**
              * State
+             * @description proposed: a moment of a demo that was left out has no answer again (#567)
              * @enum {string}
              */
-            state: "confirmed" | "dismissed";
+            state: "confirmed" | "dismissed" | "proposed";
             /**
              * Title
              * @description Left out: unchanged
