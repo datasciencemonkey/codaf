@@ -7,7 +7,7 @@ import { ApiError } from "../api/views";
 import { FloorShell } from "../floor/FloorShell";
 import { FRAMEWORK, FRAMEWORK_PAGE, reviewedAgainst, REVIEWS_PAGE } from "./framework";
 import { ACCEPT } from "./InterviewCard";
-import { howMuch, LATER, NOT_TRUSTED, planText, READ_MS } from "./PlanView";
+import { howMuch, IN_DIAGRAM, LATER, NOT_TRUSTED, planText, READ_MS } from "./PlanView";
 import { ON_ITS_WAY_MS } from "./UnseenList";
 import { EXPORT } from "./uploads";
 
@@ -97,6 +97,23 @@ describe("the script on the page", () => {
     expect([...plan.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Say what it does", "Copy the plan", "See the full checklist"]);
   });
 
+  it("never puts what the architecture diagram shows under what is not needed", async () => {
+    const api = createFakeApi("validations");
+    gives(api, { elsewhere: [
+      line("x", "The diagram shows every required element", { proof: ["diagram"] }),
+      line("y", "A clear deployment model", { proof: ["diagram", "document"] }),
+      line("g", "Written guides", { proof: ["document"] }),
+    ] });
+    open("record", undefined, api);
+    await (await deskIn()).findByRole("heading", { name: RECORD });
+    const apart = desk().getByText("Not visible in a video: 3 things").closest("details")!;
+    expect(apart.textContent).toBe(`Not visible in a video: 3 things${IN_DIAGRAM}The diagram shows every required elementA clear deployment model${LATER}With a documentWritten guides`);
+    await press("Copy the plan");
+    expect(String(copied.mock.calls.at(-1)?.at(0))).toContain([
+      "Not visible in a video.", `- ${IN_DIAGRAM}: The diagram shows every required element; A clear deployment model`, LATER, "- With a document: Written guides", "",
+    ].join("\n"));
+  });
+
   it("says that more is open, with the must-haves that wait, and leads to the card", async () => {
     const { v } = open("record");
     v.facts = {};
@@ -120,7 +137,7 @@ describe("the script on the page", () => {
       "2. Use it (3 min)", "- Show a table.", "  https://example.com/d", "",
       "3. The rest (3 min)", "- Show the end.", "  https://example.com/e", "",
       "Tip from the agent: Use a table with few rows.", "",
-      `Not visible in a video. ${LATER}`, "- With your code or your logs: Your User-Agent; Bulk loads", "- With a document: Written guides", "",
+      "Not visible in a video.", LATER, "- With your code or your logs: Your User-Agent; Bulk loads", "- With a document: Written guides", "",
       "Not clear yet", "If it stages files:", "- Show where they go.", "  https://example.com/i",
     ].join("\n"));
   });
@@ -205,7 +222,7 @@ describe("before there is a script", () => {
     open("record", (v) => void (v.planFault = true));
     expect((await (await deskIn()).findByText(NOT_TRUSTED)).textContent).toBe("We could not make a plan that we trust. This is everything that counts.");
     uploadWorks();
-    expect(screen.getByRole("region", { name: "Your checklist" })).toBeTruthy();
+    expect(await screen.findByRole("region", { name: "Your checklist" })).toBeTruthy();
     expect(document.activeElement).toBe(document.body); // it opens by itself, so it moves nobody
     await press("Go to the full checklist");
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Hide the full checklist" }));

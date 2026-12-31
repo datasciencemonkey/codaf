@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:f25067367bc6caeb7f2c1e0aa04eb035a84265cf7d0a103047ce22bf4fff1f8a
+// shared/openapi.json sha256:a895d1a169ebdb989c524c4ddd79c07bd6cd2801d2bee063f5e8f0597e87874f
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -10238,6 +10238,11 @@ export interface components {
             conversation_id?: string | null;
             /** Async Mode */
             async_mode?: boolean | null;
+            /**
+             * Validation Id
+             * @description The validation that is open on the page, if one is
+             */
+            validation_id?: string | null;
         };
         /**
          * TurnView

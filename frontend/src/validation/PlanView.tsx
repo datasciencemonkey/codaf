@@ -7,8 +7,10 @@ import { either, lengthInWords, megabytes, nameText, SOURCE } from "./words";
 
 /** The server's demo script (#568) on the page and as plain text: what to record, only with what applies to this product. */
 
-/** Of what a video cannot show. The diagram is not in it: that one is needed (#567). */
+/** Of what a video cannot show. Nothing that the diagram can show is under it: the diagram is needed (#567). */
 export const LATER = "You can share these later. You do not need to.";
+/** What a video cannot show, and the architecture diagram can: that one is one of the three things that are needed. */
+export const IN_DIAGRAM = "In your architecture diagram, which we need";
 export const NOT_TRUSTED = "We could not make a plan that we trust. This is everything that counts.";
 
 const many = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
@@ -28,10 +30,25 @@ export function notAll({ not_clear, more_open, more_must }: RecordingScript): st
   return `This is not everything yet. ${not_clear.length + more_open} questions about your product have no answer${must > 0 ? `, and ${many(must, "must-have")} ${must === 1 ? "depends" : "depend"} on them` : ""}.`;
 }
 
+/** What the diagram can show, apart from what is truly not needed. */
+const apart = (lines: readonly RecordingLine[]) => ({
+  diagram: lines.filter((l) => l.proof.includes("diagram")).map((l) => l.text),
+  later: lines.filter((l) => !l.proof.includes("diagram")),
+});
+
 /** What proves it instead, each said once. */
 function byProof(lines: readonly RecordingLine[]): { how: string; texts: string[] }[] {
   const hows = lines.map((l) => either(l.proof.map((s) => SOURCE[s])));
   return [...new Set(hows)].map((how) => ({ how, texts: lines.filter((_, i) => hows[i] === how).map((l) => l.text) }));
+}
+
+function elsewhereText(lines: readonly RecordingLine[]): string {
+  const { diagram, later } = apart(lines);
+  return [
+    "Not visible in a video.",
+    diagram.length > 0 && `- ${IN_DIAGRAM}: ${diagram.join("; ")}`,
+    later.length > 0 && [LATER, ...byProof(later).map((e) => `- With ${e.how}: ${e.texts.join("; ")}`)].join("\n"),
+  ].filter(Boolean).join("\n");
 }
 
 /** For whoever makes the recording. */
@@ -49,7 +66,7 @@ export function planText(plan: RecordingScript, product: string, limit: number |
     ].filter(Boolean).join("\n"),
     ...plan.parts.map((p, n) => `${n + 1}. ${p.title} (${minutes(p.seconds)})\n${p.lines.map(line).join("\n")}`),
     ...(plan.tip ? [`Tip from the agent: ${nameText(plan.tip)}`] : []),
-    ...(plan.elsewhere.length ? [`Not visible in a video. ${LATER}\n${byProof(plan.elsewhere).map((e) => `- With ${e.how}: ${e.texts.join("; ")}`).join("\n")}`] : []),
+    ...(plan.elsewhere.length ? [elsewhereText(plan.elsewhere)] : []),
     ...(plan.not_clear.length ? [`Not clear yet\n${plan.not_clear.map((o) => `${o.when}:\n${o.lines.map(line).join("\n")}`).join("\n")}`] : []),
   ].join("\n\n");
 }
@@ -188,10 +205,7 @@ function Plan({ full, onFull, onCard }: Ways) {
       {plan.elsewhere.length > 0 && (
         <details className="fp-val-fold">
           <summary>Not visible in a video: {many(plan.elsewhere.length, "thing")}</summary>
-          <p className="fp-val-note">{LATER}</p>
-          <dl className="fp-val-facts">
-            {byProof(plan.elsewhere).map((e) => <Fragment key={e.how}><dt>With {e.how}</dt><dd>{e.texts.map((t) => <span key={t}>{t}</span>)}</dd></Fragment>)}
-          </dl>
+          <Elsewhere lines={plan.elsewhere} />
         </details>
       )}
       {plan.not_clear.length > 0 && (
@@ -207,6 +221,25 @@ function Plan({ full, onFull, onCard }: Ways) {
         {toFull}
       </div>
     </div>
+  );
+}
+
+function Elsewhere({ lines }: { lines: readonly RecordingLine[] }) {
+  const { diagram, later } = apart(lines);
+  return (
+    <>
+      {diagram.length > 0 && (
+        <dl className="fp-val-facts"><dt>{IN_DIAGRAM}</dt><dd>{diagram.map((t) => <span key={t}>{t}</span>)}</dd></dl>
+      )}
+      {later.length > 0 && (
+        <>
+          <p className="fp-val-note">{LATER}</p>
+          <dl className="fp-val-facts">
+            {byProof(later).map((e) => <Fragment key={e.how}><dt>With {e.how}</dt><dd>{e.texts.map((t) => <span key={t}>{t}</span>)}</dd></Fragment>)}
+          </dl>
+        </>
+      )}
+    </>
   );
 }
 
