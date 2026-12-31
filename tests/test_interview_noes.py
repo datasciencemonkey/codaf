@@ -176,6 +176,12 @@ def test_the_no_carries_over_its_own_list(fact: str, quote: str) -> None:
      "It does not run SQL, only connect with JDBC"),
     (JDBC, "It does not run SQL, connect with JDBC in Europe, or use Lakebase.",
      "It does not run SQL, connect with JDBC in Europe, or use Lakebase"),
+    ("uses_lakebase", "It does not run SQL, it uses Lakebase.",
+     "It does not run SQL, it uses Lakebase"),
+    (GENIE, "It does not run SQL, Genie answers questions in the app.",
+     "It does not run SQL, Genie answers questions in the app"),
+    (GENIE, "We don't use Genie. We do not use Lakebase although admins switched it on.",
+     "We don't use Genie"),
 ])
 def test_what_turns_a_list_around_is_no_no(fact: str, message: str, quote: str) -> None:
     assert not _is_no(fact, message, quote, asked=False)

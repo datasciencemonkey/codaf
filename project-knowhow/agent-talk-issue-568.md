@@ -68,6 +68,13 @@ change is drafted. A validation without a talk starts none.
   of the demo's to each thing that was noted.
 
 ## A no in the partner's own words
+- **A no carries over its list** (`_carried` in `interview_noes.py`). In "It does not run SQL, connect with JDBC, or use
+  Lakebase" each part is a no, until a new clause ("it writes Delta tables", "Genie is in the app") or a word that turns it
+  around ("but", "only", "except"). A bare "No," carries nothing. A no about another thing in such a list stays a no about
+  that thing, whatever words describe it ("it is not a guardrail that Databricks calls ..."). Before, the lists of other noes
+  in a long honest first message read as things the product does: the live gate found 7 noes refused in one talk that each
+  held alone. A part that names no thing still counts as a doubt, so kind B is protected as before: in 1,446 made-up talks
+  of the fixtures and the four reviewer sets the fixed code decides each no as before.
 - `take` has a strict test for a no (`is_no`). It refused "No service principal" and "Customers cannot share anything themselves",
   so each of the first four live talks ended with a plain no as "not clear yet".
 - Now **a no whose own words fail the strict test waits** (`Answer.waits`): "not clear yet" on the card until the second reader has
