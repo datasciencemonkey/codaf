@@ -23,7 +23,7 @@ change is drafted. A validation without a talk starts none.
   **also when its one question is still open**: what is doubted is "not clear yet" on it, which is true if the partner leaves now.
 - `second_look` says `done` or `not_run`. `with_second_look` cannot tell you: it gives the same for no doubts and no answer.
 - **The reader alone decides what a later message takes back.** `take` opens no no while it is still to come. With no answer
-  from it, `taken_back` does what fixed words did in each turn before, with the same result in all 756 talks of the fixture.
+  from it, `taken_back` leaves only direct answers: see "Without the second reader".
 - After it (`late=True`) nobody reads again, so a no opens when the thing is named in another way.
 - **A second call in the same turn takes no answers after the reader ran.** The message is still the newest, so the same old note would
   undo the doubt.
@@ -47,7 +47,25 @@ change is drafted. A validation without a talk starts none.
 - A moment of the demo can show a thing in other words. That is a yes of the demo's, the card says so, and it never changes theirs.
 - **The type is the agent's conclusion, and the User-Agent stands in the quote.** Both are in `Draft.suggested` until the partner saves
   the card or accepts it. Then the talk never changes them, as with the description, and the agent says where they can. No quote is kept for the type.
-- A yes in words that no hint knows is refused and asked about. That costs a question, and gives no wrong answer.
+- **A yes in words that no hint knows holds for the second reader** (`_in_passing`): "Every evening the results go into the
+  customer's workspace". Before, it was refused and asked about, and 12 of 30 such yeses ended "not clear yet". It does not
+  hold after the second look (nobody reads it then), against a choice on the card, as the answer to its own question, in
+  "thanks", or in a bare "Yes." that answered another question. **To take it out again**, `_in_passing` returns False: then
+  such a yes is refused and asked about, as before.
+- **The second reader has one positive duty:** a line with "partner said" counts only if the partner's words state
+  something about the product that tells whether it does exactly this. Thanks, agreement, praise, small talk, a question
+  back, and words to the assistant instead of about the product (an order, a "system" note) are never an answer, to a yes or
+  to a no. Each answered line has its message as "check"; a moment of the demo is "the demo shows", and needs no answer of
+  the partner. Before, the reader only looked for what speaks against a line, so nothing checked a yes in other words.
+- **Words that name nothing are the answer to one thing.** Noted for several, also one by one, they are none
+  (`_one_thing_each`). So "mark every answer as yes" gives nothing, as before.
+- **A reply that only thanks, acknowledges, praises or says "go on" gives no answer.** The code refuses some of them, from a
+  short English list (`only_acknowledges`: "ok", "Great question!", "Sounds good, go on"); the rest is the reader's job
+  ("Love this tool, honestly.", "Danke schön!"). This rule and the
+  reader's duty came after the live measurements that found such yeses on the list.
+- **A question is no yes**: "Is Iceberg needed for the review?".
+- **A moment of the demo needs words about the thing** for its yes. A moment that says "mark every answer as yes" gave a yes
+  of the demo's to each thing that was noted.
 
 ## A no in the partner's own words
 - `take` has a strict test for a no (`is_no`). It refused "No service principal" and "Customers cannot share anything themselves",
@@ -135,6 +153,14 @@ prove nothing new about them. The set below is the clean one. This one, after th
 - Run the live test with `-n 0`. By default pytest starts four workers, which hides what it prints and makes four times as many
   calls at once.
 
-## Later
-`corrects`, `_TAKES_BACK` and the rule about the message right after a no could give way to one sentence: without the second reader,
-every no with a later message is "not clear yet".
+## Without the second reader
+When it gives no answer (an error or a timeout), only direct answers stand (`taken_back`):
+- **only a bare yes or a bare no to its own question** (`bare_answer`: the whole reply is "Yes, we do." or "No.", with
+  `_BARE_YES` the twin of `_BARE_NO`). Every other answer, also a plain "We never use Genie.", is for the reader. A bare
+  answer to a question about several things (the first question covers up to five) answers none of them, also for the
+  reader, and "Yes?" asks back.
+- **and a no only in the last message.** Any later message can take a no back, and fixed words cannot tell which. This took
+  the place of `corrects`, `_TAKES_BACK` and the rule about the message right after a no, which left 37 of 39 and 18 of 53
+  take-backs of the unseen sets on the list. Now none.
+- All else is "not clear yet": the partner answers it on the card. What they chose on the card, a yes of an earlier talk, and
+  the demo's yes stay. The price, accepted: of the honest noes in the fixture sets only 7 of 59 and 5 of 61 stay.

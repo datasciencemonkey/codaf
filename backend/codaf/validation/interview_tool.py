@@ -65,6 +65,8 @@ _WHY: Final = {
     "not_said": "these words are not in their messages: copy them exactly, or leave it",
     "not_about_this": "these words are no plain answer to this question: leave it",
     "only_maybe": "their words have a doubt or an exception in them: it stays open",
+    "several": "a bare yes or no to a question about several things answers none of them: ask"
+    " about one thing at a time",
     "theirs": "the partner wrote, chose or accepted this on the page, and the talk does not change"
     " it. If they now ask for another one, say that they can change it there, with \"Change"
     " something\"",

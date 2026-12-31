@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Mapping
+from typing import Literal
 
 # What stands in "Just confirming: your app does not do these things". The longest list, that of a
 # connected product, has 26 lines, so each is a few words
@@ -259,7 +260,20 @@ _BARE_NO = re.compile(
     r"(?:no|nope|nah|never|not at all|not really)"
     r"(?:,? (?:we|it|they) (?:[a-z]+n't|do not|does not))?"
 )
-_THANKS = re.compile(r"(?:(?:thanks|thank you|okay|ok|great|perfect|cool|nice)\b[ ,.!]*)+")
+# The twin of ``_BARE_NO``
+_BARE_YES = re.compile(
+    r"(?:yes|yeah|yep|yup|sure|correct|right|exactly|absolutely|definitely|indeed|of course"
+    r"|that's right)(?:,? (?:we|it|they) (?:do|does|did|is|are|have|has|can))?"
+    r"|(?:we|it|they) (?:do|does|did|is|are|have|has|can)"
+)
+# A reply that only thanks, acknowledges, praises or tells the agent to go on. "Yes", "right" and
+# "sure" are no such words: they are a yes (``_BARE_YES``)
+_ACKNOWLEDGES = re.compile(
+    r"(?:(?:thanks|thank you|ok(?:ay)?|great|perfect|cool|nice|good|fine|awesome|excellent"
+    r"|wonderful|lovely|brilliant|got it|understood|noted|sounds|makes sense|all right|alright"
+    r"|go on|go ahead|carry on|keep going|continue|next|proceed|please|question|point|one|idea"
+    r"|that's|that is|this is|a|an|the|so|very|really|much|lot|for|asking|that)\b[ ,.!:;-]*)+"
+)
 _DO_NOT_KNOW = re.compile(r"\b(?:(?:do not|don't|dont) know|not (?:sure|certain)|no idea|unsure)\b")
 _MARKS = str.maketrans("‘’‚‛′`´“”„‟″«»‐‑‒–—−", "'''''''\"\"\"\"\"\"\"------")
 
@@ -294,9 +308,20 @@ def no_or_unknown(sentence: str) -> bool:
     return bool(_BARE_NO.fullmatch(text) or _DO_NOT_KNOW.search(text))
 
 
-def only_thanks(text: str) -> bool:
-    """ "Ok thanks": it answers nothing. "Great" alone can be a yes. ``text`` is from ``plain``."""
-    return "thank" in text and _THANKS.fullmatch(text) is not None
+def bare_answer(text: str) -> Literal["yes", "no"] | None:
+    """The whole reply is a plain yes or a plain no: "Yes, we do.", "No." ``text`` is from
+    ``plain``."""
+    text = plain(text).strip()
+    if text.rstrip(" .!\"')").endswith("?"):
+        return None  # "Yes?" asks back
+    text = text.strip(" .,;:!\"'")
+    return "yes" if _BARE_YES.fullmatch(text) else "no" if _BARE_NO.fullmatch(text) else None
+
+
+def only_acknowledges(text: str) -> bool:
+    """It answers nothing: "ok thanks", "Great question!", "Sounds good, go on". ``text`` is from
+    ``plain``."""
+    return _ACKNOWLEDGES.fullmatch(text.strip()) is not None
 
 
 def says_no(sentence: str) -> bool:
