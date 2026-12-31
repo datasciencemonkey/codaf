@@ -249,7 +249,7 @@ async def talk(world: SimpleNamespace, product: Product, run: int) -> Record:
     calls["reader"] = len(reads)
     draft, track, stored = now.talk.draft, None, {}
     try:
-        await store.confirm(pool, vid, now.digest, owner=owner)
+        await press_the_card(pool, vid, product, owner=owner)
     except RecordError as error:
         failed.append(f"press: {error.code}")
     else:
@@ -261,6 +261,19 @@ async def talk(world: SimpleNamespace, product: Product, run: int) -> Record:
         doubts=reads[-1].facts if reads and reads[-1] is not None else None,
         description=draft.description, tip=draft.tip, user_agent=draft.user_agent, calls=calls,
         seconds=round(time.monotonic() - began, 1))
+
+
+async def press_the_card(db: Any, vid: str, product: Product, *, owner: str) -> None:
+    """The partner's last step, scripted from its sheet and not played by the model: "Change
+    something", each question that it does not know "Not sure", and "Accept". With the functions
+    behind the page's ``PUT`` and ``POST .../interview/confirm``: ``edit`` with a choice for each
+    of those lines, then ``confirm`` with the card that this gave."""
+    from codaf.validation import interview_store as store
+
+    card = await store.read(db, vid, owner=owner)
+    if unsure := {f: "unclear" for f, v in product.truth.facts.items() if v == "unknown"}:
+        card = await store.edit(db, vid, card.digest, store.Card(choices=unsure), owner=owner)
+    await store.confirm(db, vid, card.digest, owner=owner)
 
 
 async def _model_calls(pool: Any, owner: str) -> dict[str, int]:

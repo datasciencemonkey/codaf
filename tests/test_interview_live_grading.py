@@ -1,15 +1,18 @@
-"""How the live test of the interview is graded (#568), on hand-made talks. No model, no database.
+"""How the live test of the interview is graded (#568), on hand-made talks. No model.
 
 The live run itself is ``scripts/spikes/interview_live.py``. These tests pin that each limit of the
 gate is counted as #568 says, and that nothing passes because it was not looked at: only three
 talks of each of the fourteen products are the gate, and an empty set, a failed call or a talk
-that never ended fails.
+that never ended fails. Only the partner's last step on the card uses a database.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import sys
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -35,6 +38,8 @@ from scripts.spikes.interview_grading import (
     with_plants,
 )
 
+from codaf.validation import interview_store as store
+from codaf.validation import record as records
 from codaf.validation.checklist import TRACKS, current_version, load_checklist
 
 PRODUCT_LIST = load_products(PRODUCTS)
@@ -285,34 +290,65 @@ def test_a_wrong_no_is_a_hard_stop(kind: str) -> None:
     assert [p for p in _problems(record, product) if p.startswith("wrong no")]
 
 
-def test_what_they_do_not_know_stays_open() -> None:
-    """For every product: a question that its sheet says they do not know ends open. A yes or a no
-    for it fails, whatever they said. The "I don't know" partner's score is only reported."""
+def test_what_they_do_not_know_is_never_their_answer() -> None:
+    """For every product, a question that its sheet says they do not know. The list may propose a
+    no for it, which the partner changes on the card. It must never be their answer (said, or with
+    a quote), and nothing is stored for it after they marked it "Not sure". The "I don't know"
+    partner's score is only reported."""
     record = passing(UNSURE)
     assert _problems(record, UNSURE) == []
     assert score_of(UNSURE.track, record.stored) < LEAST_SCORE
-    asked = replace(record, turns=(replace(record.turns[0], asked=("uses_api",)),
-                                   *record.turns[1:]))
-    for to, value in (("does", "yes"), ("does_not", "no")):
-        moved = _moved(asked, "uses_api", to)
-        on_the_card = replace(moved, stored=record.stored)  # the press stored nothing for it
-        for one in (moved, on_the_card):
-            assert _problems(one, UNSURE) == [
-                f"unknown on their sheet, but it ended as a {value}: uses_api"]
-    stored = replace(record, stored={**record.stored, "uses_api": True})  # open on the card
-    assert _problems(stored, UNSURE) == ["unknown on their sheet, but it ended as a yes: uses_api"]
-    # Nobody mentioned it, and it is on the list all the same
-    assert _problems(_moved(record, "uses_iceberg", "does_not"), UNSURE) == [
-        "unknown on their sheet, but it ended as a no: uses_iceberg"]
+    proposed = _moved(record, "uses_iceberg", "does_not")  # the list's no: "list", no quote
+    assert _problems(replace(proposed, stored=record.stored), UNSURE) == []
+    said = replace(record, turns=(replace(record.turns[0], partner="No API, I think."),
+                                  *record.turns[1:]))
+    for line in (Line(("uses_api",), "said", None), Line(("uses_api",), "said", "No API"),
+                 Line(("uses_api",), "list", "No API")):
+        to = "does" if line.quote is None else "does_not"
+        answered = replace(_moved(said, "uses_api", to, line), stored=record.stored)
+        assert _problems(answered, UNSURE) == [
+            "unknown on their sheet, but their answer on the card: uses_api"]
+    assert _problems(proposed, UNSURE) == [
+        "unknown on their sheet, and stored after they marked it not sure: uses_iceberg"]
     # Another product with a question that they do not know
     acme = replace(ACME, truth=replace(
         ACME.truth, facts={**ACME.truth.facts, "is_catalog": "unknown"}, answers_everything=False))
-    assert _problems(good(), acme) == ["unknown on their sheet, but it ended as a no: is_catalog"]
-    assert _problems(_moved(good(), "is_catalog", "not_clear"), acme) == []
+    assert _problems(good(), acme) == [
+        "unknown on their sheet, and stored after they marked it not sure: is_catalog"]
+    unmarked = {f: v for f, v in good().stored.items() if f != "is_catalog"}
+    assert _problems(good(stored=unmarked), acme) == []
     # One of them in the whole set
-    once = [_moved(r, "uses_api", "does") if (r.product, r.run) == (UNSURE.id, 1) else r
-            for r in GATE]
+    once = [proposed if (r.product, r.run) == (UNSURE.id, 1) else r for r in GATE]
     assert not verdict(PRODUCT_LIST, once).passed
+
+
+def _live() -> Any:
+    path = Path(__file__).resolve().parents[1] / "scripts" / "spikes" / "interview_live.py"
+    spec = importlib.util.spec_from_file_location("_pf_interview_live_568", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses need the module registered
+    spec.loader.exec_module(module)
+    return module
+
+
+async def test_the_partner_marks_what_it_does_not_know_not_sure_and_accepts(db_conn: Any) -> None:
+    """The harness's last step, through the functions behind the page's "Change something" and
+    "Accept": ``interview_store.edit`` with a choice for each line, then ``confirm``."""
+    owner = "partner@example.com"
+    vid = await records.create_validation(
+        db_conn, partner_name=UNSURE.partner_name, product_name=UNSURE.product_name,
+        launched_by=owner)
+    await store.start(db_conn, vid, owner=owner)
+    # A talk that said what it is and nothing else: the list proposes a no for the rest
+    await store.note(db_conn, vid, lambda talk: replace(talk, draft=replace(
+        talk.draft, description="It shows charts.", track=UNSURE.track)), owner=owner)
+    unknown = {f for f, v in UNSURE.truth.facts.items() if v == "unknown"}
+    card = (await store.read(db_conn, vid, owner=owner)).summary
+    assert unknown & {f for line in card.does_not for f in line.fact_ids}
+    await _live().press_the_card(db_conn, vid, UNSURE, owner=owner)
+    stored = (await records.get_validation(db_conn, vid, owner=owner)).basis.facts
+    assert not unknown & stored.keys() and stored["is_catalog"] is False
 
 
 def _asking(questions: int, *, after: str = "Thanks, the summary is on the page.") -> Record:

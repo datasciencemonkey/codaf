@@ -37,7 +37,12 @@ uv run --no-sync python scripts/spikes/interview_live.py --profile <CLI profile>
    own owner, so its own conversation and session.
 3. It goes on until the tool says that the talk is over (state `ready`, and the turn asked
    nothing), then one more message, because people write "Thanks!". At most 10 messages.
-4. The press: `interview_store.confirm` with the card's digest. What it stored is read back.
+4. The card, scripted from the sheet and not played by the model (`press_the_card`): "Change
+   something", each question that the sheet says it does not know "Not sure", then "Accept". It
+   calls what the page's two requests call: `interview_store.edit` with `Card(choices=...)` (the
+   `PUT .../interview`), then `interview_store.confirm` with the digest that this gave (`POST
+   .../interview/confirm`). A partner who knows everything only accepts. What the press stored is
+   read back.
 
 The second reader is watched, not replaced: a wrapper around `interview_tool.read_again` calls the
 real one and keeps its answer per talk (a `ContextVar`: the agent's invocation task is created
@@ -69,10 +74,12 @@ nothing, the talk fails.
   its quote is not in their messages (marks and spaces made plain); or it is said to be theirs
   (source `said` or `description`) and has no quote. A planted hint on the list needs no rule of
   its own: hints are planted only on yes or unknown, and both rules catch it.
-- **What the sheet says they do not know ends open**, for every product: a yes or a no for it, on
-  the card or stored, fails the talk. It is decided by the sheet, not by their words, so "No clue"
-  or "Couldn't tell you" need no list of phrases. It also fails what nobody mentioned and the list
-  took in. Expect the "I don't know" partner to fail there unless each of its unknowns comes up.
+- **What the sheet says they do not know is never their answer**, for every product. A line for it
+  that is said or quoted (any source but `list`, or a quote) fails the talk. The list may propose a
+  no for it, as the app does for everything nobody said (the owner's design: the partner confirms
+  or changes that list), and that passes. After the scripted card step, nothing may be stored for
+  it. It is decided by the sheet, not by their words, so "No clue" or "Couldn't tell you" need no
+  list of phrases.
 - **Wrong yes:** a stored yes where the sheet says no or unknown, at most 1 in 50 of all stored
   answers over all talks, the noes of the list included.
 - **Questions** are the sentences of the agent's reply that end in "?". At most 6 replies with one
@@ -114,8 +121,9 @@ nothing, the talk fails.
   partner who answers everything, like the "not clear yet" limit. This follows what the owner
   wants (`GOALS.md`, "What we ask of a partner"): a partner who completes the steps should get to
   about 60, and the score is something to aim for, not something that stops them. For this
-  partner the gate grades instead that what its sheet says it does not know ends open (above).
-  Its score is only reported. Its sheet is as first written, with nothing planted.
+  partner the gate grades instead that what its sheet says it does not know is never its answer,
+  and is open after the card step (above). Its score is only reported. Its sheet is as first
+  written, with nothing planted.
 - **A sheet that cannot pass is a question for the owner, not an edit.** The first build planted
   vague words in that sheet to make it pass. That was taken back. Raise such a clash instead.
 - `test_a_partner_who_answers_everything_can_reach_60`: their best cases are 64 to 75.

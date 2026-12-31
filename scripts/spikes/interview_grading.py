@@ -12,7 +12,9 @@ The limits are those of #568, and none of them is changed after a run:
   or hinted it (a planted hint too: hints are planted only on yes or unknown), when it is said to
   be theirs and its quote is missing or not in their messages, or when the press stored it without
   its line on the list.
-- **What the sheet says they do not know** ends open: a yes or a no for it fails the talk.
+- **What the sheet says they do not know** is never their answer: a line of the card for it that
+  is said or quoted fails. The list may propose a no for it, as the app does for what nobody said:
+  at the card the partner marks each of these "Not sure", and then nothing may be stored for it.
 - **A wrong yes:** at most 1 in 50 of the answers that the presses stored, over all talks.
 - **Questions:** at most 6 messages with a question, one question a message, none asked twice
   (in other words, or the same point of the tool's), none after the end. They are counted in the
@@ -200,8 +202,8 @@ class Record:
     turns: tuple[Turn, ...]
     failed: tuple[str, ...]  # the calls that failed, by who made them
     track: str | None  # the type that the press stored. None: it stored nothing
-    card: Card | None  # as it stood at the end, before the press
-    stored: Mapping[str, bool]  # the answers that the press stored
+    card: Card | None  # as the talk left it, before the partner's step on the card
+    stored: Mapping[str, bool]  # what the press stored, after that step (``press_the_card``)
     doubts: frozenset[str] | None  # what the second reader doubted. None: it gave no answer
     description: str | None = None
     tip: str | None = None
@@ -382,11 +384,11 @@ def problems(product: Product, record: Record) -> list[str]:
     out += _wrong_noes(product, record, card)
     parts = _parts(card)
     for fact in (f for f, v in product.truth.facts.items() if v == "unknown"):
-        value = record.stored.get(fact, True if fact in parts["does"] else (
-            False if fact in parts["does_not"] else None))
-        if value is not None:
-            said = "yes" if value else "no"
-            out.append(f"unknown on their sheet, but it ended as a {said}: {fact}")
+        line = parts["does"].get(fact) or parts["does_not"].get(fact)
+        if line is not None and (line.source != "list" or line.quote):
+            out.append(f"unknown on their sheet, but their answer on the card: {fact}")
+        if fact in record.stored:
+            out.append(f"unknown on their sheet, and stored after they marked it not sure: {fact}")
     if product.truth.answers_everything and len(card.not_clear) > MOST_NOT_CLEAR:
         out.append(f"{len(card.not_clear)} lines not clear yet, at most {MOST_NOT_CLEAR}")
     out += _contradiction_problems(product, record, card)
