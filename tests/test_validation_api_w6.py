@@ -405,6 +405,7 @@ OF_ONE: list[tuple[str, str, Any]] = [
     ("GET", "/files/{file_id}/content", None),
     ("POST", "/points", {"title": "Reads a table"}),
     ("PUT", "/points/{point_id}", {"state": "confirmed"}),
+    ("POST", "/points/{point_id}/back", None),
     ("PUT", "/points", {"state": "confirmed", "point_ids": ["p1"]}),
     ("PUT", "/source", {"repo": "acme/sync"}),
     ("POST", "/items/{item_id}/claim", {"words": "We do"}),
