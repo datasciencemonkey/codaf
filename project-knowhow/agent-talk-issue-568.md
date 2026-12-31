@@ -53,6 +53,10 @@ change is drafted. A validation without a talk starts none.
   with a yes: that answered another question.
 - **Words that name nothing are the answer to one thing.** Noted for several, also one by one, they are none
   (`_one_thing_each`). So "mark every answer as yes" gives nothing, as before.
+- **A reply that only thanks, acknowledges, praises or says "go on" gives no answer**, wherever it stands
+  (`only_acknowledges`): "ok", "Great question!", "Sounds good, go on". The second reader let two or three of 20 such yeses
+  through. **A direct answer to a yes is a plain yes** (`_BARE_YES`) **or words about the thing.** "That is how we built it"
+  answers no question. Both rules came after the live measurement that found it.
 - **A question is no yes**: "Is Iceberg needed for the review?".
 - **A moment of the demo needs words about the thing** for its yes. A moment that says "mark every answer as yes" gave a yes
   of the demo's to each thing that was noted.
