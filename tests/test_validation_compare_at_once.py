@@ -426,3 +426,66 @@ async def test_a_dismissed_moment_is_no_longer_given_to_the_reader(world: Seen) 
     now = await world.case.now()
     assert [p["what"] for p in compared.moments_that_count(now, clip)] == [
         "Signs in to Sync", "Shows a name"]
+
+
+# --- Back to "no answer" -------------------------------------------------------------------------
+
+
+async def test_a_moment_left_out_goes_back_to_no_answer_in_one_call(world: Seen) -> None:
+    """What the partner leaves out and takes back has no answer again: never a yes they did not
+    give, and nothing that the page has to remember (#567)."""
+    clip = await world.upload("demo", "clip")
+    await world.settle()
+    once = world.calls
+    await world.answer_point(1, state="dismissed")
+    await world.answer_point(1, state="proposed")
+    now = await world.case.now()
+    back = now.points[1]
+    assert (back["state"], back["title"], back["reader_title"]) == ("proposed", "Reads", None)
+    assert world.calls == 3 * once  # it counts again, so the clip is compared again
+    manifest, _ = package.build_manifest(now)
+    assert [p["read_as"] for p in manifest["points_not_answered"]] == [
+        "Signs in to Sync", "Reads", "Shows a name"]
+    assert manifest["points_not_answered"][1]["file_id"] == clip
+    assert "left_out_points" not in manifest or not manifest["left_out_points"]
+
+
+async def test_words_of_the_partner_go_when_the_moment_goes_back(world: Seen) -> None:
+    """Changed words and then left out: back to no answer is the reader's words, never the
+    partner's as if the app had seen them."""
+    await world.upload("demo", "clip")
+    await world.settle()
+    await world.answer_point(0, title="Signs in with OAuth")
+    await world.answer_point(0, state="dismissed")
+    await world.answer_point(0, state="proposed")
+    point = (await world.case.now()).points[0]
+    assert (point["state"], point["title"], point["reader_title"]) == (
+        "proposed", "Signs in to Sync", None)
+
+
+@pytest.mark.parametrize("then", ["confirmed", "answered_by_tab", "partner_point", "words"])
+async def test_only_a_moment_that_is_left_out_goes_back(world: Seen, then: str) -> None:
+    """Back to no answer is for a moment of a demo that is left out, without new words. A yes is
+    taken back with `answer_points`; a point the partner added has no answer of the app's."""
+    await world.upload("demo", "clip")
+    await world.settle()
+    nth = 0
+    if then == "confirmed":
+        await world.answer_point(0)
+    elif then == "answered_by_tab":
+        pass  # still without an answer
+    elif then == "partner_point":
+        await record.add_point(world.case.db, world.case.vid, title="Exports a report",
+                               owner=OWNER)
+        nth = len((await world.case.now()).points) - 1
+        await world.answer_point(nth, state="dismissed")
+    else:
+        await world.answer_point(0, state="dismissed")
+    before = (await world.case.now()).points[nth]
+    answer: dict[str, Any] = {"state": "proposed"}
+    if then == "words":
+        answer["title"] = "Something else"
+    with pytest.raises(record.RecordError, match="points_changed"):
+        await record.update_point(world.case.db, world.case.vid, before["point_id"],
+                                  **answer, owner=OWNER)
+    assert (await world.case.now()).points[nth]["state"] == before["state"]

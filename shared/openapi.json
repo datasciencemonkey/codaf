@@ -11669,9 +11669,11 @@
             "type": "string",
             "enum": [
               "confirmed",
-              "dismissed"
+              "dismissed",
+              "proposed"
             ],
-            "title": "State"
+            "title": "State",
+            "description": "proposed: a moment of a demo that was left out has no answer again (#567)"
           },
           "title": {
             "anyOf": [
