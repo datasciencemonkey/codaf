@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Sequence
 
-from codaf.validation.interview_words import FOLLOWS_YES, NAMES, hints_at, no_or_unknown
+from codaf.validation.interview_words import FOLLOWS_YES, NAMES, hints_at
 
 _NO = re.compile(
     r"\b(?:no|nope|nah|not|never|none|neither|nobody|nothing|cannot"
@@ -23,7 +23,7 @@ _PARTS = re.compile(
     r"(?!,(?: [^,']{1,30},){0,6} (?!we |it |you |there |neither )[^,']{1,30} (?:or|nor) )"
     r"[,;()]+(?: and\b)? ?"
     r"|(?::| -) (?!(?:no|nope|never)$)| and ")
-# An exception, a time, a doubt or a correction. Also for the message after the no (``corrects``)
+# An exception, a time, a doubt or a correction
 _DOUBT = (
     r"\b(?:except\w*|save for|unless|apart from|aside from|besides|other than|al?though|though"
     r"|not yet|maybe|perhaps|planned|roadmap|pilot\w*|beta|optional(?:ly)?"
@@ -57,7 +57,20 @@ _SIGN = re.compile(
     r"\bone(?:$| (?:in|on|at|for)\b)"
     # "In Europe we do not", and "not in the API"
     r"|^(?:at least )?(?:not )?(?:for|in|on|at(?! all)|by|with|during)\b")
-_TAKES_BACK = re.compile(_DOUBT)
+# What turns a no around: an exception, a contrast, a doubt or a correction. It ends the list that
+# a no carries over: "We don't use SQL or Lakebase, but admins do"
+_TURNS = re.compile(
+    _DOUBT + r"|\b(?:but|however|while|whereas|instead|only|just|unlike|rather)\b")
+# A new clause, which ends that list too: "It does not run SQL, it writes Delta tables", "Genie is
+# in the app"
+_CLAUSE = re.compile(
+    r"(?:(?:or|and|nor) )?(?:we|it|they|you|i|there)\b"
+    r"|(?:[\w'-]+ ){1,3}(?:is|are|was|were|does|do|did|has|have|had|can|could|will|would)\b")
+# A part with its own subject, which is no item of the list either: "the app keeps its state in
+# Lakebase", "customers read our tables". An item begins with its verb: "connect with JDBC"
+_SUBJECT = re.compile(
+    r"(?:(?:or|and|nor) )?(?:(?:the|a|an|our|their|its|his|her|my|your|this|that|these|those|each"
+    r"|every|some|all|any|most|many)\b|[\w-]*[^\Wsu]s'?(?:\s|$))")
 # In a denial: "we don't directly use Genie"
 _HEDGE = re.compile(r"\b(?:who|much|directly|natively|alone|main|primary|ourselves|needs? to"
                     r"|without)\b")
@@ -110,28 +123,64 @@ def _is_bare(part: str) -> bool:
     return _is_denial(part) and _BARE.issuperset(re.findall(r"[\w'-]+", _NO.sub(" ", part)))
 
 
+def _carried(parts: Sequence[str]) -> list[bool]:
+    """Which parts a no carries over, besides those with a word of denial: "It does not run SQL,
+    connect with JDBC, or use Lakebase". Until a new clause, or a word that turns it around."""
+    out, on = [], False
+    for part in parts:
+        if _NO.search(part):
+            # "No, Genie is in the app": a bare no carries over nothing
+            on = not (_TURNS.search(part) or _is_bare(part))
+            out.append(False)
+        else:
+            on = on and not (_CLAUSE.match(part) or _SUBJECT.match(part) or _TURNS.search(part))
+            out.append(on)
+    return out
+
+
+def _denied(fact_id: str, parts: Sequence[str]) -> list[bool]:
+    """Which parts plainly say no about exactly this thing: with their own word of denial, or as a
+    part of a list that a no carries over."""
+    def carried(part: str) -> bool:
+        # "connect with JDBC", "read through the Iceberg REST catalog". Not a name first and then
+        # more: that is what the part is about, "Genie answers questions"
+        name = NAMES[fact_id].search(part)
+        return bool(name) and (name.start() > 0 or not part[name.end():].strip(" ,.")) and not (
+            _LIMIT.search(part[name.end():]) or _TURNS.search(part))
+
+    return [_denies(fact_id, p) or (c and carried(p)) for p, c in zip(parts, _carried(parts),
+                                                                      strict=True)]
+
+
+def _names_another(fact_id: str, part: str) -> bool:
+    return any(NAMES[f].search(part) or hints_at(f, part) for f in NAMES if f != fact_id)
+
+
 def denies(fact_id: str, sentence: str) -> bool:
     """A part of it is plainly a no about exactly this thing."""
-    return any(_denies(fact_id, p) for p in _parts(sentence))
+    return any(_denied(fact_id, _parts(sentence)))
 
 
 def is_no(fact_id: str, message: Sequence[str], quoted: Collection[int], *, asked: bool) -> bool:
     """``message``: all its sentences. ``quoted``: which of them the quote touches. ``asked``: the
     question just before was about this thing, so "No" is enough."""
     parts = [_parts(s) for s in message]
+    denied = [_denied(fact_id, p) for p in parts]
+    # Parts of a list that a no carries over, or with their own no: a no about another thing
+    negated = [[c or bool(_NO.search(p)) for p, c in zip(ps, _carried(ps), strict=True)]
+               for ps in parts]
     if any(s.rstrip().endswith("?") for s in message) or not any(
-        _denies(fact_id, p) or (asked and _is_bare(p)) for i in quoted for p in parts[i]
+        denied[i][j] or (asked and _is_bare(p)) for i in quoted for j, p in enumerate(parts[i])
     ):
         return False
     # Who uses JDBC uses SQL, so "we don't use SQL. We use JDBC" is no no to SQL
     same = [fact_id, *(f for f, other in FOLLOWS_YES.items() if other == fact_id)]
 
     # What limits a no comes after it. In the answer to its question it can also come first
-    first = 0 if asked else min(
-        i for i in quoted if any(_denies(fact_id, p) for p in parts[i]))
+    first = 0 if asked else min(i for i in quoted if any(denied[i]))
 
-    def is_fine(part: str, after: bool) -> bool:
-        if _denies(fact_id, part) or _is_bare(part):
+    def is_fine(part: str, after: bool, denies: bool, negated: bool) -> bool:
+        if denies or _is_bare(part):
             return True
         if NAMES[fact_id].search(part):
             return False
@@ -139,6 +188,10 @@ def is_no(fact_id: str, message: Sequence[str], quoted: Collection[int], *, aske
             return not re.match(r"(?:not|never|none)\b", part)
         if any(hints_at(f, part) for f in same):
             return False
+        # A no about another thing that it names, in a list of noes: "it is not a guardrail that
+        # Databricks calls". Its words describe that thing
+        if negated and _names_another(fact_id, part) and not _TURNS.search(part):
+            return not re.match(r"(?:not|never|none)\b", part)
         if any(n.fullmatch(part.removesuffix(" yes")) for n in NAMES.values()):
             return True  # "SQL yes, Genie no"
         if asked and re.fullmatch(r"[\w-]+(?: [\w-]+)?", part) and part not in _POLITE:
@@ -146,21 +199,15 @@ def is_no(fact_id: str, message: Sequence[str], quoted: Collection[int], *, aske
         return not after or not (
             _SIGN.search(part) or (fact_id == "uses_genie" and _ASKING.search(part)))
 
-    return all(is_fine(p, i >= first) for i, sentence in enumerate(parts) for p in sentence)
+    return all(is_fine(p, i >= first, denied[i][j], negated[i][j])
+               for i, sentence in enumerate(parts) for j, p in enumerate(sentence))
 
 
 def takes_back(fact_id: str, message: Sequence[str]) -> bool:
     """A newer message opens a no: it names the thing in another way."""
-    return any(NAMES[fact_id].search(p) and not _denies(fact_id, p)
-               for s in message for p in _parts(s))
-
-
-def corrects(message: Sequence[str]) -> bool:
-    """It has a word of an exception, a doubt or a correction, and does not name what it is about.
-    "I don't know" alone answers the next question."""
-    parts = [p for s in message for p in _parts(s)]
-    return any(_TAKES_BACK.search(p) for p in parts) and not (
-        len(parts) == 1 and no_or_unknown(parts[0]))
+    return any(NAMES[fact_id].search(p) and not no
+               for s in message for p, no in zip(_parts(s), _denied(fact_id, _parts(s)),
+                                                 strict=True))
 
 
 def only_others(fact_id: str, message: Sequence[str], others: Collection[str]) -> bool:
