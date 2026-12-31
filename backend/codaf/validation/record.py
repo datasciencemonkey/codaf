@@ -1646,7 +1646,7 @@ async def update_point(
     validation_id: str,
     point_id: str,
     *,
-    state: Literal["confirmed", "dismissed", "proposed"],
+    state: Literal["confirmed", "dismissed"],
     title: str | None = None,
     detail: str | None = None,
     owner: str,
@@ -1655,9 +1655,6 @@ async def update_point(
     title for what a demo shows also replaces the reader's detail, which is the longer form of the
     old one; a detail of the partner's stays. The reader's own text is kept, and typing it again
     brings all of it back.
-
-    ``proposed`` puts a moment of a demo that was left out back to no answer, in the reader's words
-    (#567): never a yes that the partner did not give. ``points_changed`` for anything else.
     """
     title = _text("title", title, 200) if title is not None else None
     if detail is not None:
@@ -1671,10 +1668,6 @@ async def update_point(
         )
         if point is None:
             raise RecordError("not_found")
-        if state == "proposed":
-            given = title is not None or detail is not None
-            await _back_to_no_answer(conn, cycle, point, words_given=given)
-            return
         reader = point["reader_title"], point["reader_detail"]
         if point["state"] == "proposed":  # nobody but the reader has written in it yet
             reader = point["title"], point["detail"]
@@ -1701,25 +1694,46 @@ async def update_point(
         )
 
 
-async def _back_to_no_answer(
-    conn: psycopg.AsyncConnection, cycle: Row, point: Row, *, words_given: bool
-) -> None:
-    """A moment that the partner left out has no answer again, with the words the reader wrote."""
-    files = await _all(
-        conn, "SELECT file_id, state FROM codaf.validation_files WHERE cycle_id = %s",
-        cycle["cycle_id"])
-    if (words_given or point["source"] != "demo" or point["state"] != "dismissed"
-            or point["never_answered"] or clip_withdrawn(point, files) is not False):
-        raise RecordError("points_changed")
-    words = (point["reader_title"], point["reader_detail"]) if point["reader_title"] is not None \
-        else (point["title"], point["detail"])
-    await conn.execute(
-        "UPDATE codaf.validation_points SET state = 'proposed', title = %s, detail = %s,"
-        " reader_title = NULL, reader_detail = NULL, never_answered = FALSE WHERE point_id = %s",
-        (*words, point["point_id"]),
-    )
-    await create_work_for(
-        conn, "points_confirmed", cycle_id=cycle["cycle_id"], file_id=point["file_id"])
+async def put_back_point(db: DbTarget, validation_id: str, point_id: str, *, owner: str) -> None:
+    """Take back a "left out" (#567): what there was before, as far as the record tells it.
+
+    The partner's own words come back as their answer, and a point they added is theirs again. A
+    moment in the reader's words has no answer again, also when it was a plain yes before: the
+    record cannot tell the two apart, and it is never a yes that nobody gave. ``points_changed``:
+    it is not left out, its clip is gone, or it was left out before the reader's words were kept
+    (#213), so nobody can tell whose words it has.
+    """
+    async with _tx(db) as conn:
+        _, cycle = await _lock_open(conn, validation_id, owner)
+        point = await _one(
+            conn,
+            "SELECT * FROM codaf.validation_points WHERE point_id = %s AND cycle_id = %s",
+            point_id, cycle["cycle_id"],
+        )
+        if point is None:
+            raise RecordError("not_found")
+        files = await _all(
+            conn, "SELECT file_id, state FROM codaf.validation_files WHERE cycle_id = %s",
+            cycle["cycle_id"])
+        theirs = point["source"] == "partner" or was_edited(point)
+        if point["state"] != "dismissed" or point["never_answered"] or (
+            point["source"] == "demo"
+            and (clip_withdrawn(point, files) is not False or was_edited(point) is None)
+        ):
+            raise RecordError("points_changed")
+        if theirs:
+            await conn.execute(
+                "UPDATE codaf.validation_points SET state = 'confirmed' WHERE point_id = %s",
+                (point_id,))
+        else:
+            await conn.execute(
+                "UPDATE codaf.validation_points SET state = 'proposed', title = reader_title,"
+                " detail = reader_detail, reader_title = NULL, reader_detail = NULL"
+                " WHERE point_id = %s",
+                (point_id,),
+            )
+        await create_work_for(
+            conn, "points_confirmed", cycle_id=cycle["cycle_id"], file_id=point["file_id"])
 
 
 # --- Alerts -----------------------------------------------------------------------------------
@@ -2490,6 +2504,19 @@ def _plan(
     def compare_moments(fid: str) -> list[tuple[str, dict[str, Any]]]:
         """What a change of a clip's moments calls for: only the answers that were about others, or
         that nobody asked for yet. Nothing, if no moment changed (#567)."""
+        # One that has not ended and is about other moments: its answers will be the newest, and
+        # older ones about the moments as they are would not count any more. So it takes on these
+        # moments, and a running one runs once more (``create_work_for``)
+        asked = compared.asked_with(now, "demo", fid)
+        ending = [
+            w for w in now.work
+            if w["kind"] == "match_evidence" and w["input"].get("file_id") == fid
+            and w["state"] in ("ready", "running", "waiting")
+            and (w["input"].get("asked_with") or "").partition(":")[0] != asked.partition(":")[0]]
+        if ending:
+            items = sorted({i for w in ending for i in w["input"].get("item_ids") or []})
+            return [("match_evidence", {"file_id": fid, "checklist": ref, "target": f"{ref}|{fid}",
+                                        "item_ids": items, "asked_with": asked})]
         if compared.moments_are_asked_about(now, fid):
             return []
         known = compared.compared(now, "demo", fid)

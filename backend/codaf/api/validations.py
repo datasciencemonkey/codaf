@@ -863,9 +863,7 @@ class PointBody(_Body):
 
 
 class PointAnswerBody(_Body):
-    state: Literal["confirmed", "dismissed", "proposed"] = Field(
-        description="proposed: a moment of a demo that was left out has no answer again (#567)"
-    )
+    state: Literal["confirmed", "dismissed"]
     title: str | None = Field(default=None, description="Left out: unchanged")
     detail: str | None = Field(
         default=None,
@@ -1427,6 +1425,13 @@ async def answer_point(
     return await _write(
         request, record.update_point, validation_id, point_id, **body.model_dump()
     )
+
+
+@router.post("/{validation_id}/points/{point_id}/back", response_model=ValidationView)
+async def put_back_point(validation_id: Id, point_id: Id, request: Request) -> ValidationView:
+    """Take back a "left out": the partner's own words or point come back as theirs, the reader's
+    words with no answer (#567). ``points_changed``: nothing was saved."""
+    return await _write(request, record.put_back_point, validation_id, point_id)
 
 
 @router.put("/{validation_id}/source", response_model=ValidationView)
