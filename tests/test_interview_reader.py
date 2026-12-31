@@ -19,8 +19,8 @@ from codaf.interfaces.main_agent import DEFAULT_MAIN_AGENT_MODEL
 from codaf.validation import interview_reader
 from codaf.validation.checklist import current_version, load_checklist
 from codaf.validation.interview import (
-    Answer,
     MOST_QUESTIONS,
+    Answer,
     Asked,
     Draft,
     Given,
