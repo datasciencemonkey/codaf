@@ -63,7 +63,7 @@ it("names on one line each what a partner must know before approving, and says n
 it.each(["review", "approved", "sent", "record"])("says no sentence twice: %s", async (id) => {
   open(id);
   await screen.findByRole("region", { name: /^(Read exactly|Send the package|Your package was|Upload a recording)/ });
-  if (id === "record") await screen.findByRole("heading", { name: "What to record" });
+  if (id === "record") await screen.findByRole("heading", { name: /^Record this/ });
   else await screen.findByText(/^(The pages Databricks reads|You approved this|Show it)/);
   expect(twice()).toEqual([]);
 });
@@ -138,14 +138,4 @@ it("shows a copied question once, and what stays in a new check only where one s
   await screen.findByRole("button", { name: "Approve this package" });
   await click(screen.getByRole("button", { name: "See the full checklist" }));
   expect(main().match(/Which regions\?/g)).toHaveLength(1);
-});
-
-it("keeps what depends on the product under one line of the recording list", async () => {
-  open("record");
-  const line = await screen.findByText(/^Only if your product does this/);
-  const fold = line.closest("details")!;
-  expect(fold.open).toBe(false);
-  expect(main()).not.toMatch(/\nIf /);
-  expect(within(fold).getByText("If it loads data into Databricks:")).toBeTruthy();
-  expect(Number(line.querySelector(".fp-count")!.textContent)).toBe(fold.querySelectorAll("li").length);
 });

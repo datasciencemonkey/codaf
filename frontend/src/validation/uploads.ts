@@ -28,6 +28,9 @@ export const UPLOADS: Readonly<Record<UploadKind, { max: number; endings: readon
   },
 };
 
+/** 24 MB at 1 Mbit/s is a little over three minutes. */
+export const EXPORT = `${megabytes(UPLOADS.demo.max)} is about 3 minutes at 1 Mbit/s, so export at 720p. Keep passwords, tokens and customer data off the screen.`;
+
 const isClip = (name: string) => UPLOADS.demo.endings.some((e) => name.toLowerCase().endsWith(`.${e}`));
 
 /**
