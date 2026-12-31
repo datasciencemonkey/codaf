@@ -33,16 +33,19 @@ from codaf.validation.interview import (
     Summary,
     Talk,
     may_ask,
+    message_with,
     summary,
+    taken_back,
     were_said,
     with_doubts,
+    with_the_noes,
 )
 from codaf.validation.interview_words import LIST_WORDS
 
 logger = logging.getLogger(__name__)
 
 SECONDS = 20.0  # the partner waits for this once, at the end of the talk
-# The words are looked for in the whole talk, and nothing else runs meanwhile
+# The words are looked for in the whole talk
 MAX_DOUBTS: Final = 50
 MAX_WORDS: Final = 1000  # characters
 _TIP: Final = "tip"
@@ -60,14 +63,21 @@ _RULES: Final = (
     "- takes the answer back, wants to change it or come back to it, or says that it was wrong,"
     " out of date or about something else, also without naming the thing. Find out which answer"
     " they mean from the order of the questions. If it can be more than one, doubt each of them;\n"
-    "- limits it to a product, edition, customer, place, time or kind of use, or names somebody"
+    "- limits it to a product, edition, customer, place or kind of use, or names somebody"
     " or something for which it is different;\n"
-    "- is not sure, or says that it is planned, being built or just arrived;\n"
+    "- is not sure, or says that it is planned, being built or just arrived. But the question is"
+    " what the product does today, so a no about today is a no: \"currently\", \"not yet\","
+    " \"at the moment\", \"in the current release\" alone are no limit and no doubt;\n"
     "- says in other words that the product does this very thing, also as an aside. \"It\" or"
     " \"one\" beside the no, with nothing else that it can stand for, is this thing. People often"
     " do not know the name: a notebook or a script on a cluster is Python, a run or a pipeline in"
     " the workspace is a job, a database inside Databricks is Lakebase, and a page that explains"
     " data in words, takes prompts or answers questions can be Genie.\n"
+    "\"check\" names the message that a no comes from. Read all of it. Doubt the line also if"
+    " \"partner said\" is no answer to exactly this line, or if any sentence of that message tells"
+    " of a case in which the product does it, even without a word such as \"but\": \"It doesn't run"
+    " unattended. Refreshes happen at 2am with a stored credential.\" A short or loosely worded no"
+    " is still a no.\n"
     "Each message shows what it was asked. A plain answer to that question is about that question"
     " and says nothing against an earlier line. But \"we are building it\" and the like are no"
     " plain answer to a yes or no question: they can be an addition to the no before, so doubt"
@@ -109,8 +119,9 @@ async def read_again(
                 [text_part(_shown(talk, drafted))], _Reply, host=host, token=token,
                 transport=transport, once=True, rules=_RULES, model=EVIDENCE_MODEL,
             )
-        doubts: list[_Doubt] = reply.value.doubts
-        said = were_said(talk, [d.words for d in doubts])
+            doubts: list[_Doubt] = reply.value.doubts
+            # In a thread: a hostile talk of the size that is allowed takes this half a minute
+            said = await asyncio.to_thread(were_said, talk, [d.words for d in doubts])
     except Exception as error:  # noqa: BLE001 - its type only: a text can be in it
         logger.warning("the talk was not read again: %s", type(error).__name__)
         return None
@@ -131,10 +142,20 @@ def _shown(talk: Talk, drafted: Summary) -> str:
         question = f"the question just before was about: {about}" if about else "no question before"
         blocks.append(data(f"message {number}, {question}", message.text))
         before = asked.get(message.turn_id, ())
+    noes = {f: a.quote for f, a in talk.draft.answers.items()
+            if (a.waits or a.value == "no") and a.source in ("said", "description")}
+
+    def check(fact: str) -> dict[str, str]:
+        if fact not in noes:
+            return {}
+        number = message_with(talk, noes[fact])
+        return {"check": f"message {number}" if number else "the partner's own description"}
+
     lines = [
         json.dumps({
             "id": fact, "product does this": says, "what": LIST_WORDS[fact],
             "partner said": line.quote if fact == line.fact_ids[0] else None,
+            **check(fact),
         }, ensure_ascii=False)
         for says, part in (("no", drafted.does_not), ("yes", drafted.does))
         for line in part for fact in line.fact_ids
@@ -154,13 +175,16 @@ def with_second_look(
     What is doubted is "not clear yet" at once, and an answer to the question settles it. So a no
     cannot come back when the agent sends its old note again. ``next_question`` does not know of
     this question: a doubt is asked about although its point was asked before.
+
+    A no that waited for the second reader holds now. Without a second look (``None``) it stays "not
+    clear yet", and fixed words decide which of the others the next message took back.
     """
-    if doubts is None:
-        return talk.draft, ()
+    before = with_the_noes(talk.draft) if doubts else talk.draft
+    doubts = doubts or Doubts(taken_back(talk), tip=False)
     # Only questions that the summary has, so that no answer is made up for another type's
     known = {f.id for f in checklist.facts} if checklist else talk.draft.answers.keys()
     facts = doubts.facts & known
-    draft = with_doubts(talk.draft, facts, may_ask=False, at=at)
+    draft = with_doubts(before, facts, may_ask=False, at=at)
     if doubts.tip:
         draft = replace(draft, tip=None)
     if not may_ask(talk):

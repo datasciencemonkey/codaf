@@ -139,7 +139,7 @@ def _clean_talk(talk: Talk) -> Talk:
     return Talk(
         draft=replace(
             draft,
-            **{name: _clean(getattr(draft, name)) for name in (*_FIELDS, "track_quote")},
+            **{name: _clean(getattr(draft, name)) for name in _FIELDS},
             tip=(_clean(draft.tip) or "")[:MAX_TIP].strip() or None,
             answers={f: replace(a, quote=_clean(a.quote)) for f, a in draft.answers.items()
                      if f in LIST_WORDS},
@@ -157,8 +157,10 @@ def _talk_of(row: Row | None) -> Talk:
         return Talk()
     drafted = row["draft"]
     return Talk(
-        draft=Draft(**{**drafted, "answers": {
-            f: Answer(**a) for f, a in drafted.get("answers", {}).items()}}),
+        draft=Draft(**{
+            **{k: v for k, v in drafted.items() if k in Draft.__dataclass_fields__},
+            "suggested": tuple(drafted.get("suggested", ())),
+            "answers": {f: Answer(**a) for f, a in drafted.get("answers", {}).items()}}),
         heard=tuple(Heard(**h) for h in row["heard"]),
         asked=tuple(Asked(a["turn_id"], tuple(a["about"])) for a in row["asked"]),
         described=row["described"],
@@ -219,7 +221,9 @@ def _with_the_record(
     described = talk.described
     if described is None or said["expectations"] not in (None, base.get("description")):
         described = said["expectations"]
-    return replace(talk, draft=replace(draft, **fields, answers=answers), described=described)
+    suggested = tuple(name for name in draft.suggested if fields[name] == getattr(draft, name))
+    return replace(talk, draft=replace(
+        draft, **fields, suggested=suggested, answers=answers), described=described)
 
 
 def _base(now: Snapshot) -> Row:
@@ -426,7 +430,7 @@ def _edited(before: Interview, card: Card) -> Talk:
     at, answers, hints = datetime.now(UTC).isoformat(), dict(draft.answers), dict(draft.hints)
     for fact, value in card.choices.items():
         kept = answers.get(fact)
-        if kept is not None and kept.value == value:
+        if kept is not None and kept.value == value and not kept.waits:
             continue  # with their own words, or where the demo shows it
         answers[fact] = Answer(
             value, "card", None, kept.file_id if kept else None, kept.at_s if kept else None, at)
@@ -438,7 +442,9 @@ def _edited(before: Interview, card: Card) -> Talk:
             answers[other] = kept if kept is not None and kept.value == "yes" else Answer(
                 "yes", "card", None, None, None, at)
     return replace(
-        talk, draft=replace(draft, **fields, answers=answers, hints=hints),
+        talk, draft=replace(
+            draft, **fields, suggested=tuple(n for n in draft.suggested if n not in fields),
+            answers=answers, hints=hints),
         described=fields.get("description", talk.described))
 
 
@@ -488,7 +494,9 @@ async def confirm(
             await record.set_user_agent(conn, validation_id, draft.user_agent, owner=owner)
         stored = await record.snapshot_in(conn, validation_id, owner=owner)
         await _save(
-            conn, stored, replace(interview.talk, described=draft.description), state="confirmed",
+            conn, stored, replace(
+                interview.talk, draft=replace(draft, suggested=()), described=draft.description),
+            state="confirmed",
             tip=draft.tip, confirmed_at=datetime.now(UTC), confirmed_digest=digest)
         await plan_number.first_plan(conn, validation_id)
         return True
