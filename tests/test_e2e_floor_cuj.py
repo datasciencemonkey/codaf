@@ -2258,8 +2258,10 @@ def _what_the_app_saw(page: Any, shot: Callable[[str], None]) -> None:
         has=page.get_by_role("button", name=re.compile("0:44")))
     row.get_by_role("button", name=re.compile("^That's not right")).press("Enter")
     row.get_by_text("You left this out.").wait_for()
+    # The focus moves to Undo once the row shows it, a moment after the text
+    page.wait_for_function("() => document.activeElement?.dataset.do === 'undo'")
     shot("left-out")
-    page.keyboard.press("Enter")  # the focus is on Undo
+    page.keyboard.press("Enter")
     row.get_by_text("You left this out.").wait_for(state="detached")
     row.get_by_role("button", name=re.compile("^That's not right")).click()
     demo.get_by_role("button", name=re.compile("^Change the words: Lists all tables")).click()
@@ -3203,8 +3205,11 @@ def _check_validation_screens_379(
                 (no,) = [f for f in manifest["facts"] if f["id"] == "has_users"]
                 assert (no["value"], no["reason"]) == (False, "Only a service signs in.")
                 assert [(p["edited"], p["read_as"]) for p in manifest["points"]] == [
-                    (False, None), (True, "Lists all tables"),
+                    (True, "Lists all tables"),
                 ]
+                # The first moment was never answered: the app saw it, never as the partner's word (#567)
+                (silent,) = manifest["points_not_answered"]
+                assert silent["start_s"] == 6
                 (left_out,) = manifest["left_out_points"]
                 assert (left_out["read_as"][:16], left_out["start_s"]) == ("Runs a SQL query", 44)
                 assert [

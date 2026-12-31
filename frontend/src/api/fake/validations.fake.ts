@@ -114,7 +114,8 @@ const POINTS: readonly [number, string, string][] = [
 const points = (state: Point["state"], from = 0): StoredPoint[] =>
   POINTS.map(([start_s, title, seen], i) => ({
     point_id: `p${i + 1}`, title, detail: null, source: "demo", state: i < from ? "confirmed" : state,
-    file_id: "demo1", start_s, evidence_text: seen, edited: false, read_as: null,
+    // As on the server: what an answered moment was read as is kept with it
+    file_id: "demo1", start_s, evidence_text: seen, edited: false, read_as: i < from || state !== "proposed" ? title : null,
   }));
 
 const EXPECTATIONS =
