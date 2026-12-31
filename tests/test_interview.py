@@ -764,6 +764,9 @@ def test_a_moment_of_the_demo_needs_words_about_the_thing(title: str) -> None:
     draft, refused = take(talk, [Given(f, "yes", title, "p1") for f in LIST_WORDS],
                           points=(point,), turn_id="t0", at=AT)
     assert not draft.answers and len(refused) == len(LIST_WORDS)
+    # Also for one thing alone
+    assert _take(talk, "is_bi", "yes", title, point_id="p1", points=(point,))[1] == (
+        "not_about_this")
 
 
 def test_the_connector_for_python_is_not_the_users_python() -> None:
