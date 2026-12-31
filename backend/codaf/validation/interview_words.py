@@ -311,7 +311,10 @@ def no_or_unknown(sentence: str) -> bool:
 def bare_answer(text: str) -> Literal["yes", "no"] | None:
     """The whole reply is a plain yes or a plain no: "Yes, we do.", "No." ``text`` is from
     ``plain``."""
-    text = plain(text).strip(" .,;:!?\"'")
+    text = plain(text).strip()
+    if text.rstrip(" .!\"')").endswith("?"):
+        return None  # "Yes?" asks back
+    text = text.strip(" .,;:!\"'")
     return "yes" if _BARE_YES.fullmatch(text) else "no" if _BARE_NO.fullmatch(text) else None
 
 

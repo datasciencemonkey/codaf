@@ -419,7 +419,8 @@ def taken_back(talk: Talk) -> frozenset[str]:
         at = next((i for i in found if fact in said[i].answers), found[0] if found else None)
         if at is None or (answer.value == "no" and at):
             return False
-        return fact in said[at].answers and bare_answer(said[at].text) == answer.value
+        # A bare answer to a question about several things answers none of them
+        return said[at].answers == {fact} and bare_answer(said[at].text) == answer.value
 
     return frozenset(
         f for f, answer in talk.draft.answers.items()

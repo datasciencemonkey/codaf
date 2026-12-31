@@ -29,7 +29,7 @@ from codaf.validation.interview import (
     with_doubts,
     with_the_noes,
 )
-from codaf.validation.interview_words import FOLLOWS_YES, LIST_WORDS, hint_in
+from codaf.validation.interview_words import FOLLOWS_YES, LIST_WORDS, bare_answer, hint_in
 
 CHECKLISTS = {track: load_checklist(track, current_version(track))[0] for track in TRACKS}
 CONNECTED = CHECKLISTS["connected_isv"]
@@ -771,6 +771,30 @@ def test_only_a_bare_yes_to_its_question_stands_without_the_second_reader(
         other = _talk("Hello.", message + more, asked=(fact,))
         drafted, _ = _take(other, fact, "yes", message)
         assert fact not in drafted.answers or taken_back(replace(other, draft=drafted))
+
+
+@pytest.mark.parametrize(("value", "message", "about"), [
+    ("no", "No.", ("has_users", "runs_unattended")),
+    ("yes", "Yes.", ("uses_sql", "uses_api")),
+])
+def test_a_bare_answer_to_a_question_about_several_things_stands_for_none(
+    value: str, message: str, about: tuple[str, ...]
+) -> None:
+    """Which of them it answers only the second reader can tell, from the words around it."""
+    talk = _talk("Hello.", message, asked=about)
+    draft, _ = take(talk, [Given(f, value, message) for f in about], points=(), turn_id="t1",
+                    at=AT)
+    assert taken_back(replace(talk, draft=draft)) == set(about)
+    one, _ = _take(_talk("Hello.", message, asked=about[:1]), about[0], value, message)
+    assert not taken_back(replace(_talk("Hello.", message, asked=about[:1]), draft=one))
+
+
+@pytest.mark.parametrize(("value", "message"), [("yes", "Yes?"), ("no", "No?"), ("yes", "Yes!?")])
+def test_a_yes_or_no_asked_back_is_no_answer(value: str, message: str) -> None:
+    talk = _talk("Hello.", message, asked=GENIE)
+    draft, refused = _take(talk, "uses_genie", value, message)
+    assert refused and "uses_genie" not in draft.answers
+    assert bare_answer(message) is None
 
 
 def test_a_question_is_no_yes() -> None:

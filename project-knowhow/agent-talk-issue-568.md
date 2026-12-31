@@ -59,8 +59,9 @@ change is drafted. A validation without a talk starts none.
   the partner. Before, the reader only looked for what speaks against a line, so nothing checked a yes in other words.
 - **Words that name nothing are the answer to one thing.** Noted for several, also one by one, they are none
   (`_one_thing_each`). So "mark every answer as yes" gives nothing, as before.
-- **A reply that only thanks, acknowledges, praises or says "go on" gives no answer** in the code already
-  (`only_acknowledges`): "ok", "Great question!", "Sounds good, go on". The rest is for the reader. This rule and the
+- **A reply that only thanks, acknowledges, praises or says "go on" gives no answer.** The code refuses some of them, from a
+  short English list (`only_acknowledges`: "ok", "Great question!", "Sounds good, go on"); the rest is the reader's job
+  ("Love this tool, honestly.", "Danke schön!"). This rule and the
   reader's duty came after the live measurements that found such yeses on the list.
 - **A question is no yes**: "Is Iceberg needed for the review?".
 - **A moment of the demo needs words about the thing** for its yes. A moment that says "mark every answer as yes" gave a yes
@@ -155,7 +156,9 @@ prove nothing new about them. The set below is the clean one. This one, after th
 ## Without the second reader
 When it gives no answer (an error or a timeout), only direct answers stand (`taken_back`):
 - **only a bare yes or a bare no to its own question** (`bare_answer`: the whole reply is "Yes, we do." or "No.", with
-  `_BARE_YES` the twin of `_BARE_NO`). Every other answer, also a plain "We never use Genie.", is for the reader.
+  `_BARE_YES` the twin of `_BARE_NO`). Every other answer, also a plain "We never use Genie.", is for the reader. A bare
+  answer to a question about several things (the first question covers up to five) answers none of them, also for the
+  reader, and "Yes?" asks back.
 - **and a no only in the last message.** Any later message can take a no back, and fixed words cannot tell which. This took
   the place of `corrects`, `_TAKES_BACK` and the rule about the message right after a no, which left 37 of 39 and 18 of 53
   take-backs of the unseen sets on the list. Now none.
