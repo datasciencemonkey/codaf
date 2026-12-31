@@ -119,13 +119,14 @@ def _message(text: str) -> str:
     """A message to keep. Masked before it is cut: half a token would not be found. The cut is
     between two words, or a "nothing" could end as a "no", if there is a space close by."""
     if len(text) > _MAX_READ:
-        # Not in a token either: after a space, or at least after what is in no token. If there is
-        # neither, the end is too far off to be kept
+        # Not in a token either: after a space, or at least after what is in no token, however
+        # far back that is. Masking can make the rest short, so the end of this cut can be kept,
+        # and the piece of a token there would not be found
         text = text[:_MAX_READ]
         end = max(text.rfind(" "), text.rfind("\n"))
         if end < MAX_MESSAGE:
             end = len(text.rstrip(_IN_A_TOKEN))
-        text = text[:end] if end >= MAX_MESSAGE else text
+        text = text[:end]
     text = _clean(text) or ""
     if len(text) <= MAX_MESSAGE:
         return text

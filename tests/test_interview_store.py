@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -24,6 +25,7 @@ from codaf.validation.interview_words import LIST_WORDS
 from test_unseen_list import DOES, TRACKS, Partner, case, files_api, rig  # noqa: F401 - fixtures
 from test_unseen_list import partner as partner  # noqa: PLC0414 - a fixture
 from test_validation_agent_w12 import TABLES as ALL_TABLES
+from test_validation_file_checks_w7 import SECRETS
 from test_validation_order_w9 import World
 from test_validation_package_w7 import Volumes, _approve, _looked_at, _ready, pool  # noqa: F401
 from test_validation_record_w2 import OWNER, _insert, _live, _new, _refused, _upload
@@ -219,6 +221,28 @@ def test_a_huge_message_is_cut_before_it_is_masked_and_no_piece_of_a_token_stays
             assert hidden not in kept.replace(GONE, ""), (filler, between, piece)
             assert kept.startswith("Our key: ") and len(kept) <= store.MAX_MESSAGE
     assert max(looked) <= cap
+
+
+def test_a_cut_in_a_long_run_without_a_space_leaves_no_piece_of_a_token() -> None:
+    # Masking makes the text short, so the end of the first cut is kept. Nothing but token
+    # characters is between the words and the cut
+    cap, cut_at = store._MAX_READ, re.compile(r"[^A-Za-z0-9_+/=.-]")
+    words = "We sync the data every night. " * 258
+    head, signature = "ey" + "JhbGciOiJSUzI1NiJ9", "c2ln" * 9
+    second = ".".join((head, "ey" + "JzdWIiOiJhY21lIn0", signature))
+    cases = [(second, len(second) - len(signature) + 5), (SECRETS["github_token"], 14)]
+    cases += [(s, n) for s in SECRETS.values() for n in range(1, len(s) + 1, 3)]
+    for secret, into in cases:
+        payload = "a" * (cap - into - len(words) - len(head) - len(signature) - 12 - 11)
+        big = ".".join((head, "ey" + "JzdWIiOi" + payload, signature))
+        start = words + big + ".a.b.c.d.e."
+        assert len(start) + into == cap and len(big) > 20000
+        kept = store._message(start + secret + " and more" * 100)
+        assert len(kept) <= store.MAX_MESSAGE and kept.startswith(words.strip())
+        tail = cut_at.split(secret[:into])[-1]
+        assert ("ey" + "J") not in kept and not (len(tail) > 2 and tail in kept), (secret, into)
+        if not cut_at.search(secret[:into]):  # what goes is only the run at the cut
+            assert kept == words.strip(), (secret, into)
 
 
 async def test_only_the_newest_messages_are_kept(db_conn: Conn) -> None:
