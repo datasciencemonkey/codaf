@@ -5,15 +5,16 @@ import { UserAgentField } from "./Describe";
 import { usePage } from "./page";
 import { Go, Outcome, Said } from "./parts";
 import { TypeOptions } from "./PartnerType";
-import { focusIsFree } from "./StepCard";
+import { focusIsFree, mayMove } from "./StepCard";
 import { ON_ITS_WAY_MS } from "./UnseenList";
 import { isTyped, useInterview, useTyped, type Typed } from "./useInterview";
 import { readUserAgent } from "./userAgent";
 import { useDoing } from "./useValidation";
 import { clock, nameText, typeName } from "./words";
 
-/** Says only what the press does. Once the page has the demo script, this is "Accept and generate demo script". */
-export const ACCEPT = "Accept";
+/** Each says only what the press does. A new script comes from an answer or the type, and never from what is in `TEXTS`. */
+export const ACCEPT = "Accept and generate demo script";
+export const ACCEPT_TEXTS = "Accept";
 const ACCEPT_AFTER_A_SEND = "Start a new check with this answer";
 export const JUST_CONFIRMING = "Just confirming: your app does not do these things";
 const MOST = 8000;
@@ -73,7 +74,7 @@ export function InterviewCard({ primary, opened = 0, onAccepted }: { primary: bo
       {/* The first time the page has just said so, right above */}
       {(!editing || !primary || typed.was) && <h4 className="fp-val-ask-title" tabIndex={-1} ref={heading}>{nameText(card.product_name)}, by {nameText(card.partner_name)}</h4>}
       {editing
-        ? <Fields card={card} typed={typed} primary={primary} change={change} save={save} onDone={(saved, theirs) => { setTheirs(theirs); if (saved) put({ pending: true }); else done(); toHeading(); }} />
+        ? <Fields card={card} typed={typed} primary={primary} change={change} save={save} onDone={(saved, theirs) => { setTheirs(theirs); if (saved) put({ pending: true }); else done(); if (mayMove()) toHeading(); }} />
         : <Summary card={card} theirs={theirs} primary={primary} again={again} heading={heading} pending={typed.pending === true} onChange={open} onAccepted={(there) => { done(); if (there) onAccepted?.(); }} key={view.validation_id} />}
     </div>
   );
@@ -284,6 +285,7 @@ function Source({ line: { quote, source, at_s }, no = false }: { line: Interview
 
 const lineKey = (l: InterviewLine) => JSON.stringify([l.fact_ids, l.words, l.quote, l.at_s]);
 type Text = "partner_name" | "product_name" | "description" | "track" | "user_agent";
+const TEXTS: readonly string[] = ["partner_name", "product_name", "description", "user_agent"];
 const LISTS = ["does", "does_not", "not_clear"] as const;
 
 function Summary({ card, theirs, primary, again, heading, pending, onChange, onAccepted }: { card: Card; theirs: ReadonlySet<string>; primary: boolean; again(): Promise<Card>; heading: RefObject<HTMLHeadingElement | null>; pending: boolean; onChange(): void; onAccepted(pressed: boolean): void }) {
@@ -310,7 +312,9 @@ function Summary({ card, theirs, primary, again, heading, pending, onChange, onA
       if (document.visibilityState !== "visible") return;
       soon = window.setTimeout(() => {
         if (latest.current.digest !== card.digest) return; // another one by now, with a wait of its own
-        if (!begun && pending) window.getSelection()?.removeAllRanges(); // of a double click on "Show the summary"
+        // Of a double click on "Show the summary". What is selected anywhere else is the partner's own
+        const marked = window.getSelection();
+        if (!begun && pending && marked?.anchorNode && heading.current?.closest(".fp-val-card")?.contains(marked.anchorNode)) marked.removeAllRanges();
         setBefore((b) => b ?? begun);
         setBegun(latest.current);
       }, ON_ITS_WAY_MS);
@@ -351,7 +355,7 @@ function Summary({ card, theirs, primary, again, heading, pending, onChange, onA
       // The button was off while it was busy, and that took the focus from it. Another card is to be read from its heading on
       window.setTimeout(() => {
         if (!other && focusIsFree()) actions.current?.querySelector("button")?.focus({ preventScroll: true });
-        if (other) toTop(heading.current);
+        if (other && mayMove()) toTop(heading.current);
       }, 0);
       throw err;
     }
@@ -396,7 +400,7 @@ function Summary({ card, theirs, primary, again, heading, pending, onChange, onA
         </p>
       )}
       <div className="fp-val-row fp-val-actions" ref={actions}>
-        {open && !token && <Go type="button" primary={primary} busy={busy} busyLabel="Saving" onClick={() => void accept()}>{editable ? ACCEPT : ACCEPT_AFTER_A_SEND}</Go>}
+        {open && !token && <Go type="button" primary={primary} busy={busy} busyLabel="Saving" onClick={() => void accept()}>{!editable ? ACCEPT_AFTER_A_SEND : card.changes.every((c) => TEXTS.includes(c)) ? ACCEPT_TEXTS : ACCEPT}</Go>}
         {token
           ? <Go type="button" primary={primary} onClick={onChange}>Change something</Go>
           : <button type="button" className="fp-val-quiet" disabled={busy} onClick={onChange}>Change something</button>}

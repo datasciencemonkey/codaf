@@ -21,6 +21,9 @@ function envelopeOf(product: string, stage: string, step: string): A2UIEnvelope 
 /** What had the focus is gone, and nobody has gone on to something else: only then may the page move it. */
 export const focusIsFree = () => !document.activeElement || document.activeElement === document.body || !document.activeElement.isConnected;
 
+/** After a press on the card (#568): also when the focus is still on it. Somebody who types in the chat meanwhile stays there. */
+export const mayMove = () => focusIsFree() || document.activeElement!.closest(".fp-val-card") !== null;
+
 /** To the next step on the page, once the panel is out of its way. */
 export function goToStep() {
   window.setTimeout(() => {
