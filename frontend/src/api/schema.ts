@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:cc1f95d32518ca7ca66e9f02f8998ab1afe8fd5c2df5fc12036448b15bf6ff57
+// shared/openapi.json sha256:a895d1a169ebdb989c524c4ddd79c07bd6cd2801d2bee063f5e8f0597e87874f
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -4348,6 +4348,79 @@ export interface paths {
                 };
             };
         };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/validations/{validation_id}/recording-plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["RecordingPlanView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Validation Error */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HTTPValidationError"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -9188,6 +9261,129 @@ export interface components {
             answer: string;
         };
         /**
+         * RecordingLineView
+         * @description One thing to show. The words are the app's own.
+         */
+        RecordingLineView: {
+            /** Item Id */
+            item_id: string;
+            /** Text */
+            text: string;
+            /**
+             * Page
+             * @description Its page in the public partner framework
+             */
+            page: string;
+            /**
+             * Must
+             * @description A must-have. False: good to have
+             */
+            must: boolean;
+            /**
+             * Proof
+             * @description On a line of elsewhere: what can show it. Empty on all others
+             */
+            proof: ("repo" | "log" | "demo" | "diagram" | "document")[];
+        };
+        /**
+         * RecordingOpenView
+         * @description A question without an answer, and what to film if it is a yes.
+         */
+        RecordingOpenView: {
+            /** Fact Id */
+            fact_id: string;
+            /**
+             * When
+             * @description How its lines begin, such as: If it uses Lakebase
+             */
+            when: string;
+            /** Lines */
+            lines: components["schemas"]["RecordingLineView"][];
+        };
+        /**
+         * RecordingPartView
+         * @description One clip of the demo script.
+         */
+        RecordingPartView: {
+            /** Title */
+            title: string;
+            /**
+             * Seconds
+             * @description About how long it takes
+             */
+            seconds: number;
+            /** Lines */
+            lines: components["schemas"]["RecordingLineView"][];
+        };
+        /**
+         * RecordingPlanView
+         * @description The partner's demo script (#568). It is made on each read, from accepted answers only.
+         */
+        RecordingPlanView: {
+            /** @description Null with full_checklist false: the partner type is not confirmed yet */
+            plan: components["schemas"]["RecordingScriptView"] | null;
+            /**
+             * Full Checklist
+             * @description True: a script was made that cannot be trusted, or none could be made. Show the full checklist in its place
+             */
+            full_checklist: boolean;
+            /**
+             * Changed
+             * @description One sentence on what made this plan another one than the plan before it
+             */
+            changed: string | null;
+        };
+        /** RecordingScriptView */
+        RecordingScriptView: {
+            /**
+             * Number
+             * @description Goes up with each changed answer or partner type. Null: the answers are from before plans had numbers
+             */
+            number: number | null;
+            /**
+             * Made On
+             * @description The day of the newest changed answer, as 2026-12-29
+             */
+            made_on: string;
+            /**
+             * Seconds
+             * @description Of all parts. Never more than 15 minutes
+             */
+            seconds: number;
+            /** @description What all clips together show */
+            whole: components["schemas"]["RecordingLineView"] | null;
+            /**
+             * Parts
+             * @description In the order to record them
+             */
+            parts: components["schemas"]["RecordingPartView"][];
+            /**
+             * Elsewhere
+             * @description What no video shows
+             */
+            elsewhere: components["schemas"]["RecordingLineView"][];
+            /**
+             * Not Clear
+             * @description At most three, must-haves first
+             */
+            not_clear: components["schemas"]["RecordingOpenView"][];
+            /**
+             * More Open
+             * @description How many more questions about the demo are open and not in not_clear
+             */
+            more_open: number;
+            /**
+             * More Must
+             * @description How many must-haves wait for an answer and are in no line of not_clear
+             */
+            more_must: number;
+            /**
+             * Tip
+             * @description Untrusted: a line of advice that the agent wrote
+             */
+            tip: string | null;
+        };
+        /**
          * RefusedFileView
          * @description The file that the partner sent for this step, and that could not be used.
          */
@@ -10042,6 +10238,11 @@ export interface components {
             conversation_id?: string | null;
             /** Async Mode */
             async_mode?: boolean | null;
+            /**
+             * Validation Id
+             * @description The validation that is open on the page, if one is
+             */
+            validation_id?: string | null;
         };
         /**
          * TurnView
