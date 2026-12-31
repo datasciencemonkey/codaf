@@ -14606,6 +14606,19 @@
               }
             ],
             "title": "Async Mode"
+          },
+          "validation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]{1,128}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Validation Id",
+            "description": "The validation that is open on the page, if one is"
           }
         },
         "type": "object",

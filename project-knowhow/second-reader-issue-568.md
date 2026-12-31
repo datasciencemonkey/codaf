@@ -13,8 +13,10 @@ Code: `read_again` and `with_second_look` in `backend/codaf/validation/interview
 - **A doubt counts only with words that are in a message or in the partner's own description.** The words and the line are
   checked by code. Whether the words really speak against the line is the model's judgement.
 - An error, 20 seconds without an answer, or an answer of another shape is `None`, asked once and not again. The summary comes all the same.
+- **It decides which noes a later message took back.** Only when it gave no answer do fixed words decide (`taken_back`, inside
+  `with_second_look`). So more noes reach it now than in the table below: [`agent-talk-issue-568.md`](agent-talk-issue-568.md).
 - A reply with more than 50 doubts, or with more than 1000 characters in one, is `None` too: its words are looked for in the
-  whole talk, and nothing else runs meanwhile. On a talk of 280 KB that took 0.7 seconds, and 25 on a hostile one
+  whole talk, in a thread. On a talk of 280 KB that took 0.7 seconds, and 25 on a hostile one
   ("a a a" and quotes that almost match). A cap on each message, which the caller sets, shortens both.
 
 ## What the caller must do
