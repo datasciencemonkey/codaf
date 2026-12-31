@@ -75,8 +75,4 @@ Code: `frontend/src/validation/`, `frontend/src/api/validations.ts`. Tests: `scr
 - **To see every wait:** `npm run dev:fake`, then `#validations?fake=validationWaits`. What waits behind a step is with the full checklist.
 - **What the review is based on is written twice** (#449): `framework.ts` and `agent_state.py`. A test compares
   them. The wording is held to Databricks' public review page for each type; never say that a checklist covers the framework.
-- **What to record** (`recording.ts`): the checklist says which items count and what proves them, and `FILM` has the
-  words for the camera, because an item's `ask` also asks for code and documents. A new item that a demo can show needs
-  a line there, and a new question one in `WHEN`, or a test fails. On screen it goes under "Also show", with its `ask`.
-- **The plan never hides what may apply and never says "enough"**: following it must not lead to a second recording.
-- **It asks only while no question has an answer**, so never a fourth. `COMMON` has the ones for most products.
+- **What to record** comes from the server: [`demo-script-screen-issue-568.md`](demo-script-screen-issue-568.md).
