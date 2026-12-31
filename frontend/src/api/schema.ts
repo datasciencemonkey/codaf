@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:c0f6191a38870dcd5a6ab02446c14e438c82b036c0d4953a4206f205f32b17c3
+// shared/openapi.json sha256:4740dc52ad3c6f6a76640748711a043df1c772e30f3836fb67f114d79ac910e4
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -6246,6 +6246,89 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/validations/{validation_id}/points/{point_id}/back": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                    point_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/validations/{validation_id}/source": {
         parameters: {
             query?: never;
@@ -9016,10 +9099,9 @@ export interface components {
         PointAnswerBody: {
             /**
              * State
-             * @description proposed: a moment of a demo that was left out has no answer again (#567)
              * @enum {string}
              */
-            state: "confirmed" | "dismissed" | "proposed";
+            state: "confirmed" | "dismissed";
             /**
              * Title
              * @description Left out: unchanged

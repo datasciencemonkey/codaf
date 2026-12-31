@@ -72,15 +72,48 @@ describe("what the app saw", () => {
     await press(/^Put back: .*part 2$/);
     expect(states().m2).toBe("proposed");
     expect(rows()[1].textContent).not.toContain("You confirmed this.");
+    // The page does not know any more what there was, and the server cannot tell a plain yes from no answer
+    expect(rows()[1].textContent).toContain("It is back without an answer. If you had said it is right, say so again.");
     expect(sent).toEqual([]); // one call for the moment, and no yes on the way
+  });
+
+  it("comes back with the partner's own words as theirs", async () => {
+    const { v } = await open();
+    await press(/^Change the words: .*part 2$/);
+    fireEvent.change(field(), { target: { value: "Runs one query of mine" } });
+    await press("Save");
+    await press(/^That's not right: Runs one query of mine$/);
+    await press(/^Undo: Runs one query of mine$/);
+    expect(v.points.find((p) => p.point_id === "m2")).toMatchObject({ state: "confirmed", title: "Runs one query of mine", edited: true });
+    expect(rows()[1].textContent).not.toMatch(/without an answer|did not come back/);
+  });
+
+  it("says so when a plain yes cannot come back, and offers it again", async () => {
+    const { states } = await open("points", "validations");
+    const first = () => rows()[0];
+    expect(first().textContent).toContain("You confirmed this.");
+    await act(async () => fireEvent.click(within(first()).getByRole("button", { name: /^That's not right/ })));
+    await act(async () => fireEvent.click(within(first()).getByRole("button", { name: /^Undo/ })));
+    expect(first().textContent).toContain("Your yes did not come back with it. If it is right, say so again.");
+    await act(async () => fireEvent.click(within(first()).getByRole("button", { name: /^That is right/ })));
+    expect(first().textContent).toContain("You confirmed this.");
+    expect(first().textContent).not.toContain("did not come back");
+    void states;
+  });
+
+  it("is not put back when it was left out before the app kept its own words", async () => {
+    await open("fortyPoints", "validationWaits", (v) => Object.assign(v.points.find((p) => p.point_id === "m2")!, { state: "dismissed", edited: null }));
+    const fold = (await screen.findByText("1 left out")).closest("details")!;
+    expect(fold.textContent).toContain("This was left out in an earlier version of the app, so it cannot be put back.");
+    expect(within(fold as HTMLElement).queryByRole("button", { name: /^Put back/ })).toBeNull();
   });
 
   it("stays left out when going back fails, and says so beside a button that tries again", async () => {
     const { api, states } = await open();
     await press(/^That's not right: .*part 2$/);
-    const answerPoint = api.validations.answerPoint;
+    const putBack = api.validations.putBackPoint;
     let fails = true;
-    api.validations.answerPoint = (of, point, body) => (fails ? ((fails = false), Promise.reject(new TypeError("Failed to fetch"))) : answerPoint(of, point, body));
+    api.validations.putBackPoint = (of, point) => (fails ? ((fails = false), Promise.reject(new TypeError("Failed to fetch"))) : putBack(of, point));
     await press(/^Undo: .*part 2$/);
     expect(states().m2).toBe("dismissed");
     expect(rows()[1].textContent).toContain("You left this out.");

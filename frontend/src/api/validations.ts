@@ -73,6 +73,8 @@ export interface ValidationsApi {
   setFact(id: string, factId: string, value: boolean, reason?: string): Promise<ValidationView>;
   addPoint(id: string, body: Schemas["PointBody"]): Promise<ValidationView>;
   answerPoint(id: string, pointId: string, body: Schemas["PointAnswerBody"]): Promise<ValidationView>;
+  /** Takes back a "left out": what the server knows was there before comes back, never a yes that nobody gave (#567). */
+  putBackPoint(id: string, pointId: string): Promise<ValidationView>;
   /** All of them or none. `proposed` takes a confirmation back. */
   answerPoints(id: string, body: Schemas["PointAnswersBody"]): Promise<ValidationView>;
   setRepo(id: string, repo: string): Promise<ValidationView>;
@@ -196,6 +198,7 @@ export function createValidationsApi(http: Http, session: SessionApi): Validatio
     setFact: (id, factId, value, reason) => write("PUT", at(id, `/facts/${enc(factId)}`), { value, reason: reason ?? null }),
     addPoint: (id, body) => write("POST", at(id, "/points"), body),
     answerPoint: (id, pointId, body) => write("PUT", at(id, `/points/${enc(pointId)}`), body),
+    putBackPoint: (id, pointId) => write("POST", at(id, `/points/${enc(pointId)}/back`)),
     answerPoints: (id, body) => write("PUT", at(id, "/points"), body),
     setRepo: (id, repo) => write("PUT", at(id, "/source"), { repo }),
     claim: (id, itemId, words) => write("POST", at(id, `/items/${enc(itemId)}/claim`), { words }),

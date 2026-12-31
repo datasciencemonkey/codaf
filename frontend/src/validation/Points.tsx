@@ -174,9 +174,19 @@ function AddPoint({ file, now, onDone }: { file: ValidationFile | undefined; now
   );
 }
 
+/** What a put back gave a moment without an answer: `yes`, there was a yes before, which the server cannot tell apart from no answer;
+ * `maybe`, the page does not know what there was. Only for what is said beside the row: the answer is the server's. */
+type CameBack = "yes" | "maybe";
+const CAME_BACK: Readonly<Record<CameBack, string>> = {
+  yes: "Your yes did not come back with it. If it is right, say so again.",
+  maybe: "It is back without an answer. If you had said it is right, say so again.",
+};
+
 /** `full`: with what was on screen, which somebody who confirms it has to see. `mark`: say that this one is confirmed, because others are not. `undo`: it was left out just now, and what it was before. */
-function PointRow({ point, onPlay, full = false, mark = false, editing = false, onEdit, undo, onOut, onBack, onFocus }: {
-  point: Point; onPlay: (() => void) | null; full?: boolean; mark?: boolean; editing?: boolean; onEdit?(open: boolean): void; undo?: Point["state"]; onOut?(): void; onBack?(): void;
+function PointRow({ point, onPlay, full = false, mark = false, editing = false, onEdit, undo, came, onOut, onBack, onFocus }: {
+  point: Point; onPlay: (() => void) | null; full?: boolean; mark?: boolean; editing?: boolean; onEdit?(open: boolean): void; undo?: Point["state"]; came?: CameBack; onOut?(): void;
+  /** After a put back, with what the moment is now */
+  onBack?(now: Point["state"] | undefined): void;
   /** Where the focus goes once the page shows it: the row can be elsewhere by then, or gone */
   onFocus?(name: string): void;
 }) {
@@ -195,14 +205,22 @@ function PointRow({ point, onPlay, full = false, mark = false, editing = false, 
         focus("undo");
       }
     });
-  // Back from "left out", in one call (#567): what the app saw has no answer again, never a yes that nobody gave, and a
-  // point the partner added is theirs again. A failed call leaves it left out, as the row still says
-  const back = () =>
-    void run(() => write((api, id) => api.answerPoint(id, point.point_id, { state: point.source === "demo" ? "proposed" : "confirmed" }))).then((ok) => {
+  // Back from "left out" (#567): the server puts back what it knows was there, the partner's own words or point as theirs, the
+  // reader's words without an answer, never a yes that nobody gave. A failed call leaves it left out, as the row still says
+  const back = () => {
+    let now: Point["state"] | undefined;
+    void run(() => write(async (api, id) => {
+      const view = await api.putBackPoint(id, point.point_id);
+      now = view.points.find((p) => p.point_id === point.point_id)?.state;
+      return view;
+    })).then((ok) => {
       if (!ok) return;
-      onBack?.();
+      onBack?.(now);
       focus("out");
     });
+  };
+  // Left out before the reader's words were kept: nobody can tell whose words these are, so they are not put back in anybody's name
+  const old = out && point.source === "demo" && point.edited === null;
   const press = (name: string, words: string, run: () => void) => (
     <button type="button" className="fp-text-btn" data-do={name} disabled={busy} aria-label={`${words}: ${point.title}`} onClick={run}>{words}</button>
   );
@@ -226,6 +244,8 @@ function PointRow({ point, onPlay, full = false, mark = false, editing = false, 
         {point.edited && point.read_as && <Said by="agent"><p className="fp-val-seen">{point.read_as}</p></Said>}
         {mark && point.state === "confirmed" && <p className="fp-val-note">You confirmed this.</p>}
         {undo && <p className="fp-val-note" role="status">You left this out.</p>}
+        {came && point.state === "proposed" && <p className="fp-val-note" role="status">{CAME_BACK[came]}</p>}
+        {old && editable && <p className="fp-val-note">This was left out in an earlier version of the app, so it cannot be put back. If it belongs in the package, add it again.</p>}
         {point.own_look && <p className="fp-val-note" data-tone="warn">What looks like a password or a token was seen here. Look at the clip.</p>}
         {point.clip_withdrawn && point.state !== "confirmed" && <p className="fp-val-note">{point.answered === false ? "You did not answer this one." : point.answered ? "You left this out." : "You left this out, or did not answer it."}</p>}
         {point.start_s === null && !out && <p className="fp-val-note">Not in a demo yet. Add a short clip that shows it.</p>}
@@ -233,9 +253,9 @@ function PointRow({ point, onPlay, full = false, mark = false, editing = false, 
         {/* Of a removed clip nothing is confirmed any more */}
         {editable && !open && !(point.clip_withdrawn && point.state !== "confirmed") && (
           <div className="fp-val-row fp-val-point-do">
-            {undo ? press("undo", "Undo", back) : out ? press("back", "Put back", back) : press("out", seen ? "That's not right" : "Leave out", () => answer("dismissed"))}
+            {undo ? press("undo", "Undo", back) : out ? !old && press("back", "Put back", back) : press("out", seen ? "That's not right" : "Leave out", () => answer("dismissed"))}
             {seen && !out && onEdit && press("words", "Change the words", () => onEdit(true))}
-            {point.own_look && !out && press("yes", "That is right", () => answer("confirmed"))}
+            {(point.own_look || (came && point.state === "proposed")) && !out && press("yes", "That is right", () => answer("confirmed"))}
           </div>
         )}
         <Outcome error={error} />
@@ -265,6 +285,13 @@ export function DemoPanel() {
   const [editing, setEditing] = useState<readonly string[]>(() => (editable ? view.points.filter((p) => draftOf(wordsKey(validation, p)) !== null).map((p) => p.point_id) : []));
   // Left out just now, and what each was: it keeps its place, with the way back
   const [justOut, setJustOut] = useState<Readonly<Record<string, Point["state"]>>>({});
+  const [came, setCame] = useState<Readonly<Record<string, CameBack>>>({});
+  // What there was before is known to the page only for one left out just now
+  const cameBack = (p: Point, now: Point["state"] | undefined) => {
+    const before = justOut[p.point_id];
+    setJustOut(({ [p.point_id]: _, ...rest }) => rest);
+    if (now === "proposed" && p.source === "demo" && before !== "proposed") setCame((all) => ({ ...all, [p.point_id]: before === "confirmed" ? "yes" : "maybe" }));
+  };
   // Where a press sends the focus: found once the page shows it, wherever the row is by then (#567)
   const focusTo = useRef<string | null>(null);
   const [, setAsked] = useState(0);
@@ -275,9 +302,16 @@ export function DemoPanel() {
       to.focus();
     }
   });
-  // The press moved the page on (an approval that ended, or that stands again): the step says what happened
-  useEffect(() => () => {
-    if (focusTo.current) window.setTimeout(() => { if (focusIsFree()) goToStep(); }, 0);
+  // The page moved on while the focus was here: after a press (an approval that ended), or by itself later (a comparison that makes the
+  // package the approved one again). The step says what happened
+  const within = useRef(false);
+  useEffect(() => {
+    const on = (e: FocusEvent) => { within.current = e.target instanceof Element && e.target.closest('section[aria-label="Your demo"]') !== null; };
+    document.addEventListener("focusin", on);
+    return () => {
+      document.removeEventListener("focusin", on);
+      if (focusTo.current || within.current) window.setTimeout(() => { if (focusIsFree()) goToStep(); }, 0);
+    };
   }, []);
   const time = useRef(0);
   const box = useRef<HTMLDivElement>(null);
@@ -337,7 +371,7 @@ export function DemoPanel() {
               editing={editing.includes(p.point_id)}
               onEdit={(open) => setEditing((now) => [...now.filter((k) => k !== p.point_id), ...(open ? [p.point_id] : [])])}
               onOut={() => { setEditing((now) => now.filter((k) => k !== p.point_id)); setJustOut((now) => ({ ...now, [p.point_id]: p.state })); }}
-              onBack={() => setJustOut(({ [p.point_id]: _, ...rest }) => rest)} />
+              came={came[p.point_id]} onBack={(now) => cameBack(p, now)} />
           ))}
         </ul>
       )}
@@ -352,7 +386,7 @@ export function DemoPanel() {
         <details className="fp-val-fold">
           <summary>{out.length} left out</summary>
           <p className="fp-val-note">The package lists what we saw in a clip and you left out, as long as it has the clip, or another point of it.{editable && " What you put back is listed again. What the app saw then has no answer."}</p>
-          <ul className="fp-val-points">{out.map((p) => <PointRow key={p.point_id} point={p} onPlay={playOf(p)} onFocus={(name) => focusOn(p, name)} />)}</ul>
+          <ul className="fp-val-points">{out.map((p) => <PointRow key={p.point_id} point={p} onPlay={playOf(p)} onFocus={(name) => focusOn(p, name)} onBack={(now) => cameBack(p, now)} />)}</ul>
         </details>
       )}
       {gone.length > 0 && (

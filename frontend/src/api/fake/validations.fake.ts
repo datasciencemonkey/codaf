@@ -710,17 +710,18 @@ export function validationRoutes(world: ValidationsWorld, changed: (id: string) 
         return refuse(409, "point_needs_look", "One of these moments shows what looks like a password or a token, so nothing was saved. Answer that one by itself.");
       for (const p of stand) Object.assign(p, back ? { state: "proposed", read_as: null } : { state: "confirmed", read_as: p.detail || p.title });
     })],
+    // As the server does it (#567): the partner's own words or point come back as theirs, the reader's words with no answer
+    ["POST", on("/points/([^/]+)/back"), write((v, m) => {
+      const point = v.points.find((p) => p.point_id === m[2]);
+      if (!point) return GONE;
+      if (point.state !== "dismissed" || (point.source === "demo" && point.edited === null))
+        return refuse(409, "points_changed", "This moment changed since you saw it, so nothing was saved. Look at the list again.");
+      if (point.source === "partner" || point.edited) point.state = "confirmed";
+      else Object.assign(point, { state: "proposed", title: point.read_as ?? point.title, read_as: null, edited: false });
+    })],
     ["PUT", on("/points/([^/]+)"), write((v, m, body) => {
       const point = v.points.find((p) => p.point_id === m[2]);
       if (!point) return GONE;
-      // Back to no answer, as the server does it (#567): only what the app saw and was left out, in the reader's words
-      if (body.state === "proposed") {
-        if (point.source !== "demo" || point.state !== "dismissed" || body.title !== undefined || body.detail !== undefined)
-          return refuse(409, "points_changed", "This moment changed since you saw it, so nothing was saved. Look at the list again.");
-        Object.assign(point, { state: "proposed", title: point.read_as ?? point.title, detail: point.read_as ? null : point.detail, read_as: null, neverAnswered: false });
-        if (point.edited !== null) point.edited = false;
-        return;
-      }
       if (point.source === "demo" && point.state === "proposed") point.read_as = point.detail || point.title;
       point.state = body.state as Point["state"];
       point.neverAnswered = false;

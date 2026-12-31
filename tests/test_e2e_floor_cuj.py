@@ -2263,7 +2263,7 @@ def _what_the_app_saw(page: Any, shot: Callable[[str], None], seen: _Seen) -> No
     page.wait_for_function("() => document.activeElement?.dataset.do === 'undo'")
     shot("left-out")
     # Going back that does not reach the server leaves it left out, with Undo to try again
-    page.route(re.compile(r"/points/[^/?]+$"), lambda route: route.abort(), times=1)
+    page.route(re.compile(r"/points/[^/?]+/back$"), lambda route: route.abort(), times=1)
     page.keyboard.press("Enter")
     row.get_by_role("alert").wait_for()
     told = row.inner_text()
@@ -2279,6 +2279,23 @@ def _what_the_app_saw(page: Any, shot: Callable[[str], None], seen: _Seen) -> No
     shot("other-words")
     demo.get_by_role("button", name="Save", exact=True).click()
     demo.get_by_role("button", name="Confirm this point").wait_for()
+    # Left out and back, the partner's own words come back as theirs (#567)
+    words = demo.get_by_role("listitem").filter(
+        has=page.get_by_role("button", name=re.compile("0:21")))
+    words.get_by_role("button", name=re.compile("^That's not right")).click()
+    words.get_by_role("button", name=re.compile("^Undo")).click()
+    words.get_by_role("button", name=re.compile("^That's not right")).wait_for()
+    told = words.inner_text()
+    assert "Lists my tables" in told and "without an answer" not in told, told
+    # A plain yes cannot come back as one: the row says so and offers it, and it stays unanswered
+    first = demo.get_by_role("listitem").filter(
+        has=page.get_by_role("button", name=re.compile("0:06")))
+    demo.get_by_role("button", name="Confirm this point").click()
+    first.get_by_role("button", name=re.compile("^That's not right")).click()
+    first.get_by_role("button", name=re.compile("^Undo")).click()
+    first.get_by_text("Your yes did not come back with it.", exact=False).wait_for()
+    first.get_by_role("button", name=re.compile("^That is right")).wait_for()
+    shot("yes-not-back")
 
 
 def _one_clip_too_many(page: Any, shot: Callable[[str], None]) -> None:
