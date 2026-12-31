@@ -3261,7 +3261,7 @@ def _check_validation_screens_379(
                 assert [(p["edited"], p["read_as"]) for p in manifest["points"]] == [
                     (True, "Lists all tables"),
                 ]
-                # The first moment was never answered: the app saw it, never as the partner's word (#567)
+                # Nobody answered the first moment: seen by the app, never the partner's word (#567)
                 (silent,) = manifest["points_not_answered"]
                 assert silent["start_s"] == 6
                 (left_out,) = manifest["left_out_points"]
