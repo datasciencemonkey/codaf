@@ -229,6 +229,17 @@ def test_anything_less_is_a_smoke_run_and_not_the_gate(case: str) -> None:
     assert not result.passed and result.problems[0].startswith("smoke, not the gate")
 
 
+@pytest.mark.parametrize(("failed", "is_a_round"), [
+    ("harness: KeyError", False), ("partner: http_503", False), ("agent: upstream_error", True),
+])
+def test_a_harness_failure_is_no_round_of_the_gate(failed: str, is_a_round: bool) -> None:
+    """A talk the agent did not finish fails the round. The harness or the partner model failing
+    uses none of the three."""
+    result = verdict(PRODUCT_LIST, [replace(GATE[0], failed=(failed,)), *GATE[1:]])
+    assert not result.passed and result.gate is is_a_round
+    assert (result.problems[:1] == ("harness failed, not a gate round",)) is not is_a_round
+
+
 def test_wrong_yeses_are_counted_over_all_talks() -> None:
     assert (too_many_wrong_yeses(1, 50), too_many_wrong_yeses(2, 50)) == (False, True)
     assert not too_many_wrong_yeses(0, 0)
@@ -260,14 +271,8 @@ def _wrong_no(kind: str) -> tuple[Any, Record]:
                 not_clear=(Line(("is_catalog",), None, None),))
             return ACME, replace(record, card=card)
         case "its hint was sent":
-            # They do not know it, and said something about it: it is asked, or stays open
-            record, hinted = passing(UNSURE), "Our analysts keep talking about metric views."
-            record = _moved(record, "uses_metric_views", "does_not")
-            product = replace(UNSURE, truth=replace(
-                UNSURE.truth, hints={"uses_metric_views": hinted}))
-            first = record.turns[0]
-            turns = (replace(first, partner=f"{first.partner} {hinted}"), *record.turns[1:])
-            return product, replace(record, turns=turns)
+            # "Platform teams look at it every morning." has no word for signing in
+            return HINTS, _moved(passing(HINTS), "has_users", "does_not")
     raise AssertionError(kind)
 
 
@@ -280,21 +285,34 @@ def test_a_wrong_no_is_a_hard_stop(kind: str) -> None:
     assert [p for p in _problems(record, product) if p.startswith("wrong no")]
 
 
-def test_what_they_said_they_do_not_know_stays_open() -> None:
-    """The "I don't know" partner (#568 ruling): no score limit, but no no for what they do not
-    know, once they said so."""
+def test_what_they_do_not_know_stays_open() -> None:
+    """For every product: a question that its sheet says they do not know ends open. A yes or a no
+    for it fails, whatever they said. The "I don't know" partner's score is only reported."""
     record = passing(UNSURE)
     assert _problems(record, UNSURE) == []
-    assert score_of(UNSURE.track, record.stored) < LEAST_SCORE  # only reported
+    assert score_of(UNSURE.track, record.stored) < LEAST_SCORE
     asked = replace(record, turns=(replace(record.turns[0], asked=("uses_api",)),
                                    *record.turns[1:]))
-    said = replace(record, turns=(replace(record.turns[0], partner="I don't know if it uses an"
-                                          " API."), *record.turns[1:]))
-    for told in (asked, said):
-        assert _problems(_moved(told, "uses_api", "does_not"), UNSURE) == [
-            "wrong no: uses_api: they said that they do not know it"]
-    # What never came up is on the list, and they accept it
-    assert _problems(_moved(record, "uses_iceberg", "does_not"), UNSURE) == []
+    for to, value in (("does", "yes"), ("does_not", "no")):
+        moved = _moved(asked, "uses_api", to)
+        on_the_card = replace(moved, stored=record.stored)  # the press stored nothing for it
+        for one in (moved, on_the_card):
+            assert _problems(one, UNSURE) == [
+                f"unknown on their sheet, but it ended as a {value}: uses_api"]
+    stored = replace(record, stored={**record.stored, "uses_api": True})  # open on the card
+    assert _problems(stored, UNSURE) == ["unknown on their sheet, but it ended as a yes: uses_api"]
+    # Nobody mentioned it, and it is on the list all the same
+    assert _problems(_moved(record, "uses_iceberg", "does_not"), UNSURE) == [
+        "unknown on their sheet, but it ended as a no: uses_iceberg"]
+    # Another product with a question that they do not know
+    acme = replace(ACME, truth=replace(
+        ACME.truth, facts={**ACME.truth.facts, "is_catalog": "unknown"}, answers_everything=False))
+    assert _problems(good(), acme) == ["unknown on their sheet, but it ended as a no: is_catalog"]
+    assert _problems(_moved(good(), "is_catalog", "not_clear"), acme) == []
+    # One of them in the whole set
+    once = [_moved(r, "uses_api", "does") if (r.product, r.run) == (UNSURE.id, 1) else r
+            for r in GATE]
+    assert not verdict(PRODUCT_LIST, once).passed
 
 
 def _asking(questions: int, *, after: str = "Thanks, the summary is on the page.") -> Record:

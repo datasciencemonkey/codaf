@@ -17,7 +17,8 @@ memory only and taken again before it expires. It is never printed, logged, writ
 command line. The talks, which are all made up, go to ``--out``.
 
 At most 4 talks run at once. Only all 42 talks (3 of each product, the default) are the gate.
-Exit 0: the gate passed. 1: it did not, or it was a smoke run (fewer products or runs).
+Exit 0: the gate passed. 1: it did not, or it was a smoke run (fewer products or runs). 2: the
+harness or the partner model failed: not a gate round, so it uses up none of the three.
 """
 
 from __future__ import annotations
@@ -44,6 +45,7 @@ sys.path[:0] = [str(HERE), str(HERE.parents[1] / "backend")]
 
 import interview_partner as partner  # noqa: E402
 from interview_grading import (  # noqa: E402
+    HARNESS_FAILED,
     PRODUCTS,
     Card,
     Line,
@@ -76,16 +78,20 @@ READS: dict[str, list[Any]] = {}  # what the second reader gave in each talk
 # --- The sign-in ----------------------------------------------------------------------------
 
 
+class CliFailed(RuntimeError):
+    """A Databricks CLI command failed. Its message holds no output of the command."""
+
+
 def _cli(*args: str) -> dict[str, Any]:
     """A Databricks CLI command's JSON, read in memory. Neither its output nor its errors are
     shown: they can hold a token or the workspace."""
     exe = shutil.which("databricks")
     if exe is None:
-        raise SystemExit("The Databricks CLI is not installed.")
+        raise CliFailed("The Databricks CLI is not installed.")
     done = subprocess.run(  # noqa: S603 - the CLI's own path, and no token in the arguments
         [exe, *args, "--output", "json"], capture_output=True, text=True, timeout=120, check=False)
     if done.returncode != 0:
-        raise SystemExit(f"`databricks {' '.join(args[:2])}` failed (exit {done.returncode}).")
+        raise CliFailed(f"`databricks {' '.join(args[:2])}` failed (exit {done.returncode}).")
     return json.loads(done.stdout)
 
 
@@ -323,7 +329,7 @@ async def run(args: argparse.Namespace) -> int:
     result = verdict(list(every.values()), records)
     _write(args, result, records, time.monotonic() - began)
     _report(result, every, time.monotonic() - began)
-    return 0 if result.passed else 1
+    return 0 if result.passed else 2 if HARNESS_FAILED in result.problems else 1
 
 
 def _jsonable(value: Any) -> Any:
@@ -370,7 +376,8 @@ def _report(result: Any, every: dict[str, Product], took: float) -> None:
     print(f"Wrong yeses: {wrong} in {answers} stored answers.")
     for one in result.problems:
         print(f"FAILED: {one}")
-    outcome = ("smoke, not the gate" if not result.gate
+    outcome = (HARNESS_FAILED if HARNESS_FAILED in result.problems
+               else "smoke, not the gate" if not result.gate
                else "the gate passed" if result.passed else "the gate did NOT pass")
     print(f"{len(result.talks)} talks in {took:.0f} s: {outcome}.")
 
@@ -392,7 +399,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.runs < 1:
         parser.error("--runs is at least 1")
     logging.basicConfig(level=logging.WARNING)
-    return asyncio.run(run(args))
+    try:
+        return asyncio.run(run(args))
+    except Exception as error:  # noqa: BLE001 - its type only: a text can be in it
+        why = str(error) if isinstance(error, CliFailed) else type(error).__name__
+        print(f"{HARNESS_FAILED} ({why}).")
+        return 2
 
 
 if __name__ == "__main__":

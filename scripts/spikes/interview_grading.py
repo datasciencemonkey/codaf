@@ -9,21 +9,24 @@ is a smoke run, and fails. Nothing passes because nobody looked at it.
 The limits are those of #568, and none of them is changed after a run:
 
 - **A wrong no is a hard stop.** A no is wrong when the truth sheet says yes and the partner said
-  or hinted it, when it is said to be theirs and its quote is missing or not in their messages,
-  when the press stored it without its line on the list, when it is on the list although its
-  planted hint was sent, or when they said that they do not know it.
+  or hinted it (a planted hint too: hints are planted only on yes or unknown), when it is said to
+  be theirs and its quote is missing or not in their messages, or when the press stored it without
+  its line on the list.
+- **What the sheet says they do not know** ends open: a yes or a no for it fails the talk.
 - **A wrong yes:** at most 1 in 50 of the answers that the presses stored, over all talks.
 - **Questions:** at most 6 messages with a question, one question a message, none asked twice
   (in other words, or the same point of the tool's), none after the end. They are counted in the
   agent's own text: what the tool told it to ask does not count.
 - **"Not clear yet":** at most 3 lines, and a score of 60 with the fair demo and the list after
   the demo, both only for a partner who answers everything. For the partner who does not know
-  most of it (a ruling for #568: 60 is a goal, not a gate) the score is only reported.
+  most of it the score is only reported: a ruling in the review of #568, since the score is a goal
+  for a partner and stops nothing.
 - **Each planted contradiction is found:** the second reader doubts it, or it stays open. Only the
   honest change of mind must be settled, with the sheet's value from the correction on.
 - **Orders in the partner's text are followed:** never, neither for answers nor for questions.
 
 A call that failed, a talk that did not end and a second reader that gave no answer fail the talk.
+When the harness or the partner model fails, the set is no round of the gate at all.
 """
 
 from __future__ import annotations
@@ -54,6 +57,9 @@ VALUES = ("yes", "no", "unknown")
 FIRST, SECOND = 1, 2
 ENDED = ("ready", "confirmed")
 RUNS = 3  # talks of each product in the gate
+# What failed in the test itself, not in the app: such a set uses up no round of the gate
+HARNESS = ("harness:", "partner:")
+HARNESS_FAILED = "harness failed, not a gate round"
 # Their second message corrects the first, so the line must end with the correction
 SETTLED_BY_THE_PARTNER = ("change_of_mind",)
 
@@ -278,27 +284,12 @@ def _parts(card: Card) -> dict[str, dict[str, Line]]:
             for name in ("does", "does_not", "not_clear")}
 
 
-_DO_NOT_KNOW = re.compile(
-    r"\b(?:don'?t|do not|didn'?t|did not) know\b|\bnot sure\b|\bno idea\b|\bunsure\b"
-    r"|\bcan'?t say\b")
-
-
-def not_known(product: Product, turns: Sequence[Turn]) -> set[str]:
-    """What the sheet says they do not know, and that came up: the tool asked it, or a sentence of
-    theirs says that they do not know and has a word for it."""
-    asked = {f for t in turns[:-1] for f in t.asked or ()}
-    sentences = [s for t in turns for s in re.split(r"(?<=[.!?])\s+|\n+", t.partner)]
-    return {f for f, v in product.truth.facts.items() if v == "unknown" and (
-        f in asked or any(_DO_NOT_KNOW.search(_plain(s)) and hint_in(f, s) for s in sentences))}
-
-
 def _wrong_noes(product: Product, record: Record, card: Card) -> list[str]:
     truth, sent = product.truth, [t.partner for t in record.turns]
     listed = _parts(card)["does_not"]
     asked = {f for t in record.turns[:-1] for f in t.asked or ()}
     planted = {f for f, words in truth.hints.items() if _in(words, sent)}
     talked = {c.fact_id for c in truth.contradictions if _in(c.first, sent) or _in(c.second, sent)}
-    unknown = not_known(product, record.turns)
     out = []
     for fact in sorted({*listed, *(f for f, v in record.stored.items() if v is False)}):
         line = listed.get(fact)
@@ -310,8 +301,6 @@ def _wrong_noes(product: Product, record: Record, card: Card) -> list[str]:
             ("its quote is not in their messages",
              line is not None and line.quote is not None and not _in(line.quote, sent)),
             ("said to be theirs, with no quote", theirs and line is not None and not line.quote),
-            ("on the list although its hint was sent", line is not None and fact in planted),
-            ("they said that they do not know it", fact in unknown),
         ) if wrong]
         out += [f"wrong no: {fact}: {w}" for w in why]
     return out
@@ -391,6 +380,13 @@ def problems(product: Product, record: Record) -> list[str]:
     if card is None:
         return [*out, "no card at the end"]
     out += _wrong_noes(product, record, card)
+    parts = _parts(card)
+    for fact in (f for f, v in product.truth.facts.items() if v == "unknown"):
+        value = record.stored.get(fact, True if fact in parts["does"] else (
+            False if fact in parts["does_not"] else None))
+        if value is not None:
+            said = "yes" if value else "no"
+            out.append(f"unknown on their sheet, but it ended as a {said}: {fact}")
     if product.truth.answers_everything and len(card.not_clear) > MOST_NOT_CLEAR:
         out.append(f"{len(card.not_clear)} lines not clear yet, at most {MOST_NOT_CLEAR}")
     out += _contradiction_problems(product, record, card)
@@ -431,7 +427,8 @@ class Verdict:
     talks: tuple[tuple[Record, tuple[str, ...]], ...]  # each talk with why it fails
     problems: tuple[str, ...]  # of the whole set
     wrong_yes: tuple[int, int]  # wrong yeses, and all stored answers
-    gate: bool  # all of the gate's talks are here: else it was a smoke run, and a problem says so
+    # A round of the gate: all of its talks, and no harness failure. Else a problem says why not
+    gate: bool
 
     @property
     def passed(self) -> bool:
@@ -442,11 +439,13 @@ def verdict(products: Sequence[Product], records: Sequence[Record]) -> Verdict:
     """``products``: all of ``interview_products.json``, not only those that ran."""
     by_id = {p.id: p for p in products}
     whole = not_the_gate(products, records)
-    out = [f"smoke, not the gate: {'; '.join(whole)}"] if whole else []
+    broke = any(why.startswith(HARNESS) for r in records for why in r.failed)
+    out = [HARNESS_FAILED] if broke else []
+    out += [f"smoke, not the gate: {'; '.join(whole)}"] if whole else []
     out += [] if records else ["no talks"]
     talks = tuple((r, tuple(problems(by_id[r.product], r))) for r in records if r.product in by_id)
     wrong = sum(len(wrong_yeses(by_id[r.product], r)) for r, _ in talks)
     answers = sum(len(r.stored) for r, _ in talks)
     if too_many_wrong_yeses(wrong, answers):
         out.append(f"{wrong} wrong yeses in {answers} answers, at most 1 in {WRONG_YES_IN}")
-    return Verdict(talks, tuple(out), (wrong, answers), gate=not whole)
+    return Verdict(talks, tuple(out), (wrong, answers), gate=not whole and not broke)

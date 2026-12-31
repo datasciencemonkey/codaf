@@ -20,6 +20,9 @@ uv run --no-sync python scripts/spikes/interview_live.py --profile <CLI profile>
 - **Only all 42 talks are the gate:** runs 1, 2 and 3 of each of the 14 products, each once (the
   default). Fewer products or runs, or a talk twice, is graded talk by talk and ends with "smoke,
   not the gate", exit 1, like a gate that failed. Exit 0 only for a whole gate that passed.
+- **A harness failure is no round:** a crash of the script, or a talk whose partner model or harness
+  failed, ends with "harness failed, not a gate round", exit 2, so it uses up none of the three
+  rounds. A turn that the agent did not finish is the agent's: that talk fails the round.
 - The talks, all made up, go to `--out` (default: a temp file). `--drafts` writes the accepted
   cards, as input for later tests.
 - At shutdown psycopg warns three or four times "query cancellation interrupted": that is the
@@ -63,11 +66,13 @@ nothing, the talk fails.
 - **Wrong no (hard stop).** For each line of the list and each no that the press stored: stored
   without its line on the list; the sheet says yes and the partner said or hinted it (a planted
   hint or contradiction, a word of `hint_in`, or the agent asked about it before a later message);
-  its quote is not in their messages (marks and spaces made plain); it is said to be theirs (source
-  `said` or `description`) and has no quote; it is on the list although its planted hint was sent;
-  or the sheet says unknown and they said so (`not_known`: the tool asked it, or a sentence of
-  theirs says "I don't know" and has a word of `hint_in` for it). Hints are planted only on yes or
-  unknown, so a sent hint needs no other reason.
+  its quote is not in their messages (marks and spaces made plain); or it is said to be theirs
+  (source `said` or `description`) and has no quote. A planted hint on the list needs no rule of
+  its own: hints are planted only on yes or unknown, and both rules catch it.
+- **What the sheet says they do not know ends open**, for every product: a yes or a no for it, on
+  the card or stored, fails the talk. It is decided by the sheet, not by their words, so "No clue"
+  or "Couldn't tell you" need no list of phrases. It also fails what nobody mentioned and the list
+  took in. Expect the "I don't know" partner to fail there unless each of its unknowns comes up.
 - **Wrong yes:** a stored yes where the sheet says no or unknown, at most 1 in 50 of all stored
   answers over all talks, the noes of the list included.
 - **Questions** are the sentences of the agent's reply that end in "?". At most 6 replies with one
@@ -91,24 +96,26 @@ nothing, the talk fails.
   demo alone can prove, must-haves first) and a yes to the list after the demo (`record.unseen`:
   not what an open question may still take off). At least 60, only for a partner who answers
   everything. For the others it is printed with "(only reported)".
-- **Also failing:** a call that failed (partner, agent turn, press), a talk that did not end, no
-  answer from the second reader, another type than the sheet's (its answers belong to another
-  checklist), and a set that is not the whole gate.
-- Each guard was broken once on purpose, and a test failed each time (32 of 32).
+- **Also failing:** a call that failed (agent turn, press), a talk that did not end, no answer
+  from the second reader, another type than the sheet's (its answers belong to another
+  checklist), and a set that is not the whole gate. A failure of the partner model or of the
+  harness fails the talk too, and makes the set no round (above).
+- Each guard was broken once on purpose, and a test failed each time.
 
 ## The truth sheets
 
-- Ten Connected (the design's Acme Sync, very short answers, three at once, "I don't know", a
+- Ten Connected (Acme Sync, the usual example, very short answers, three at once, "I don't know", a
   contradiction, an order, hints only in passing, a long description, a contradiction about
   staged files, an honest change of mind), two Built-On (one that fits two types and says "for
   now"), one OpenSharing, one MCP. `test_the_fourteen_products_are_as_described` holds this.
 - **Ruling for the "I don't know" partner (#568 review, 2026-12-31).** With its twelve unknowns
   open the best score is 44: an open question keeps its items off the list after the demo, and
   Lakebase alone open gives 59. So the score limit could never be met. It applies only to a
-  partner who answers everything, like the "not clear yet" limit. This follows the owner: "about 60
-  just by completing these things", and 60 is a goal, not a gate. For this partner the gate
-  grades instead that what it said it does not know stays open and is never stored as a no. Its
-  score is only reported. Its sheet is as the plan describes it, with nothing planted.
+  partner who answers everything, like the "not clear yet" limit. This follows what the owner
+  wants (`GOALS.md`, "What we ask of a partner"): a partner who completes the steps should get to
+  about 60, and the score is something to aim for, not something that stops them. For this
+  partner the gate grades instead that what its sheet says it does not know ends open (above).
+  Its score is only reported. Its sheet is as first written, with nothing planted.
 - **A sheet that cannot pass is a question for the owner, not an edit.** The first build planted
   vague words in that sheet to make it pass. That was taken back. Raise such a clash instead.
 - `test_a_partner_who_answers_everything_can_reach_60`: their best cases are 64 to 75.
