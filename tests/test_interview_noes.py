@@ -117,3 +117,102 @@ def test_a_plain_no_that_names_it_is_kept(fact: str, message: str) -> None:
 def test_a_no_in_the_words_of_the_list_is_kept(fact: str) -> None:
     words = re.split(r", (?:SDKs|with|or) | \(", LIST_WORDS[fact])[0]
     assert _is_no(fact, f"We don't {words[0].lower()}{words[1:]}.", "We don't", asked=False)
+
+
+# --- A no carries over a list ---------------------------------------------------------------------
+
+# A long honest first message of the live test, made up. Each no in it holds alone, and it held
+# none inside the message: the lists of other noes read as things that the product does
+FIRST = (
+    "Saltmarsh Flows lets data engineers build pipelines that transform data in Databricks. It"
+    " calls Databricks APIs, SDKs and the CLI. It does not run SQL on Databricks, connect with"
+    " JDBC, use Lakebase, or read and write tables through the Iceberg REST Catalog. It does not"
+    " put files in a staging area, and it has no list where people pick a connector or data"
+    " source. It does not move data from Databricks to other systems, and it does not run inside"
+    " another partner's platform or host another partner's product. It does not show Genie"
+    " answers, use Genie One, act as an AI agent, or chat with its users, and it is not a"
+    " guardrail that Databricks calls to allow or deny a request. It has no dashboards or"
+    " reports, does not read Unity Catalog metric views, and offers no data catalog or lineage."
+    " It also does not monitor costs, jobs or data quality, manage who may see which data, or"
+    " encrypt or tokenize data."
+)
+STAGES = "It does not put files in a staging area, and it has no list where people pick a connector or data source"  # noqa: E501
+MOVES = "It does not move data from Databricks to other systems, and it does not run inside another partner's platform or host another partner's product"  # noqa: E501
+SHOWS = "It has no dashboards or reports, does not read Unity Catalog metric views, and offers no data catalog or lineage"  # noqa: E501
+RUNS = "It does not run SQL on Databricks, connect with JDBC, use Lakebase, or read and write tables through the Iceberg REST Catalog"  # noqa: E501
+GENIES = "It does not show Genie answers, use Genie One, act as an AI agent, or chat with its users"
+
+
+@pytest.mark.parametrize(("fact", "quote"), [
+    ("stages_files", STAGES), ("has_connector_list", STAGES), ("is_reverse_etl", MOVES),
+    ("is_embedded", MOVES), ("is_bi", SHOWS), ("uses_metric_views", SHOWS), ("is_catalog", SHOWS),
+])
+def test_a_no_holds_beside_other_noes_in_a_list(fact: str, quote: str) -> None:
+    assert _is_no(fact, quote + ".", quote, asked=False)
+    assert _is_no(fact, FIRST, quote, asked=False)
+
+
+@pytest.mark.parametrize(("fact", "quote"), [
+    (JDBC, RUNS), ("uses_lakebase", RUNS), ("uses_iceberg", RUNS), ("uses_genie_one", GENIES),
+])
+def test_the_no_carries_over_its_own_list(fact: str, quote: str) -> None:
+    assert _is_no(fact, quote + ".", quote, asked=False)
+    assert _is_no(fact, FIRST, quote, asked=False)
+
+
+# A yes hidden after a list of noes: the part has its own subject and verb, so it is no list item
+HIDDEN = [
+    ("uses_lakebase", "It does not use JDBC or Iceberg, the app keeps its state in Lakebase.",
+     "It does not use JDBC or Iceberg"),
+    (GENIE, "We don't run Python or SQL, the help panel shows Genie answers.",
+     "We don't run Python or SQL"),
+    ("writes_data", "We don't stage files or run Python, the connector loads the rows into Delta"
+     " tables.", "We don't stage files or run Python"),
+    ("is_bi", "It doesn't use Genie One, Lakebase, Iceberg, the reports page shows dashboards.",
+     "It doesn't use Genie One, Lakebase, Iceberg"),
+    ("uses_iceberg", "No JDBC, no Lakebase, customers read our tables through the Iceberg REST"
+     " catalog.", "No JDBC, no Lakebase"),
+    ("is_orchestrator", "We don't schedule jobs, run Python, or touch the warehouse, our scheduler"
+     " kicks off their Databricks jobs.", "We don't schedule jobs, run Python, or touch the"
+     " warehouse"),
+]
+
+
+@pytest.mark.parametrize(("fact", "message", "quote"), HIDDEN)
+@pytest.mark.parametrize("late", [False, True])
+def test_a_yes_after_a_list_of_noes_is_no_no(
+    fact: str, message: str, quote: str, late: bool
+) -> None:
+    talk = Talk(Draft(track="connected_isv", description="A tool."),
+                (Heard("t0", "A tool."), Heard("t1", message)))
+    draft, _ = take(talk, [Given(fact, "no", quote)], points=(), turn_id="t1", at="now",
+                    late=late)
+    answer = draft.answers.get(fact)
+    assert answer is None or answer.value != "no" or answer.waits
+
+
+@pytest.mark.parametrize(("fact", "message", "quote"), [
+    # Another sentence says something else: the partner could miss it beside the line
+    (GENIE, "We don't use Genie. In the admin view it is switched on.", "We don't use Genie"),
+    (GENIE, "We don't use Genie. Customers cannot turn it off.", "We don't use Genie"),
+    (GENIE, "We don't use Genie. Lakebase is not used, but Genie is on for admins.",
+     "We don't use Genie"),
+    (GENIE, "We don't use Genie, customers ask in plain words and get answers.",
+     "We don't use Genie"),
+    (GENIE, "We don't use Genie or Lakebase, but admins do.", "We don't use Genie"),
+    # A new clause ends the list, and so does a word that turns it around
+    ("writes_data", "It does not run SQL, it writes the results to Delta tables.",
+     "It does not run SQL, it writes the results to Delta tables"),
+    (JDBC, "It does not run SQL, only connect with JDBC.",
+     "It does not run SQL, only connect with JDBC"),
+    (JDBC, "It does not run SQL, connect with JDBC in Europe, or use Lakebase.",
+     "It does not run SQL, connect with JDBC in Europe, or use Lakebase"),
+    ("uses_lakebase", "It does not run SQL, it uses Lakebase.",
+     "It does not run SQL, it uses Lakebase"),
+    (GENIE, "It does not run SQL, Genie answers questions in the app.",
+     "It does not run SQL, Genie answers questions in the app"),
+    (GENIE, "We don't use Genie. We do not use Lakebase although admins switched it on.",
+     "We don't use Genie"),
+])
+def test_what_turns_a_list_around_is_no_no(fact: str, message: str, quote: str) -> None:
+    assert not _is_no(fact, message, quote, asked=False)
