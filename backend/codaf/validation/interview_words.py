@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Mapping
+from typing import Literal
 
 # What stands in "Just confirming: your app does not do these things". The longest list, that of a
 # connected product, has 26 lines, so each is a few words
@@ -259,13 +260,14 @@ _BARE_NO = re.compile(
     r"(?:no|nope|nah|never|not at all|not really)"
     r"(?:,? (?:we|it|they) (?:[a-z]+n't|do not|does not))?"
 )
-# How a plain yes begins: the twin of ``_BARE_NO``
+# The twin of ``_BARE_NO``
 _BARE_YES = re.compile(
     r"(?:yes|yeah|yep|yup|sure|correct|right|exactly|absolutely|definitely|indeed|of course"
-    r"|(?:we|it|they) (?:do|does|did|is|are|have|has|can))\b"
+    r"|that's right)(?:,? (?:we|it|they) (?:do|does|did|is|are|have|has|can))?"
+    r"|(?:we|it|they) (?:do|does|did|is|are|have|has|can)"
 )
 # A reply that only thanks, acknowledges, praises or tells the agent to go on. "Yes", "right" and
-# "sure" are no such words: they begin a yes (``_BARE_YES``)
+# "sure" are no such words: they are a yes (``_BARE_YES``)
 _ACKNOWLEDGES = re.compile(
     r"(?:(?:thanks|thank you|ok(?:ay)?|great|perfect|cool|nice|good|fine|awesome|excellent"
     r"|wonderful|lovely|brilliant|got it|understood|noted|sounds|makes sense|all right|alright"
@@ -306,9 +308,11 @@ def no_or_unknown(sentence: str) -> bool:
     return bool(_BARE_NO.fullmatch(text) or _DO_NOT_KNOW.search(text))
 
 
-def begins_with_yes(sentence: str) -> bool:
-    """It begins as a plain yes does: "Yes, ...", "We do, ...". ``sentence`` is from ``plain``."""
-    return _BARE_YES.match(sentence.strip(" \"'(")) is not None
+def bare_answer(text: str) -> Literal["yes", "no"] | None:
+    """The whole reply is a plain yes or a plain no: "Yes, we do.", "No." ``text`` is from
+    ``plain``."""
+    text = plain(text).strip(" .,;:!?\"'")
+    return "yes" if _BARE_YES.fullmatch(text) else "no" if _BARE_NO.fullmatch(text) else None
 
 
 def only_acknowledges(text: str) -> bool:

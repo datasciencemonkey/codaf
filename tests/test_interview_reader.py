@@ -19,6 +19,7 @@ from codaf.interfaces.main_agent import DEFAULT_MAIN_AGENT_MODEL
 from codaf.validation import interview_reader
 from codaf.validation.checklist import current_version, load_checklist
 from codaf.validation.interview import (
+    Answer,
     MOST_QUESTIONS,
     Asked,
     Draft,
@@ -216,6 +217,25 @@ async def test_a_no_that_waits_holds_only_after_the_second_look() -> None:
     assert value(doubts) == ("no", False)
     assert value(Doubts(frozenset({"runs_unattended"}), tip=False)) == ("unclear", False)
     assert value(None) == ("unclear", True)
+
+
+async def test_each_answer_is_checked_in_its_message_and_the_demo_is_no_answer() -> None:
+    """The reader looks whether the partner's words say something about the product."""
+    said = "Every evening the results go into the customer's workspace."
+    talk = Talk(Draft(track="connected_isv", description="Acme"), (Heard("t0", said),))
+    draft, _ = take(talk, [Given("writes_data", "yes", said)], points=(), turn_id="t0", at="now")
+    draft = replace(draft, answers={**draft.answers, "uses_genie": Answer(
+        "yes", "demo", "Genie answers a question", "f1", 80.0, "now")})
+    talk = replace(talk, draft=draft)
+    sent: list[Any] = []
+    await read_again(talk, summary(talk, CONNECTED), host="https://workspace.example.com",
+                     token="t", transport=replies(_reply(), sent))
+    lines = {json.loads(line)["id"]: json.loads(line) for line in json.dumps(sent[0]).encode()
+             .decode("unicode_escape").split("\n") if line.startswith('{"id"')}
+    assert lines["writes_data"]["check"] == "message 1"
+    assert lines["writes_data"]["partner said"] == said
+    assert "partner said" not in lines["uses_genie"] and "check" not in lines["uses_genie"]
+    assert lines["uses_genie"]["the demo shows"] == "Genie answers a question"
 
 
 async def test_the_words_are_looked_for_in_a_thread(monkeypatch: pytest.MonkeyPatch) -> None:

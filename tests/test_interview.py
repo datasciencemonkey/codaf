@@ -448,23 +448,28 @@ def test_without_a_second_look_a_no_with_a_later_message_is_not_clear(
 
 
 @pytest.mark.parametrize(("answer", "messages", "opens"), [
-    ({}, ("No Genie.",), False),
-    ({}, ("No Genie.", "Ok."), True),
+    # A bare no to its question stands when nothing came after it
+    ({"quote": "No."}, ("Hello.", "No."), False),
+    ({"quote": "No."}, ("Hello.", "No.", "Ok."), True),
+    # Other words are for the second reader
+    ({}, ("Hello.", "No Genie."), True),
     # Nobody knows when a description was written, or an answer of an earlier talk was given
     ({"source": "description"}, ("Hello.",), True),
-    ({"source": "description"}, (), False),
+    ({"source": "description"}, (), True),
     ({"source": "stored", "quote": None}, ("Hello.",), True),
+    ({"source": "stored", "quote": None}, (), False),
+    ({"source": "stored", "quote": None, "value": "yes"}, ("Hello.",), False),
     # They chose it on the card after they had said this
     ({"source": "card", "quote": None}, ("Finance has a Genie tab.",), False),
     # The demo's yes is the app's, and stays beside their answer
     ({"value": "yes", "source": "demo", "quote": "Genie opens"}, ("Hello.",), False),
 ])
-def test_which_noes_the_fixed_words_open(
+def test_which_answers_the_fixed_words_open(
     answer: dict[str, Any], messages: tuple[str, ...], opens: bool
 ) -> None:
     said = replace(Answer("no", "said", "No Genie", None, None, AT), **answer)
     talk = Talk(Draft(answers={"uses_genie": said}), tuple(
-        Heard(f"t{i}", m) for i, m in enumerate(messages)))
+        Heard(f"t{i}", m) for i, m in enumerate(messages)), (Asked("t0", GENIE),))
     assert bool(taken_back(talk)) is opens
 
 
@@ -688,7 +693,7 @@ def test_words_that_name_nothing_are_the_answer_to_one_thing_only(late: bool) ->
     assert (fact in first.answers) is not late
 
 
-@pytest.mark.parametrize("message", ["Yes.", "Yes, thanks.", "Sure!", "Thank you."])
+@pytest.mark.parametrize("message", ["Yes.", "Sure!", "Yes, we do.", "Thank you."])
 def test_a_bare_reply_is_said_in_passing_about_nothing(message: str) -> None:
     """It answered another question."""
     talk = _talk("Hello.", message, asked=("uses_sql",))
@@ -706,12 +711,16 @@ def test_a_reply_that_only_acknowledges_gives_no_answer(message: str, asked: boo
         assert _take(talk, "uses_genie", value, message)[1] == "not_about_this"
 
 
-@pytest.mark.parametrize("message", ["That is how we built it.", "Fine by me."])
-def test_a_direct_answer_is_a_plain_yes_or_words_about_the_thing(message: str) -> None:
-    assert _take(_talk("Hello.", message, asked=GENIE), "uses_genie", "yes", message)[1] == (
-        "not_about_this")
-    for said in ("Yes, that is how we built it.", "That is how we built the Genie page."):
-        assert _take(_talk("Hello.", said, asked=GENIE), "uses_genie", "yes", said)[1] is None
+@pytest.mark.parametrize("message", [
+    "That is how we built it.", "Fine by me.", "Yes, all of it runs on a SQL warehouse.",
+    "Sì, è proprio così.",
+])
+def test_an_answer_in_other_words_is_for_the_second_reader(message: str) -> None:
+    """Only it can tell whether the words say something about the product."""
+    talk = _talk("Hello.", message, asked=GENIE)
+    draft, refused = _take(talk, "uses_genie", "yes", message)
+    assert refused is None and draft.answers["uses_genie"].value == "yes"
+    assert taken_back(replace(talk, draft=draft)) == {"uses_genie"}
 
 
 @pytest.mark.parametrize("source", ["card", "stored"])
@@ -747,22 +756,19 @@ def test_without_the_second_reader_only_a_plain_yes_stands(
 
 
 @pytest.mark.parametrize(("fact", "message"), [
-    ("uses_sql", "Yes, all of it runs on a SQL warehouse."),
-    ("uses_api", "Yep, provisioning goes through the REST API."),
-    ("uses_genie", "Correct."),
-    ("has_users", "We do, each person signs in with their own login."),
+    ("uses_sql", "Yes."), ("uses_api", "Yep, it does."), ("uses_genie", "Correct!"),
+    ("has_users", "We do."),
 ])
-def test_a_plain_yes_to_its_question_stands_without_the_second_reader(
+def test_only_a_bare_yes_to_its_question_stands_without_the_second_reader(
     fact: str, message: str
 ) -> None:
     talk = _talk("Hello.", message, asked=(fact,))
     draft, refused = _take(talk, fact, "yes", message)
     assert refused is None and draft.answers[fact].value == "yes"
     assert not taken_back(replace(talk, draft=draft))
-    # Not when it is said in passing, or the message has a doubt or a question
-    for other in (_talk("Hello.", message), _talk("Hello.", f"{message} We might drop it.",
-                                                  asked=(fact,)),
-                  _talk("Hello.", f"{message} Is that enough?", asked=(fact,))):
+    # Not with more words, a doubt or a question beside it
+    for more in (" It runs every hour.", " We might drop it.", " Is that enough?"):
+        other = _talk("Hello.", message + more, asked=(fact,))
         drafted, _ = _take(other, fact, "yes", message)
         assert fact not in drafted.answers or taken_back(replace(other, draft=drafted))
 

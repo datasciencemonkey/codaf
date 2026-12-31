@@ -164,11 +164,10 @@ async def test_what_still_stands_on_the_list(name: str) -> None:
 @pytest.mark.parametrize(("name", "listed", "left"), [
     ("corrections_2", 30, 0), ("unseen_1_corrections", 39, 0), ("reviewer_corrections", 53, 0),
     ("practice_noes", 15, 0), ("unseen_1_noes", 39, 0), ("reviewer_noes", 53, 0),
-    ("plain_1", 59, 59), ("descriptions", 34, 34),
+    ("plain_1", 59, 7), ("descriptions", 34, 0),
 ])
 def test_without_a_second_look_the_fixed_words_decide(name: str, listed: int, left: int) -> None:
-    """``left``: what stands without a reader. A later message can take a no back, so only a no in
-    the last message does. A correction in the same message is for the reader alone."""
+    """``left``: what stands without a reader: a bare no to its question in the last message."""
     before = after = 0
     for row in SETS[name]["talks"]:
         talk, checklist = talk_of(row), _checklist(row)
