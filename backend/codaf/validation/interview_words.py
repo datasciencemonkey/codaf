@@ -259,6 +259,11 @@ _BARE_NO = re.compile(
     r"(?:no|nope|nah|never|not at all|not really)"
     r"(?:,? (?:we|it|they) (?:[a-z]+n't|do not|does not))?"
 )
+# How a plain yes begins: the twin of ``_BARE_NO``
+_BARE_YES = re.compile(
+    r"(?:yes|yeah|yep|yup|sure|correct|right|exactly|absolutely|definitely|indeed|of course"
+    r"|(?:we|it|they) (?:do|does|did|is|are|have|has|can))\b"
+)
 _THANKS = re.compile(r"(?:(?:thanks|thank you|okay|ok|great|perfect|cool|nice)\b[ ,.!]*)+")
 _DO_NOT_KNOW = re.compile(r"\b(?:(?:do not|don't|dont) know|not (?:sure|certain)|no idea|unsure)\b")
 _MARKS = str.maketrans("‘’‚‛′`´“”„‟″«»‐‑‒–—−", "'''''''\"\"\"\"\"\"\"------")
@@ -292,6 +297,11 @@ def no_or_unknown(sentence: str) -> bool:
     """The whole answer is a no, or that they do not know."""
     text = plain(sentence).strip(" .,;:!?")
     return bool(_BARE_NO.fullmatch(text) or _DO_NOT_KNOW.search(text))
+
+
+def begins_with_yes(sentence: str) -> bool:
+    """It begins as a plain yes does: "Yes, ...", "We do, ...". ``sentence`` is from ``plain``."""
+    return _BARE_YES.match(sentence.strip(" \"'(")) is not None
 
 
 def only_thanks(text: str) -> bool:

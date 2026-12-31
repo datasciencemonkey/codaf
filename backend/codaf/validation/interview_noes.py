@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Sequence
 
-from codaf.validation.interview_words import FOLLOWS_YES, NAMES, hints_at, no_or_unknown
+from codaf.validation.interview_words import FOLLOWS_YES, NAMES, hints_at
 
 _NO = re.compile(
     r"\b(?:no|nope|nah|not|never|none|neither|nobody|nothing|cannot"
@@ -23,7 +23,7 @@ _PARTS = re.compile(
     r"(?!,(?: [^,']{1,30},){0,6} (?!we |it |you |there |neither )[^,']{1,30} (?:or|nor) )"
     r"[,;()]+(?: and\b)? ?"
     r"|(?::| -) (?!(?:no|nope|never)$)| and ")
-# An exception, a time, a doubt or a correction. Also for the message after the no (``corrects``)
+# An exception, a time, a doubt or a correction
 _DOUBT = (
     r"\b(?:except\w*|save for|unless|apart from|aside from|besides|other than|al?though|though"
     r"|not yet|maybe|perhaps|planned|roadmap|pilot\w*|beta|optional(?:ly)?"
@@ -57,7 +57,6 @@ _SIGN = re.compile(
     r"\bone(?:$| (?:in|on|at|for)\b)"
     # "In Europe we do not", and "not in the API"
     r"|^(?:at least )?(?:not )?(?:for|in|on|at(?! all)|by|with|during)\b")
-_TAKES_BACK = re.compile(_DOUBT)
 # In a denial: "we don't directly use Genie"
 _HEDGE = re.compile(r"\b(?:who|much|directly|natively|alone|main|primary|ourselves|needs? to"
                     r"|without)\b")
@@ -153,14 +152,6 @@ def takes_back(fact_id: str, message: Sequence[str]) -> bool:
     """A newer message opens a no: it names the thing in another way."""
     return any(NAMES[fact_id].search(p) and not _denies(fact_id, p)
                for s in message for p in _parts(s))
-
-
-def corrects(message: Sequence[str]) -> bool:
-    """It has a word of an exception, a doubt or a correction, and does not name what it is about.
-    "I don't know" alone answers the next question."""
-    parts = [p for s in message for p in _parts(s)]
-    return any(_TAKES_BACK.search(p) for p in parts) and not (
-        len(parts) == 1 and no_or_unknown(parts[0]))
 
 
 def only_others(fact_id: str, message: Sequence[str], others: Collection[str]) -> bool:

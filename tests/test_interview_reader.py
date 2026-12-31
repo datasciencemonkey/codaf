@@ -188,10 +188,10 @@ def test_a_doubtful_tip_goes_and_without_a_second_look_fixed_words_decide() -> N
     draft, ask = with_second_look(talk, Doubts(frozenset(), tip=True), CONNECTED, at="later")
     assert (draft, ask) == (replace(talk.draft, tip=None), ())
     assert with_second_look(talk, None, CONNECTED, at="later") == (talk.draft, ())
-    # They know "Sorry", and not a correction in other words
-    [genie] = with_second_look(talk := _talk("Sorry, that was wrong."), None, CONNECTED, at="x")[1]
-    assert genie == GENIE and GENIE in _on_the_list(talk)
-    assert with_second_look(_talk(LATER), None, CONNECTED, at="later")[1] == ()
+    # Any later message can take the no back, in a word of correction or in other words
+    for later in ("Sorry, that was wrong.", LATER, "We load data every hour."):
+        [genie] = with_second_look(talk := _talk(later), None, CONNECTED, at="x")[1]
+        assert genie == GENIE and GENIE in _on_the_list(talk)
 
 
 async def test_a_no_that_waits_holds_only_after_the_second_look() -> None:

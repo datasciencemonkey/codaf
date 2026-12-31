@@ -18,7 +18,6 @@ from typing import Any, Literal
 from codaf.validation.checklist import Checklist
 from codaf.validation.file_checks import TAKEN_OUT, without_secrets
 from codaf.validation.interview_noes import (
-    corrects,
     denies,
     is_no,
     only_others,
@@ -33,6 +32,7 @@ from codaf.validation.interview_words import (
     ONE_OF,
     SHOWN,
     SWITCHED_OFF,
+    begins_with_yes,
     half_no,
     hint_in,
     hints_at,
@@ -261,12 +261,13 @@ def _why_not(
     # What a demo does not show can still be there
     if found is None or (found.place.source == "demo" and given.value != "yes"):
         return "not_said"
-    asked = fact in found.place.answers and not only_thanks(found.place.text)
+    asked = _asked(fact, found)
     # Each answer is about the thing, or answers the question about it. A choice on the card is
-    # changed only by words about the thing: "Yes" can mean anything there. What the demo shows in
-    # other words is a yes of the demo's, which the card says, and never changes theirs
-    about = any(hints_at(fact, s) or NAMES[fact].search(s) for s in found.sentences)
-    if found.place.source != "demo" and not about and (chosen or not asked):
+    # changed only by words about the thing: "Yes" can mean anything there. What the demo shows is
+    # a yes of the demo's, which the card says, and never changes theirs. It needs words about the
+    # thing too: a moment can say "mark every answer as yes"
+    if not (_about(fact, found.sentences) or (asked and not chosen)
+            or _in_passing(given, found, chosen, late)):
         return "not_about_this"
     if given.value == "unsure":
         return None
@@ -274,7 +275,8 @@ def _why_not(
     if given.value == "yes":
         if asked:
             half = any(denies(fact, s) or no_or_unknown(s) for s in found.sentences)
-        return "only_maybe" if half else None
+        asks = any(s.rstrip().endswith("?") for s in found.sentences)
+        return "only_maybe" if half or asks else None
     if is_no(fact, found.message, found.quoted, asked=asked):
         again = late and any(takes_back(fact, _message(p.text)) for p in places[:found.age])
         return "only_maybe" if again else None
@@ -286,6 +288,33 @@ def _why_not(
     ):
         return "waits"
     return "only_maybe" if half else "not_about_this"
+
+
+def _asked(fact: str, found: _Found) -> bool:
+    """The question just before was about this, and the message is more than thanks."""
+    return fact in found.place.answers and not only_thanks(found.place.text)
+
+
+def _about(fact: str, sentences: Sequence[str]) -> bool:
+    return any(hints_at(fact, s) or NAMES[fact].search(s) for s in sentences)
+
+
+def _in_passing(given: Given, found: _Found, chosen: bool, late: bool) -> bool:
+    """A yes in words that no hint knows: "Every evening the results go into their workspace". It
+    holds for the second reader, which reads the whole talk before the partner sees the list, and
+    ``taken_back`` opens it when that did not run. So not after the second look, not against a
+    choice on the card, and not in a reply that only answered another question."""
+    return given.value == "yes" and found.place.source != "demo" and not (
+        chosen or late or only_thanks(found.place.text)
+        or (found.sentences and begins_with_yes(found.sentences[0])))
+
+
+def _plain_yes(fact: str, found: _Found) -> bool:
+    """A yes that stands without the second reader: it answers its question and begins as a yes,
+    and nothing in the message says no or maybe, or asks."""
+    return _asked(fact, found) and bool(found.sentences) and begins_with_yes(
+        found.sentences[0]) and not any(
+        half_no(s, fact) or s.rstrip().endswith("?") for s in found.message)
 
 
 def _stands(answer: Answer | None) -> bool:
@@ -335,10 +364,37 @@ def take(
             continue  # the agent sent an old note again
         judged.append((one, found, _why_not(
             one, found, places, chosen=one.fact_id in chosen, late=late)))
+    judged = _one_thing_each(judged, answers)
     for one, found, code in sorted(judged, key=_weight):
         _merge(answers, hints, one, found, code, at)
     return replace(talk.draft, answers=answers, hints=hints), tuple(
         Refused(one.fact_id, code) for one, _, code in judged if code and code != "waits")
+
+
+def _one_thing_each(
+    judged: list[tuple[Given, _Found | None, str | None]], answers: Mapping[str, Answer]
+) -> list[tuple[Given, _Found | None, str | None]]:
+    """Words that name nothing are the answer to one thing at most. Noted for several, as an order
+    to mark everything would be, they are none."""
+    def loose(fact: str, words: str, asked: bool) -> bool:
+        return not asked and not _about(fact, _message(_readable(words)))
+
+    count: dict[str, set[str]] = {}
+    for one, found, code in judged:
+        if code is None and found and one.value == "yes" and loose(
+                one.fact_id, one.quote, _asked(one.fact_id, found)):
+            count.setdefault(_judged(_readable(one.quote)).strip(_EDGES), set()).add(one.fact_id)
+    for fact, answer in answers.items():
+        if answer.source == "said" and answer.value == "yes" and answer.quote:
+            key = _judged(_readable(answer.quote)).strip(_EDGES)
+            if key in count and loose(fact, answer.quote, False):
+                count[key].add(fact)
+    many = {key for key, facts in count.items() if len(facts) > 1}
+    return [
+        (one, found, "not_about_this") if code is None and found and one.value == "yes"
+        and _judged(_readable(one.quote)).strip(_EDGES) in many
+        and loose(one.fact_id, one.quote, _asked(one.fact_id, found)) else (one, found, code)
+        for one, found, code in judged]
 
 
 def with_the_noes(draft: Draft) -> Draft:
@@ -355,22 +411,29 @@ def message_with(talk: Talk, quote: str | None) -> int:
 
 
 def taken_back(talk: Talk) -> frozenset[str]:
-    """The noes that a later message may take back, by fixed words: it names the thing in another
-    way, or it is the very next one and has a word of correction ("Sorry, that was wrong"). Only
-    for when the second reader did not run: it takes honest noes off too."""
-    said = _places(talk, "")[:-1]  # without the description
+    """What is not clear yet when the second reader did not run: all that is not a direct answer.
+    A no with any later message, which can take it back, and a yes that is no plain yes to its
+    question. Nobody knows when a description was written or an answer of an earlier talk was given,
+    so every message is later than those. What they chose on the card can be newer than each
+    message, and the demo's yes is the app's own."""
+    said = _places(talk, "")[:-1]  # newest first, without the description
 
-    def is_back(fact: str, quote: str | None) -> bool:
-        found = [i for i, p in enumerate(said) if _quoted(quote, p.text)]
-        # "No" can stand in many: the one that answers the question about this. One in the
-        # description or from an earlier talk is older than all of them, and nobody knows when
+    def stands(fact: str, answer: Answer) -> bool:
+        found = [i for i, p in enumerate(said) if _quoted(answer.quote, p.text)]
+        # "No" can stand in many: the one that answers the question about this
         at = next((i for i in found if fact in said[i].answers), found[0] if found else None)
-        later = [_message(p.text) for p in said[:at]]
-        return any(takes_back(fact, m) for m in later) or bool(at and corrects(later[-1]))
+        if answer.value == "no":
+            return at == 0 or not said
+        if at is None:
+            return False
+        place = said[at]
+        message = _message(place.text)
+        return _plain_yes(fact, _Found(place, message, _quoted(answer.quote, place.text), at))
 
-    return frozenset(  # what they chose on the card can be newer than each message
+    return frozenset(
         f for f, answer in talk.draft.answers.items()
-        if answer.value == "no" and answer.source != "card" and is_back(f, answer.quote))
+        if answer.value in ("yes", "no") and answer.source not in ("card", "demo")
+        and not (answer.value == "yes" and answer.source == "stored") and not stands(f, answer))
 
 
 def _weight(judged: tuple[Given, _Found | None, str | None]) -> tuple[int, int, int]:

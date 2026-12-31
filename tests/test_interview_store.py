@@ -572,15 +572,15 @@ async def test_a_no_against_the_video_is_shown_to_both_and_stands(db_conn: Conn)
     vid = await _new(db_conn)
     await _upload(db_conn, vid, "demo1")
     await record.propose_points(db_conn, "demo1", [
-        {"start_s": 134, "what": "A user asks a question in plain words", "evidence": "Ask"},
+        {"start_s": 134, "what": "A user asks Genie a question in plain words", "evidence": "Ask"},
         {"start_s": 200, "what": "It reads a metric view", "evidence": "Jobs, Lakebase"},
         {"start_s": 210, "what": "It connects to Databricks without JDBC", "evidence": ""}])
     await store.start(db_conn, vid, owner=OWNER)
     now = await record.get_validation(db_conn, vid, owner=OWNER)
     ask = now.points[0]["point_id"]
-    # What only the agent can tell is about Genie, and then the partner's own word
+    # What a moment says about Genie, and then the partner's own word
     await _says(db_conn, vid, "t1", "We never use Genie.",
-                Given("uses_genie", "yes", "asks a question", ask),
+                Given("uses_genie", "yes", "asks Genie a question", ask),
                 Given("uses_genie", "no", "We never use Genie"))
     card = await _fill(db_conn, vid, Card(
         description="It syncs", track="connected_isv", choices={"uses_sql": "yes"}))
@@ -704,10 +704,11 @@ async def test_a_new_moment_beside_a_no_keeps_its_reason(db_conn: Conn) -> None:
     old = "Confirmed in the list before the demo script, 2026-01-02."
     await record.set_fact(db_conn, vid, "uses_genie", False, old, owner=OWNER)
     await _upload(db_conn, vid, "demo1")
-    await record.propose_points(db_conn, "demo1", [{"start_s": 9, "what": "A user asks for it"}])
+    await record.propose_points(
+        db_conn, "demo1", [{"start_s": 9, "what": "A user asks Genie for it"}])
     now = await record.get_validation(db_conn, vid, owner=OWNER)
     await _says(db_conn, vid, "t1", "Look.", Given(
-        "uses_genie", "yes", "asks for it", now.points[0]["point_id"]))
+        "uses_genie", "yes", "asks Genie for it", now.points[0]["point_id"]))
     assert await _press(db_conn, vid)
     fact = (await record.get_validation(db_conn, vid, owner=OWNER)).facts["uses_genie"]
     assert (fact["value"], fact["reason"], fact["shown_at_s"]) == (False, old, 9)

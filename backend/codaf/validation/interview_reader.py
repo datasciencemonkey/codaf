@@ -177,7 +177,7 @@ def with_second_look(
     this question: a doubt is asked about although its point was asked before.
 
     A no that waited for the second reader holds now. Without a second look (``None``) it stays "not
-    clear yet", and fixed words decide which of the others the next message took back.
+    clear yet", and so does all that is no direct answer (``taken_back``).
     """
     before = with_the_noes(talk.draft) if doubts else talk.draft
     doubts = doubts or Doubts(taken_back(talk), tip=False)
