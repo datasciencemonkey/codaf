@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type DragEvent } from "react";
 import { Go, Outcome } from "./parts";
 import { usePage } from "./page";
 import { SetupVolumes } from "./SetupVolumes";
-import { clipTime, UPLOADS, uploadProblem, type UploadKind } from "./uploads";
+import { clipTime, EXPORT, UPLOADS, uploadProblem, type UploadKind } from "./uploads";
 import { useUnsaved } from "./unsaved";
 import { useDoing } from "./useValidation";
 import { megabytes, nameText } from "./words";
@@ -100,6 +100,7 @@ export function UploadBox({ kind, primary }: { kind: UploadKind; primary: boolea
               {types}, up to {megabytes(max)}{kind === "demo" && " each"}.
             </p>
             {kind === "demo" && time && <p className="fp-val-note">{time.text} Short clips work best, one for each topic.</p>}
+            {kind === "demo" && <p className="fp-val-note">{EXPORT}</p>}
             {kind === "other" && time && <p className="fp-val-note">A clip added here counts too. {time.text}</p>}
           </>
         )}

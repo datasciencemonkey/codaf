@@ -20,7 +20,7 @@ Code: `FullChecklist.tsx`, `Score` in `parts.tsx`, `ONLY_READ` in `Item.tsx`, al
   That notice is far above the checklist, so each place that saves something there says "Your package above changed. Go to it."
   (`OlderPackage.tsx`), until the new package is on screen.
 - **A sentence can ask for more without a word like "must".** "Proven with your code. You do that after the upload." did.
-  `threeThings.test.ts` looks for such words in the screens' source, and `whatToRecord.test.tsx` for code and logs in the step itself.
+  `threeThings.test.ts` looks for such words in the screens' source, and `planView.test.tsx` for code and logs in the step itself.
 - **Approve within two screens of a phone:** the journey measures it with every line that can stand above it, and with the
   longest words that the server has for the review step. A new line there has to take the place of another one. Only the list
   of what the demo did not show is not counted (`validation-unseen-list-screens-issue-567.md`).

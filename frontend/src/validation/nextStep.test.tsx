@@ -6,6 +6,7 @@ import { createFakeApi } from "../api/fake";
 import { type FakeValidation } from "../api/fake/validations.fake";
 import { ApiError } from "../api/views";
 import { FloorShell } from "../floor/FloorShell";
+import { ACCEPT } from "./InterviewCard";
 import { choose, useChoices } from "./unsaved";
 import { SENT } from "./words";
 import { ON_ITS_WAY_MS } from "./UnseenList";
@@ -258,9 +259,9 @@ describe("something that is not saved, when the check moves on by itself", () =>
     await click(screen.getByRole("radio", { name: /^MCP server/ }));
     await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Show the summary" }).disabled).toBe(false));
     await press("Show the summary");
-    await screen.findByRole("button", { name: "Accept" });
+    await screen.findByRole("button", { name: ACCEPT });
     await act(async () => new Promise((done) => setTimeout(done, ON_ITS_WAY_MS + 50))); // in sight long enough to count as read
-    await press("Accept");
+    await press(ACCEPT);
     await heading(/^Upload a recording/); // from the signal, not from the reply
     expect(line()).toBeNull();
     await act(async () => answer());

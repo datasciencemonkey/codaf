@@ -7,14 +7,15 @@ import { NextStepDesk } from "./NextStepDesk";
 import { PageContext, usePage, type Page } from "./page";
 import { Copy, Outcome, Panel, StageTrack } from "./parts";
 import { SentPanel } from "./PackageDesk";
+import { RecordMore, scriptInStep } from "./PlanView";
 import { Stops } from "./PackageContents";
 import { DemoPanel } from "./Points";
 import { ReviewedAgainst } from "./ReviewedAgainst";
-import { focusIsFree, goToStep, useStepCard } from "./StepCard";
+import { focusIsFree, goToStep, mayMove, useStepCard } from "./StepCard";
 import { ChecksPanel } from "./Waits";
-import { RecordMore } from "./WhatToRecord";
 import { forgetChoices, GoingTo, useHolds, useLeft, type Left } from "./unsaved";
 import { UnsavedLine } from "./UnsavedLine";
+import { usePlan } from "./usePlan";
 import { useDoing, useSettings, useValidation } from "./useValidation";
 import { namesCheck, namesReload } from "./waits";
 import { ALERT, nameText, stageOf, typeName, type Stage } from "./words";
@@ -25,11 +26,12 @@ export function ValidationPage({ id, href, listHref, onCard }: { id: string; hre
   const [stepWords, setStepWords] = useState<string | null>(null);
   useStepCard(view, stepWords, href, onCard);
   const settings = useSettings();
+  const script = usePlan(id, view);
   const [atOnce, setAtOnce] = useState<readonly string[]>([]);
   const [older, setOlder] = useState(false);
   const page = useMemo<Page | null>(
-    () => view && { id, view, write, read, atOnce, setAtOnce, stepWords, setStepWords, older, setOlder, editable: view.cycle.is_open, settings: settings.view, settingsError: settings.error, readSettings: settings.read, onSettings: settings.put },
-    [id, view, write, read, atOnce, stepWords, older, settings.view, settings.error, settings.read, settings.put]
+    () => view && { id, view, write, read, atOnce, setAtOnce, stepWords, setStepWords, older, setOlder, script, editable: view.cycle.is_open, settings: settings.view, settingsError: settings.error, readSettings: settings.read, onSettings: settings.put },
+    [id, view, write, read, atOnce, stepWords, older, script, settings.view, settings.error, settings.read, settings.put]
   );
   const back = (
     <a className="fp-val-back" href={listHref}>
@@ -104,7 +106,8 @@ function Alerts() {
 }
 
 function Body() {
-  const { id, view } = usePage();
+  const page = usePage();
+  const { id, view, script } = page;
   const [picked, setPicked] = useState<Stage | null>(null);
   // While a form below the step has something that is not saved, its stage stays (#511). Only the step moves on
   const [held, setHeld] = useState<Stage | null>(null);
@@ -166,10 +169,21 @@ function Body() {
     setFull(true);
     setAsked((n) => n + 1);
   };
+  const [came, setCame] = useState(0);
+  const toFull = () => {
+    setFull(true);
+    setCame((n) => n + 1);
+  };
+  // In place of a script that cannot be trusted. Whoever hides it keeps it hidden
+  const inStep = scriptInStep(page);
+  const instead = inStep && script.answer?.full_checklist === true;
+  useEffect(() => {
+    if (instead) setFull(true);
+  }, [instead]);
   const toCard = () => show("describe", opened + 1);
   const accepted = () => {
     setPicked(null);
-    goToStep();
+    if (mayMove()) goToStep();
   };
   const step = view.next_step.code;
   // Below a package, or it would push Approve down
@@ -185,13 +199,13 @@ function Body() {
       <Alerts />
       <StageTrack stage={stage} shown={shown} sent={view.sent_at !== null} onShow={(stage) => show(stage)} />
       <UnsavedLine left={left} onGo={goTo} />
-      <NextStepDesk onShowMore={showMore} onCard={toCard} />
+      <NextStepDesk full={full} onFull={toFull} onShowMore={showMore} onCard={toCard} />
       {shown === "describe" && step !== "describe_expectations" && step !== "confirm_track" && <DescribePanel opened={opened} onAccepted={accepted} />}
       {shown === "show" && (
         <>
           <DemoPanel />
           <ChecksPanel part="show" />
-          {step !== "upload_demo" && <RecordMore onCard={toCard} />}
+          {step !== "upload_demo" && <RecordMore full={full} onFull={toFull} onCard={toCard} />}
           <FilesPanel />
           {view.files.every((f) => f.state === "removed") && step !== "upload_demo" && <Panel title="Your demo" note="Your demo and your diagram go here, once you have described what they show." />}
         </>
@@ -204,7 +218,7 @@ function Body() {
       {late && view.sent_at !== null && <><AskedPanel onOpened={showMore} /><SentPanel /></>}
       {/* In the review the summary of the package names the rest */}
       {(full || (late && (!packing || namesCheck(view) || namesReload(view)))) && <ChecksPanel part="prove" />}
-      <FullChecklist open={full} onOpen={setFull} asked={asked} />
+      <FullChecklist open={full} onOpen={setFull} asked={asked} came={came} linked={inStep} />
     </GoingTo>
   );
 }

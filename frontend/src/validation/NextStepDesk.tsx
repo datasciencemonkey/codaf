@@ -7,9 +7,9 @@ import { CheckAgain } from "./Item";
 import { usePage } from "./page";
 import { Go, Mark, Outcome } from "./parts";
 import { PackageDesk } from "./PackageDesk";
+import { WhatToRecord } from "./PlanView";
 import { SeenNote } from "./Points";
 import { UploadBox } from "./UploadBox";
-import { WhatToRecord } from "./WhatToRecord";
 import { AskAdmin, ComparisonBar } from "./Waits";
 import { atAbout, comparisonPaused, SIGNED_OUT, stepRetriesAt, waitsOf } from "./waits";
 import { focusIsFree } from "./StepCard";
@@ -25,7 +25,7 @@ const PACKAGE: readonly NextStep["code"][] = ["review_package", "send_package"];
  * The one thing to do now, done right here (#379). The server says what it is, in its own words;
  * this gives it the one action. It is the page's only box and holds its only Lava fill.
  */
-export function NextStepDesk({ onShowMore, onCard }: { onShowMore(): void; onCard(): void }) {
+export function NextStepDesk({ full, onFull, onShowMore, onCard }: { full: boolean; onFull(): void; onShowMore(): void; onCard(): void }) {
   const { view, stepWords } = usePage();
   const step = view.next_step;
   const desk = useRef<HTMLElement>(null);
@@ -72,7 +72,7 @@ export function NextStepDesk({ onShowMore, onCard }: { onShowMore(): void; onCar
       {refused && <p className="fp-val-error">{refused}</p>}
       <SeenNote />
       {/* Approving and sending are about one package: what was on screen stays there between them */}
-      <Task key={packing ? `package:${view.cycle_number}` : key} step={step} onShowMore={onShowMore} onCard={onCard} sent={sent} onSent={setOut} onLate={(error) => setLate({ check: view.cycle_number, error })} />
+      <Task key={packing ? `package:${view.cycle_number}` : key} step={step} full={full} onFull={onFull} onShowMore={onShowMore} onCard={onCard} sent={sent} onSent={setOut} onLate={(error) => setLate({ check: view.cycle_number, error })} />
       {late?.check === view.cycle_number && <Outcome error={late.error} />}
     </section>
   );
@@ -105,6 +105,9 @@ function Waiting() {
 
 interface TaskProps {
   step: NextStep;
+  /** The full checklist is open, and the way to it. */
+  full: boolean;
+  onFull(): void;
   onShowMore(): void;
   /** To the card, with its fields open. */
   onCard(): void;
@@ -113,7 +116,7 @@ interface TaskProps {
   onLate(error: ApiError): void;
 }
 
-function Task({ step, onShowMore, onCard, sent, onSent, onLate }: TaskProps) {
+function Task({ step, full, onFull, onShowMore, onCard, sent, onSent, onLate }: TaskProps) {
   const { view, settings } = usePage();
   switch (step.code) {
     case "describe_expectations":
@@ -125,7 +128,7 @@ function Task({ step, onShowMore, onCard, sent, onSent, onLate }: TaskProps) {
           {/* First, for whoever has a recording already. What to record is right below it */}
           <UploadBox kind="demo" primary />
           {/* One thing at a time: before the first upload ever, its two volumes come first */}
-          {settings?.ready !== false && <WhatToRecord onCard={onCard} />}
+          {settings?.ready !== false && <WhatToRecord full={full} onFull={onFull} onCard={onCard} />}
         </>
       );
     case "upload_diagram":

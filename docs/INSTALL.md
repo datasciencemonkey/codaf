@@ -116,8 +116,8 @@ If you see something else:
 
 Databricks reviews your product against the
 [Partner Well Architected Framework (PWAF)](https://isvpartners.databricks.com/docs/intro/intro), so
-it should follow it. The app's checklist covers the main public requirements, not all of it. Choose
-your partner type at the start, and the app lists what to record before you make the demo.
+it should follow it. The app's checklist covers the main public requirements, not all of it. Say what
+your product does at the start, and the app tells you what to record before you make the demo.
 
 1. **Describe** what the integration should do, in your own words.
 2. **Upload** the demo and the diagram. The app checks each file, then reads the demo and compares it

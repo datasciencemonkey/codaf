@@ -2621,6 +2621,7 @@ def _start_one(page: Any, product: str) -> None:
 
 
 _IN_OWN_WORDS = "What it does with Databricks, in your own words"
+_ACCEPT = "Accept and generate demo script"
 _HAS_FOCUS = "t => document.activeElement?.textContent === t"
 
 
@@ -2630,6 +2631,70 @@ def _facts(pg_dsn: str, product: str) -> dict[str, tuple[bool, str | None]]:
             "SELECT fact_id, value, reason FROM codaf.validation_facts JOIN codaf.validation_cycles"
             " USING (cycle_id) JOIN codaf.validations USING (validation_id)"
             " WHERE product_name = %s", (product,))}
+
+
+def _the_demo_script(page: Any, pg_dsn: str, shot: Callable[[str], None]) -> None:
+    """The step after the press says what to record (#568): only what applies, with the time and the
+    page of each. One changed answer makes another script, which says what is new in it."""
+    desk = page.locator(".fp-val-desk")
+    record = desk.get_by_role("heading", name=re.compile(
+        r"^Record this: \d clips?, about \d+ minutes?$"))
+    record.wait_for()
+    first = record.inner_text()
+    desk.get_by_text(re.compile(r"^Plan 1, \d+ \w+ \d{4}$")).wait_for()
+    parts = desk.locator(".fp-val-plan-parts h5")
+    assert parts.all_inner_texts() == ["Connect it to Databricks", "Use it on data"]
+    text = desk.locator(".fp-val-plan").text_content()
+    assert "Show a person signing in to Databricks with OAuth" in text
+    assert "Genie" not in text and "If it uses Lakebase" in text
+    assert "New plan:" not in text and "not everything yet" not in text
+    # Whoever has a recording already sees where it goes without scrolling
+    button = desk.get_by_role("button", name="Choose a recording").bounding_box()
+    assert button["y"] + page.evaluate("scrollY") + button["height"] < page.viewport_size["height"]
+    # On a phone the parts are folded, and a press opens one
+    phone = page.viewport_size["width"] < 640
+    sentence = desk.get_by_text("Show a person signing in to Databricks with OAuth").first
+    assert sentence.is_visible() is not phone
+    if phone:
+        shot("script-folded")
+        parts.first.click()
+    sentence.wait_for()
+    links = desk.locator(".fp-val-plan-fold a").evaluate_all("all => all.map(a => a.href)")
+    assert len(links) > 5
+    assert all(a.startswith("https://isvpartners.databricks.com/docs/") for a in links)
+    desk.get_by_text(re.compile(r"^Not visible in a video: \d+ things$")).click()
+    shot("script")
+    # One way to the full checklist, and it ends at its start
+    page.get_by_role("button", name="See the full checklist").click()
+    page.wait_for_function(_HAS_FOCUS, arg="Hide the full checklist")
+    page.get_by_role("button", name="Hide the full checklist").click()
+
+    # What stayed open is said now, on the card
+    desk.get_by_role("button", name="Say what it does").click()
+    card = page.get_by_role("region", name="What your product does")
+    for line in ("Use Lakebase", "Show answers from Genie"):
+        card.get_by_role("radiogroup", name=re.compile(f"^{line}")).get_by_role(
+            "radio", name="Does it").check()
+    card.get_by_role("button", name="Show the summary").click()
+    card.get_by_text("This is what you changed.").wait_for()
+    page.wait_for_timeout(500)  # a summary counts as read once it was in sight for a moment
+    card.get_by_role("button", name=_ACCEPT).click()
+    news = desk.get_by_text(re.compile("^New plan: you said that it does "))
+    news.wait_for()
+    assert "show answers from Genie" in news.inner_text()
+    assert "part 3 is new" in news.inner_text().lower()
+    desk.get_by_text(re.compile("^Plan 2, ")).wait_for()
+    assert parts.all_inner_texts()[2] == "Genie and agents"
+    assert record.inner_text() != first
+    assert "Not clear yet" not in desk.inner_text()
+    assert news.bounding_box()["y"] < record.bounding_box()["y"]
+    shot("script-new")
+    # Read once, it is no news on the next visit
+    page.wait_for_function(
+        "() => Object.keys(localStorage).some(k => k.startsWith('pf-plan-seen:'))")
+    page.reload()
+    record.wait_for()
+    assert news.count() == 0
 
 
 def _the_card_comes_first(page: Any, pg_dsn: str, shot: Callable[[str], None]) -> None:
@@ -2644,7 +2709,7 @@ def _the_card_comes_first(page: Any, pg_dsn: str, shot: Callable[[str], None]) -
     upload = "Upload a recording that shows the product working with Databricks."
     # The one of this journey has no type yet: the way to one is the card
     basis.get_by_text("Each partner type has a checklist here.").wait_for()
-    desk.get_by_role("button", name="Choose your partner type").press("Enter")
+    desk.get_by_role("button", name="Say what it does").press("Enter")
     page.get_by_role("region", name="What your product does").get_by_role(
         "radio", name=re.compile("^Connected product")).wait_for()
     page.wait_for_function(_HAS_FOCUS, arg="Acme Sync, by Acme")
@@ -2672,7 +2737,7 @@ def _the_card_comes_first(page: Any, pg_dsn: str, shot: Callable[[str], None]) -
     assert no.get_by_role("listitem").count() == 23  # every one is in sight
     assert all(line.is_visible() for line in no.get_by_role("listitem").all())
     ways = [b.inner_text() for b in desk.get_by_role("button").all()]
-    assert ways == ["Accept", "Change something"]
+    assert ways == [_ACCEPT, "Change something"]
     assert _facts(pg_dsn, "Second") == {}  # nothing counts yet
     desk.get_by_role("heading", name="Read this once, then accept it.").wait_for()
     in_sight = """() => {
@@ -2693,7 +2758,7 @@ def _the_card_comes_first(page: Any, pg_dsn: str, shot: Callable[[str], None]) -
     desk.get_by_role("region", name="Not clear yet").get_by_text("Use Lakebase").wait_for()
     assert no.get_by_role("listitem").count() == 21
     page.wait_for_timeout(500)  # a summary counts as read once it was in sight for a moment
-    desk.get_by_role("button", name="Accept").press("Enter")
+    desk.get_by_role("button", name=_ACCEPT).press("Enter")
     page.wait_for_function(_HAS_FOCUS, arg=upload)
     stored = _facts(pg_dsn, "Second")
     assert len(stored) == 25 and "uses_lakebase" not in stored
@@ -2705,20 +2770,7 @@ def _the_card_comes_first(page: Any, pg_dsn: str, shot: Callable[[str], None]) -
     assert link.get_attribute("href") == "https://isvpartners.databricks.com/docs/intro/intro"
     assert "so your product should follow it" in basis.inner_text()
     assert page.get_by_role("checkbox").count() == 0
-    desk.get_by_role("heading", name="What to record", exact=True).wait_for()
-    parts = desk.locator(".fp-val-plan-parts h5").all_inner_texts()
-    assert parts[:2] == ["Connect it to Databricks", "Use it on data"]
-    desk.get_by_text("Show a person signing in to Databricks with OAuth").wait_for()
-    # Whoever has a recording already sees where it goes without scrolling
-    button = desk.get_by_role("button", name="Choose a recording").bounding_box()
-    assert button["y"] + page.evaluate("scrollY") + button["height"] < page.viewport_size["height"]
-    desk.get_by_text(re.compile(r"^\d+ things a video cannot show$")).wait_for()
-    assert desk.get_by_text("Explore in Genie").count() == 0
-    # What stayed open is the one thing that the list still depends on
-    desk.get_by_text(re.compile("^Only if your product does this")).click()
-    desk.get_by_text("If it uses Lakebase:").wait_for()
-    assert desk.locator(".fp-val-plan-if").count() == 1
-    shot("record")
+    _the_demo_script(page, pg_dsn, shot)
 
     _start_one(page, "Third")
     words.fill("Our platform runs on Databricks.")
@@ -2736,7 +2788,7 @@ def _the_card_comes_first(page: Any, pg_dsn: str, shot: Callable[[str], None]) -
     named.fill("Third dapi" + "0123456789abcdef" * 2)
     show.click()
     desk.get_by_role("heading", name="Change the name first, then accept.").wait_for()
-    assert desk.get_by_role("button", name="Accept").count() == 0
+    assert desk.get_by_role("button", name=_ACCEPT).count() == 0
     shot("card-token")
     desk.get_by_role("button", name="Change something").click()
     named.fill("Third")
@@ -2744,7 +2796,7 @@ def _the_card_comes_first(page: Any, pg_dsn: str, shot: Callable[[str], None]) -
     desk.get_by_role("region", name="What it does").get_by_text("Act as an AI agent").wait_for()
     shot("card-built-on")
     page.wait_for_timeout(500)  # a summary counts as read once it was in sight for a moment
-    desk.get_by_role("button", name="Accept").click()
+    desk.get_by_role("button", name=_ACCEPT).click()
     page.get_by_role("heading", name=upload, level=3).wait_for()
     assert {f: v for f, (v, _) in _facts(pg_dsn, "Third").items()} == {
         "uses_genie": False, "is_agent": True}
@@ -2757,7 +2809,9 @@ def _the_card_comes_first(page: Any, pg_dsn: str, shot: Callable[[str], None]) -
     _send(page, "/facts/writes_data", {"value": True})
     _send(page, "/facts/has_users", {"value": False, "reason": "Only a service signs in."})
     page.reload()
-    desk.get_by_role("button", name="Say what it does").wait_for()
+    # Older than the card: it has a script, which says that much is open
+    desk.get_by_text(re.compile("^This is not everything yet. ")).wait_for()
+    shot("script-old")
     page.get_by_role("button", name=re.compile("^Describe")).click()
     card = page.get_by_role("region", name="What your product does")
     card.get_by_text("A service loads rows.").wait_for()
@@ -2766,7 +2820,7 @@ def _the_card_comes_first(page: Any, pg_dsn: str, shot: Callable[[str], None]) -
     assert "You said: Only a service signs in." in signs_in.inner_text()
     shot("card-old")
     page.wait_for_timeout(500)  # a summary counts as read once it was in sight for a moment
-    card.get_by_role("button", name="Accept").click()
+    card.get_by_role("button", name=_ACCEPT).click()
     page.wait_for_function(_HAS_FOCUS, arg=upload)
     stored = _facts(pg_dsn, "Fourth")
     assert stored["has_users"] == (False, "Only a service signs in.")
@@ -3049,7 +3103,7 @@ def _check_validation_screens_379(
             assert card.get_by_role("radio", name="Not sure", checked=True).count() > 0
             _shot("card-from-review")
             card.get_by_role("button", name="Cancel").click()
-            card.get_by_role("button", name="Accept").wait_for()
+            card.get_by_role("button", name=_ACCEPT).wait_for()
             page.get_by_role("button", name=re.compile("^Review")).click()
             _one_yes_to_what_was_not_seen(page, _shot)
             page.get_by_text("Your checklist, files and answers").click()

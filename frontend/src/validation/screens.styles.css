@@ -272,20 +272,6 @@
   font-size: 13px;
 }
 
-/* A real sequence: the order to record in */
-.fp-val-shots {
-  display: grid;
-  gap: var(--space-1);
-  margin: calc(-1 * var(--space-2)) 0 0;
-  padding: 0 0 0 1.4em;
-}
-
-.fp-val-shots li::marker {
-  font-family: var(--font-mono);
-  font-size: 13px;
-  color: var(--ink-muted);
-}
-
 /* What the review is based on: told once, under the name, before anything is shown */
 .fp-val-basis {
   max-width: 48em;
@@ -309,19 +295,11 @@ p.fp-val-basis > a.fp-link {
   margin: var(--space-4) 0 0;
 }
 
-/* What to record: one numbered part for each clip, its shots on hairlines */
+/* The demo script: one numbered part for each clip, its shots on hairlines */
 .fp-val-plan {
   display: grid;
   gap: var(--space-3);
   min-width: 0;
-}
-
-.fp-val-plan-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2) var(--space-3);
 }
 
 .fp-val-plan-title,
@@ -332,17 +310,21 @@ p.fp-val-basis > a.fp-link {
   font-weight: 500;
 }
 
-.fp-val-plan > .fp-val-shots {
-  margin-top: 0;
-}
-
-.fp-val-plan-title:focus-visible {
-  outline: none;
+/* What made this plan another one stands above it, for as long as it is news */
+.fp-val-plan-new {
+  max-width: 42em;
+  margin: 0;
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--ink);
+  font-size: 15px;
+  line-height: 24px;
+  font-weight: 500;
+  text-wrap: pretty;
 }
 
 .fp-val-plan-parts {
   display: grid;
-  gap: var(--space-4);
+  gap: var(--space-2);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -357,42 +339,62 @@ p.fp-val-basis > a.fp-link {
 
 .fp-val-plan-parts > li::before {
   content: counter(part) ".";
+  padding: 4px 0;
   font-family: var(--font-mono);
   font-size: 13px;
   line-height: 24px;
   color: var(--ink-muted);
 }
 
-.fp-val-plan-shots {
-  grid-column: 2;
-  min-width: 0;
+.fp-val-plan-fold > summary {
+  padding: 4px 0;
+  cursor: pointer;
 }
 
-.fp-val-plan-shots > ul {
+.fp-val-plan-fold > summary > .fp-val-plan-part {
+  display: inline;
+}
+
+.fp-val-plan-time {
+  margin-left: var(--space-1);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+
+.fp-val-plan-fold > ul {
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.fp-val-plan-shots li {
+.fp-val-plan-fold li {
   padding: var(--space-2) 0;
   border-bottom: 1px solid var(--rule);
 }
 
-.fp-val-plan-shots li > .fp-val-note {
-  display: block;
-}
-
-/* What stands under it is one step in: it may not be for this product */
-.fp-val-plan-if {
-  padding-top: var(--space-3);
+.fp-val-plan-good {
   font-size: 13px;
-  line-height: 20px;
-  font-weight: 500;
+  color: var(--ink-secondary);
 }
 
-.fp-val-plan-if + ul {
-  padding-left: var(--space-4);
+/* In the sentence it belongs to, on a phone too: 44 px would pull it apart */
+.fp-val-plan a.fp-link {
+  display: inline;
+  min-height: 0;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+
+.fp-val-plan-open {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.fp-val-plan-open > .fp-val-quiet {
+  justify-self: start;
+  margin-top: var(--space-2);
 }
 
 .fp-val-fold > .fp-val-plan,
@@ -400,7 +402,14 @@ p.fp-val-basis > a.fp-link {
   padding-top: var(--space-2);
 }
 
+/* What the diagram can show, apart from what is not needed */
+.fp-val-fold > .fp-val-facts + .fp-val-note {
+  margin-top: var(--space-4);
+}
+
 .fp-val-more {
+  display: grid;
+  gap: var(--space-2);
   margin-top: var(--space-5);
 }
 
@@ -2413,6 +2422,15 @@ span.fp-val-time {
 
   .fp-val-fold > summary {
     padding: 12px 0;
+  }
+
+  .fp-val-plan-parts {
+    gap: 0;
+  }
+
+  .fp-val-plan-parts > li::before,
+  .fp-val-plan-fold > summary {
+    padding: 10px 0;
   }
 
   .fp-val-facts {

@@ -10,9 +10,10 @@ import { focusField, useArrive } from "./unsaved";
 
 /**
  * Behind one quiet link (#567): the checklist with its questions, and code and logs. Nothing in it is needed to send, and no
- * step leads here. `asked`: something above it did, so the reader goes to the copied questions. Each press counts.
+ * step leads here. `asked`: something above it did, so the reader goes to the copied questions. `came`: from the demo script, so
+ * the reader goes to its start. Each press counts. `linked`: the script has the way here, so it is not said twice.
  */
-export function FullChecklist({ open, onOpen, asked }: { open: boolean; onOpen(open: boolean): void; asked: number }) {
+export function FullChecklist({ open, onOpen, asked, came, linked }: { open: boolean; onOpen(open: boolean): void; asked: number; came: number; linked: boolean }) {
   const { view } = usePage();
   const id = useId();
   const copied = useRef<HTMLElement>(null);
@@ -21,14 +22,23 @@ export function FullChecklist({ open, onOpen, asked }: { open: boolean; onOpen(o
     copied.current?.focus({ preventScroll: true });
     copied.current?.scrollIntoView?.({ block: "start" });
   }, [asked]);
+  const row = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!came) return;
+    row.current?.querySelector("button")?.focus({ preventScroll: true });
+    row.current?.scrollIntoView?.({ block: "start" });
+  }, [came]);
+  // Whoever hides it again is on this button, so from then on it stays
+  const [used, setUsed] = useState(open);
+  if (open && !used) setUsed(true);
   // It is chosen for the partner type, so there is none before that
   if (view.items.length === 0) return null;
   return (
     <>
-      <div className="fp-val-row fp-val-full">
+      {(used || !linked) && <div className="fp-val-row fp-val-full" ref={row}>
         <button type="button" className="fp-val-quiet" aria-expanded={open} aria-controls={id} onClick={() => onOpen(!open)}>{open ? "Hide the full checklist" : "See the full checklist"}</button>
         {!open && <p className="fp-val-note">Score {view.score} of 100</p>}
-      </div>
+      </div>}
       <div id={id} hidden={!open}>
         {open && (
           <>
