@@ -85,9 +85,9 @@ _HOW: Final[dict[str, str]] = {
 }
 _MENTIONED: Final = (
     "They mentioned this, in the words under they_said, and it is not clear what it means for the"
-    " product. Ask what their product does there, with their word. Ask about the thing itself, so"
-    " that a \"No\" means that it does not do it. Never ask them to confirm how you understood"
-    " them, as in \"do I have that right that it never ...\" or \"Is that right?\"."
+    " product. Ask what their product does there, with their word. Ask one question about the thing"
+    " itself, so that a \"No\" means that it does not do it. Never ask them to confirm how you"
+    " understood them, as in \"do I have that right that it never ...\" or \"Is that right?\"."
 )
 _NOT_MENTIONED: Final[dict[tuple[str, ...], str]] = {
     _CONNECTS: "They did not say how the product reaches Databricks. Ask that openly. Name no"

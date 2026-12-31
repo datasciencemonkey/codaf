@@ -360,6 +360,32 @@ async def test_the_partner_marks_what_it_does_not_know_not_sure_and_accepts(db_c
     assert not unknown & stored.keys() and stored["is_catalog"] is False
 
 
+async def test_each_turn_keeps_what_the_agent_noted_and_what_the_tool_said(
+    db_conn: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In round 2 the record could not tell whether the agent never noted the noes of a long first
+    message, or the tool refused them. Each call of ``note_product`` is kept now, per turn."""
+    from codaf.interfaces.main_agent import MainAgentTurn
+    from codaf.validation import interview_tool
+    from codaf.validation.part import ValidationAgent
+
+    live = _live()
+    monkeypatch.setattr(interview_tool, "build_note_tool", interview_tool.build_note_tool)
+    live.watch_the_note_tool()
+    vid, owner = await live.new_talk(db_conn, UNSURE, 1)
+    turn = MainAgentTurn(owner_user=owner, prompt="It shows charts.", mode="chat",
+                         turn_id="talk-m1", validation_id=vid)
+    part, notes = ValidationAgent(conn=db_conn, settings=live.SETTINGS), {}
+    await part.turn_context(turn, notes=notes)
+    [tool] = [t for t in part.build_tools(turn, secrets=(), notes=notes)
+              if t.name == "note_product"]
+    args = {"description": "It shows charts.",
+            "answers": [{"fact_id": "is_bi", "value": "no", "quote": "We never show dashboards."}]}
+    reply = json.loads(await tool.on_invoke_tool(None, json.dumps(args)))  # type: ignore[arg-type]
+    assert reply["not_noted"]  # that quote is not in their message
+    assert live.NOTES.pop("talk-m1") == [{"args": args, "reply": reply}]
+
+
 async def test_the_three_talks_of_one_product_are_each_stored(db_conn: Any) -> None:
     """One product has one validation per type in a team. The three talks of a product are three
     partners in one database, so each is a team of its own: else the second talk is refused when it

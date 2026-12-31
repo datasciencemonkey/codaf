@@ -73,6 +73,8 @@ SETTINGS = SimpleNamespace(
 )
 _TALK: ContextVar[str] = ContextVar("pf_interview_talk", default="")
 READS: dict[str, list[Any]] = {}  # what the second reader gave in each talk
+# Each call of note_product in a turn, by turn_id: what the agent noted, and what the tool said
+NOTES: dict[str, list[dict[str, Any]]] = {}
 
 
 # --- The sign-in ----------------------------------------------------------------------------
@@ -159,6 +161,29 @@ def watch_the_second_reader() -> None:
     interview_tool.read_again = read_again
 
 
+def watch_the_note_tool() -> None:
+    """Keep each call of ``note_product``: its arguments and the tool's answer (what was noted, and
+    what was refused and why). The talks are made up, so they may stay in the run's output."""
+    from codaf.validation import interview_tool
+
+    real = interview_tool.build_note_tool
+
+    def build_note_tool(db: Any, turn: Any, **given: Any) -> Any:
+        tool = real(db, turn, **given)
+        invoke = tool.on_invoke_tool
+
+        async def on_invoke_tool(ctx: Any, raw: str) -> str:
+            reply = await invoke(ctx, raw)
+            NOTES.setdefault(turn.turn_id, []).append(
+                {"args": json.loads(raw or "{}"), "reply": json.loads(reply)})
+            return reply
+
+        tool.on_invoke_tool = on_invoke_tool
+        return tool
+
+    interview_tool.build_note_tool = build_note_tool
+
+
 def build_agent(pool: Any, dsn: str, host: str, model: str) -> Any:
     from codaf.a2ui.engine import A2UIEngine
     from codaf.agentbricks.agent import AgentBricksMainAgent
@@ -233,6 +258,7 @@ async def talk(world: SimpleNamespace, product: Product, run: int) -> Record:
     vid, owner = await new_talk(pool, product, run)
     said = [("agent", partner.OPENING.format(product=product.product_name))]
     turns: list[Turn] = []
+    noted: list[tuple[dict[str, Any], ...]] = []
     failed: list[str] = []
     ending = False
     for n in range(1, MAX_MESSAGES + 1):
@@ -251,6 +277,7 @@ async def talk(world: SimpleNamespace, product: Product, run: int) -> Record:
         now = await store.read(pool, vid, owner=owner)
         asked = next((a.about for a in now.talk.asked if a.turn_id == turn_id), None)
         turns.append(Turn(text, reply, outcome == "ok", now.state, asked))
+        noted.append(tuple(NOTES.pop(turn_id, ())))
         if outcome != "ok":
             failed.append(f"agent: {outcome}")
             break
@@ -276,7 +303,7 @@ async def talk(world: SimpleNamespace, product: Product, run: int) -> Record:
         card=_card(now.summary), stored=stored,
         doubts=reads[-1].facts if reads and reads[-1] is not None else None,
         description=draft.description, tip=draft.tip, user_agent=draft.user_agent, calls=calls,
-        seconds=round(time.monotonic() - began, 1))
+        seconds=round(time.monotonic() - began, 1), notes=tuple(noted))
 
 
 async def press_the_card(db: Any, vid: str, product: Product, *, owner: str) -> None:
@@ -322,6 +349,7 @@ async def run(args: argparse.Namespace) -> int:
     token, host = CliToken(args.profile), host_of(args.profile)
     await token.get()  # a sign-in that fails, fails before anything starts
     watch_the_second_reader()
+    watch_the_note_tool()
     began = time.monotonic()
     with postgres() as dsn:
         pool = AsyncConnectionPool(dsn, min_size=2, max_size=12, open=False,
