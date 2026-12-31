@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping
+from functools import partial
 from typing import Any
 
 from agents import FunctionTool
@@ -11,7 +12,9 @@ from agents import FunctionTool
 from codaf.agentbricks.cards import HANDOFF_ID_PREFIX
 from codaf.interfaces.components import ComponentContext
 from codaf.interfaces.main_agent import MainAgentTurn
+from codaf.llm.gateway_token import resolve_token
 from codaf.part import AgentPart, Part
+from codaf.validation import interview_tool
 from codaf.validation.agent_state import State, read_state, reviewed_against
 from codaf.validation.agent_tools import TOOLS, build_validation_tools
 from codaf.validation.prompt import VALIDATION_SYSTEM_PROMPT
@@ -38,11 +41,14 @@ class ValidationAgent(AgentPart):
 
     def __init__(
         self, *, conn: Any = None, settings: Any = None,
-        runner: Callable[[], Any | None] = lambda: None,
+        runner: Callable[[], Any | None] = lambda: None, workspace_host: str = "",
+        broker: Any = None,
     ) -> None:
         self._conn = conn
         self._settings = settings
         self._runner = runner
+        self._host = workspace_host if "://" in workspace_host else f"https://{workspace_host}"
+        self._broker = broker
         self._told: dict[str, frozenset[str]] = {}  # per owner, the ended work it was told about
         self._has_some: set[str] = set()  # the owners whose last read found a validation
 
@@ -53,19 +59,28 @@ class ValidationAgent(AgentPart):
         runner.kick("the owner's message")
         return True
 
-    async def _read(self, owner: str, validation_id: str | None = None) -> State:
+    async def _read(
+        self, owner: str, validation_id: str | None = None,
+        first_talk: dict[str, Any] | None = None,
+    ) -> State:
         return await read_state(
             self._conn, owner=owner, settings=self._settings, validation_id=validation_id,
             running=self._runner() is not None, told_before=self._told.get(owner),
+            first_talk=first_talk,
         )
 
     async def turn_context(self, turn: MainAgentTurn, *, notes: dict[str, Any]) -> str:
-        """Wake what can go on, then read once. The model gets this whether it asks or not."""
+        """Keep the message for the talk about the product, wake what can go on, then read once.
+        The model gets this whether it asks or not."""
         # The developer app is about other work too: without a validation, nothing is said there
         developer = getattr(self._settings, "developer_mode", False) is True
         notes["quiet_if_unread"] = developer and turn.owner_user not in self._has_some
+        # First: what the partner said stays, whatever fails after this
+        talk = notes["talk"] = await interview_tool.listen(self._conn, turn)
         self._kick()
-        state = await self._read(turn.owner_user)
+        state = await self._read(
+            turn.owner_user, talk.validation_id if talk else None,
+            await interview_tool.told(self._conn, talk) if talk and talk.is_open else None)
         notes["owner"], notes["told"] = turn.owner_user, state.finished
         if state.told is None:
             self._has_some.discard(turn.owner_user)
@@ -82,10 +97,18 @@ class ValidationAgent(AgentPart):
             notes["told"] = notes.get("told", frozenset()) | state.finished
             return state.told or NO_VALIDATION
 
-        return build_validation_tools(
-            read=read, kick=self._kick, secrets=secrets, cards=notes.setdefault("cards", []),
-            app_host=str(getattr(self._settings, "app_host", "") or ""),
-        )
+        second_reader = partial(
+            interview_tool.second_look, host=self._host,
+            token=lambda: resolve_token(turn.obo_token, self._broker))
+        return [
+            *build_validation_tools(
+                read=read, kick=self._kick, secrets=secrets, cards=notes.setdefault("cards", []),
+                app_host=str(getattr(self._settings, "app_host", "") or ""),
+            ),
+            interview_tool.build_note_tool(
+                self._conn, turn, found=notes.get("talk"), second_reader=second_reader,
+                secrets=secrets),
+        ]
 
     async def closing_blocks(self, notes: Mapping[str, Any]) -> list[dict[str, Any]]:
         """The turn was answered: what it told is no news next time. Then its links."""
@@ -121,7 +144,8 @@ class ValidationRuntime(RunnerRuntime):
 
 def _agent(ctx: ComponentContext) -> ValidationAgent:
     return ValidationAgent(
-        conn=ctx.pool, settings=ctx.settings, runner=lambda: _runner_of(ctx.pool)
+        conn=ctx.pool, settings=ctx.settings, runner=lambda: _runner_of(ctx.pool),
+        workspace_host=str(ctx.workspace_host), broker=ctx.broker,
     )
 
 

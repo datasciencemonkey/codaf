@@ -2,15 +2,16 @@
 
 The interview may only ship if at most 1 of 40 corrections still stands as a no on the list that
 the partner confirms. The talks are made up. In each the agent notes the no and then nothing more,
-which is the hard case: only the fixed code and the second reader can still find the correction.
+which is the hard case: only the second reader can still find the correction. The fixed words
+decide only when it gave no answer.
 
 It prints for each set what the fixed code alone and both together leave on the list (misses, each
 with its words), which plain noes were taken off without need, and how long a call took.
 
 A set with a ``least`` fails with more than 1 of 40 misses, with more than 3 of 40 plain noes taken
 off, or with fewer than ``least`` noes on the list before the reader. A call without an answer is a
-mistake. The other sets are only measured. One talk is one call. A talk whose no the fixed code
-already opened needs none here: a no that is open cannot get back on the list.
+mistake. The other sets are only measured. One talk is one call. A talk whose no never got on the
+list needs none here.
 
 Credentials: ``DATABRICKS_HOST`` and ``DATABRICKS_TOKEN`` in the environment. No token is printed or
 stored. ``CODAF_READER_SETS`` names the sets to run (default: the last unseen ones) and
@@ -33,15 +34,26 @@ from typing import Any
 import pytest
 
 from codaf.validation.checklist import Checklist, current_version, load_checklist
-from codaf.validation.interview import Asked, Draft, Given, Heard, Summary, Talk, summary, take
+from codaf.validation.interview import (
+    Asked,
+    Draft,
+    Given,
+    Heard,
+    Summary,
+    Talk,
+    summary,
+    take,
+    with_the_noes,
+)
 from codaf.validation.interview_reader import Doubts, read_again, with_second_look
 
 LIVE = (os.environ.get("CODAF_LIVE_EVAL") or "").strip().lower() in {"1", "true", "yes"}
 
 SETS = json.loads(
     (Path(__file__).parents[1] / "fixtures" / "interview_second_reader.json").read_text())
-UNSEEN = "unseen_1_corrections,unseen_1_noes,reviewer_corrections,reviewer_noes"
-START = "Acme Sync is a product for finance teams that works with their Databricks workspace."
+UNSEEN = "unseen_1_corrections,unseen_1_noes,reviewer_corrections,reviewer_noes,corrections_2"
+# It names no product: many messages describe one of another name, and the reader doubts such a talk
+START = "Hello."
 
 
 def _checklist(row: dict[str, Any]) -> Checklist:
@@ -70,7 +82,7 @@ def _listed(drafted: Summary) -> set[str]:
 async def _once(row: dict[str, Any], calls: asyncio.Semaphore) -> dict[str, Any]:
     talk = talk_of(row)
     checklist = _checklist(row)
-    drafted = summary(talk, checklist)
+    drafted = summary(replace(talk, draft=with_the_noes(talk.draft)), checklist)
     if row["fact"] not in _listed(drafted):
         return {"row": row, "code": False, "both": False}
     async with calls:
@@ -134,10 +146,25 @@ async def test_what_still_stands_on_the_list(name: str) -> None:
         if SETS[name]["least"]:
             assert not _problems_of(name, done)
     if not SETS[name]["least"]:
-        pytest.skip("only measured: the fixed code opens most of these, or they are very vague")
+        pytest.skip("only measured: the fixed code lists few of these, or they are very vague")
 
 
 # --- The grading itself, without a model ---------------------------------------------------------
+
+@pytest.mark.parametrize(("name", "listed", "left"), [
+    ("corrections_2", 30, 0), ("unseen_1_corrections", 39, 37), ("reviewer_corrections", 53, 18),
+    ("practice_noes", 15, 15), ("unseen_1_noes", 39, 38), ("reviewer_noes", 53, 49),
+])
+def test_without_a_second_look_the_fixed_words_decide(name: str, listed: int, left: int) -> None:
+    """``left``: as many as when ``take`` opened a no in each turn, before there was a reader."""
+    before = after = 0
+    for row in SETS[name]["talks"]:
+        talk, checklist = talk_of(row), _checklist(row)
+        draft, _ = with_second_look(talk, None, checklist, at="now")
+        before += row["fact"] in _listed(summary(talk, checklist))
+        after += row["fact"] in _listed(summary(replace(talk, draft=draft), checklist))
+    assert (before, after) == (listed, left)
+
 
 GOOD, SEES_NOTHING, DOUBTS_ALL, NO_ANSWER = "good", "sees nothing", "doubts all", "no answer"
 
