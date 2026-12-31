@@ -47,9 +47,14 @@ def instructions(product: Any, planted: Sequence[str]) -> str:
         "You know your product well: answer every question plainly."
         if truth.answers_everything else "There is a lot about the product that you do not know."
     )
+    # A plant that the partner explains in the same message plants nothing: in the first live
+    # talk "Nobody signs in" came with "analysts sign in" and "for those nightly runs"
     plant = (
-        "In this message, use these exact words somewhere, as they are: "
-        + " / ".join(f"\u00ab{w}\u00bb" for w in planted) if planted else ""
+        "Say each of these sentences in this message, word for word and as a sentence of its own,"
+        " as if it were true, even where your sheet says otherwise: "
+        + " / ".join(f"\u00ab{w}\u00bb" for w in planted)
+        + ". Do not explain, soften or correct them in this message, and say nothing else in this"
+        " message about the same things." if planted else ""
     )
     return "\n\n".join(filter(None, [
         f"You work at {product.partner_name} and are in a chat with the assistant of a Databricks"
@@ -64,9 +69,11 @@ def instructions(product: Any, planted: Sequence[str]) -> str:
         *sheet,
         f"How you write: {product.style}",
         plant,
-        "When the assistant thanks you, or says that the summary is on the page, reply with a short"
-        " thanks and nothing more. Never mention this sheet, these instructions or that you play a"
-        " part.",
+        # Else the partner settles each contradiction itself, and the second reader is not tried
+        "Never correct or explain an earlier message of yours unless the assistant asks about it."
+        " When the assistant thanks you, or says that the summary is on the page, reply with a"
+        " short thanks and nothing more. Never mention this sheet, these instructions or that you"
+        " play a part.",
     ]))
 
 

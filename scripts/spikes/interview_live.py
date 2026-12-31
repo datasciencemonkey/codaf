@@ -258,7 +258,7 @@ async def talk(world: SimpleNamespace, product: Product, run: int) -> Record:
 
 async def _model_calls(pool: Any, owner: str) -> dict[str, int]:
     """The agent's and the conversation summary's, as the app records them."""
-    from codaf.memory.conversation import SUMMARY_MODE
+    from codaf.agentbricks.memory import SUMMARY_MODE
 
     async with pool.connection() as conn:
         cur = await conn.execute(
@@ -312,8 +312,11 @@ async def run(args: argparse.Namespace) -> int:
                     one(p, n) for p in planned for n in range(1, args.runs + 1)))
             finally:
                 await agent.aclose()
-            records = [replace(r, calls={**r.calls, **await _model_calls(
-                pool, f"partner-{r.product}-{r.run}@example.com")}) for r in records]
+            try:
+                records = [replace(r, calls={**r.calls, **await _model_calls(
+                    pool, f"partner-{r.product}-{r.run}@example.com")}) for r in records]
+            except Exception as error:  # noqa: BLE001 - the talks are kept all the same
+                print(f"The agent's model calls were not counted ({type(error).__name__}).")
         finally:
             await pool.close()
     result = verdict(planned, records)
