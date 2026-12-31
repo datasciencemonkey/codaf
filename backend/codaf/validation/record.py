@@ -1700,8 +1700,8 @@ async def put_back_point(db: DbTarget, validation_id: str, point_id: str, *, own
     The partner's own words come back as their answer, and a point they added is theirs again. A
     moment in the reader's words has no answer again, also when it was a plain yes before: the
     record cannot tell the two apart, and it is never a yes that nobody gave. ``points_changed``:
-    it is not left out, its clip is gone, or it was left out before the reader's words were kept
-    (#213), so nobody can tell whose words it has.
+    it is not left out, its clip is gone (also for a point the partner added to it), or it was left
+    out before the reader's words were kept (#213), so nobody can tell whose words it has.
     """
     async with _tx(db) as conn:
         _, cycle = await _lock_open(conn, validation_id, owner)
@@ -1716,9 +1716,9 @@ async def put_back_point(db: DbTarget, validation_id: str, point_id: str, *, own
             conn, "SELECT file_id, state FROM codaf.validation_files WHERE cycle_id = %s",
             cycle["cycle_id"])
         theirs = point["source"] == "partner" or was_edited(point)
-        if point["state"] != "dismissed" or point["never_answered"] or (
-            point["source"] == "demo"
-            and (clip_withdrawn(point, files) is not False or was_edited(point) is None)
+        gone = clip_withdrawn(point, files)
+        if point["state"] != "dismissed" or point["never_answered"] or gone or (
+            point["source"] == "demo" and (gone is None or was_edited(point) is None)
         ):
             raise RecordError("points_changed")
         if theirs:

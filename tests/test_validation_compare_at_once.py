@@ -493,6 +493,20 @@ async def test_a_point_the_partner_added_is_theirs_again(world: Seen) -> None:
     assert (back["state"], back["title"]) == ("confirmed", "Exports a report")
 
 
+async def test_a_point_the_partner_added_to_a_removed_clip_is_not_put_back(world: Seen) -> None:
+    """Of a removed clip nothing is confirmed any more, also what the partner added to it."""
+    clip = await world.upload("demo", "clip")
+    await world.settle()
+    point = await record.add_point(world.case.db, world.case.vid, title="Exports a report",
+                                   file_id=clip, start_s=5, owner=OWNER)
+    await record.update_point(world.case.db, world.case.vid, point, state="dismissed",
+                              owner=OWNER)
+    await world.case.sql(
+        "UPDATE codaf.validation_files SET state = 'removed' WHERE file_id = %s", clip)
+    with pytest.raises(record.RecordError, match="points_changed"):
+        await record.put_back_point(world.case.db, world.case.vid, point, owner=OWNER)
+
+
 @pytest.mark.parametrize("then", ["no_answer", "confirmed", "clip_removed", "before_213"])
 async def test_only_what_is_left_out_comes_back(world: Seen, then: str) -> None:
     """Nothing else is put back. A moment left out before the reader's words were kept (#213)

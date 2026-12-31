@@ -1306,6 +1306,22 @@ async def test_any_order_ends_like_comparing_everything_at_once(
             assert world.calls == before
         except AssertionError as error:
             raise AssertionError(f"seed {seed}: {did}\n{error}") from error
+    # Whether a seed ends with a moment still open depends on when its readers end. So one end
+    # has them open for certain: a yes to them asks nobody, because they count already (#567)
+    world.during = world.no_head = None
+    world.points = 2
+    case.vid = await record.create_validation(
+        case.db, partner_name="Acme", product_name="Open", launched_by=OWNER)
+    await record.confirm_track(case.db, case.vid, "built_on", owner=OWNER)
+    await world.upload("demo", "open at the end")
+    await world.settle()
+    now = await world.check()
+    assert [p["state"] for p in now.points] == ["proposed", "proposed"]
+    done["open at the end"] += 1
+    before = world.calls
+    await world.confirm_points()
+    await world.settle()
+    assert world.calls == before
     assert len(done) == 37 and min(done.values()) >= 1, done  # each change, at both times
 
 
