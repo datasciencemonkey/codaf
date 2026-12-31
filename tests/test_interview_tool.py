@@ -277,6 +277,16 @@ async def test_first_the_type_then_what_it_does(rig: Rig) -> None:
     assert "finish" in end and (await rig.now()).summary.missing == ()
 
 
+async def test_a_card_that_cannot_be_accepted_is_never_offered_for_it(rig: Rig) -> None:
+    """They did not know whose Databricks it is, and no type was noted (the live test, round 1).
+    The press refuses a card without a type, so the end says to choose it there."""
+    assert _about(await rig.says("It shows charts.", {"description": "It shows charts."})) == [TYPE]
+    end = await rig.says("I don't know whose Databricks it uses.", {"tip": "Show a chart."})
+    assert (await rig.now()).summary.missing == ("type",)
+    for reply in (end, await rig.says("Thanks!", {})):  # also after the end
+        assert "check and accept" not in reply["finish"] and "partner type" in reply["finish"]
+
+
 async def test_the_tool_can_be_called_again_in_the_same_turn(rig: Rig) -> None:
     """The question stays while it is open, and one turn is one question."""
     first = await rig.says(FIRST, {})

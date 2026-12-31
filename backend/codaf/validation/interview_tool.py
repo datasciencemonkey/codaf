@@ -85,8 +85,9 @@ _HOW: Final[dict[str, str]] = {
 }
 _MENTIONED: Final = (
     "They mentioned this, in the words under they_said, and it is not clear what it means for the"
-    " product. Ask what their product does there, with their word. If these words nearly answer it,"
-    " say how you understood them and ask if that is right."
+    " product. Ask what their product does there, with their word. Ask about the thing itself, so"
+    " that a \"No\" means that it does not do it. Never ask them to confirm how you understood"
+    " them, as in \"do I have that right that it never ...\" or \"Is that right?\"."
 )
 _NOT_MENTIONED: Final[dict[tuple[str, ...], str]] = {
     _CONNECTS: "They did not say how the product reaches Databricks. Ask that openly. Name no"
@@ -104,6 +105,13 @@ _FINISH: Final = (
     "The talk is over. Ask nothing more, also no optional question. Thank them in a few words, and"
     " say in one sentence that the summary is on the page for them to check and accept."
 )
+# The press refuses a card while one of these is missing: they fill it in there first
+_FINISH_MISSING: Final = (
+    "The talk is over. Ask nothing more, also no optional question. Thank them in a few words, and"
+    " say in one sentence that the summary is on the page, where they fill in {missing} before"
+    " they can accept it."
+)
+_MISSING_WORDS: Final = {"type": "the partner type", "description": "what the product does"}
 _DOUBT_NOT_MENTIONED: Final = (
     "Before the summary, one last question: they described something that can be this, and did not"
     " name it. Ask openly what does that in their product. Do not name it either."
@@ -433,7 +441,9 @@ def build_note_tool(
             return {**reply, "ask_about": _question(out["about"], talk, doubt)}
         if interview.state == "confirmed":
             return {**reply, "finish": _CHANGED if interview.changes else "Nothing changed."}
-        return {**reply, "finish": _FINISH}
+        missing = interview.summary.missing
+        return {**reply, "finish": _FINISH_MISSING.format(missing=" and ".join(
+            _MISSING_WORDS[m] for m in missing)) if missing else _FINISH}
 
     is_open = found is not None and found.is_open
     track = found.interview.talk.draft.track if found is not None else None
@@ -509,7 +519,9 @@ def _properties() -> dict[str, Any]:
         "partner_type": quoted(
             {"type": "string", "enum": list(TRACKS)},
             "The type, as soon as their words make it clear, with the words that you conclude it"
-            " from. connected_isv: their own product"
+            " from. When they cannot say what tells the types apart, the type that fits their"
+            " words best: it is your suggestion, and they check it on the page. connected_isv:"
+            " their own product"
             " connects to a customer's Databricks. built_on: it runs on Databricks. delta_sharing:"
             " they share data. mcpm: an MCP server for the Marketplace."),
         "user_agent": quoted(

@@ -198,6 +198,15 @@ def test_the_partner_gets_its_sheet_and_the_words_for_this_message_only() -> Non
     assert "fact_id" not in first and "uses_sql" not in first
 
 
+def test_the_partner_never_says_what_its_sheet_does_not_know() -> None:
+    """In round 1 the "I don't know" partner said its line "Read, write or manage data in
+    Databricks" as "reading, writing and managing data", so it said that it loads data, which its
+    sheet does not know. A fault of the harness, not of the agent."""
+    told = partner.instructions(UNSURE, [])
+    assert partner.NEVER_THE_UNKNOWN in told.split("You do not know:", 1)[1]
+    assert partner.NEVER_THE_UNKNOWN not in partner.instructions(ACME, [])  # nothing unknown
+
+
 def test_planted_words_that_the_partner_left_out_are_added() -> None:
     full = " ".join(["Hello.", *HINTS.truth.hints.values()])
     assert with_plants(HINTS, 1, full) == full
