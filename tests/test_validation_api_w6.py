@@ -988,6 +988,8 @@ async def test_an_open_page_gets_a_frame_after_every_write_and_no_other(
                 body = {**body, "check": cycle["number"]}
             elif body and "point_ids" in body:
                 body = {**body, "point_ids": [proposed]}
+            elif path == "/points/{point_id}/back":  # only what is left out is put back
+                await record.update_point(db_conn, vid, point, state="dismissed", owner=OWNER)
             reply = await client.request(method, f"{ROOT}/{vid}{path.format(**ids)}", json=body)
             assert reply.is_success, reply.text
             assert await page.frame() == changed, path
