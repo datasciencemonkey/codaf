@@ -160,6 +160,37 @@ def test_the_no_carries_over_its_own_list(fact: str, quote: str) -> None:
     assert _is_no(fact, FIRST, quote, asked=False)
 
 
+# A yes hidden after a list of noes: the part has its own subject and verb, so it is no list item
+HIDDEN = [
+    ("uses_lakebase", "It does not use JDBC or Iceberg, the app keeps its state in Lakebase.",
+     "It does not use JDBC or Iceberg"),
+    (GENIE, "We don't run Python or SQL, the help panel shows Genie answers.",
+     "We don't run Python or SQL"),
+    ("writes_data", "We don't stage files or run Python, the connector loads the rows into Delta"
+     " tables.", "We don't stage files or run Python"),
+    ("is_bi", "It doesn't use Genie One, Lakebase, Iceberg, the reports page shows dashboards.",
+     "It doesn't use Genie One, Lakebase, Iceberg"),
+    ("uses_iceberg", "No JDBC, no Lakebase, customers read our tables through the Iceberg REST"
+     " catalog.", "No JDBC, no Lakebase"),
+    ("is_orchestrator", "We don't schedule jobs, run Python, or touch the warehouse, our scheduler"
+     " kicks off their Databricks jobs.", "We don't schedule jobs, run Python, or touch the"
+     " warehouse"),
+]
+
+
+@pytest.mark.parametrize(("fact", "message", "quote"), HIDDEN)
+@pytest.mark.parametrize("late", [False, True])
+def test_a_yes_after_a_list_of_noes_is_no_no(
+    fact: str, message: str, quote: str, late: bool
+) -> None:
+    talk = Talk(Draft(track="connected_isv", description="A tool."),
+                (Heard("t0", "A tool."), Heard("t1", message)))
+    draft, _ = take(talk, [Given(fact, "no", quote)], points=(), turn_id="t1", at="now",
+                    late=late)
+    answer = draft.answers.get(fact)
+    assert answer is None or answer.value != "no" or answer.waits
+
+
 @pytest.mark.parametrize(("fact", "message", "quote"), [
     # Another sentence says something else: the partner could miss it beside the line
     (GENIE, "We don't use Genie. In the admin view it is switched on.", "We don't use Genie"),

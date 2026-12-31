@@ -66,6 +66,11 @@ _TURNS = re.compile(
 _CLAUSE = re.compile(
     r"(?:(?:or|and|nor) )?(?:we|it|they|you|i|there)\b"
     r"|(?:[\w'-]+ ){1,3}(?:is|are|was|were|does|do|did|has|have|had|can|could|will|would)\b")
+# A part with its own subject, which is no item of the list either: "the app keeps its state in
+# Lakebase", "customers read our tables". An item begins with its verb: "connect with JDBC"
+_SUBJECT = re.compile(
+    r"(?:(?:or|and|nor) )?(?:(?:the|a|an|our|their|its|his|her|my|your|this|that|these|those|each"
+    r"|every|some|all|any|most|many)\b|[\w-]*[^\Wsu]s'?(?:\s|$))")
 # In a denial: "we don't directly use Genie"
 _HEDGE = re.compile(r"\b(?:who|much|directly|natively|alone|main|primary|ourselves|needs? to"
                     r"|without)\b")
@@ -128,7 +133,7 @@ def _carried(parts: Sequence[str]) -> list[bool]:
             on = not (_TURNS.search(part) or _is_bare(part))
             out.append(False)
         else:
-            on = on and not (_CLAUSE.match(part) or _TURNS.search(part))
+            on = on and not (_CLAUSE.match(part) or _SUBJECT.match(part) or _TURNS.search(part))
             out.append(on)
     return out
 
