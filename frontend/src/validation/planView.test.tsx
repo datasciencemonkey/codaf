@@ -107,10 +107,10 @@ describe("the script on the page", () => {
     open("record", undefined, api);
     await (await deskIn()).findByRole("heading", { name: RECORD });
     const apart = desk().getByText("Not visible in a video: 3 things").closest("details")!;
-    expect(apart.textContent).toBe(`Not visible in a video: 3 things${IN_DIAGRAM}The diagram shows every required elementA clear deployment model${LATER}With a documentWritten guides`);
+    expect(apart.textContent).toBe(`Not visible in a video: 3 things${IN_DIAGRAM}In your diagramThe diagram shows every required elementA clear deployment model${LATER}With a documentWritten guides`);
     await press("Copy the plan");
     expect(String(copied.mock.calls.at(-1)?.at(0))).toContain([
-      "Not visible in a video.", `- ${IN_DIAGRAM}: The diagram shows every required element; A clear deployment model`, LATER, "- With a document: Written guides", "",
+      "Not visible in a video.", IN_DIAGRAM, "- In your diagram: The diagram shows every required element; A clear deployment model", LATER, "- With a document: Written guides", "",
     ].join("\n"));
   });
 

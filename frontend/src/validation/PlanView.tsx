@@ -10,7 +10,8 @@ import { either, lengthInWords, megabytes, nameText, SOURCE } from "./words";
 /** Of what a video cannot show. Nothing that the diagram can show is under it: the diagram is needed (#567). */
 export const LATER = "You can share these later. You do not need to.";
 /** What a video cannot show, and the architecture diagram can: that one is one of the three things that are needed. */
-export const IN_DIAGRAM = "In your architecture diagram, which we need";
+export const IN_DIAGRAM = "We need your architecture diagram. It can show these.";
+const DIAGRAM = "In your diagram";
 export const NOT_TRUSTED = "We could not make a plan that we trust. This is everything that counts.";
 
 const many = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
@@ -46,7 +47,7 @@ function elsewhereText(lines: readonly RecordingLine[]): string {
   const { diagram, later } = apart(lines);
   return [
     "Not visible in a video.",
-    diagram.length > 0 && `- ${IN_DIAGRAM}: ${diagram.join("; ")}`,
+    diagram.length > 0 && `${IN_DIAGRAM}\n- ${DIAGRAM}: ${diagram.join("; ")}`,
     later.length > 0 && [LATER, ...byProof(later).map((e) => `- With ${e.how}: ${e.texts.join("; ")}`)].join("\n"),
   ].filter(Boolean).join("\n");
 }
@@ -229,7 +230,10 @@ function Elsewhere({ lines }: { lines: readonly RecordingLine[] }) {
   return (
     <>
       {diagram.length > 0 && (
-        <dl className="fp-val-facts"><dt>{IN_DIAGRAM}</dt><dd>{diagram.map((t) => <span key={t}>{t}</span>)}</dd></dl>
+        <>
+          <p className="fp-val-note">{IN_DIAGRAM}</p>
+          <dl className="fp-val-facts"><dt>{DIAGRAM}</dt><dd>{diagram.map((t) => <span key={t}>{t}</span>)}</dd></dl>
+        </>
       )}
       {later.length > 0 && (
         <>
