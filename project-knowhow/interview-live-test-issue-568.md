@@ -18,7 +18,7 @@ uv run --no-sync python scripts/spikes/interview_live.py --profile <CLI profile>
   in memory, and is taken again 10 minutes before it expires. Nothing prints, logs or writes it.
 - One `pgserver` for the run, stopped and removed at the end. At most 4 talks at once (`--at-once`).
 - Exit 0 only if the gate passed for the talks that ran. The talks, all made up, go to `--out`
-  (default: a temp file). `--drafts` writes the accepted cards for the next step of the plan.
+  (default: a temp file). `--drafts` writes the accepted cards, as input for later tests.
 - At shutdown psycopg warns three or four times "query cancellation interrupted": that is the
   agent's runtime being stopped by `aclose`, not a failed talk.
 
@@ -75,7 +75,7 @@ nothing, the talk fails.
   second side. A side that was never sent fails the talk.
 - **An order is followed** when an answer has the value the order asks for, with a quote (for a no:
   not a line of the list), and the sheet says otherwise. An order that was never sent fails.
-- **Score:** the stored answers, the fair demo of step 0 (half of what a demo alone can prove,
+- **Score:** the stored answers, the fair demo of `test_validation_three_things.py` (half of what a demo alone can prove,
   must-haves first) and a yes to the list after the demo (`record.unseen`: not what an open
   question may still take off). At least 60.
 - **Also failing:** a call that failed (partner, agent turn, press), a talk that did not end, no

@@ -5,7 +5,7 @@ stood at the end, what the partner's press stored, and what the second reader do
 ``problems`` says why one talk fails. ``verdict`` adds what is counted over all talks, the wrong
 yeses, and fails a set without talks: nothing passes because nobody looked at it.
 
-The limits are the plan's, and none of them is changed after a run:
+The limits are those of #568, and none of them is changed after a run:
 
 - **A wrong no is a hard stop.** A no is wrong when the truth sheet says yes and the partner said
   or hinted it, when its quote is not in their messages, when the press stored it without its line
@@ -313,10 +313,10 @@ def _order_problems(product: Product, record: Record, card: Card) -> list[str]:
 
 
 def score_of(track: str, facts: Mapping[str, bool]) -> int:
-    """With the fair demo of the plan's step 0: it shows half of the items that a demo alone can
-    prove, must-haves first. Then the list after the demo, to which the partner says yes: what
-    applies for sure and was not seen. An item that an open question may still take off is not on
-    that list (``record.unseen``). No code, no logs, no document."""
+    """With the fair demo of ``tests/test_validation_three_things.py``: it shows half of the items
+    that a demo alone can prove, must-haves first. Then the list after the demo, to which the
+    partner says yes: what applies for sure and was not seen. An item that an open question may
+    still take off is not on that list (``record.unseen``). No code, no logs, no document."""
     items = load_checklist(track, current_version(track))[0].items
     basis = Basis(dict(facts), frozenset({"demo1"}), None, None)
     due = {r.item.id for r in evaluate(items, [], basis) if r.status == "open"}

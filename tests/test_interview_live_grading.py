@@ -1,7 +1,7 @@
 """How the live test of the interview is graded (#568), on hand-made talks. No model, no database.
 
 The live run itself is ``scripts/spikes/interview_live.py``. These tests pin that each limit of the
-gate is counted as the plan says, and that nothing passes because it was not looked at: an empty
+gate is counted as #568 says, and that nothing passes because it was not looked at: an empty
 set, a failed call or a talk that never ended fails.
 """
 
