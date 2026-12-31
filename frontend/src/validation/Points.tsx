@@ -385,7 +385,7 @@ export function DemoPanel() {
       {out.length > 0 && (
         <details className="fp-val-fold">
           <summary>{out.length} left out</summary>
-          <p className="fp-val-note">The package lists what we saw in a clip and you left out, as long as it has the clip, or another point of it.{editable && " What you put back is listed again. What the app saw then has no answer."}</p>
+          <p className="fp-val-note">The package lists what we saw in a clip and you left out, as long as it has the clip, or another point of it.{editable && " What you put back is listed again: your own words as yours, and what the app saw without an answer."}</p>
           <ul className="fp-val-points">{out.map((p) => <PointRow key={p.point_id} point={p} onPlay={playOf(p)} onFocus={(name) => focusOn(p, name)} onBack={(now) => cameBack(p, now)} />)}</ul>
         </details>
       )}

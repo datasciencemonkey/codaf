@@ -68,7 +68,7 @@ describe("what the app saw", () => {
     await press(/^That's not right: .*part 2$/);
     page.unmount();
     render(<ApiProvider api={api}><FloorShell /></ApiProvider>);
-    expect((await screen.findByText("1 left out")).closest("details")!.textContent).toContain("What you put back is listed again. What the app saw then has no answer.");
+    expect((await screen.findByText("1 left out")).closest("details")!.textContent).toContain("What you put back is listed again: your own words as yours, and what the app saw without an answer.");
     await press(/^Put back: .*part 2$/);
     expect(states().m2).toBe("proposed");
     expect(rows()[1].textContent).not.toContain("You confirmed this.");
