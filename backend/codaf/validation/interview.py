@@ -274,6 +274,11 @@ def _why_not(
         return "not_about_this"
     if given.value == "unsure":
         return None
+    # Nobody reads a message after the second look, so there only a bare answer to its own
+    # question stands, as without the reader. All else is not clear yet
+    bare = asked and found.place.answers == {fact} and bare_answer(found.place.text) == given.value
+    if late and found.place.source != "demo" and not bare:
+        return "only_maybe"
     half = any(half_no(s, fact) for s in found.sentences)
     if given.value == "yes":
         if asked:

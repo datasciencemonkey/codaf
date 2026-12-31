@@ -515,11 +515,12 @@ async def test_their_choice_on_the_card_is_not_doubted(rig: Rig) -> None:
 
 
 async def test_after_the_second_look_a_no_opens_when_they_speak_of_it_again(rig: Rig) -> None:
-    """Also when the agent notes nothing: nobody reads this message again."""
+    """Also when the agent notes nothing: nobody reads this message again. So there only a bare
+    answer to its own question stands, and all else is not clear yet."""
     await _to_the_end(rig)
     assert GENIE in await rig.listed()
     await rig.says("We don't use Genie.", _answer(GENIE, "no", "We don't use Genie"))
-    assert GENIE in await rig.listed()
+    assert GENIE not in await rig.listed()
     await rig.says("Finance has a Genie tab.")
     assert GENIE not in await rig.listed()
 

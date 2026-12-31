@@ -68,6 +68,14 @@ change is drafted. A validation without a talk starts none.
   of the demo's to each thing that was noted.
 
 ## A no in the partner's own words
+- **A no carries over its list** (`_carried` in `interview_noes.py`). In "It does not run SQL, connect with JDBC, or use
+  Lakebase" each part is a no, as long as the parts are list items that begin with their verb. A part with its own
+  subject ends it ("it writes Delta tables", "the app keeps its state in Lakebase", "customers read our tables"), and so
+  does a word that turns it around ("but", "only", "except"). A bare "No," carries nothing. A no about another thing in such a list stays a no about
+  that thing, whatever words describe it ("it is not a guardrail that Databricks calls ..."). Before, the lists of other noes
+  in a long honest first message read as things the product does: the live gate found 7 noes refused in one talk that each
+  held alone. A part that names no thing still counts as a doubt, so kind B is protected as before: in 1,446 made-up talks
+  of the fixtures and the four reviewer sets the fixed code decides each no as before.
 - `take` has a strict test for a no (`is_no`). It refused "No service principal" and "Customers cannot share anything themselves",
   so each of the first four live talks ended with a plain no as "not clear yet".
 - Now **a no whose own words fail the strict test waits** (`Answer.waits`): "not clear yet" on the card until the second reader has
@@ -78,6 +86,10 @@ change is drafted. A validation without a talk starts none.
 - **When only the rest of the message fails the test, it stays "not clear yet"**, and so does a no whose quote leaves out what makes it
   less than plain. The partner would read "We don't use Genie" beside the line and miss the rest.
 - With no answer from the reader, the strict test alone decides, as before.
+- **After the second look** (`late`) nobody reads a message again, so it follows the rule for "without the second
+  reader": only a bare yes or no to its own one-thing question stands, and all else is not clear yet. A review found a yes
+  hidden after a list of noes standing as a no there ("It does not use JDBC or Iceberg, the app keeps its state in
+  Lakebase").
 - The quote is `InterviewLineView.quote` on the line of `does_not`, and the card shows it as "You said: ...".
 
 **The limit for wrong noes was split after the first trial.** It was 3 in 100 of all trap messages. The first trial sent every no with

@@ -625,20 +625,24 @@ def test_thanks_is_no_answer_to_a_question(message: str) -> None:
 
 @pytest.mark.parametrize("source", ["card", "stored"])
 @pytest.mark.parametrize("asked", [(), GENIE])
-@pytest.mark.parametrize(("before", "message", "value", "after"), [
-    ("no", "ok thanks", "yes", "no"), ("no", "Great, thanks.", "unsure", "no"),
-    ("no", "Yes.", "yes", "no"), ("yes", "No.", "no", "yes"), ("yes", "Maybe.", "no", "yes"),
-    ("no", "We show Genie answers.", "yes", "yes"), ("yes", "We don't use Genie.", "no", "no"),
+@pytest.mark.parametrize(("before", "message", "value", "after", "late_after"), [
+    ("no", "ok thanks", "yes", "no", "no"), ("no", "Great, thanks.", "unsure", "no", "no"),
+    ("no", "Yes.", "yes", "no", "no"), ("yes", "No.", "no", "yes", "yes"),
+    ("yes", "Maybe.", "no", "yes", "yes"),
+    # After the second look nobody reads it again: only a bare answer stands
+    ("no", "We show Genie answers.", "yes", "yes", "unclear"),
+    ("yes", "We don't use Genie.", "no", "no", "unclear"),
 ])
 def test_only_a_new_sentence_about_it_changes_what_they_chose(
-    source: Any, asked: tuple[str, ...], before: Any, message: str, value: str, after: str
+    source: Any, asked: tuple[str, ...], before: Any, message: str, value: str, after: str,
+    late_after: str,
 ) -> None:
     chosen = Answer(before, source, None, None, None, AT)
     talk = _talk("Hello.", message, asked=asked, draft=Draft(answers={"uses_genie": chosen}))
-    for late in (False, True):
+    for late, now in ((False, after), (True, late_after)):
         draft, _ = _take(talk, "uses_genie", value, message, late=late)
-        assert draft.answers["uses_genie"].value == after
-        assert after != before or draft.answers["uses_genie"] == chosen
+        assert draft.answers["uses_genie"].value == now
+        assert now != before or draft.answers["uses_genie"] == chosen
 
 
 def test_newer_words_change_a_no_that_waits() -> None:
