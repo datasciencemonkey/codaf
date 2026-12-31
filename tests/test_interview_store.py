@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -15,7 +16,7 @@ import pytest
 
 from codaf.db import migrations
 from codaf.db.migrations import VERSIONED_MIGRATIONS, run_migrations
-from codaf.validation import interview, package, readable, record
+from codaf.validation import file_checks, interview, package, readable, record
 from codaf.validation import interview_store as store
 from codaf.validation.checklist import current_version, load_checklist
 from codaf.validation.interview import Answer, Asked, Given, Talk, demo_shows, take
@@ -24,6 +25,7 @@ from codaf.validation.interview_words import LIST_WORDS
 from test_unseen_list import DOES, TRACKS, Partner, case, files_api, rig  # noqa: F401 - fixtures
 from test_unseen_list import partner as partner  # noqa: PLC0414 - a fixture
 from test_validation_agent_w12 import TABLES as ALL_TABLES
+from test_validation_file_checks_w7 import SECRETS
 from test_validation_order_w9 import World
 from test_validation_package_w7 import Volumes, _approve, _looked_at, _ready, pool  # noqa: F401
 from test_validation_record_w2 import OWNER, _insert, _live, _new, _refused, _upload
@@ -193,6 +195,58 @@ async def test_a_long_message_with_few_spaces_is_kept(db_conn: Conn) -> None:
     assert kept["none"] == long["none"][:limit] and kept["early"] == long["early"][:limit]
     assert "dapi" not in kept["token"] and len(kept["token"]) > limit - 50
     assert kept["words"].endswith("sync") and all(len(text) <= limit for text in kept.values())
+
+
+def test_a_huge_message_is_cut_before_it_is_masked_and_no_piece_of_a_token_stays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    looked: list[int] = []
+
+    def mask(text: str | None) -> str | None:
+        looked.append(len(text or ""))
+        return file_checks.without_secrets(text)
+
+    monkeypatch.setattr(store, "without_secrets", mask)
+    cap = store._MAX_READ
+    # All but the start is masked, so what is right before the first cut is kept
+    for filler, between, secret, hidden in (
+        ("a1B2c3D4 ", " ", TOKEN, "da" + "pi"), ("a1B2c3D4 ", ",", TOKEN, "da" + "pi"),
+        ("a1B2c3D4!", ",", TOKEN, "da" + "pi"),  # no space close by
+        ("a1B2c3D4 ", " ", "password:q7!RtZ2mKx9", "q7!"),
+    ):
+        long = "Our key: password='" + filler * ((cap - 200) // 9) + "'"
+        for piece in range(1, len(secret) + 2):
+            start = long + "," * (cap - piece - len(long) - 1) + between
+            kept = store._message(start + secret + " and more" * 100)
+            assert hidden not in kept.replace(GONE, ""), (filler, between, piece)
+            assert kept.startswith("Our key:") and len(kept) <= store.MAX_MESSAGE
+    assert max(looked) <= cap
+
+
+def test_a_cut_in_a_long_text_keeps_nothing_after_the_last_space() -> None:
+    # Masking makes the text short, so the end of the first cut is kept. A password can hold
+    # any character but a space or a line break, so the cut goes back to the last of them
+    cap, space = store._MAX_READ, re.compile(r"[ \n]")
+    words = "We sync the data every night. " * 258
+    head, signature = "ey" + "JhbGciOiJSUzI1NiJ9", "c2ln" * 9
+    second = ".".join((head, "ey" + "JzdWIiOiJhY21lIn0", signature))
+    odd = ("postgresql://admin:" + "Wint3rTime2026!" + "@db.example.test/main",
+           "pwd=" + "Gr33n&Apple_Tree", "tok" + "en=" + "s6m~Qx9pL2vR7tY4")
+    cases = [(".a.b.c.d.e.", second, len(second) - len(signature) + 5),
+             (".a.b.c.d.e.", SECRETS["github_token"], 14)]
+    cases += [(";", s, n) for s in (*SECRETS.values(), *odd) for n in range(1, len(s) + 1)]
+    for joiner, secret, into in cases:
+        payload = "a" * (cap - into - len(words) - len(head) - len(signature) - 12 - len(joiner))
+        big = ".".join((head, "ey" + "JzdWIiOi" + payload, signature))
+        start = words + big + joiner
+        assert len(start) + into == cap and len(big) > 20000
+        kept = store._message(start + secret + " and more" * 100)
+        assert kept.startswith(words.strip()) and len(kept) <= store.MAX_MESSAGE
+        rest, value = kept[len(words.strip()):], space.split(secret)[-1]  # value: no label
+        assert ("ey" + "J") not in rest, (secret, into)
+        assert not any(value[n:n + 3] in rest for n in range(len(value) - 2)), (secret, into)
+        if not space.search(secret[:into]):
+            assert kept == words.strip(), (secret, into)
 
 
 async def test_only_the_newest_messages_are_kept(db_conn: Conn) -> None:

@@ -257,7 +257,7 @@ SECRETS = {
     "github_fine_grained": "github_" + "pat_" + "A1b2_C3d4" * 3,
     "aws_access_key": "AK" + "IA" + "ABCD1234" * 2,
     "private_key_pem": "-----BEGIN " + "RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA7x",
-    "openai_or_anthropic_key": "sk-" + "ant-" + "a1B2" * 7,
+    "openai_or_anthropic_key": "sk-" + "ant-" + "q7RtZ2mKx9Wb" * 3,
     "databricks_oauth_secret": "do" + "se" + "0123456789abcdef" * 2,
     "signed_token": ".".join(("ey" + "JhbGciOiJSUzI1NiJ9", "ey" + "JzdWIiOiJhY21lIn0", "c2ln" * 9)),
     "url_password": "postgresql://sync:" + "Tr0ub4dor" + "@db.example.com/main",
@@ -359,6 +359,18 @@ ORDINARY = [
     "task-CustomerOnboardingWithSharedTables2026FinalVersion.pdf",
     "task-proj-Q3-2026-Report-Final-v21",
     "task-proj-2026-12-29T10-15-00Z-export", "disk-admin-2026-12-29T10-15-00Z-export",
+    "desk-admin-FY25Q3-budget-review-final", "task-None-2026Q4-open-items-list-v2",
+    "risk-proj-2026Q4-budget-review-notes.txt", "Desk-ant-FY25Q3-FY26Q1-Budget-2026H2-Review",
+    "task-svcacct-S12E03-2026W12-Team-10am-to-2pm-v1b2", "task-proj-Plan2026FinalV2-and-Notes-v3",
+    "task-admin-5f0c6d1e-8a43-4f1b-9c55-0d2f7f9a1b3c-Final.pdf",
+    "sk-" + "ant-api03-ReplaceWithKey1-example-0123",
+    "gh" + "p_" + "1234567890abcdefghij1234example",
+    "sk-" + "proj-1234567890abcdef1234567890-example",
+    "github_" + "pat_" + "11ABCDEFG_your_token_here_2026",
+    "ey" + "JhbGciOiJSUzI1NiJ9.ey" + "JzdWIiOiJhY21lIn0." + "x" * 20,
+    "gh" + "p_" + "ReplaceThisToken2026example", "task-admin-v1b2c3-FY25Q3-final-list",
+    "gh" + "p_" + "0123456789ABCDEFhereYOUR", "sk-" + "ant-api03-key_0123456789ABCDEF_your",
+    "gh" + "p_" + "ReplaceThisWithYourOwnToken2026",
     "risk-or-v1-2026-review-of-all-shared-tables",
     "disk-Q3b2X1-2026-Review-Of-All-Tables", "MKT" + "AK" + "IA" + "LPDAQFEVVHSLAKWKR",
     "MFRGGZDFMZTWQ2LKNNWG23TPOB" + "AK" + "IA" + "OJ2XG5DVOZ3XQ6LZ" + "MFRGG",  # base32
@@ -388,7 +400,7 @@ GLUED = [n for n in SECRETS if not n.startswith(("labelled", "url", "private"))]
 @pytest.mark.parametrize("name", GLUED)
 def test_a_token_is_found_when_something_is_glued_to_it(name: str) -> None:
     """#564: "KEY_<token>" was stored as typed, and went into a package."""
-    secret = SECRETS[name].replace("a1B2" * 7, "a1B2" * 12)  # as long as a real one
+    secret = SECRETS[name]
     for before, after in (
         ("KEY_", ""), ("Acme_", "/1.0"), ("token", ""), ("TOKEN", ""), ("v2", ""),
         ("\u30ad\u30fc", ""), ("", "_old"), ("", "\u3067\u3059"), ("my_token_", "_2026"),
@@ -406,6 +418,32 @@ VALUES = {**SECRETS, "private_key_pem": "MIIEowIBAAKCAQEA7x", "url_password": "T
           "labelled_password": "Tr0ub4dor&3", "labelled_token": OPAQUE}
 
 
+# In the form of real ones, with a digit, a capital and a small letter early on
+REAL = {
+    "databricks_pat": SECRETS["databricks_pat"], "aws_access_key": SECRETS["aws_access_key"],
+    "github_token": "gh" + "p_" + "q7RtZ2mKx9" * 4,
+    "github_fine_grained": "github_" + "pat_" + "11Aq7RtZ2mKx9WbN4cVd8E_" + "q7RtZ2mKx9" * 6,
+    "signed_token": SECRETS["signed_token"],
+    "openai_or_anthropic_key": "sk-" + "ant-api03-" + "q7RtZ2mKx9_Wb-N4cVd8E" * 4,
+}
+
+
+@pytest.mark.parametrize("first", REAL)
+def test_a_placeholder_word_after_a_token_or_a_sample_before_it_hides_nothing(
+    first: str,
+) -> None:
+    secret = REAL[first]
+    for text in (
+        f"{secret}example", f"{secret}_redacted", f"{secret}_{'x' * 20}", f"{secret}-your-token",
+        f"sk-your-key_{secret}", f"sk-{'1234567890' * 3}-example{secret}",
+        "sk-" + f"your-key-goes-right-here_{secret}",
+        "github_" + f"pat_your_token_goes_right_here_{secret}",
+        f"ghp_{'abcdefghij' * 3}{secret}",
+    ):
+        assert file_checks.secret_in(text) is not None, text[:12]
+        assert secret[-6:] not in (file_checks.without_secrets(text) or "")
+
+
 @pytest.mark.parametrize("first", SECRETS)
 def test_two_secrets_in_a_row_are_both_removed_to_their_ends(first: str) -> None:
     for second in SECRETS:
@@ -416,6 +454,30 @@ def test_two_secrets_in_a_row_are_both_removed_to_their_ends(first: str) -> None
             for value in (VALUES[first], VALUES[second]):
                 parts = {value[i:i + 5] for i in range(len(value) - 4)}
                 assert not [p for p in parts if p in left], (second, between)
+
+
+def test_a_sample_word_after_a_key_of_small_letters_and_digits_hides_nothing() -> None:
+    key = "sk-" + "or-v1-" + hashlib.sha256(b"a").hexdigest()
+    assert file_checks.secret_in(f"{key}_example") == "openai_or_anthropic_key"
+
+
+def test_what_follows_a_token_after_a_dot_is_removed_only_as_far_as_it_can_belong_to_it() -> None:
+    pat, gone = SECRETS["databricks_pat"], file_checks.TAKEN_OUT
+    left = file_checks.without_secrets(pat + ".and.so.on" * 50)
+    assert left is not None and left.startswith(gone) and left.count(".and.so.on") > 45
+    big = ".".join(("ey" + "J" + "aB3" * 60, "ey" + "J" + "cD4" * 4000, "eF5" * 200))
+    for nth, text in enumerate((
+        f"{pat}_{big}", "_".join([big] * 5), f"{pat}/{big}={big}", f"{big}._{big}._{big}--{big}",
+    )):
+        same = file_checks.without_secrets(f"a {text} b") == f"a {gone} b"
+        assert same, nth  # not the texts: pytest would compare them for minutes
+
+
+def test_the_masked_parts_after_a_token_are_four_and_a_token_at_their_end_is_followed_too() -> None:
+    pat, signed, gone = SECRETS["databricks_pat"], SECRETS["signed_token"], file_checks.TAKEN_OUT
+    assert file_checks.without_secrets(f"see {pat}.a.b.c.d.e end") == f"see {gone}.e end"
+    chain = f"{signed}.V.{signed}_{signed}"
+    assert file_checks.without_secrets(f"see {chain} end") == f"see {gone} end"
 
 
 def test_a_secret_inside_another_one_is_removed_with_all_of_it() -> None:
@@ -452,7 +514,7 @@ def test_many_secrets_take_time_in_step_with_the_size(look: Callable[[str], obje
 
 @pytest.mark.parametrize("start", ["svcacct-", "admin-", "None-", "or-v1-"])
 def test_other_kinds_of_keys_are_found_after_a_letter(start: str) -> None:
-    key = "sk-" + start + ("0123456789abcdef" * 4 if start == "or-v1-" else "a1B2" * 12)
+    key = "sk-" + start + ("0123456789abcdef" * 4 if start == "or-v1-" else "q7RtZ2mKx9Wb" * 4)
     assert file_checks.secret_in(f"token{key}") == "openai_or_anthropic_key"
 
 
