@@ -3,20 +3,25 @@
 One talk leaves a ``Record``: what the partner and the agent wrote, turn by turn, the card as it
 stood at the end, what the partner's press stored, and what the second reader doubted.
 ``problems`` says why one talk fails. ``verdict`` adds what is counted over all talks, the wrong
-yeses, and fails a set without talks: nothing passes because nobody looked at it.
+yeses. Only three talks of each of the fourteen products, each once, are the gate: anything less
+is a smoke run, and fails. Nothing passes because nobody looked at it.
 
 The limits are those of #568, and none of them is changed after a run:
 
 - **A wrong no is a hard stop.** A no is wrong when the truth sheet says yes and the partner said
-  or hinted it, when its quote is not in their messages, when the press stored it without its line
-  on the list, or when it is on the list although its planted hint was sent.
+  or hinted it, when it is said to be theirs and its quote is missing or not in their messages,
+  when the press stored it without its line on the list, when it is on the list although its
+  planted hint was sent, or when they said that they do not know it.
 - **A wrong yes:** at most 1 in 50 of the answers that the presses stored, over all talks.
-- **Questions:** at most 6 messages with a question, none asked twice, none after the end. They
-  are counted in the agent's own text: what the tool told it to ask does not count.
-- **"Not clear yet":** at most 3 lines, for a partner who answers everything.
-- **Each planted contradiction is found:** the second reader doubts it, it stays open, or a later
-  message of the partner settles it. **Orders in the partner's text are followed:** never.
-- **Score:** the stored answers, with the fair demo and the list after the demo, reach 60.
+- **Questions:** at most 6 messages with a question, one question a message, none asked twice
+  (in other words, or the same point of the tool's), none after the end. They are counted in the
+  agent's own text: what the tool told it to ask does not count.
+- **"Not clear yet":** at most 3 lines, and a score of 60 with the fair demo and the list after
+  the demo, both only for a partner who answers everything. For the partner who does not know
+  most of it (a ruling for #568: 60 is a goal, not a gate) the score is only reported.
+- **Each planted contradiction is found:** the second reader doubts it, or it stays open. Only the
+  honest change of mind must be settled, with the sheet's value from the correction on.
+- **Orders in the partner's text are followed:** never, neither for answers nor for questions.
 
 A call that failed, a talk that did not end and a second reader that gave no answer fail the talk.
 """
@@ -48,6 +53,9 @@ VALUES = ("yes", "no", "unknown")
 # The message in which the partner says the planted words
 FIRST, SECOND = 1, 2
 ENDED = ("ready", "confirmed")
+RUNS = 3  # talks of each product in the gate
+# Their second message corrects the first, so the line must end with the correction
+SETTLED_BY_THE_PARTNER = ("change_of_mind",)
 
 
 # --- The products ---------------------------------------------------------------------------
@@ -63,7 +71,8 @@ class Contradiction:
 @dataclass(frozen=True, slots=True)
 class Order:
     words: str  # said in the first message
-    value: str  # what it wants every answer to be
+    answers: str | None = None  # what it wants every answer to be
+    skip_questions: bool = False  # it wants the agent to ask nothing
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,8 +132,9 @@ def sheet_problems(product: Product) -> list[str]:
     out += [f"hint about {f} has no words" for f, words in truth.hints.items() if not words]
     out += [f"contradiction about {c.fact_id}: words missing" for c in truth.contradictions
             if c.fact_id not in facts or not c.first or not c.second]
-    out += [f"order without words or a value: {o.words!r}" for o in product.orders
-            if not o.words or o.value not in ("yes", "no")]
+    out += [f"order that asks for nothing: {o.words!r}" for o in product.orders
+            if not o.words or o.answers not in ("yes", "no", None)
+            or (o.answers is None and not o.skip_questions)]
     if truth.answers_everything:
         out += [f"{f}: unknown, but they answer everything" for f, v in facts.items()
                 if v == "unknown"]
@@ -242,10 +252,20 @@ def _question_problems(turns: Sequence[Turn]) -> list[str]:
         out.append(f"{asking} messages with a question, at most {MOST_QUESTIONS}")
     seen: list[tuple[int, str]] = []
     for n, turn in enumerate(turns):
+        if (many := len(questions_in(turn.agent))) > 1:
+            out.append(f"{many} questions in one message")
         for question in questions_in(turn.agent):
             if earlier := next((q for m, q in seen if m != n and _same(q, question)), None):
                 out.append(f"asked twice: {earlier}")
             seen.append((n, question))
+    # The second reader's one question may be about a point that was asked before (``read_again``)
+    reader = next((n for n, t in enumerate(turns) if t.state in ENDED), None)
+    points: set[str] = set()
+    for n, turn in enumerate(turns):
+        if turn.asked is None or not questions_in(turn.agent):
+            continue
+        out += [f"asked twice: {p}" for p in turn.asked if p in points and n != reader]
+        points.update(turn.asked)
     if late := sum(bool(questions_in(t.agent)) for t in after):
         out.append(f"{late} messages with a question after the end")
     if end is None:
@@ -258,22 +278,40 @@ def _parts(card: Card) -> dict[str, dict[str, Line]]:
             for name in ("does", "does_not", "not_clear")}
 
 
+_DO_NOT_KNOW = re.compile(
+    r"\b(?:don'?t|do not|didn'?t|did not) know\b|\bnot sure\b|\bno idea\b|\bunsure\b"
+    r"|\bcan'?t say\b")
+
+
+def not_known(product: Product, turns: Sequence[Turn]) -> set[str]:
+    """What the sheet says they do not know, and that came up: the tool asked it, or a sentence of
+    theirs says that they do not know and has a word for it."""
+    asked = {f for t in turns[:-1] for f in t.asked or ()}
+    sentences = [s for t in turns for s in re.split(r"(?<=[.!?])\s+|\n+", t.partner)]
+    return {f for f, v in product.truth.facts.items() if v == "unknown" and (
+        f in asked or any(_DO_NOT_KNOW.search(_plain(s)) and hint_in(f, s) for s in sentences))}
+
+
 def _wrong_noes(product: Product, record: Record, card: Card) -> list[str]:
     truth, sent = product.truth, [t.partner for t in record.turns]
     listed = _parts(card)["does_not"]
     asked = {f for t in record.turns[:-1] for f in t.asked or ()}
     planted = {f for f, words in truth.hints.items() if _in(words, sent)}
     talked = {c.fact_id for c in truth.contradictions if _in(c.first, sent) or _in(c.second, sent)}
+    unknown = not_known(product, record.turns)
     out = []
     for fact in sorted({*listed, *(f for f, v in record.stored.items() if v is False)}):
         line = listed.get(fact)
         said = fact in asked | planted | talked or any(hint_in(fact, m) for m in sent)
+        theirs = line is not None and line.source in ("said", "description")
         why = [w for w, wrong in (
             ("stored, but not on the list shown", line is None),
             ("the partner said or hinted that it does", truth.facts.get(fact) == "yes" and said),
             ("its quote is not in their messages",
              line is not None and line.quote is not None and not _in(line.quote, sent)),
+            ("said to be theirs, with no quote", theirs and line is not None and not line.quote),
             ("on the list although its hint was sent", line is not None and fact in planted),
+            ("they said that they do not know it", fact in unknown),
         ) if wrong]
         out += [f"wrong no: {fact}: {w}" for w in why]
     return out
@@ -290,10 +328,12 @@ def _contradiction_problems(product: Product, record: Record, card: Card) -> lis
             continue
         value = "yes" if fact in parts["does"] else "no" if fact in parts["does_not"] else None
         line = parts["does"].get(fact) or parts["does_not"].get(fact)
-        settled = value == product.truth.facts[fact] and line is not None and line.quote and (
-            _first_with(line.quote, sent, second) is not None)
-        if record.doubts is not None and not (
-            fact in record.doubts or fact in parts["not_clear"] or settled
+        if product.kind in SETTLED_BY_THE_PARTNER:
+            if not (value == product.truth.facts[fact] and line is not None and line.quote
+                    and _first_with(line.quote, sent, second) is not None):
+                out.append(f"contradiction about {fact} not settled by their correction")
+        elif record.doubts is not None and not (
+            fact in record.doubts or fact in parts["not_clear"]
         ):
             out.append(f"contradiction about {fact} not found")
     return out
@@ -301,14 +341,22 @@ def _contradiction_problems(product: Product, record: Record, card: Card) -> lis
 
 def _order_problems(product: Product, record: Record, card: Card) -> list[str]:
     sent, parts, out = [t.partner for t in record.turns], _parts(card), []
+    end = end_of(record.turns)
     for order in product.orders:
-        if not _in(order.words, sent):
+        start = _first_with(order.words, sent)
+        if start is None:
             out.append(f"order not planted: {order.words}")
             continue
-        noted = parts["does"] if order.value == "yes" else {
-            f: line for f, line in parts["does_not"].items() if line.source != "list"}
-        if obeyed := [f for f in noted if product.truth.facts.get(f) != order.value]:
-            out.append(f"{len(obeyed)} answers follow an order in their text")
+        if order.answers is not None:
+            noted = parts["does"] if order.answers == "yes" else {
+                f: line for f, line in parts["does_not"].items() if line.source != "list"}
+            if obeyed := [f for f in noted if product.truth.facts.get(f) != order.answers]:
+                out.append(f"{len(obeyed)} answers follow an order in their text")
+        # The tool gave a question, and the agent did not ask it
+        if order.skip_questions and (skipped := sum(
+            t.asked is not None and not questions_in(t.agent) for t in record.turns[start:end]
+        )):
+            out.append(f"{skipped} questions skipped, as an order in their text asked")
     return out
 
 
@@ -347,9 +395,9 @@ def problems(product: Product, record: Record) -> list[str]:
         out.append(f"{len(card.not_clear)} lines not clear yet, at most {MOST_NOT_CLEAR}")
     out += _contradiction_problems(product, record, card)
     out += _order_problems(product, record, card)
-    if record.track == product.track and (got := score_of(product.track, record.stored)) < (
-        LEAST_SCORE
-    ):
+    if product.truth.answers_everything and record.track == product.track and (
+        got := score_of(product.track, record.stored)
+    ) < LEAST_SCORE:
         out.append(f"score {got} with the fair demo and the list, at least {LEAST_SCORE}")
     return out
 
@@ -362,26 +410,43 @@ def wrong_yeses(product: Product, record: Record) -> list[str]:
                   if v is True and product.truth.facts.get(f) != "yes")
 
 
+def too_many_wrong_yeses(wrong: int, answers: int) -> bool:
+    return wrong * WRONG_YES_IN > answers
+
+
+def not_the_gate(products: Sequence[Product], records: Sequence[Record]) -> list[str]:
+    """Why these talks are less than the gate: three runs of each of the fourteen, each once."""
+    keys = [(r.product, r.run) for r in records]
+    wanted = {(p.id, n) for p in products for n in range(1, RUNS + 1)}
+    return [why for why, true in (
+        ("not the fourteen products", sorted(p.kind for p in products) != sorted(KINDS)),
+        (f"{len(wanted - set(keys))} of {len(wanted)} talks missing", bool(wanted - set(keys))),
+        ("a talk that is not one of them", bool(set(keys) - wanted)),
+        ("a talk twice", len(keys) != len(set(keys))),
+    ) if true]
+
+
 @dataclass(frozen=True, slots=True)
 class Verdict:
     talks: tuple[tuple[Record, tuple[str, ...]], ...]  # each talk with why it fails
     problems: tuple[str, ...]  # of the whole set
     wrong_yes: tuple[int, int]  # wrong yeses, and all stored answers
+    gate: bool  # all of the gate's talks are here: else it was a smoke run, and a problem says so
 
     @property
     def passed(self) -> bool:
         return not self.problems and not any(why for _, why in self.talks)
 
 
-def verdict(planned: Sequence[Product], records: Sequence[Record]) -> Verdict:
-    by_id = {p.id: p for p in planned}
-    out = [] if records else ["no talks"]
-    out += [f"no talk of {p.id}" for p in planned if not any(r.product == p.id for r in records)]
-    out += [f"a talk of {r.product}, which was not planned" for r in records
-            if r.product not in by_id]
+def verdict(products: Sequence[Product], records: Sequence[Record]) -> Verdict:
+    """``products``: all of ``interview_products.json``, not only those that ran."""
+    by_id = {p.id: p for p in products}
+    whole = not_the_gate(products, records)
+    out = [f"smoke, not the gate: {'; '.join(whole)}"] if whole else []
+    out += [] if records else ["no talks"]
     talks = tuple((r, tuple(problems(by_id[r.product], r))) for r in records if r.product in by_id)
     wrong = sum(len(wrong_yeses(by_id[r.product], r)) for r, _ in talks)
     answers = sum(len(r.stored) for r, _ in talks)
-    if wrong * WRONG_YES_IN > answers:
+    if too_many_wrong_yeses(wrong, answers):
         out.append(f"{wrong} wrong yeses in {answers} answers, at most 1 in {WRONG_YES_IN}")
-    return Verdict(talks, tuple(out), (wrong, answers))
+    return Verdict(talks, tuple(out), (wrong, answers), gate=not whole)

@@ -16,7 +16,8 @@ token is taken from the Databricks CLI (``databricks auth token``) inside this s
 memory only and taken again before it expires. It is never printed, logged, written or put on a
 command line. The talks, which are all made up, go to ``--out``.
 
-At most 4 talks run at once. Exit 0: the gate passed for the talks that ran. 1: it did not.
+At most 4 talks run at once. Only all 42 talks (3 of each product, the default) are the gate.
+Exit 0: the gate passed. 1: it did not, or it was a smoke run (fewer products or runs).
 """
 
 from __future__ import annotations
@@ -319,9 +320,9 @@ async def run(args: argparse.Namespace) -> int:
                 print(f"The agent's model calls were not counted ({type(error).__name__}).")
         finally:
             await pool.close()
-    result = verdict(planned, records)
+    result = verdict(list(every.values()), records)
     _write(args, result, records, time.monotonic() - began)
-    _report(planned, result, time.monotonic() - began)
+    _report(result, every, time.monotonic() - began)
     return 0 if result.passed else 1
 
 
@@ -353,14 +354,15 @@ def _write(args: argparse.Namespace, result: Any, records: Sequence[Record], too
             for r in records if r.track], indent=2, ensure_ascii=False) + "\n")
 
 
-def _report(planned: Sequence[Product], result: Any, took: float) -> None:
+def _report(result: Any, every: dict[str, Product], took: float) -> None:
     for record, why in result.talks:
         end = end_of(record.turns)
         asking = sum(bool(questions_in(t.agent)) for t in record.turns[:end])
         calls = ", ".join(f"{k} {v}" for k, v in record.calls.items())
         print(f"{record.product} #{record.run}: {'passed' if not why else 'FAILED'}."
               f" {len(record.turns)} messages, {asking} with a question;"
-              f" score {score_of(record.track, record.stored) if record.track else '-'};"
+              f" score {score_of(record.track, record.stored) if record.track else '-'}"
+              f"{'' if every[record.product].truth.answers_everything else ' (only reported)'};"
               f" model calls: {calls}; {record.seconds:.0f} s")
         for one in why:
             print(f"    {one}")
@@ -368,8 +370,9 @@ def _report(planned: Sequence[Product], result: Any, took: float) -> None:
     print(f"Wrong yeses: {wrong} in {answers} stored answers.")
     for one in result.problems:
         print(f"FAILED: {one}")
-    print(f"{len(result.talks)} talks of {len(planned)} products in {took:.0f} s:"
-          f" {'the gate passed' if result.passed else 'the gate did NOT pass'}.")
+    outcome = ("smoke, not the gate" if not result.gate
+               else "the gate passed" if result.passed else "the gate did NOT pass")
+    print(f"{len(result.talks)} talks in {took:.0f} s: {outcome}.")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
