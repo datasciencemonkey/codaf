@@ -773,20 +773,31 @@ def test_only_a_bare_yes_to_its_question_stands_without_the_second_reader(
         assert fact not in drafted.answers or taken_back(replace(other, draft=drafted))
 
 
-@pytest.mark.parametrize(("value", "message", "about"), [
-    ("no", "No.", ("has_users", "runs_unattended")),
-    ("yes", "Yes.", ("uses_sql", "uses_api")),
+CONNECTS = ("uses_sql", "uses_api", "uses_jdbc", "uses_lakebase", "uses_iceberg")
+
+
+@pytest.mark.parametrize(("value", "message", "about", "noted"), [
+    ("yes", "Yes.", CONNECTS, CONNECTS),
+    ("yes", "Yes.", CONNECTS, CONNECTS[:1]),
+    ("no", "No.", ("has_users", "runs_unattended"), ("has_users", "runs_unattended")),
 ])
-def test_a_bare_answer_to_a_question_about_several_things_stands_for_none(
-    value: str, message: str, about: tuple[str, ...]
+def test_a_bare_answer_to_a_question_about_several_things_answers_none(
+    value: str, message: str, about: tuple[str, ...], noted: tuple[str, ...]
 ) -> None:
-    """Which of them it answers only the second reader can tell, from the words around it."""
+    """Which of them it answers nobody can tell. The agent is told to ask about one thing."""
     talk = _talk("Hello.", message, asked=about)
-    draft, _ = take(talk, [Given(f, value, message) for f in about], points=(), turn_id="t1",
-                    at=AT)
-    assert taken_back(replace(talk, draft=draft)) == set(about)
-    one, _ = _take(_talk("Hello.", message, asked=about[:1]), about[0], value, message)
-    assert not taken_back(replace(_talk("Hello.", message, asked=about[:1]), draft=one))
+    draft, refused = take(talk, [Given(f, value, message) for f in noted], points=(),
+                          turn_id="t1", at=AT)
+    assert not draft.answers and [r.code for r in refused] == ["several"] * len(noted)
+    # A question about the one thing it answers
+    one, code = _take(_talk("Hello.", message, asked=about[:1]), about[0], value, message)
+    assert code is None and one.answers[about[0]].value == value
+
+
+def test_without_the_second_reader_a_bare_answer_to_several_things_stands_for_none() -> None:
+    talk = _talk("Hello.", "No.", asked=("has_users", "runs_unattended"))
+    said = {f: Answer("no", "said", "No.", None, None, AT) for f in ("has_users",)}
+    assert taken_back(replace(talk, draft=Draft(answers=said))) == {"has_users"}
 
 
 @pytest.mark.parametrize(("value", "message"), [("yes", "Yes?"), ("no", "No?"), ("yes", "Yes!?")])

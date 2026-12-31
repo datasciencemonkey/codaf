@@ -122,7 +122,7 @@ class Given:
 @dataclass(frozen=True, slots=True)
 class Refused:
     fact_id: str
-    code: Literal["unknown", "not_said", "not_about_this", "only_maybe"]
+    code: Literal["unknown", "not_said", "not_about_this", "only_maybe", "several"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,6 +262,9 @@ def _why_not(
     if found is None or (found.place.source == "demo" and given.value != "yes"):
         return "not_said"
     asked = _asked(fact, found)
+    # A bare yes or no to a question about several things answers none of them
+    if asked and found.place.answers != {fact} and bare_answer(found.place.text):
+        return "several"
     # Each answer is about the thing, or answers the question about it. A choice on the card is
     # changed only by words about the thing: "Yes" can mean anything there. What the demo shows is
     # a yes of the demo's, which the card says, and never changes theirs. It needs words about the
