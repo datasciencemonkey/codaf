@@ -174,8 +174,8 @@ function AddPoint({ file, now, onDone }: { file: ValidationFile | undefined; now
   );
 }
 
-/** What a put back gave a moment without an answer: `yes`, there was a yes before, which the server cannot tell apart from no answer;
- * `maybe`, the page does not know what there was. Only for what is said beside the row: the answer is the server's. */
+/** What a put back gave a moment without an answer: `yes`, the page saw a yes before, which the server cannot tell apart from no answer;
+ * `maybe`, the page does not know for sure what there was. Only for what is said beside the row: the answer is the server's. */
 type CameBack = "yes" | "maybe";
 const CAME_BACK: Readonly<Record<CameBack, string>> = {
   yes: "Your yes did not come back with it. If it is right, say so again.",
@@ -286,11 +286,12 @@ export function DemoPanel() {
   // Left out just now, and what each was: it keeps its place, with the way back
   const [justOut, setJustOut] = useState<Readonly<Record<string, Point["state"]>>>({});
   const [came, setCame] = useState<Readonly<Record<string, CameBack>>>({});
-  // What there was before is known to the page only for one left out just now
+  // The row says so whenever what the app saw comes back without an answer: the page knows what there was before only for one left out
+  // just now, and not for sure even then, as a yes that is still on its way can be a step ahead of the page
   const cameBack = (p: Point, now: Point["state"] | undefined) => {
     const before = justOut[p.point_id];
     setJustOut(({ [p.point_id]: _, ...rest }) => rest);
-    if (now === "proposed" && p.source === "demo" && before !== "proposed") setCame((all) => ({ ...all, [p.point_id]: before === "confirmed" ? "yes" : "maybe" }));
+    if (now === "proposed" && p.source === "demo") setCame((all) => ({ ...all, [p.point_id]: before === "confirmed" ? "yes" : "maybe" }));
   };
   // Where a press sends the focus: found once the page shows it, wherever the row is by then (#567)
   const focusTo = useRef<string | null>(null);

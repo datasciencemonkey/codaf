@@ -2291,6 +2291,9 @@ def _what_the_app_saw(page: Any, shot: Callable[[str], None], seen: _Seen) -> No
     first = demo.get_by_role("listitem").filter(
         has=page.get_by_role("button", name=re.compile("0:06")))
     demo.get_by_role("button", name="Confirm this point").click()
+    # Once the page shows the yes. Pressed before, the page cannot know there was one, and the row
+    # says so in other words (frontend/src/validation/demoPoints.test.tsx)
+    demo.get_by_text("You confirmed 1 point at once.").wait_for()
     first.get_by_role("button", name=re.compile("^That's not right")).click()
     first.get_by_role("button", name=re.compile("^Undo")).click()
     first.get_by_text("Your yes did not come back with it.", exact=False).wait_for()

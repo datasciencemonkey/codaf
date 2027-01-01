@@ -101,6 +101,25 @@ describe("what the app saw", () => {
     void states;
   });
 
+  it("says what did not come back also when it was left out before the page heard of the yes", async () => {
+    const { api } = await open("points", "validations", (v) => v.points.forEach((p) => Object.assign(p, { state: "proposed", read_as: null })));
+    // The yes is saved first and the leave-out after it, as the server takes them; both answers come back in that order, but only
+    // after the partner pressed: so the press was on a moment that the page still showed without an answer
+    const [answerPoints, answerPoint] = [api.validations.answerPoints, api.validations.answerPoint];
+    const held: (() => void)[] = [];
+    const late = <T,>(saved: Promise<T>) => new Promise<T>((done) => held.push(() => done(saved)));
+    api.validations.answerPoints = (of, body) => late(answerPoints(of, body));
+    api.validations.answerPoint = (of, point, body) => late(answerPoint(of, point, body));
+    const first = () => rows()[0];
+    fireEvent.click(await screen.findByRole("button", { name: /^Confirm all/ }));
+    fireEvent.click(within(first()).getByRole("button", { name: /^That's not right/ }));
+    for (const arrive of held.splice(0)) await act(async () => arrive());
+    api.validations.answerPoint = answerPoint;
+    await act(async () => fireEvent.click(within(first()).getByRole("button", { name: /^Undo/ })));
+    expect(first().textContent).toMatch(/If you had said it is right, say so again\.|If it is right, say so again\./);
+    expect(within(first()).getByRole("button", { name: /^That is right/ })).toBeTruthy();
+  });
+
   it("is not put back when it was left out before the app kept its own words", async () => {
     await open("fortyPoints", "validationWaits", (v) => Object.assign(v.points.find((p) => p.point_id === "m2")!, { state: "dismissed", edited: null }));
     const fold = (await screen.findByText("1 left out")).closest("details")!;
