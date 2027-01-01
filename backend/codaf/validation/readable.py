@@ -320,6 +320,18 @@ def _left_out(manifest: Row, names: _Names) -> str:
     )
 
 
+def _not_answered(manifest: Row, names: _Names) -> str:
+    """Seen by the reader alone: it must never read as the partner's word (#567)."""
+    return _section(
+        "Points that the partner did not answer",
+        _list(
+            names.point({**p, "clip_withdrawn": False}) + _words(p["read_as"], READER)
+            + _note("Seen by the app. The partner did not say anything about it.")
+            for p in manifest["points_not_answered"]
+        ),
+    )
+
+
 def _assumed(item: Row, names: _Names) -> str:
     """No answer counts as a yes, so the item may be here for nothing (#455)."""
     asked = ", ".join(names.question(q) for q in item["unanswered"])
@@ -965,10 +977,14 @@ class _Digest:
 
     def left_out(self) -> list[Row]:
         """Where to look for what the partner did not confirm. There are good reasons for that."""
-        points = self.manifest["left_out_points"]
+        return self.seen(self.manifest["left_out_points"],
+                         "that the app's reader saw and the partner did not confirm")
+
+    def seen(self, points: Sequence[Row], what: str) -> list[Row]:
         clips: dict[Any, list[float]] = {}
         for p in points:
-            clips.setdefault(None if p["clip_withdrawn"] else p["file_id"], []).append(p["start_s"])
+            clips.setdefault(
+                None if p.get("clip_withdrawn") else p["file_id"], []).append(p["start_s"])
         places = []
         for file_id, times in clips.items():
             more = f" and {len(times) - SHOWN} more" if len(times) > SHOWN else ""
@@ -979,7 +995,7 @@ class _Digest:
                 *([_p(self.files[file_id])] if file_id in self.files else []),
             ])
         return [_line([
-            _t(f"{len(points)} that the app's reader saw and the partner did not confirm, "),
+            _t(f"{len(points)} {what}, "),
             *_joined(places), _t(". Listed below."),
         ])] if points else []
 
@@ -1111,11 +1127,26 @@ class _DigestOf4(_DigestOf3):
     not_said = "The partner has not said yes to"
 
 
+class _DigestOf5(_DigestOf4):
+    """The partner need not answer what the app saw in the demo (#567), so "did not confirm" would
+    be true of two kinds."""
+
+    def left_out(self) -> list[Row]:
+        return [
+            *self.seen(self.manifest.get("points_not_answered", ()),
+                       "that the app saw and the partner did not say anything about"),
+            *self.seen(self.manifest["left_out_points"],
+                       "that the app saw and the partner left out or withdrew with the clip"),
+        ]
+
+
 def summary(manifest: Row, terms: Terms, layout: int) -> list[Row]:
     """What matters, for the first screen of the page and for the owner before they approve: rows
     with a ``title`` and ``lines``. The texts are plain, not HTML. ``kind`` "said" is what the
     partner wrote or named: it is shown in a box, so that it never reads as the app's words."""
-    of_3 = (_DigestOf4 if layout >= FIRST_WITH_NO_AND_DEMO else _DigestOf3)(manifest, terms)
+    of_3 = (
+        _DigestOf5 if layout >= FIRST_WITH_NOT_ANSWERED
+        else _DigestOf4 if layout >= FIRST_WITH_NO_AND_DEMO else _DigestOf3)(manifest, terms)
     digest = _Digest(manifest, terms) if layout < 3 else of_3
     disputed, on_paper = digest.disputed(), digest.on_paper()
     if layout >= FIRST_WITH_NO_AND_DEMO and on_paper == [_NONE]:
@@ -1262,6 +1293,9 @@ def _short_evidence_page(
         "Confirmed points of a demo": _points(manifest, names) if manifest["points"] else None,
         "Points that were left out": _left_out(manifest, names)
         if manifest["left_out_points"] else None,
+        # Only from layout 5 on, and only when there are any
+        **({"Points not answered": _not_answered(manifest, names)}
+           if manifest.get("points_not_answered") else {}),
         "Evidence for an item": _where(manifest, names)
         if any(e["observation"] != "not_found" for i in manifest["items"] for e in i["evidence"])
         else None,
@@ -1362,16 +1396,25 @@ def _layout_4(manifest: Row, terms: Terms) -> dict[str, str]:
     return _layout_3(manifest, terms, 4)
 
 
+def _layout_5(manifest: Row, terms: Terms) -> dict[str, str]:
+    """The fourth, with what the app saw in the demo and the partner did not answer (#567). Only a
+    manifest for this layout has it (``points_not_answered``)."""
+    return _layout_3(manifest, terms, 5)
+
+
 LAYOUTS: Final[dict[int, Callable[[Row, Terms], dict[str, str]]]] = {
     1: _layout_1,  # its first page has no summary; only for what was approved with it
     2: _layout_2,  # the same: both were deployed, so neither is ever changed
     3: _layout_3,
     4: _layout_4,
+    5: _layout_5,
 }
 # The first with the partner's word in the score, so its manifest has the whole of it
 FIRST_WITH_WORD: Final = 3
 # The first with a No that the demo seems to speak against, so only from here on ``facts`` says it
 FIRST_WITH_NO_AND_DEMO: Final = 4
+# The first with the points that the partner did not answer, so only from here on it has them
+FIRST_WITH_NOT_ANSWERED: Final = 5
 LAYOUT: Final = max(LAYOUTS)
 
 

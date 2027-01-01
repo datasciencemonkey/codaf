@@ -27,7 +27,7 @@ Code: `no_longer_counts` in `backend/codaf/validation/compared.py`, `_earlier_co
   - A code bundle goes by its bytes (`_CODE_OF`), and what a check before said about it is not asked again.
   - A demo gets its moments back too, with what the partner said to each. An answer stays about the moments it was given
     with (`_taken_over`): the same set confirmed again asks nobody, another set is compared again. If they have to be read again,
-    `moments_to_come` holds the answer until they are confirmed: the first moments are no new question, a later change is.
+    `moments_to_come` holds the answer until the clip is read (#567): the first moments are no new question, a later change is.
   - Open: the confirmed moments of a removed clip are words for every clip in later checks. So going to another partner
     type and back asks again about the clips that are here, as after any change of words.
   - A yearly check looks back no further than its own start.

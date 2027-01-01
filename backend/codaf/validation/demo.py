@@ -276,7 +276,8 @@ async def propose_track(
 
 
 def _as_given(points: list[dict[str, Any]], duration_s: float = math.inf) -> str:
-    """Confirmed moments, with their times in the form the model has to answer in.
+    """The moments that count, answered or not (#567), with their times in the form the model has
+    to answer in.
 
     The owner can type any time. One after ``duration_s`` cannot be in this video, and would invite
     a wrong answer, so only its words are given. Without a token that the reader copied from the

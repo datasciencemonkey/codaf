@@ -214,7 +214,8 @@ class _Handlers:
         if now.validation["track"] is not None:
             return
         track, reason = await demo.propose_track(
-            compared.confirmed_moments(now), now.validation["expectations"] or "", **self._as(token)
+            compared.moments_that_count(now), now.validation["expectations"] or "",
+            **self._as(token),
         )
         await store(_propose_track, work, track, clip(reason))
 
@@ -234,7 +235,7 @@ class _Handlers:
             if is_clip:
                 answer = await demo.match(
                     content, checked.duration_s or 0.0, item, expectations,
-                    compared.confirmed_moments(now, file["file_id"]),
+                    compared.moments_that_count(now, file["file_id"]),
                     media_type=checked.media_type, has_sound=checked.has_sound, **self._as(token),
                 )
             else:

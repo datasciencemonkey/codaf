@@ -5769,6 +5769,97 @@
         }
       }
     },
+    "/api/validations/{validation_id}/points/{point_id}/back": {
+      "post": {
+        "tags": [
+          "validations"
+        ],
+        "parameters": [
+          {
+            "name": "validation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,128}$",
+              "title": "Validation Id"
+            }
+          },
+          {
+            "name": "point_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,128}$",
+              "title": "Point Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationView"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
     "/api/validations/{validation_id}/source": {
       "put": {
         "tags": [
@@ -10945,6 +11036,21 @@
             "title": "Left Out Points",
             "description": "Null: a package from before it said so"
           },
+          "points_not_answered": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PackageNotAnsweredPointView"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Points Not Answered",
+            "description": "Seen by the app, and the partner did not say anything about them. Null: there are none, or a package from before it said so"
+          },
           "questions": {
             "anyOf": [
               {
@@ -11038,6 +11144,7 @@
           "earlier_contradictions",
           "points",
           "left_out_points",
+          "points_not_answered",
           "questions",
           "not_real",
           "facts",
@@ -11074,6 +11181,39 @@
           "end_s"
         ],
         "title": "PackageMomentView"
+      },
+      "PackageNotAnsweredPointView": {
+        "properties": {
+          "read_as": {
+            "type": "string",
+            "title": "Read As",
+            "description": "Untrusted: what the reader wrote"
+          },
+          "file_id": {
+            "type": "string",
+            "title": "File Id"
+          },
+          "start_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start S"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "read_as",
+          "file_id",
+          "start_s"
+        ],
+        "title": "PackageNotAnsweredPointView",
+        "description": "What the reader saw in a demo of this package, and the partner said nothing about. It stops\nnothing, and is never the partner's word."
       },
       "PackageNotRealView": {
         "properties": {

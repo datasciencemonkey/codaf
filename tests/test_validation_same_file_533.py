@@ -346,13 +346,14 @@ async def test_no_answer_is_no_first_answer(world: Fickle, how: str) -> None:
 
 
 @pytest.mark.parametrize("new_check", [False, True])
-async def test_moments_that_nobody_answered_are_asked_about_again(
+async def test_moments_that_nobody_answered_come_back_without_an_answer(
     world: Fickle, new_check: bool
 ) -> None:
     world.points = 2
     fid = await world.upload("demo", "bad")
     await world.settle()
     first, _ = (await world.case.now()).points
+    calls = world.calls
     await record.update_point(
         world.case.db, world.case.vid, first["point_id"], state="confirmed", owner=OWNER)
     await world.remove(fid)
@@ -361,7 +362,7 @@ async def test_moments_that_nobody_answered_are_asked_about_again(
     again = await world.upload("demo", "bad", "b")
     await world.settle()
     now = await world.case.now()
-    assert (world.reads, world.calls) == (1, 0)  # it is compared once both are answered
+    assert (world.reads, world.calls) == (1, calls) and calls  # and nothing is compared twice
     assert not any(p["never_answered"] for p in now.points)
     assert sorted((p["state"], record.clip_of(p) == again) for p in now.points) == [
         ("confirmed", True), ("proposed", True)]
@@ -388,8 +389,9 @@ async def test_a_clip_that_goes_back_to_another_file_waits_for_no_moments(world:
     await world.remove(await world.give("clip"))
     fid = await world.upload("demo", "bad", "b")
     await world.settle()
-    assert all(o["evidence"]["moments_to_come"] for o in (await case.now()).observations
-               if o["subject"] == fid)
+    # They came once it was read, and nobody had to answer them (#567)
+    assert not any("moments_to_come" in o["evidence"] for o in (await case.now()).observations
+                   if o["subject"] == fid)
     await world.remove(fid)
     fid = await world.give("clip", name="c")
     assert not any("moments_to_come" in o["evidence"] for o in (await case.now()).observations
