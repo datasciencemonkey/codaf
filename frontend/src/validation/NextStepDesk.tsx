@@ -8,7 +8,7 @@ import { usePage } from "./page";
 import { Go, Mark, Outcome } from "./parts";
 import { PackageDesk } from "./PackageDesk";
 import { WhatToRecord } from "./PlanView";
-import { PointReview } from "./Points";
+import { SeenNote } from "./Points";
 import { UploadBox } from "./UploadBox";
 import { AskAdmin, ComparisonBar } from "./Waits";
 import { atAbout, comparisonPaused, SIGNED_OUT, stepRetriesAt, waitsOf } from "./waits";
@@ -70,6 +70,7 @@ export function NextStepDesk({ full, onFull, onShowMore, onCard }: { full: boole
       </h3>
       <p className="fp-visually-hidden" role="status">{said}</p>
       {refused && <p className="fp-val-error">{refused}</p>}
+      <SeenNote />
       {/* Approving and sending are about one package: what was on screen stays there between them */}
       <Task key={packing ? `package:${view.cycle_number}` : key} step={step} full={full} onFull={onFull} onShowMore={onShowMore} onCard={onCard} sent={sent} onSent={setOut} onLate={(error) => setLate({ check: view.cycle_number, error })} />
       {late?.check === view.cycle_number && <Outcome error={late.error} />}
@@ -149,8 +150,6 @@ function Task({ step, full, onFull, onShowMore, onCard, sent, onSent, onLate }: 
         );
       }
       return <Waiting />;
-    case "confirm_points":
-      return <PointReview />;
     case "check_again":
       return (
         <AskAndCheck />
@@ -166,6 +165,6 @@ function Task({ step, full, onFull, onShowMore, onCard, sent, onSent, onLate }: 
     case "wait_for_databricks":
       return <HandOver sha256={view.package_sha256} />;
     default:
-      return null; // the contract still names steps about single items, and no server has them any more (#567)
+      return null; // the contract still names steps about single items and moments, and no server has them any more (#567)
   }
 }

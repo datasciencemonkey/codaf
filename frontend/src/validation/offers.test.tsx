@@ -30,7 +30,6 @@ function offered() {
   // Only the package of the newest check can be downloaded (#515)
   expect(pressable("Download the package"), text).toBe(/^(Your package was put in your outbox|You said that you told Databricks)/.test(text));
   if (/^Your package was put in your outbox/.test(text)) expect(pressable("I told them"), text).toBe(true);
-  if (/^Confirm what the demo shows/.test(text)) expect(pressable("Yes, that is right"), text).toBe(true);
   if (/Reload the page/.test(text)) expect(pressable("Reload the page"), text).toBe(true);
 }
 

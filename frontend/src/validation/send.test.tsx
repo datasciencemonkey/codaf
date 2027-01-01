@@ -283,7 +283,7 @@ describe("reading and sending the package", () => {
 
     // The app knows a new kind of token, and hides it in its own words (#510)
     review.approved = null;
-    review.ended = { app_version: "0.0.9", outbox_changed: false, changes: [{ field: "points", by_update: true, hides_secret: true }] };
+    review.ended = { app_version: "0.0.9", outbox_changed: false, changes: [{ field: "points", by_update: true, hides_secret: true }, { field: "points_not_answered", by_update: true, hides_secret: true }] };
     open(api, "review");
     expect(await said()).toContain("The app now hides what looks like a password or a token in the words it had written itself, under What your demo shows. You changed nothing there.");
     expect(await said()).not.toMatch(/An update of the app changed|Not as you approved/);

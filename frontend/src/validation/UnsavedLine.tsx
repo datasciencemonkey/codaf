@@ -20,7 +20,7 @@ function aboutOf(left: Left, view: ValidationView): { what: string; open: boolea
     case "pasted":
       return { what: "a question from Databricks", open: view.last_sent_check !== null };
     default:
-      return { what: "a moment of your demo", open: false }; // the step asks about it again by itself
+      return { what: "a moment of your demo", open: place?.kind === "moment" && view.points.some((p) => p.point_id === place.point && p.state !== "dismissed" && !p.clip_withdrawn) };
   }
 }
 

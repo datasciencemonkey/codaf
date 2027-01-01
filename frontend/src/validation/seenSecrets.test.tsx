@@ -36,7 +36,7 @@ describe("a token in a file, before there is a package to approve", () => {
   it("is told in the step and beside its own file, with the place and what to do", async () => {
     open("points", place(), place({ start_s: 80, kinds: ["labelled_password"], looks_like: "a password" }), place({ start_s: 90, not_real: true }));
     expect((await row()).textContent).toContain(`This file seems to show a Databricks token at 1:12, and a password or a token in 1 more place. ${IF_REAL}`);
-    expect(screen.getByRole("heading", { level: 3, name: /^One of your files seems to show a password or a token\. .* Confirm what the demo shows/ })).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 3, name: /^One of your files seems to show a password or a token\. .* Confirm the partner type/ })).toBeTruthy();
     expect(screen.getByText("architecture.png", { selector: ".fp-val-file-name" }).closest("li")!.textContent).not.toContain("seems to show");
   });
 

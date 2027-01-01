@@ -2238,6 +2238,69 @@ def _a_refused_file_is_named_in_the_step(
     why.wait_for()
 
 
+def _what_the_app_saw(page: Any, shot: Callable[[str], None], seen: _Seen) -> None:
+    """Three moments: a yes to all and back, by keyboard (#532), one left out and back, also after
+    a failed try, one left out, and one in other words. The first is left without an answer
+    (#567)."""
+    demo = page.get_by_role("region", name="Your demo", exact=True)
+    demo.get_by_text("You do not have to do anything here.").wait_for()
+    shot("seen")
+    demo.get_by_role("button", name=re.compile("^Play the demo at 0:06")).click()
+    page.wait_for_function(
+        "() => { const v = document.querySelector('video');"
+        " return v && v.readyState >= 2 && v.duration === 60 && v.currentTime >= 6 }"
+    )
+    demo.get_by_role("button", name="Confirm all 3 points").press("Enter")
+    demo.get_by_text("You confirmed 3 points at once.").wait_for()
+    shot("confirmed-at-once")
+    demo.get_by_role("button", name="Take that back").press("Enter")
+    demo.get_by_role("button", name="Confirm all 3 points").wait_for()
+    row = demo.get_by_role("listitem").filter(
+        has=page.get_by_role("button", name=re.compile("0:44")))
+    row.get_by_role("button", name=re.compile("^That's not right")).press("Enter")
+    row.get_by_text("You left this out.").wait_for()
+    # The focus moves to Undo once the row shows it, a moment after the text
+    page.wait_for_function("() => document.activeElement?.dataset.do === 'undo'")
+    shot("left-out")
+    # Going back that does not reach the server leaves it left out, with Undo to try again
+    page.route(re.compile(r"/points/[^/?]+/back$"), lambda route: route.abort(), times=1)
+    page.keyboard.press("Enter")
+    row.get_by_role("alert").wait_for()
+    told = row.inner_text()
+    assert "You left this out." in told and "You confirmed this." not in told, told
+    shot("undo-failed")
+    row.get_by_role("button", name=re.compile("^Undo")).click()
+    row.get_by_text("You left this out.").wait_for(state="detached")
+    assert "You confirmed this." not in row.inner_text()  # no answer again, never a yes
+    seen.console[:] = [c for c in seen.console if c != "Failed to load resource: net::ERR_FAILED"]
+    row.get_by_role("button", name=re.compile("^That's not right")).click()
+    demo.get_by_role("button", name=re.compile("^Change the words: Lists all tables")).click()
+    demo.get_by_role("textbox", name="What it really does here").fill("Lists my tables")
+    shot("other-words")
+    demo.get_by_role("button", name="Save", exact=True).click()
+    demo.get_by_role("button", name="Confirm this point").wait_for()
+    # Left out and back, the partner's own words come back as theirs (#567)
+    words = demo.get_by_role("listitem").filter(
+        has=page.get_by_role("button", name=re.compile("0:21")))
+    words.get_by_role("button", name=re.compile("^That's not right")).click()
+    words.get_by_role("button", name=re.compile("^Undo")).click()
+    words.get_by_role("button", name=re.compile("^That's not right")).wait_for()
+    told = words.inner_text()
+    assert "Lists my tables" in told and "without an answer" not in told, told
+    # A plain yes cannot come back as one: the row says so and offers it, and it stays unanswered
+    first = demo.get_by_role("listitem").filter(
+        has=page.get_by_role("button", name=re.compile("0:06")))
+    demo.get_by_role("button", name="Confirm this point").click()
+    # Once the page shows the yes. Pressed before, the page cannot know there was one, and the row
+    # says so in other words (frontend/src/validation/demoPoints.test.tsx)
+    demo.get_by_text("You confirmed 1 point at once.").wait_for()
+    first.get_by_role("button", name=re.compile("^That's not right")).click()
+    first.get_by_role("button", name=re.compile("^Undo")).click()
+    first.get_by_text("Your yes did not come back with it.", exact=False).wait_for()
+    first.get_by_role("button", name=re.compile("^That is right")).wait_for()
+    shot("yes-not-back")
+
+
 def _one_clip_too_many(page: Any, shot: Callable[[str], None]) -> None:
     """The first clip took one minute of fifteen (#447), so one of 14:01 is refused and says why."""
     page.get_by_role("button", name="Add a clip").click()
@@ -2917,45 +2980,10 @@ def _check_validation_screens_379(
             )
             _step("Your demo is being read.")  # both files passed their real check
             readers.read.set()
-            asks = page.get_by_role("heading", name="Confirm what the demo shows, or correct it.")
-            of_type = "Confirm the partner type. It decides which checklist applies."
-            asks.or_(page.get_by_role("heading", name=of_type, level=3)).wait_for()
-            if asks.count():
-                _step("Confirm what the demo shows, or correct it.")
-                # The page plays the uploaded clip back, at the moment it asks about
-                page.wait_for_function(
-                    "() => { const v = document.querySelector('video');"
-                    " return v && v.readyState >= 2 && v.duration === 60 && v.currentTime === 6 }"
-                )
-                _shot("points")
-                _one_clip_too_many(page, _shot)
-                # All at once and back, by keyboard: none of them is answered after that (#532)
-                page.get_by_role("button", name="Confirm the rest: 3 points").press("Enter")
-                _step("Confirm the partner type. It decides which checklist applies.")
-                page.get_by_text("You confirmed 3 points at once.").wait_for()
-                _shot("confirmed-at-once")
-                page.get_by_role("button", name="Take that back").press("Enter")
-                _step("Confirm what the demo shows, or correct it.")
-                page.get_by_text("1 of 3, at 0:06").wait_for()
-                page.get_by_role("button", name="Yes, that is right").click()
-                page.get_by_text("2 of 3, at 0:21").wait_for()
-                page.get_by_role("button", name="Change the words").click()
-                page.get_by_role("textbox", name="What it really does here").fill("Lists my tables")
-                page.get_by_role("button", name="Save and confirm").click()
-                page.get_by_text("3 of 3, at 0:44").wait_for()
-                page.get_by_role("button", name="No, leave it out").click()
-            else:
-                # The server compares at once and asks nothing (#567). Until the page has a place
-                # for the moments again, their answers go in as the page would send them
-                _one_clip_too_many(page, _shot)
-                with psycopg.connect(pg_dsn) as db:
-                    ids = [i for i, in db.execute(
-                        "SELECT point_id FROM codaf.validation_points ORDER BY start_s")]
-                for point, answer in zip(ids, (
-                    {"state": "confirmed"}, {"state": "confirmed", "title": "Lists my tables"},
-                    {"state": "dismissed"}), strict=True):
-                    _send(page, f"/points/{point}", answer)
-            _step(of_type)
+            # It is compared at once, and what the app saw is listed and asks for nothing (#567)
+            _step("Confirm the partner type. It decides which checklist applies.")
+            _what_the_app_saw(page, _shot, seen)
+            _one_clip_too_many(page, _shot)
             page.get_by_role("textbox", name=_IN_OWN_WORDS).wait_for()
             _shot("card-type")
             _send(page, "/track", {"track": "connected_isv"})
@@ -3011,7 +3039,7 @@ def _check_validation_screens_379(
                 ]
                 assert db.execute(
                     "SELECT state FROM codaf.validation_points ORDER BY start_s"
-                ).fetchall() == [("confirmed",), ("confirmed",), ("dismissed",)]
+                ).fetchall() == [("proposed",), ("confirmed",), ("dismissed",)]
                 facts = db.execute("SELECT value, reason FROM codaf.validation_facts").fetchall()
                 assert facts == [(False, "Our product does not do this.")]
             _clear_what_speaks_against_an_item(page, pg_dsn, _shot)
@@ -3076,10 +3104,11 @@ def _check_validation_screens_379(
             assert "An architecture diagram" in before.inner_text()
             # Each point as what it is: kept, reworded with both texts, or left out (#442)
             points = page.locator("[data-part=points]")
-            assert "1 reworded, 1 left out" in points.locator("summary").inner_text()
+            assert "1 left out, 1 not answered" in points.locator("summary").inner_text()
             points.locator("summary").click()
             told = points.inner_text()
-            assert "2 points, 1 reworded, 1 left out" in told
+            assert "1 point, 1 reworded, 1 left out, 1 not answered" in told
+            assert "The partner did not say anything about it." in told
             for text in ("Lists my tables", "Lists all tables", "Runs a SQL query <img", "At 0:44"):
                 assert text in told
             # An item that applies only because its question was not answered says so (#455)
@@ -3186,6 +3215,34 @@ def _check_validation_screens_379(
             page.locator("main iframe").wait_for(state="detached")
             hold.scroll_into_view_if_needed()
             _shot("approved")
+            # What an answer about the demo would do to that approval is said before it (#567)
+            page.get_by_role("button", name=re.compile("^Show")).click()
+            page.get_by_text("Any change here ends your approval").wait_for()
+            _shot("seen-approved")
+            # A moment left out now ends the approval and the page goes to the step. Put back, it
+            # has no answer again, never a yes that the partner did not give, and the package is
+            # the approved one again (#567)
+            demo = page.get_by_role("region", name="Your demo", exact=True)
+            at_6 = page.get_by_role("button", name=re.compile("^Play the demo at 0:06"))
+            demo.get_by_role("listitem").filter(has=at_6).get_by_role(
+                "button", name=re.compile("^That's not right")).click()
+            _step("Read exactly what will be sent, then approve it.")
+            page.wait_for_function("() => document.activeElement?.id === 'val-next'")
+            _shot("approval-ended")
+            stage = r"\s*(done|in progress|to come)$"
+            page.get_by_role("button", name=re.compile("^Show" + stage)).click()
+            fold = demo.locator("details", has=page.locator("summary", has_text="left out"))
+            fold.locator("summary").click()
+            fold.get_by_role("listitem").filter(has=at_6).get_by_role(
+                "button", name=re.compile("^Put back")).click()
+            _step("Send the package you approved.")
+            page.wait_for_function("() => document.activeElement?.id === 'val-next'")
+            _shot("approved-again")
+            with psycopg.connect(pg_dsn) as db:
+                assert db.execute(
+                    "SELECT state FROM codaf.validation_points ORDER BY start_s"
+                ).fetchall() == [("proposed",), ("confirmed",), ("dismissed",)]
+            page.get_by_role("button", name="Send in progress").click()
             assert files_api.within("/Volumes/main/partyfact/partyfact_outbox") == {}
             hold.hover()
             page.mouse.down()
@@ -3255,8 +3312,11 @@ def _check_validation_screens_379(
                 (no,) = [f for f in manifest["facts"] if f["id"] == "has_users"]
                 assert (no["value"], no["reason"]) == (False, "Only a service signs in.")
                 assert [(p["edited"], p["read_as"]) for p in manifest["points"]] == [
-                    (False, None), (True, "Lists all tables"),
+                    (True, "Lists all tables"),
                 ]
+                # Nobody answered the first moment: seen by the app, never the partner's word (#567)
+                (silent,) = manifest["points_not_answered"]
+                assert silent["start_s"] == 6
                 (left_out,) = manifest["left_out_points"]
                 assert (left_out["read_as"][:16], left_out["start_s"]) == ("Runs a SQL query", 44)
                 assert [

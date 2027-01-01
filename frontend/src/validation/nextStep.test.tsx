@@ -128,8 +128,8 @@ describe("something that is not saved, when the check moves on by itself", () =>
     await heading("Your evidence is being compared with the checklist.");
     expect(stage()).toBe("Review");
     await movesOn(() => (v.work = []));
-    await movesOn(() => (v.points = v.points.map((p, i) => (i === 0 ? { ...p, state: "proposed" } : p))));
-    await heading("Confirm what the demo shows, or correct it.");
+    await movesOn(() => (v.files = v.files.filter((f) => f.kind !== "diagram")));
+    await heading("Upload an architecture diagram of the integration.");
     expect(words.isConnected && words.value).toBe("See page 3.");
     await press("Save what you said");
     await waitFor(() => expect(stage()).toBe("Show"));
@@ -304,7 +304,7 @@ describe("something that is not saved, when the check moves on by itself", () =>
 
   it("keeps other words for a moment while another clip is being read", async () => {
     const { v } = open("points", "validations");
-    await click(await screen.findByRole("button", { name: "Change the words" }));
+    await click(await screen.findByRole("button", { name: /^Change the words: Lists the catalogs/ }));
     type(screen.getByLabelText("What it really does here"), "Lists only some.");
     const clip = { work_id: "w", kind: "read_demo", state: "running", waiting_for: null, file_id: "demo1", error_code: null, needs: null, failed_items: null, tries_again_at: null, updated_at: "2026-12-27T15:00:00Z" } as const;
     await movesOn(() => void v.work.push({ ...clip }));

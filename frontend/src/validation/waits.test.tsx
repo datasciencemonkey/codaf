@@ -27,7 +27,7 @@ const view = (id: string, change?: (v: ReturnType<typeof world>) => void) => {
 const desk = () => document.querySelector<HTMLElement>(".fp-val-desk")!;
 const showList = async () => void fireEvent.click(await screen.findByRole("button", { name: "See the full checklist" }));
 /** Something to do before the package, while the rest goes on behind it. */
-const toConfirm = (v: ReturnType<typeof world>) => void (v.points = v.points.map((p, i) => (i === 0 ? { ...p, state: "proposed" } : p)));
+const toUpload = (v: ReturnType<typeof world>) => void (v.files = v.files.filter((f) => f.kind !== "diagram"));
 const panel = () => screen.queryByRole("region", { name: "Your checks" });
 const times = (words: RegExp) => (document.querySelector(".fp-val-page")!.textContent!.match(words) ?? []).length;
 
@@ -61,7 +61,7 @@ describe("the comparison", () => {
   });
 
   it("is beside the checklist when the step is another one", async () => {
-    await open("behind", toConfirm);
+    await open("behind", toUpload);
     expect(panel()).toBeNull();
     await showList();
     expect(within(desk()).queryByRole("progressbar")).toBeNull();
@@ -183,7 +183,7 @@ describe("a pause", () => {
   });
 
   it("says that the comparison beside another step is paused", async () => {
-    await open("behind", (v) => (toConfirm(v), v.work = [{ ...view("paused").work[0], kind: "log_check", file_id: null, error_code: "no_running_warehouse" }]));
+    await open("behind", (v) => (toUpload(v), v.work = [{ ...view("paused").work[0], kind: "log_check", file_id: null, error_code: "no_running_warehouse" }]));
     await showList();
     expect(within(panel()!).getByText(/^Comparing your evidence with the checklist is paused\. 12 of 40 items done\.$/)).toBeTruthy();
     expect(within(panel()!).getByRole("progressbar", { name: "Comparing your evidence, paused" })).toBeTruthy();

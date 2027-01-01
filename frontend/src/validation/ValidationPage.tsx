@@ -9,7 +9,7 @@ import { Copy, Outcome, Panel, StageTrack } from "./parts";
 import { SentPanel } from "./PackageDesk";
 import { RecordMore, scriptInStep } from "./PlanView";
 import { Stops } from "./PackageContents";
-import { DemoPanel, TakeBack } from "./Points";
+import { DemoPanel } from "./Points";
 import { ReviewedAgainst } from "./ReviewedAgainst";
 import { focusIsFree, goToStep, mayMove, useStepCard } from "./StepCard";
 import { ChecksPanel } from "./Waits";
@@ -149,6 +149,7 @@ function Body() {
   const goTo = (l: Left) => {
     const { place } = l;
     if (place?.kind === "describe") show("describe");
+    else if (place?.kind === "moment") show("show");
     else if (place?.kind === "pasted" && view.sent_at !== null) show("send"); // its form is open there
     else setFull(true);
     setTo(l);
@@ -198,14 +199,11 @@ function Body() {
       <Alerts />
       <StageTrack stage={stage} shown={shown} sent={view.sent_at !== null} onShow={(stage) => show(stage)} />
       <UnsavedLine left={left} onGo={goTo} />
-      {!packing && <TakeBack />}
       <NextStepDesk full={full} onFull={toFull} onShowMore={showMore} onCard={toCard} />
-      {packing && <TakeBack />}
       {shown === "describe" && step !== "describe_expectations" && step !== "confirm_track" && <DescribePanel opened={opened} onAccepted={accepted} />}
       {shown === "show" && (
         <>
-          {/* While points are confirmed, the demo plays in the step above */}
-          <DemoPanel player={step !== "confirm_points"} />
+          <DemoPanel />
           <ChecksPanel part="show" />
           {step !== "upload_demo" && <RecordMore full={full} onFull={toFull} onCard={toCard} />}
           <FilesPanel />

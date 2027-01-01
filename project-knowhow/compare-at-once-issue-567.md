@@ -29,3 +29,8 @@ in `record.py`, layout 5 in `readable.py`. Tests: `tests/test_validation_compare
   short at the review.
 - **Not solved:** confirming the type while a demo is still being read compares that demo without its moments, and once
   more when they are there. That was so before.
+- **On the page** (`DemoPanel` in `frontend/src/validation/Points.tsx`) the moments are a list that asks for nothing. More than four are folded to
+  three and those with a token. "Confirm all" is there only while all are in sight, because nobody can say yes to what is folded away.
+- **`effectOf` says what a change does before the press.** "Any change ends your approval" is true for a yes too, "is compared again" only for
+  other words and for one left out. So they are different sentences.
+- **"Undo" is two calls**: a yes, and that yes taken back. The server has no way from "left out" to "no answer". "Put back" later is only the yes, and says so.
