@@ -8,6 +8,9 @@ somebody else's is. The owner's scope test of ``test_validation_record_w2.py`` h
 from __future__ import annotations
 
 import ast
+import asyncio
+import json
+import logging
 import re
 from pathlib import Path
 
@@ -17,9 +20,39 @@ import pytest
 from codaf.db import migrations
 from codaf.db.migrations import VERSIONED_MIGRATIONS, run_migrations
 from codaf.validation import record, runner
-from test_validation_record_w2 import OUTBOX, OWNER, SHA, _insert, _new
+from codaf.validation.runner import Store, Work, WorkEnded
+from test_validation_record_w2 import OUTBOX, OWNER, SHA, _insert, _new, _refused, _upload
+from test_validation_runner_w9 import Rig, answer, rig  # noqa: F401 - rig is a fixture
 
 BACKEND = Path(__file__).resolve().parent.parent / "backend" / "codaf"
+# What a delete changes, and nothing else: the two columns, the date, and the work that stops
+CHANGED = {
+    "validations": {"deleted_at", "deleted_by", "next_check_at"},
+    "validation_work": {"state", "waiting_for", "due_at", "leader_epoch", "updated_at"},
+}
+
+
+async def _tables(
+    conn: psycopg.AsyncConnection, leave_out: dict[str, set[str]] | None = None
+) -> dict[str, list[str]]:
+    """Every row of every table, without the columns ``leave_out`` names for its table."""
+    cur = await conn.execute(
+        "SELECT table_name FROM information_schema.tables"
+        " WHERE table_schema = 'codaf' AND table_type = 'BASE TABLE' ORDER BY 1"
+    )
+    found = {}
+    for (table,) in await cur.fetchall():
+        rows = await (
+            await conn.execute(f'SELECT to_jsonb(t) FROM codaf."{table}" t')  # noqa: S608
+        ).fetchall()
+        skip = (leave_out or {}).get(table, set())
+        found[table] = sorted(
+            json.dumps({k: v for k, v in row.items() if k not in skip}, sort_keys=True)
+            for (row,) in rows
+        )
+    return found
+
+
 async def _sent(conn: psycopg.AsyncConnection, vid: str, package_id: str = "sent1") -> str:
     """Its first check sent, as ``package.send`` leaves it. Returns that check."""
     cycle = await record.confirm_track(conn, vid, "connected_isv", owner=OWNER)
@@ -30,6 +63,16 @@ async def _sent(conn: psycopg.AsyncConnection, vid: str, package_id: str = "sent
     )
     assert await record.mark_sent(conn, cycle, owner=OWNER)
     return cycle
+
+
+async def _deleted(vid: str, conn: psycopg.AsyncConnection) -> bool:
+    """Whether it is still in the table, and off the view."""
+    cur = await conn.execute(
+        "SELECT deleted_at IS NOT NULL, (SELECT count(*) FROM codaf.live_validations"
+        " WHERE validation_id = %s) FROM codaf.validations WHERE validation_id = %s", (vid, vid))
+    row = await cur.fetchone()
+    assert row is not None, "the row itself was removed"
+    return bool(row[0]) and row[1] == 0
 
 
 # --- Migration 221 and the view ------------------------------------------------------------------
@@ -142,3 +185,209 @@ async def test_a_lapse_locks_its_validation_through_the_view(
                     " FOR NO KEY UPDATE NOWAIT", (vid,))
     cur = await db_conn.execute("SELECT kind FROM codaf.validation_alerts")
     assert await cur.fetchall() == [("lapsed",)]
+
+
+# --- What a delete does ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "then", ["nothing", "a new check", "the yearly check", "a question from Databricks"])
+async def test_a_sent_validation_cannot_be_deleted(
+    db_conn: psycopg.AsyncConnection, then: str
+) -> None:
+    vid = await _new(db_conn)
+    await _sent(db_conn, vid)
+    if then == "a new check":
+        await record.open_resubmit(db_conn, vid, owner=OWNER)
+    elif then == "the yearly check":
+        await db_conn.execute("UPDATE codaf.validations SET next_check_at = NOW()")
+        assert await record.open_renewal(db_conn, vid)
+    elif then == "a question from Databricks":
+        await record.add_questions(db_conn, vid, [{"words": "Why?"}], owner=OWNER)
+    before = await _tables(db_conn)
+    await _refused("validation_sent", record.delete_validation(db_conn, vid, owner=OWNER))
+    assert await _tables(db_conn) == before
+
+
+async def test_a_package_maybe_in_the_outbox_holds_it(db_conn: psycopg.AsyncConnection) -> None:
+    vid = await _new(db_conn)
+    cycle = await record.confirm_track(db_conn, vid, "connected_isv", owner=OWNER)
+    left = f"{OUTBOX}/p1.zip"  # a send that did not finish, or may still be writing
+    await _insert(
+        db_conn, "validation_packages", package_id="p1", cycle_id=cycle, state="approved",
+        manifest="{}", manifest_sha256=SHA, approved_at="2026-12-01", written_at="2026-12-01",
+        outbox_path=left, zip_sha256=SHA,
+    )
+    before = await _tables(db_conn)
+    await _refused("package_in_outbox", record.delete_validation(db_conn, vid, owner=OWNER))
+    assert await _tables(db_conn) == before
+    await record.mark_package_removed(db_conn, left)
+    await record.delete_validation(db_conn, vid, owner=OWNER)
+    assert await _deleted(vid, db_conn)
+
+
+async def test_nothing_is_removed(db_conn: psycopg.AsyncConnection) -> None:
+    vid = await _new(db_conn)
+    cycle = await record.confirm_track(db_conn, vid, "connected_isv", owner=OWNER)
+    await record.confirm_expectations(db_conn, vid, "Syncs tables", owner=OWNER)
+    await record.set_user_agent(db_conn, vid, "Acme_Sync", owner=OWNER)
+    await _upload(db_conn, vid, "demo1")
+    await record.add_point(db_conn, vid, title="Reads a table", owner=OWNER)
+    await record.set_fact(db_conn, vid, "touches_data", True, owner=OWNER)
+    await record.add_claim(db_conn, vid, "connected.docs", "It is in the docs", owner=OWNER)
+    await record.raise_alert(db_conn, cycle, "lapsed")
+    await _insert(  # approved, and it never went to the outbox
+        db_conn, "validation_packages", package_id="p1", cycle_id=cycle, state="approved",
+        manifest='{"score": 1}', manifest_sha256=SHA, approved_at="2026-12-01",
+    )
+    for target, state in (("t1", "running"), ("t2", "waiting"), ("t3", "done")):
+        await _insert(
+            db_conn, "validation_work", work_id=target, cycle_id=cycle, kind="repo_review",
+            state=state, input=json.dumps({"target": target}),
+            leader_epoch=1 if state == "running" else None,
+            waiting_for="time" if state == "waiting" else None,
+            due_at="2100-01-01" if state == "waiting" else None,
+        )
+    states = "SELECT state, count(*) FROM codaf.validation_work GROUP BY 1 ORDER BY 1"
+    live = sum(n for state, n in await (await db_conn.execute(states)).fetchall()
+               if state in ("waiting", "ready", "running"))
+    assert live >= 3  # the readers of the demo and the logs are ready too
+    before = await _tables(db_conn, CHANGED)
+    done_before = dict(await (await db_conn.execute(states)).fetchall())
+
+    await record.delete_validation(db_conn, vid, owner=OWNER)
+    assert await _tables(db_conn, CHANGED) == before
+    assert await _deleted(vid, db_conn)
+    cur = await db_conn.execute("SELECT deleted_by, next_check_at FROM codaf.validations")
+    assert await cur.fetchall() == [(OWNER, None)]
+    assert dict(await (await db_conn.execute(states)).fetchall()) == {
+        "cancelled": done_before.get("cancelled", 0) + live, "done": done_before["done"]}
+    cur = await db_conn.execute(
+        "SELECT count(*) FROM codaf.validation_work WHERE leader_epoch IS NOT NULL"
+        " OR due_at IS NOT NULL OR waiting_for IS NOT NULL")
+    assert await cur.fetchone() == (0,)  # nothing left that a runner would wake
+
+
+async def test_the_product_can_be_started_again(db_conn: psycopg.AsyncConnection) -> None:
+    first = await _new(db_conn)
+    await record.confirm_track(db_conn, first, "connected_isv", owner=OWNER)
+    await record.delete_validation(db_conn, first, owner=OWNER)
+    again = await _new(db_conn)  # the same names, at once
+    await _refused("validation_exists", _new(db_conn))  # still one that is on the list
+    await record.confirm_track(db_conn, again, "connected_isv", owner=OWNER)  # the same type
+    await record.delete_validation(db_conn, again, owner=OWNER)
+    cur = await db_conn.execute(
+        "SELECT count(*) FROM codaf.validations WHERE partner_name = 'Acme'"
+        " AND product_name = 'Sync' AND track = 'connected_isv' AND deleted_at IS NOT NULL")
+    assert await cur.fetchone() == (2,)
+
+
+async def test_attempts_lists_every_one_newest_first(db_conn: psycopg.AsyncConnection) -> None:
+    old = await _new(db_conn, "Old")
+    await _sent(db_conn, old)
+    await record.open_resubmit(db_conn, old, owner=OWNER)  # its newest check is not sent
+    gone = await _new(db_conn, "Gone")
+    cycle = await record.confirm_track(db_conn, gone, "connected_isv", owner=OWNER)
+    await record.add_claim(db_conn, gone, "connected.docs", "It is in the docs", owner=OWNER)
+    await _insert(
+        db_conn, "validation_packages", package_id="p1", cycle_id=cycle, state="approved",
+        manifest='{"score": 60}', manifest_sha256=SHA, approved_at="2026-12-01",
+    )
+    await record.delete_validation(db_conn, gone, owner=OWNER)
+    new = await _new(db_conn, "New")
+    theirs = await record.create_validation(
+        db_conn, partner_name="Acme", product_name="Theirs", launched_by="other@example.com")
+    for day, vid in enumerate((old, gone, new, theirs), start=1):
+        await db_conn.execute(
+            "UPDATE codaf.validations SET created_at = %s WHERE validation_id = %s",
+            (f"2026-12-0{day}", vid))
+    cur = await db_conn.execute(
+        "SELECT sent_at FROM codaf.validation_cycles WHERE validation_id = %s AND number = 1",
+        (old,))
+    (sent_at,) = await cur.fetchone() or (None,)
+
+    found = await record.list_attempts(db_conn, owner=OWNER)
+    assert [(a.now.validation["validation_id"], a.deleted_at is not None, a.sent_at)
+            for a in found] == [(new, False, None), (gone, True, None), (old, False, sent_at)]
+    assert [a.now.validation["created_at"].day for a in found] == [3, 2, 1]
+    # What the stage of an approved one needs, with no second read: it is not_found elsewhere
+    assert [a.approved for a in found] == [None, {"score": 60}, None]
+    claim = found[1].now.observations[0]["evidence"]
+    assert claim["words"] == "It is in the docs"  # with what each observation cites
+    await _refused("not_found", record.get_manifest(db_conn, "p1", owner=OWNER))
+    assert await record.list_attempts(db_conn, owner="nobody@example.com") == []
+
+
+# --- The runner -----------------------------------------------------------------------------------
+
+
+async def test_the_runner_stores_nothing_for_it(rig: Rig) -> None:  # noqa: F811
+    vid = await record.create_validation(
+        rig.pool, partner_name="Acme", product_name="Sync", launched_by=OWNER)
+    cycle = (await record.get_validation(rig.pool, vid, owner=OWNER)).cycle["cycle_id"]
+    # Both places taken (``runner.AT_ONCE``), so a third row stays ready, and one waits its time
+    for work_id in ("w1", "w2", "w3"):
+        await rig.work(work_id, cycle_id=cycle)
+    await rig.work("w4", cycle_id=cycle, state="waiting", waiting_for="time", due_at="2100-01-01")
+    started: list[str] = []
+    deleted = asyncio.Event()
+    ended: list[str] = []
+
+    async def do(work: Work, token: str, store: Store) -> None:
+        started.append(work.work_id)
+        await deleted.wait()
+        try:
+            await answer(store, "a")
+        except WorkEnded:
+            ended.append(work.work_id)
+            raise
+
+    await rig.make(do).start()
+    await rig.until(lambda: len(started) == 2)
+    await record.delete_validation(rig.pool, vid, owner=OWNER)
+    deleted.set()
+    await rig.settled(1)
+    assert sorted(ended) == ["w1", "w2"]  # each at its next write
+
+    # Nothing brings them back: a kick, a time that has come, a restart with a new epoch
+    await rig.make_due()
+    rig.runners[0].kick("test")
+    await rig.settled(2)
+    await rig.runners[0].stop()
+    await rig.make(do).start()
+    await rig.settled(3)
+    assert sorted(w.work_id for w in rig.runs) == ["w1", "w2"]
+    assert [(await rig.row(w))["state"] for w in ("w1", "w2", "w3", "w4")] == ["cancelled"] * 4
+    assert await rig.scalar("SELECT count(*) FROM codaf.validation_observations") == 0
+
+
+async def test_the_runner_keeps_no_date_for_it(
+    rig: Rig, caplog: pytest.LogCaptureFixture  # noqa: F811
+) -> None:
+    """A validation that can be deleted was never sent, so it has no date. Even one that has
+    them is left alone: no yearly check, no lapse, no comparison, no alert, no timer."""
+    vid = await record.create_validation(
+        rig.pool, partner_name="Acme", product_name="Sync", launched_by=OWNER)
+    cycle = (await record.get_validation(rig.pool, vid, owner=OWNER)).cycle["cycle_id"]
+    await record.delete_validation(rig.pool, vid, owner=OWNER)
+    await rig.conn.execute(
+        "UPDATE codaf.validations SET track = 'connected_isv', track_confirmed_at = NOW(),"
+        " next_check_at = NOW(), valid_until = NOW()")
+    await rig.conn.execute("UPDATE codaf.validation_cycles SET sent_at = NOW()")
+    await rig.insert(
+        "validation_packages", package_id="p1", cycle_id=cycle, state="written",
+        manifest='{"items": []}', manifest_sha256=SHA, zip_sha256=SHA, approved_at="2026-12-01",
+        written_at="2026-12-01", outbox_path=f"{OUTBOX}/p1.zip", team_id="default",
+        launched_by=OWNER)
+    await rig.insert(
+        "validation_cycles", cycle_id="renewal", validation_id=vid, number=2, origin="renewal",
+        team_id="default", launched_by=OWNER)
+
+    with caplog.at_level(logging.ERROR, logger=runner.__name__):
+        await rig.make().start()
+        await rig.settled(1)
+    assert [r.getMessage() for r in caplog.records] == []
+    assert rig.clock.pending == []
+    assert await rig.scalar("SELECT count(*) FROM codaf.validation_alerts") == 0
+    assert await rig.scalar("SELECT count(*) FROM codaf.validation_cycles") == 2
+    await _refused("not_found", record.open_renewal(rig.pool, vid))

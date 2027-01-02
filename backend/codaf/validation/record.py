@@ -478,6 +478,44 @@ async def create_validation(
     return validation_id
 
 
+async def delete_validation(db: DbTarget, validation_id: str, *, owner: str) -> None:
+    """Take the owner's validation off the list and every screen, and end its background work
+    (#605). Nothing is removed: its rows and files stay, and only ``list_attempts`` shows it.
+
+    ``validation_sent`` once any check of it was sent. ``package_in_outbox`` while a failed send
+    may have left a zip in the outbox (``unsent_packages``): take that back first. A handler that
+    is running finds its row cancelled at its next write (``runner.Store``) and stores nothing.
+    """
+    async with _tx(db) as conn, _not_for_long(conn):
+        await _lock(conn, validation_id, owner)
+        sent = await _one(
+            conn,
+            "SELECT EXISTS (SELECT 1 FROM codaf.validation_cycles"
+            " WHERE validation_id = %s AND sent_at IS NOT NULL) OR EXISTS ("
+            " SELECT 1 FROM codaf.validation_packages p JOIN codaf.validation_cycles c"
+            " USING (cycle_id) WHERE c.validation_id = %s AND p.state = 'written') AS sent",
+            validation_id, validation_id,
+        )
+        assert sent is not None
+        if sent["sent"]:
+            raise RecordError("validation_sent")
+        if await unsent_packages(conn, validation_id, owner=owner):
+            raise RecordError("package_in_outbox")
+        # Running ones too: nothing a handler finds after this is stored
+        await conn.execute(
+            "UPDATE codaf.validation_work w SET state = 'cancelled', waiting_for = NULL,"
+            " due_at = NULL, leader_epoch = NULL, updated_at = NOW()"
+            " FROM codaf.validation_cycles c WHERE c.cycle_id = w.cycle_id"
+            " AND c.validation_id = %s AND w.state IN ('waiting', 'ready', 'running')",
+            (validation_id,),
+        )
+        await conn.execute(
+            "UPDATE codaf.validations SET deleted_at = NOW(), deleted_by = %s,"
+            " next_check_at = NULL WHERE validation_id = %s",
+            (owner, validation_id),
+        )
+
+
 async def _end_cycle(conn: psycopg.AsyncConnection, cycle_id: str) -> None:
     await conn.execute(
         "UPDATE codaf.validation_cycles SET closed_at = NOW()"
@@ -1795,6 +1833,58 @@ async def list_validations(db: DbTarget, *, owner: str) -> list[Snapshot]:
             owner,
         )
         return await _snapshots(conn, rows, evidence=False)
+
+
+@dataclass(frozen=True, slots=True)
+class Attempt:
+    """A validation the owner started, on the list or deleted from it (``list_attempts``)."""
+
+    now: Snapshot  # with what each observation cites when its package is approved
+    sent_at: datetime | None  # when its newest package was sent, in any of its checks
+    deleted_at: datetime | None
+    approved: dict[str, Any] | None  # the manifest of ``now.package`` while that is approved
+
+
+async def list_attempts(db: DbTarget, *, owner: str) -> list[Attempt]:
+    """Every validation the owner started, deleted ones too, newest first as on the list (#605).
+
+    With all that working out the stage needs, as the list does it: a deleted one is
+    ``not_found`` in ``get_validation`` and ``get_manifest``, so nothing may be read again.
+    """
+    async with acquire_connection(db) as conn:
+        rows = await _all(
+            conn,
+            "SELECT * FROM codaf.validations WHERE launched_by = %s"
+            " ORDER BY created_at DESC, validation_id",
+            owner,
+        )
+        found = await _snapshots(conn, rows, evidence=False)
+        # An approval covers what each observation cites, which the list leaves out
+        approved = [now.validation for now in found
+                    if now.package is not None and now.package["state"] == "approved"]
+        full = {now.validation["validation_id"]: now
+                for now in await _snapshots(conn, approved, evidence=True)}
+        packages = [now.package["package_id"] for now in full.values() if now.package]
+        manifests = {
+            p["package_id"]: dict(p["manifest"]) for p in await _all(
+                conn, "SELECT package_id, manifest FROM codaf.validation_packages"
+                " WHERE package_id = ANY(%s) AND state = 'approved'", packages)
+        }
+        sent = {
+            c["validation_id"]: c["sent_at"] for c in await _all(
+                conn, "SELECT validation_id, max(sent_at) AS sent_at FROM codaf.validation_cycles"
+                " WHERE validation_id = ANY(%s) GROUP BY validation_id",
+                [v["validation_id"] for v in rows])
+        }
+    attempts = []
+    for now in found:
+        now = full.get(now.validation["validation_id"], now)
+        attempts.append(Attempt(
+            now=now, sent_at=sent.get(now.validation["validation_id"]),
+            deleted_at=now.validation["deleted_at"],
+            approved=manifests.get(now.package["package_id"]) if now.package else None,
+        ))
+    return attempts
 
 
 # ``Snapshot.earlier``. Of the evidence only what says why an answer no longer counts, and when in
