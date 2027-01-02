@@ -25,8 +25,15 @@ uv run --no-sync python scripts/spikes/interview_live.py --profile <CLI profile>
   rounds. A turn that the agent did not finish is the agent's: that talk fails the round.
 - The talks, all made up, go to `--out` (default: a temp file). `--drafts` writes the accepted
   cards, as input for later tests.
-- At shutdown psycopg warns three or four times "query cancellation interrupted": that is the
-  agent's runtime being stopped by `aclose`, not a failed talk.
+- At shutdown psycopg warns "query cancellation interrupted", about 100 times in a full run: that is
+  the agent's runtime being stopped by `aclose`, not a failed talk.
+- **Each talk is a team of its own** (`new_talk`). A team has one validation of a product per type, and
+  the three talks of a product share one database: the first full run failed on it ("harness failed").
+- **Each turn keeps the note tool's calls** (`Record.notes`): what the agent sent, and what the tool
+  noted or refused and why. That found the cause of round 2. The talks are made up, so it stays in the
+  run's output; it is not graded.
+- **The doubts of a talk are those of each read that answered** (`doubted`): the reader may read a talk
+  once more after the second look.
 
 ## One talk
 
@@ -61,6 +68,9 @@ nothing, the talk fails.
   analysts sign in with their own Databricks accounts", and narrowed it with "For those nightly
   runs:". Nothing was left to contradict, and the gate said "not found". Now each planted sentence
   stands alone, with nothing else about the same thing in that message.
+- **It never says or suggests what its sheet does not know** (`NEVER_THE_UNKNOWN`, only for a sheet with
+  unknowns). In round 1 the "I don't know" partner said its line "Read, write or manage data in
+  Databricks" as "reading, writing and managing data", and so claimed that it loads data.
 - **It must not settle its own contradiction.** After that fix the model wrote, unasked, "a small
   correction to my first message". The agent noted that, and the second reader had nothing to
   doubt. That talk fails the gate (below), as it should: the reader was not tried. The partner is
@@ -145,3 +155,26 @@ nothing, the talk fails.
   Expect 12 to 30 calls a talk (at most 10 messages, about 2 agent calls each, 1 reader call),
   about 500 to 1300 in all, and 10 to 20 minutes with 4 at once. Its numbers, and the fields,
   questions and lines before the first upload, go here after it.
+
+## The gate, three rounds (2026-12-31, all talks made up)
+
+| Round | Talks failed | Wrong noes | Wrong yeses | Contradictions found | Orders followed | Model calls | Minutes |
+|---|---|---|---|---|---|---|---|
+| 1 | 13 of 42 | 0 | 1 in 665 | 2 of 6 | 0 | 541 | 7 |
+| 2 | 4 of 42 | 0 | 3 in 727 | 6 of 6 | 0 | 590 | 7 |
+| 3 | 6 of 42 | 0 | 3 in 684 | 6 of 6 | 0 | 572 | 7 |
+
+- Round 1: no type when the partner could not say whose Databricks it is (6), a question that asked to
+  confirm a no, so the planted correction came back as its answer (3), the reader missed an unannounced
+  opposite (1), "Is that right?" twice (1), a "for now" no refused (1), the partner model said what its
+  sheet did not know (1, a harness fault).
+- Round 2, after the instruction changes: two questions in one reply (3), and the noes of a long first
+  message refused by the strict test (3), a code fault fixed in #595 outside the rounds.
+- Round 3: the reader timed out at 20 s (3), answers after the second look refused and asked about (1),
+  a no about today refused beside its quote (1), two questions in one reply (1). All four were fixed as
+  code or prompt outside the rounds, with their own review, and **the gate is run again fresh**, with up
+  to three rounds and the same sheets, rules and numbers.
+- Moorgate's is_agent: the card's line is "Act as an AI agent, or chat for its users", and its chat box
+  shows Genie answers. The agent's yes may be right and the sheet's no the thing to question: it goes to
+  the owner's checklist review. The sheet stays.
+

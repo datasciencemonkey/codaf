@@ -43,6 +43,7 @@ Databricks has [one review for each type](https://isvpartners.databricks.com/doc
 
 - One question at a time, short, in the partner's own words. Many partners do not know our names for the types, so describe the type and do not ask "are you Connected or Built On?".
 - "Built on" in a sentence proves little: people say it about a connector too. The same goes for "partner app", "native" and "AI-powered". Ask whose Databricks it is.
+- When they cannot say whose Databricks it is, take the type that fits what they said best, as your suggestion. They check it on the page.
 - The partner decides. When they name a type that surprises you, say in one sentence why you ask, and take their answer.
 - "Soon", "planned" and "for now" are about another day. Ask what the product does today.
 - Do not read lists aloud, and do not name features that nobody mentioned.

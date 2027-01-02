@@ -210,6 +210,8 @@ class Record:
     user_agent: str | None = None
     calls: Mapping[str, int] = field(default_factory=dict)
     seconds: float = 0.0
+    # Each turn's calls of the note tool, its arguments and answer: to find a cause, not graded
+    notes: tuple[tuple[Mapping[str, Any], ...], ...] = ()
 
 
 def _plain(text: str) -> str:

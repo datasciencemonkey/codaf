@@ -154,7 +154,8 @@ def _talk_of(row: Row | None) -> Talk:
         draft=Draft(**{
             **{k: v for k, v in drafted.items() if k in Draft.__dataclass_fields__},
             "suggested": tuple(drafted.get("suggested", ())),
-            "answers": {f: Answer(**a) for f, a in drafted.get("answers", {}).items()}}),
+            "answers": {f: Answer(**a) for f, a in drafted.get("answers", {}).items()},
+            "pending": {f: Answer(**a) for f, a in drafted.get("pending", {}).items()}}),
         heard=tuple(Heard(**h) for h in row["heard"]),
         asked=tuple(Asked(a["turn_id"], tuple(a["about"])) for a in row["asked"]),
         described=row["described"],
@@ -422,6 +423,7 @@ def _edited(before: Interview, card: Card) -> Talk:
     if not card.choices.keys() <= LIST_WORDS.keys():
         raise RecordError("fact_not_found")
     at, answers, hints = datetime.now(UTC).isoformat(), dict(draft.answers), dict(draft.hints)
+    pending = {f: a for f, a in draft.pending.items() if f not in card.choices}  # theirs is newer
     for fact, value in card.choices.items():
         kept = answers.get(fact)
         if kept is not None and kept.value == value and not kept.waits:
@@ -438,7 +440,7 @@ def _edited(before: Interview, card: Card) -> Talk:
     return replace(
         talk, draft=replace(
             draft, **fields, suggested=tuple(n for n in draft.suggested if n not in fields),
-            answers=answers, hints=hints),
+            answers=answers, hints=hints, pending=pending),
         described=fields.get("description", talk.described))
 
 
