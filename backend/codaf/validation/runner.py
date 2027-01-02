@@ -97,7 +97,7 @@ _LIVE = """(c.sent_at IS NULL AND c.closed_at IS NULL
     WHERE f.file_id = w.input ->> 'file_id' AND f.state IN ('removed', 'rejected')))"""
 
 # Validations whose last sent cycle still has to be marked as lapsed one day
-_SENT = """codaf.validations v JOIN LATERAL (
+_SENT = """codaf.live_validations v JOIN LATERAL (
     SELECT cycle_id FROM codaf.validation_cycles
     WHERE validation_id = v.validation_id AND sent_at IS NOT NULL ORDER BY number DESC LIMIT 1
   ) c ON TRUE
@@ -239,7 +239,7 @@ async def _alert_on_changes(
     can change with the validation. An item that manifest does not have is new, not changed.
     """
     await tx.execute(
-        "SELECT 1 FROM codaf.validations WHERE validation_id = %s FOR NO KEY UPDATE",
+        "SELECT 1 FROM codaf.live_validations WHERE validation_id = %s FOR NO KEY UPDATE",
         (validation_id,),
     )
     sent = await _rows(
@@ -401,7 +401,8 @@ class Store:
             try:
                 # Locked before it is read, so it cannot be sent or closed until this commits
                 await tx.execute(
-                    "SELECT 1 FROM codaf.validations WHERE validation_id = %s FOR NO KEY UPDATE",
+                    "SELECT 1 FROM codaf.live_validations WHERE validation_id = %s"
+                    " FOR NO KEY UPDATE",
                     (self._work.validation_id,),
                 )
                 live = await _rows(
@@ -883,7 +884,7 @@ class ValidationRunner:
         async with fence.tx() as tx:
             renewals = await _rows(
                 tx,
-                "SELECT v.validation_id, v.launched_by FROM codaf.validations v"
+                "SELECT v.validation_id, v.launched_by FROM codaf.live_validations v"
                 " JOIN codaf.validation_cycles c USING (validation_id)"
                 " WHERE c.origin = 'renewal' AND c.sent_at IS NULL AND c.closed_at IS NULL",
             )
@@ -906,7 +907,7 @@ class ValidationRunner:
         """
         async with fence.tx() as tx:
             due = await _rows(
-                tx, "SELECT validation_id FROM codaf.validations WHERE next_check_at <= NOW()"
+                tx, "SELECT validation_id FROM codaf.live_validations WHERE next_check_at <= NOW()"
             )
             lapsed = await _rows(
                 tx,
@@ -957,7 +958,7 @@ class ValidationRunner:
                 SELECT EXTRACT(EPOCH FROM LEAST(
                   (SELECT min(due_at) FROM codaf.validation_work
                    WHERE state = 'waiting' AND waiting_for = 'time'),
-                  (SELECT min(next_check_at) FROM codaf.validations
+                  (SELECT min(next_check_at) FROM codaf.live_validations
                    WHERE NOT %s OR next_check_at > NOW()),
                   (SELECT min(v.valid_until) FROM {_SENT}
                    AND (NOT %s OR v.valid_until > NOW()))) - NOW()) AS seconds

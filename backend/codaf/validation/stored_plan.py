@@ -35,7 +35,7 @@ _STORED: Final = """
 SELECT c.checklist, COALESCE(f.facts, '{}') AS facts, i.plan_number, i.tip,
   COALESCE(i.plan_changes, '[]') AS plan_changes,
   COALESCE(i.plan_made_at, GREATEST(v.track_confirmed_at, f.answered_at), c.started_at) AS made_at
-FROM codaf.validations v
+FROM codaf.live_validations v
 JOIN LATERAL (SELECT * FROM codaf.validation_cycles WHERE validation_id = v.validation_id
   ORDER BY number DESC LIMIT 1) c ON TRUE
 LEFT JOIN LATERAL (SELECT jsonb_object_agg(fact_id, value) AS facts, MAX(answered_at) AS answered_at

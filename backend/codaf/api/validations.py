@@ -2,6 +2,9 @@
 
 * ``GET``, ``PUT /api/validations/settings``: the private volume, the outbox and the warehouse.
 * ``GET /api/validations`` lists the owner's validations; ``POST`` starts one.
+* ``GET /api/validations/attempts`` is every validation the owner started, also those deleted
+  from the list, and ``DELETE /api/validations/{id}`` takes one off the list and answers with the
+  list (#605). Both answer 503 ``not_available_yet`` until the record can do it.
 * ``GET /api/validations/{id}`` is one validation with its newest cycle. Every write below it
   answers with the same ``ValidationView`` as it stands after the write.
 * ``GET /api/validations/{id}/stream``: a ``changed`` frame when the page connects and whenever
@@ -57,6 +60,7 @@ from starlette.types import Receive, Scope, Send
 from codaf.api import _validation_signals as signals
 from codaf.api.views import (
     AlertView,
+    AttemptsView,
     ChecklistItemView,
     CitationView,
     ComparisonView,
@@ -257,6 +261,7 @@ def _progress(now: Snapshot, *, package_approved: bool = False) -> dict[str, Any
         "items_total": total,
         "cycle_number": now.cycle["number"],
         "sent_at": _at(now.cycle["sent_at"]),
+        "can_delete": None,
     }
 
 
@@ -707,6 +712,18 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
     ),
     "outbox_timeout": (503, "The outbox took too long to answer. Send the package again."),
     "busy": (409, "Another change to this validation is not finished. Try again in a minute."),
+    "validation_sent": (409, "A sent validation cannot be deleted."),
+    # A write of a send that did not finish may still land, so it can clear by waiting ...
+    "package_in_outbox": (
+        409, "A package of it may still be in your outbox from a send that did not finish. Try"
+        " again in a few minutes."
+    ),
+    # ... but a package the owner may not remove (403) never does: the refusal carries its path
+    "package_left_in_outbox": (
+        409, "A package of it is still in your outbox from a send that did not finish, and"
+        " PartyFact was not allowed to remove it, so nothing was deleted. Delete that package"
+        " yourself, or ask the volume's owner for WRITE VOLUME, then try again."
+    ),
     "settings_missing": (500, "The settings could not be read. Restart the app."),
     "set_by_deploy": (
         409, "The deployment sets this volume, so it cannot be changed here."
@@ -729,6 +746,7 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
     "storage_unavailable": (503, "The volume did not answer. Try again in a minute."),
     "storage_refused": (500, "The volume refused the request. Check the volumes in settings."),
     "invalid_request": (422, "The request could not be read. Check what you entered."),
+    "not_available_yet": (503, "This part of the app is not available yet."),
     "database_unavailable": (503, "The database cannot be reached. Try again in a minute."),
     "internal_error": (500, "Something went wrong. Try again."),
 }
@@ -1131,11 +1149,26 @@ async def create_validation(body: NewValidationBody, request: Request) -> Valida
         return validation_view(await record.get_validation(conn, new, owner=owner))
 
 
+# Before ``/{validation_id}``, like ``/settings``: ``Id`` would take "attempts" for an id
+@router.get("/attempts", response_model=AttemptsView)
+async def list_attempts() -> AttemptsView:
+    """Every validation the owner started, deleted ones too, each with when it was started."""
+    raise RecordError("not_available_yet")
+
+
 @router.get("/{validation_id}", response_model=ValidationView)
 async def get_validation(validation_id: Id, request: Request) -> ValidationView:
     async with request_db_connection(request) as conn:
         assert conn is not None
         return await _view(conn, validation_id, request)
+
+
+@router.delete(
+    "/{validation_id}", response_model=ValidationsView, dependencies=[Depends(_owned)]
+)
+async def delete_validation(validation_id: Id) -> ValidationsView:
+    """Take it off the list and every screen; its records and files stay. A sent one cannot be."""
+    raise RecordError("not_available_yet")
 
 
 @router.get(

@@ -241,7 +241,7 @@ async def _lock(conn: psycopg.AsyncConnection, validation_id: str, owner: object
     unscoped = owner is _RUNNER
     row = await _one(
         conn,
-        "SELECT * FROM codaf.validations WHERE validation_id = %s"
+        "SELECT * FROM codaf.live_validations WHERE validation_id = %s"
         " AND (%s OR launched_by = %s) FOR NO KEY UPDATE",
         validation_id, unscoped, None if unscoped else owner,
     )
@@ -476,6 +476,44 @@ async def create_validation(
     except psycopg.errors.UniqueViolation:
         raise RecordError("validation_exists") from None
     return validation_id
+
+
+async def delete_validation(db: DbTarget, validation_id: str, *, owner: str) -> None:
+    """Take the owner's validation off the list and every screen, and end its background work
+    (#605). Nothing is removed: its rows and files stay, and only ``list_attempts`` shows it.
+
+    ``validation_sent`` once any check of it was sent. ``package_in_outbox`` while a failed send
+    may have left a zip in the outbox (``unsent_packages``): take that back first. A handler that
+    is running finds its row cancelled at its next write (``runner.Store``) and stores nothing.
+    """
+    async with _tx(db) as conn, _not_for_long(conn):
+        await _lock(conn, validation_id, owner)
+        sent = await _one(
+            conn,
+            "SELECT EXISTS (SELECT 1 FROM codaf.validation_cycles"
+            " WHERE validation_id = %s AND sent_at IS NOT NULL) OR EXISTS ("
+            " SELECT 1 FROM codaf.validation_packages p JOIN codaf.validation_cycles c"
+            " USING (cycle_id) WHERE c.validation_id = %s AND p.state = 'written') AS sent",
+            validation_id, validation_id,
+        )
+        assert sent is not None
+        if sent["sent"]:
+            raise RecordError("validation_sent")
+        if await unsent_packages(conn, validation_id, owner=owner):
+            raise RecordError("package_in_outbox")
+        # Running ones too: nothing a handler finds after this is stored
+        await conn.execute(
+            "UPDATE codaf.validation_work w SET state = 'cancelled', waiting_for = NULL,"
+            " due_at = NULL, leader_epoch = NULL, updated_at = NOW()"
+            " FROM codaf.validation_cycles c WHERE c.cycle_id = w.cycle_id"
+            " AND c.validation_id = %s AND w.state IN ('waiting', 'ready', 'running')",
+            (validation_id,),
+        )
+        await conn.execute(
+            "UPDATE codaf.validations SET deleted_at = NOW(), deleted_by = %s,"
+            " next_check_at = NULL WHERE validation_id = %s",
+            (owner, validation_id),
+        )
 
 
 async def _end_cycle(conn: psycopg.AsyncConnection, cycle_id: str) -> None:
@@ -908,7 +946,7 @@ async def mark_sent(db: DbTarget, cycle_id: str, *, owner: str) -> bool:
         if sent is None:
             return False
         await conn.execute(
-            "UPDATE codaf.validations SET"
+            "UPDATE codaf.live_validations SET"
             " valid_until = GREATEST(valid_until, %s + INTERVAL '1 year'), next_check_at ="
             " GREATEST(valid_until, %s + INTERVAL '1 year') - INTERVAL '30 days'"
             " WHERE validation_id = %s",
@@ -969,7 +1007,7 @@ async def confirm_track(
             if validation["track"] == track:
                 return cycle_id
             await conn.execute(
-                "UPDATE codaf.validations SET track = %s, track_confirmed_at = NOW(),"
+                "UPDATE codaf.live_validations SET track = %s, track_confirmed_at = NOW(),"
                 " partner_name = %s, product_name = %s WHERE validation_id = %s",
                 (track, *(names or (validation["partner_name"], validation["product_name"])),
                  validation_id),
@@ -1019,12 +1057,12 @@ async def confirm_expectations(
             await conn.execute(  # the judge needs it later (#514)
                 "INSERT INTO codaf.validation_wordings (validation_id, team_id, launched_by,"
                 " factory_id, sha256, words) SELECT validation_id, team_id, launched_by,"
-                " factory_id, %s, expectations FROM codaf.validations WHERE validation_id = %s"
+                " factory_id, %s, expectations FROM codaf.live_validations WHERE validation_id = %s"
                 " ON CONFLICT (validation_id, sha256) DO UPDATE SET words = EXCLUDED.words",
                 (compared.text_key(before), validation_id),
             )
         await conn.execute(
-            "UPDATE codaf.validations SET expectations = %s, expectations_confirmed_at = NOW()"
+            "UPDATE codaf.live_validations SET expectations = %s, expectations_confirmed_at = NOW()"
             " WHERE validation_id = %s",
             (text, validation_id),
         )
@@ -1075,7 +1113,7 @@ async def _forget_wordings(conn: psycopg.AsyncConnection, validation_id: str) ->
     ) is None:
         return
     validation = await _one(
-        conn, "SELECT * FROM codaf.validations WHERE validation_id = %s", validation_id)
+        conn, "SELECT * FROM codaf.live_validations WHERE validation_id = %s", validation_id)
     assert validation is not None
     now = (await _snapshots(conn, [validation], evidence=False))[0]
     unused = (validation_id, sorted(compared.texts_in_use(now)))
@@ -1096,7 +1134,7 @@ async def set_user_agent(db: DbTarget, validation_id: str, product: str, *, owne
         if validation["user_agent_product"] == product:
             return
         await conn.execute(
-            "UPDATE codaf.validations SET user_agent_product = %s WHERE validation_id = %s",
+            "UPDATE codaf.live_validations SET user_agent_product = %s WHERE validation_id = %s",
             (product, validation_id),
         )
         await _cancel(conn, cycle["cycle_id"], kinds=("log_check",))
@@ -1182,7 +1220,7 @@ async def set_names(
         async with _tx(db) as conn:
             await _lock_open(conn, validation_id, owner)
             await conn.execute(
-                "UPDATE codaf.validations SET partner_name = %s, product_name = %s"
+                "UPDATE codaf.live_validations SET partner_name = %s, product_name = %s"
                 " WHERE validation_id = %s",
                 (partner_name, product_name, validation_id),
             )
@@ -1406,7 +1444,7 @@ async def get_file(db: DbTarget, validation_id: str, file_id: str, *, owner: str
             conn,
             "SELECT f.* FROM codaf.validation_files f"
             " JOIN codaf.validation_cycles c ON c.cycle_id = f.cycle_id"
-            " JOIN codaf.validations v ON v.validation_id = c.validation_id"
+            " JOIN codaf.live_validations v ON v.validation_id = c.validation_id"
             " WHERE f.file_id = %s AND v.validation_id = %s AND v.launched_by = %s",
             file_id, validation_id, owner,
         )
@@ -1743,9 +1781,10 @@ async def mark_alert_seen(
     db: DbTarget, validation_id: str, alert_id: int, *, owner: str
 ) -> None:
     async with _tx(db) as conn:
-        done = await conn.execute(
-            "UPDATE codaf.validation_alerts SET seen_at = COALESCE(seen_at, NOW())"
-            " WHERE alert_id = %s AND validation_id = %s AND launched_by = %s",
+        done = await conn.execute(  # the view only reads the validation: it locks nothing there
+            "UPDATE codaf.validation_alerts a SET seen_at = COALESCE(a.seen_at, NOW())"
+            " FROM codaf.live_validations v WHERE v.validation_id = a.validation_id"
+            " AND a.alert_id = %s AND a.validation_id = %s AND a.launched_by = %s",
             (alert_id, validation_id, owner),
         )
         if done.rowcount == 0:
@@ -1759,7 +1798,7 @@ async def get_validation(db: DbTarget, validation_id: str, *, owner: str) -> Sna
     async with acquire_connection(db) as conn:
         row = await _one(
             conn,
-            "SELECT * FROM codaf.validations WHERE validation_id = %s AND launched_by = %s",
+            "SELECT * FROM codaf.live_validations WHERE validation_id = %s AND launched_by = %s",
             validation_id, owner,
         )
         if row is None:
@@ -1776,7 +1815,8 @@ async def snapshot_in(
         row: Row | None = await _lock(conn, validation_id, owner)
     else:
         row = await _one(
-            conn, "SELECT * FROM codaf.validations WHERE validation_id = %s AND launched_by = %s",
+            conn,
+            "SELECT * FROM codaf.live_validations WHERE validation_id = %s AND launched_by = %s",
             validation_id, owner)
     if row is None:
         raise RecordError("not_found")
@@ -1788,11 +1828,63 @@ async def list_validations(db: DbTarget, *, owner: str) -> list[Snapshot]:
     async with acquire_connection(db) as conn:
         rows = await _all(
             conn,
-            "SELECT * FROM codaf.validations WHERE launched_by = %s"
+            "SELECT * FROM codaf.live_validations WHERE launched_by = %s"
             " ORDER BY created_at DESC, validation_id",
             owner,
         )
         return await _snapshots(conn, rows, evidence=False)
+
+
+@dataclass(frozen=True, slots=True)
+class Attempt:
+    """A validation the owner started, on the list or deleted from it (``list_attempts``)."""
+
+    now: Snapshot  # with what each observation cites when its package is approved
+    sent_at: datetime | None  # when its newest package was sent, in any of its checks
+    deleted_at: datetime | None
+    approved: dict[str, Any] | None  # the manifest of ``now.package`` while that is approved
+
+
+async def list_attempts(db: DbTarget, *, owner: str) -> list[Attempt]:
+    """Every validation the owner started, deleted ones too, newest first as on the list (#605).
+
+    With all that working out the stage needs, as the list does it: a deleted one is
+    ``not_found`` in ``get_validation`` and ``get_manifest``, so nothing may be read again.
+    """
+    async with acquire_connection(db) as conn:
+        rows = await _all(
+            conn,
+            "SELECT * FROM codaf.validations WHERE launched_by = %s"
+            " ORDER BY created_at DESC, validation_id",
+            owner,
+        )
+        found = await _snapshots(conn, rows, evidence=False)
+        # An approval covers what each observation cites, which the list leaves out
+        approved = [now.validation for now in found
+                    if now.package is not None and now.package["state"] == "approved"]
+        full = {now.validation["validation_id"]: now
+                for now in await _snapshots(conn, approved, evidence=True)}
+        packages = [now.package["package_id"] for now in full.values() if now.package]
+        manifests = {
+            p["package_id"]: dict(p["manifest"]) for p in await _all(
+                conn, "SELECT package_id, manifest FROM codaf.validation_packages"
+                " WHERE package_id = ANY(%s) AND state = 'approved'", packages)
+        }
+        sent = {
+            c["validation_id"]: c["sent_at"] for c in await _all(
+                conn, "SELECT validation_id, max(sent_at) AS sent_at FROM codaf.validation_cycles"
+                " WHERE validation_id = ANY(%s) GROUP BY validation_id",
+                [v["validation_id"] for v in rows])
+        }
+    attempts = []
+    for now in found:
+        now = full.get(now.validation["validation_id"], now)
+        attempts.append(Attempt(
+            now=now, sent_at=sent.get(now.validation["validation_id"]),
+            deleted_at=now.validation["deleted_at"],
+            approved=manifests.get(now.package["package_id"]) if now.package else None,
+        ))
+    return attempts
 
 
 # ``Snapshot.earlier``. Of the evidence only what says why an answer no longer counts, and when in
@@ -2186,13 +2278,18 @@ async def own_connection(pool: AsyncConnectionPool) -> AsyncIterator[psycopg.Asy
         await conn.close()
 
 
+# A package ``p`` of a validation that is on the list: of a deleted one it is not_found (#605)
+_OF_LIVE: Final = """EXISTS (SELECT 1 FROM codaf.validation_cycles c
+  JOIN codaf.live_validations v USING (validation_id) WHERE c.cycle_id = p.cycle_id)"""
+
+
 async def get_manifest(db: DbTarget, package_id: str, *, owner: str) -> dict[str, Any]:
     """The manifest as it was approved. Once a package is sent, this is what was sent."""
     async with acquire_connection(db) as conn:
         row = await _one(
             conn,
-            "SELECT manifest FROM codaf.validation_packages"
-            " WHERE package_id = %s AND launched_by = %s",
+            "SELECT p.manifest FROM codaf.validation_packages p"  # noqa: S608 - a constant
+            f" WHERE p.package_id = %s AND p.launched_by = %s AND {_OF_LIVE}",
             package_id, owner,
         )
     if row is None:
@@ -2217,7 +2314,7 @@ async def keep_not_real(
     await held.conn.execute(
         "INSERT INTO codaf.validation_not_real (validation_id, sha256, start_s, page, kinds,"
         " team_id, launched_by, factory_id) SELECT %s, %s, %s, %s, %s, team_id, launched_by,"
-        " factory_id FROM codaf.validations WHERE validation_id = %s"
+        " factory_id FROM codaf.live_validations WHERE validation_id = %s"
         " ON CONFLICT (validation_id, sha256, start_s, page)"
         " DO UPDATE SET kinds = EXCLUDED.kinds, said_at = NOW()",
         (*place, sorted({*kinds, *said}), place[0]),
@@ -2267,8 +2364,9 @@ async def end_package_write(db: DbTarget, package_id: str, began: Any, *, owner:
     be there. ``not_found`` if it was sent after all, or if another write began since."""
     async with _tx(db) as conn:
         done = await conn.execute(
-            "UPDATE codaf.validation_packages SET written_at = NULL WHERE package_id = %s"
-            " AND launched_by = %s AND state = 'approved' AND written_at = %s",
+            "UPDATE codaf.validation_packages p SET written_at = NULL"  # noqa: S608 - a constant
+            " WHERE p.package_id = %s AND p.launched_by = %s AND p.state = 'approved'"
+            f" AND p.written_at = %s AND {_OF_LIVE}",
             (package_id, owner, began),
         )
         if done.rowcount == 0:
@@ -2296,7 +2394,7 @@ async def unsent_packages(db: DbTarget, validation_id: str, *, owner: str) -> li
         rows = await _all(
             conn,
             "SELECT p.package_id, p.outbox_path, EXTRACT(EPOCH FROM clock_timestamp()"
-            " - p.written_at)::float8 AS write_began_ago FROM codaf.validations v"
+            " - p.written_at)::float8 AS write_began_ago FROM codaf.live_validations v"
             " LEFT JOIN (codaf.validation_cycles c JOIN codaf.validation_packages p"
             " ON p.cycle_id = c.cycle_id AND p.state = 'approved' AND p.outbox_path IS NOT NULL"
             " AND p.outbox_removed_at IS NULL AND NOT EXISTS"
@@ -2584,7 +2682,7 @@ async def open_renewal(db: DbTarget, validation_id: str) -> str | None:
     async with _tx(db) as conn:
         validation = await _lock(conn, validation_id, _RUNNER)
         due = await conn.execute(
-            "UPDATE codaf.validations SET next_check_at = NULL"
+            "UPDATE codaf.live_validations SET next_check_at = NULL"
             " WHERE validation_id = %s AND next_check_at <= NOW()",
             (validation_id,),
         )
@@ -2801,7 +2899,7 @@ async def store_proposed_track(
     async with _tx(db) as conn:
         await _lock(conn, validation_id, _RUNNER)
         await conn.execute(
-            "UPDATE codaf.validations SET proposed_track = %s, proposed_track_reason = %s"
+            "UPDATE codaf.live_validations SET proposed_track = %s, proposed_track_reason = %s"
             " WHERE validation_id = %s",
             (track, reason[:500], validation_id),
         )
