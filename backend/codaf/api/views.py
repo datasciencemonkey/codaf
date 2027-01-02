@@ -1135,6 +1135,11 @@ class ValidationErrorDetail(View):
         default=[], description="Only with cannot_send: everything that keeps can_send false."
         " No checklist item, answer or score ever does"
     )
+    outbox_leftover: str | None = Field(
+        default=None, description="Only with package_left_in_outbox (#605): the path of the"
+        " package that a send that did not finish left in the outbox, and that the app was not"
+        " allowed to remove. It can be deleted by hand"
+    )
 
 
 class ValidationErrorView(View):
@@ -1221,6 +1226,10 @@ class ValidationProgress(View):
     items_total: int = Field(description="Items that count toward the score")
     cycle_number: int
     sent_at: str | None = Field(description="When the newest cycle's package was sent")
+    can_delete: bool | None = Field(
+        description="Whether the owner may delete it (#605): never once any check of it was"
+        " sent. Null: this server cannot delete one yet"
+    )
 
 
 class ValidationSummaryView(ValidationProgress):
@@ -1231,6 +1240,29 @@ class ValidationSummaryView(ValidationProgress):
 
 class ValidationsView(View):
     validations: list[ValidationSummaryView] = Field(description="Newest first")
+
+
+class AttemptView(View):
+    """One validation the owner started, also one that was deleted from the list (#605). The
+    names are all that it holds of what the partner typed."""
+
+    validation_id: str
+    product_name: str
+    partner_name: str
+    track: Track | None = Field(description="null until the owner confirms it")
+    started_at: str = Field(description="When it was started")
+    stage: ValidationStage = Field(description="As the list works it out, from what is stored")
+    sent_at: str | None = Field(
+        description="When its newest package was sent, over all its checks. Null: never"
+    )
+    deleted_at: str | None = Field(description="Null while it is on the list")
+
+
+class AttemptsView(View):
+    attempts: list[AttemptView] = Field(
+        description="Every validation the owner started, deleted ones too. Newest first, then by"
+        " id"
+    )
 
 
 class ValidationCycleView(View):
