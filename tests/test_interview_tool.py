@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import AsyncIterator, Callable
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -23,7 +24,7 @@ from codaf.api.validation_interview import _interview_view
 from codaf.interfaces.main_agent import MainAgentTurn
 from codaf.validation import interview_store as store
 from codaf.validation import interview_tool, record
-from codaf.validation.interview import MOST_QUESTIONS, TYPE, USER_AGENT, Asked
+from codaf.validation.interview import MOST_QUESTIONS, TYPE, USER_AGENT, Answer, Asked
 from codaf.validation.interview_reader import Doubts
 from codaf.validation.interview_skills import skill_text
 from codaf.validation.interview_store import Card
@@ -277,6 +278,16 @@ async def test_first_the_type_then_what_it_does(rig: Rig) -> None:
     assert "finish" in end and (await rig.now()).summary.missing == ()
 
 
+async def test_a_card_that_cannot_be_accepted_is_never_offered_for_it(rig: Rig) -> None:
+    """They did not know whose Databricks it is, and no type was noted (the live test, round 1).
+    The press refuses a card without a type, so the end says to choose it there."""
+    assert _about(await rig.says("It shows charts.", {"description": "It shows charts."})) == [TYPE]
+    end = await rig.says("I don't know whose Databricks it uses.", {"tip": "Show a chart."})
+    assert (await rig.now()).summary.missing == ("type",)
+    for reply in (end, await rig.says("Thanks!", {})):  # also after the end
+        assert "check and accept" not in reply["finish"] and "partner type" in reply["finish"]
+
+
 async def test_the_tool_can_be_called_again_in_the_same_turn(rig: Rig) -> None:
     """The question stays while it is open, and one turn is one question."""
     first = await rig.says(FIRST, {})
@@ -514,15 +525,61 @@ async def test_their_choice_on_the_card_is_not_doubted(rig: Rig) -> None:
 # --- After the end -------------------------------------------------------------------------------
 
 
+CATALOG = "It offers no data catalog or lineage."
+
+
+def _source(card: store.Interview, fact: str) -> str | None:
+    return next((line.source for line in card.summary.does_not if fact in line.fact_ids), None)
+
+
+async def test_answers_after_the_second_look_are_read_once_more(rig: Rig) -> None:
+    """The live gate: a partner who names two more things in each message went on after the second
+    look. Each full-sentence answer was refused, which opened its line, and the tool asked about it:
+    31 refusals in one round. Now they wait for one more read, which sees them on its list."""
+    await _to_the_end(rig)
+    assert _source(await rig.now(), "is_catalog") == "list" and len(rig.read_with) == 1
+    reply = await rig.says(CATALOG, _answer("is_catalog", "no", CATALOG))
+    assert "finish" in reply and len(rig.read_with) == 2
+    assert rig.read_with[1].draft.answers["is_catalog"].value == "no"
+    assert _source(await rig.now(), "is_catalog") == "said"
+    # Only once: after it nobody reads again, and a full sentence is not clear yet, as before
+    await rig.says("It shows no dashboards or reports.", _answer(
+        "is_bi", "no", "It shows no dashboards or reports."))
+    assert len(rig.read_with) == 2 and _source(await rig.now(), "is_bi") is None
+
+
+async def test_without_the_read_once_more_they_stay_not_clear(rig: Rig) -> None:
+    await _to_the_end(rig)
+    rig.reads = lambda talk, card: None
+    reply = await rig.says(CATALOG, _answer("is_catalog", "no", CATALOG))
+    assert "finish" in reply and len(rig.read_with) == 2
+    now = await rig.now()
+    assert _source(now, "is_catalog") is None
+    assert "is_catalog" in {f for line in now.summary.not_clear for f in line.fact_ids}
+
+
+async def test_the_press_stores_nothing_that_waits_for_the_read_once_more(rig: Rig) -> None:
+    await _to_the_end(rig)
+    waiting = Answer("no", "said", CATALOG, None, None, "2027-01-02T10:00:00+00:00")
+    await store.note(rig.db, rig.vid, lambda talk: replace(talk, draft=replace(
+        talk.draft, pending={"is_catalog": waiting})), owner=OWNER)
+    assert _source(await rig.now(), "is_catalog") is None
+    await _press(rig.db, rig.vid)
+    stored = (await record.get_validation(rig.db, rig.vid, owner=OWNER)).basis.facts
+    assert "is_catalog" not in stored
+
+
 async def test_after_the_second_look_a_no_opens_when_they_speak_of_it_again(rig: Rig) -> None:
-    """Also when the agent notes nothing: nobody reads this message again. So there only a bare
-    answer to its own question stands, and all else is not clear yet."""
+    """Also when the agent notes nothing. After the read once more nobody reads a message again:
+    there only a bare answer to its own question stands, and all else is not clear yet."""
     await _to_the_end(rig)
     assert GENIE in await rig.listed()
     await rig.says("We don't use Genie.", _answer(GENIE, "no", "We don't use Genie"))
-    assert GENIE not in await rig.listed()
+    assert GENIE in await rig.listed() and len(rig.read_with) == 2
     await rig.says("Finance has a Genie tab.")
     assert GENIE not in await rig.listed()
+    await rig.says("We don't use Genie.", _answer(GENIE, "no", "We don't use Genie"))
+    assert GENIE not in await rig.listed() and len(rig.read_with) == 2
 
 
 async def test_after_they_accepted_only_the_change_is_drafted(rig: Rig) -> None:

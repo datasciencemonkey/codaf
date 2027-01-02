@@ -107,7 +107,7 @@ async def test_no_usable_answer_is_no_second_look(
     caplog.set_level(logging.INFO)
     sent: list[Any] = []
     assert await _read(_talk(LATER), answer, sent) is None
-    assert len(sent) == 1
+    assert len(sent) == 2  # once more with a longer limit, and never a third time
     assert LATER not in caplog.text
 
 
@@ -128,10 +128,38 @@ async def test_it_does_not_wait_for_ever(monkeypatch: pytest.MonkeyPatch) -> Non
         return httpx.Response(200, json={"choices": [{"message": {"content": _reply()}}]})
 
     monkeypatch.setattr(interview_reader, "SECONDS", 0.01)
+    monkeypatch.setattr(interview_reader, "AGAIN_SECONDS", 0.02)
     talk = _talk()
     assert await read_again(
         talk, summary(talk, CONNECTED), host="https://workspace.example.com", token="t",
         transport=httpx.MockTransport(slow)) is None
+
+
+async def test_a_reader_that_fails_once_reads_again_with_more_time(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Three talks of the live gate got no second look: the first call timed out at 20 s. Each
+    call is logged with the turn and its seconds, and never a word of the talk."""
+    calls: list[int] = []
+
+    async def first_slow(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        if len(calls) == 1:
+            await asyncio.sleep(0.5)
+        return httpx.Response(200, json={"choices": [{"message": {"content": _reply(
+            (GENIE, LATER))}}]})
+
+    monkeypatch.setattr(interview_reader, "SECONDS", 0.01)
+    caplog.set_level(logging.INFO)
+    talk = _talk(LATER)
+    assert await read_again(
+        talk, summary(talk, CONNECTED), host="https://workspace.example.com", token="t",
+        transport=httpx.MockTransport(first_slow)) == Doubts(frozenset({GENIE}), tip=False)
+    assert len(calls) == 2
+    [late, read] = [r.getMessage() for r in caplog.records if r.name == interview_reader.__name__]
+    assert "call 1 of turn t2" in late and "TimeoutError" in late
+    assert "call 2 of turn t2" in read and re.search(r"\d+\.\d s", read)
+    assert LATER not in caplog.text
 
 
 async def test_a_token_in_the_talk_is_not_sent() -> None:

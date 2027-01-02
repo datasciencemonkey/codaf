@@ -25,6 +25,12 @@ OPENING = (
     " Databricks?"
 )
 _HEADINGS = {"yes": "It does:", "no": "It does not:", "unknown": "You do not know:"}
+# Round 1: "Read, write or manage data in Databricks" came back as "reading, writing and managing
+# data", which says that it loads data, and its sheet did not know that
+NEVER_THE_UNKNOWN = (
+    "Never say or suggest anything about a line under \"You do not know\", also not in the words of"
+    " another line. Say a line with \"or\" with its \"or\", and never as each of its parts alone."
+)
 
 
 class PartnerFailed(RuntimeError):
@@ -67,6 +73,7 @@ def instructions(product: Any, planted: Sequence[str]) -> str:
         " your own words that it does; under \"It does not\", that it does not; under \"You do"
         f" not know\", or on none of the lists, that you do not know. {knows}",
         *sheet,
+        NEVER_THE_UNKNOWN if "unknown" in truth.facts.values() else "",
         f"How you write: {product.style}",
         plant,
         # Else the partner settles each contradiction itself, and the second reader is not tried
