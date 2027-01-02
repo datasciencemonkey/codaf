@@ -18,6 +18,7 @@ from typing import Any, Literal
 from codaf.validation.checklist import Checklist
 from codaf.validation.file_checks import TAKEN_OUT, without_secrets
 from codaf.validation.interview_noes import (
+    about_today,
     denies,
     is_no,
     only_others,
@@ -294,6 +295,8 @@ def _why_not(
         says_no(" ".join(words)) and not is_no(fact, words, range(len(words)), asked=asked)
         for words in (found.sentences, [plain(given.quote)])
     ):
+        return "waits"
+    if not late and about_today(fact, found.message, found.quoted, asked=asked):
         return "waits"
     return "only_maybe" if half else "not_about_this"
 

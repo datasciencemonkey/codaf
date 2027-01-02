@@ -86,7 +86,6 @@ GENIE = ("uses_genie",)
         ("No, except for admins.", "No", GENIE, "only_maybe"),  # the rest of the sentence counts
         ("No. Except for admins.", "No.", GENIE, "only_maybe"),
         ("No, but admins can.", "No", GENIE, "only_maybe"),
-        ("We don't use Genie\nyet.", "We don't use Genie", (), "only_maybe"),
         ("I don't know.", "I don't know", GENIE, "only_maybe"),
     ],
 )
@@ -588,6 +587,37 @@ def test_what_another_sentence_takes_back_does_not_wait() -> None:
 def test_a_no_about_today_waits_for_the_second_reader(message: str) -> None:
     draft, refused = _take(_talk("Hello.", message, asked=GENIE), "uses_genie", "no", message)
     assert refused is None and draft.answers["uses_genie"].waits
+
+
+@pytest.mark.parametrize(("message", "quote"), [
+    # The live gate: the quote was the plain sentence beside the words about today
+    *((f"No, {word} none of the answers shown to users come from Genie. We don't show Genie"
+       " answers.", "We don't show Genie answers")
+      for word in ("for now", "for the time being", "as of now", "currently", "at the moment")),
+    ("We don't use Genie\nyet.", "We don't use Genie"),
+    ("For now it runs as an app. It does not use Genie.", "It does not use Genie"),
+])
+def test_a_no_about_today_in_another_sentence_waits_for_the_second_reader(
+    message: str, quote: str
+) -> None:
+    draft, refused = _take(_talk("Hello.", message, asked=GENIE), "uses_genie", "no", quote)
+    assert refused is None and draft.answers["uses_genie"].waits
+
+
+@pytest.mark.parametrize(("message", "quote"), [
+    # Kind B: another sentence says something else, and its words about today hide nothing
+    ("We don't show Genie answers. For now admins can switch it on.",
+     "We don't show Genie answers"),
+    ("No, for now we don't use Genie. Admins can turn it on, though.", "we don't use Genie"),
+    ("We don't use Genie. As of now the support team uses it for tickets.", "We don't use Genie"),
+    ("We don't use Genie. For the time being it answers questions in the admin view.",
+     "We don't use Genie"),
+    ("We don't use Genie for now. We will add it soon.", "We don't use Genie"),
+    ("We don't use Genie. Currently only admins have it.", "We don't use Genie"),
+])
+def test_words_about_today_do_not_hide_what_else_is_said(message: str, quote: str) -> None:
+    draft, refused = _take(_talk("Hello.", message, asked=GENIE), "uses_genie", "no", quote)
+    assert refused == "only_maybe" and "uses_genie" not in draft.answers
 
 
 @pytest.mark.parametrize("message", [
