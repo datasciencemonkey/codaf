@@ -1,7 +1,7 @@
 ---
 description: Models for answers from files, spike S1 (2027-01-02) - which endpoint lists the models, how Claude takes a picture and a pdf on the app's path and what they cost, what it says to a video, how long Gemini takes on a 3- and a 14-minute clip, whether 24 MB fits, and whether 26 questions come back in one well-shaped reply.
 ---
-# Models for answers from files (spike S1)
+# Models for answers from files (spike S1, #615)
 
 Seen live on the dev workspace on 2027-01-02, as the owner, with a short-lived CLI token kept in memory. Every model call went to `/ai-gateway/mlflow/v1/chat/completions` with the body `gateway._body` builds: the system rules, then the text and file parts, and no `temperature`. Only made-up files were used:
 
@@ -15,7 +15,7 @@ The spike made 30 model calls and 6 listing calls. "File tokens" are counted the
 ## 1. Listing the models
 
 - **`GET /ai-gateway/mlflow/v1/models` answers 200 on the owner's token**, in about 6 s. The reply has OpenAI's list shape: `data[]` of `{id, object, created, owned_by, shutdown_date}`. `id` is the name to send, for example `system.ai.gemini-4-argon`.
-- **It lists every model service the caller can query, not only `system.ai`.** Here that was 355 services. 70 were `system.ai` (the UC list has 71), and the rest came from other catalogs of the workspace. `owned_by` is `databricks` or `organization`.
+- **It lists every model service the caller can query, not only `system.ai`.** Here that was 355 services. 70 were `system.ai` (the UC list has 71; the one-service gap was not explained), and the rest came from other catalogs of the workspace. `owned_by` is `databricks` or `organization`.
 - **It does not say what a model can take**: no input types, no context size, no API types. The only ways to learn which models read a video are to ask one (section 2) or to keep a list in code.
 - `shutdown_date` is set for 7 `system.ai` models. One of those dates had already passed, and that model was still listed.
 - `/ai-gateway/anthropic/v1/models` lists 20 models: the 17 `system.ai` Claude models and 3 others. Its `max_input_tokens` is 0. `/ai-gateway/codex/v1/models` lists 35 models, by `slug`.
@@ -53,12 +53,12 @@ The question asked when the words "SQL warehouse" first appear and how many scre
 
 - **Every time was right**: 1:30 in the 3-minute clips and 9:00 in the 14-minute one.
 - **The clip's length hardly changed the time. Its size did**: the 32 MB request took 18.5 s, against 4.5 to 7.6 s for the small 3-minute clip. That was measured from the spike machine, not from an app. Clips with motion or sound were not timed.
-- **73 tokens a second held for the full 14 minutes.** So the plan's 88k tokens for 14 minutes with sound is 61,320 for the picture plus about 32 a second for the sound (#372). The sound part was not measured here.
+- **73 tokens a second held for the full 14 minutes.** So the estimate in #615 of about 88k tokens for 14 minutes with sound is 61,320 for the picture plus about 32 a second for the sound (#372). The sound part was not measured here.
 - **A 24 MB demo fits.** The largest demo, `file_checks.MAX_BYTES["demo"]` (24,000,000 bytes), is 32,000,000 bytes in base64. That leaves 1,554,432 bytes of `MAX_REQUEST_BYTES` (32 MiB) for the JSON, the rules and the prompt. The whole request for the 23.96 MB clip was 31,947,160 bytes, and the gateway answered 200.
 
 ## 4. 26 questions in one reply
 
-- The prompt (2.6 KB) held the 26 Connected facts of `connected_isv.v1.json`. It went with the 1280x800 png and asked for the plan's shape: `{"what_it_is", "answers": {"<fact id>": {"seen": "yes" | "against" | "not_found", "labels": [...], "page": n | null}}}`.
+- The prompt (2.6 KB) held the 26 Connected facts of `connected_isv.v1.json`. It went with the 1280x800 png and asked for the reply shape planned in #615: `{"what_it_is", "answers": {"<fact id>": {"seen": "yes" | "against" | "not_found", "labels": [...], "page": n | null}}}`.
 - **All 9 replies had the right shape**, 3 each from gemini-4-argon, claude-sonnet-5-5 and claude-opus-5-5. Each was valid JSON and had exactly the 26 ids. `seen` was always one of the three values and `labels` a list of strings. `page` was always there, as null or a number, and there were no extra keys. No `max_tokens` was sent.
 - **Cost of one reply:**
   - Gemini: 1833 tokens in, about 800 out, 12.7 to 22.3 s.
@@ -68,7 +68,7 @@ The question asked when the words "SQL warehouse" first appear and how many scre
 
 ## What this means for the plan
 
-- The Settings list can come from `GET /ai-gateway/mlflow/v1/models` (names and `shutdown_date`), if the app's token may call it. The list does not say what a model can read, so keep a table in code, or probe. A 2-second clip tells a video model from a Claude model in under a second.
+- The Settings list can come from `GET /ai-gateway/mlflow/v1/models` (names and `shutdown_date`), if the app's token may call it. The list does not say what a model can read, so keep a table in code, or probe. A `video_url` part sent to a Claude model came back 400 in 0.1 to 0.2 s; a short probe clip to tell video models apart was not tried.
 - A reader that may run on Claude needs two things per model family:
   - the pdf part: `file` for Gemini, `document` with `source` for Claude;
   - the file-token limit: a fixed one for Gemini, one worked out from the picture's size for Claude. A pdf page needs its own number on each.
@@ -86,3 +86,4 @@ The question asked when the words "SQL warehouse" first appear and how many scre
 - The `audio_url` part that Gemini names.
 - Rate limits.
 - Whether the answers are right.
+- A short probe clip, to tell a video model from one that takes no video.
