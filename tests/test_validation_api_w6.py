@@ -393,6 +393,7 @@ NOT_FOUND = "Nothing here has that id. Go back to your validations and open it a
 # Every route that names a validation, with a body it accepts
 OF_ONE: list[tuple[str, str, Any]] = [
     ("GET", "", None),
+    ("DELETE", "", None),
     ("GET", "/stream", None),
     ("POST", "/cycles", None),
     ("POST", "/alerts/{alert_id}/seen", None),
@@ -972,8 +973,10 @@ async def test_an_open_page_gets_a_frame_after_every_write_and_no_other(
            "item_id": "connected.docs", "fact_id": "uses_jdbc",
            "question_id": snap.questions[0]["question_id"]}
     changed = ("changed", {"validation_id": vid})
+    # The delete answers not_available_yet until the record can do it (#605)
     writes = [w for w in OF_ONE
-              if w[0] != "GET" and w[1].partition("?")[0] not in WITH_VOLUMES]
+              if w[0] != "GET" and w[1].partition("?")[0] not in WITH_VOLUMES
+              and w[:2] != ("DELETE", "")]
     # Last: the ids are of the first cycle, and only of a sent one was anybody told. First: the
     # points of a clip that is still here
     writes.sort(key=lambda w: {"/cycles": 1, "/told": 2}.get(

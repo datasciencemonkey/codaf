@@ -4033,6 +4033,75 @@
         }
       }
     },
+    "/api/validations/attempts": {
+      "get": {
+        "tags": [
+          "validations"
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttemptsView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/validations/{validation_id}": {
       "get": {
         "tags": [
@@ -4057,6 +4126,85 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ValidationView"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "validations"
+        ],
+        "parameters": [
+          {
+            "name": "validation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,128}$",
+              "title": "Validation Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationsView"
                 }
               }
             }
@@ -7526,6 +7674,113 @@
         ],
         "title": "ArchivedRunsView",
         "description": "The Archive page (#266): every archived run, newest first. Pages with ``?cursor=``."
+      },
+      "AttemptView": {
+        "properties": {
+          "validation_id": {
+            "type": "string",
+            "title": "Validation Id"
+          },
+          "product_name": {
+            "type": "string",
+            "title": "Product Name"
+          },
+          "partner_name": {
+            "type": "string",
+            "title": "Partner Name"
+          },
+          "track": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "connected_isv",
+                  "mcpm",
+                  "built_on",
+                  "delta_sharing"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Track",
+            "description": "null until the owner confirms it"
+          },
+          "started_at": {
+            "type": "string",
+            "title": "Started At",
+            "description": "When it was started"
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "describe",
+              "show",
+              "prove",
+              "review",
+              "send"
+            ],
+            "title": "Stage",
+            "description": "As the list works it out, from what is stored"
+          },
+          "sent_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sent At",
+            "description": "When its newest package was sent, over all its checks. Null: never"
+          },
+          "deleted_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deleted At",
+            "description": "Null while it is on the list"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "validation_id",
+          "product_name",
+          "partner_name",
+          "track",
+          "started_at",
+          "stage",
+          "sent_at",
+          "deleted_at"
+        ],
+        "title": "AttemptView",
+        "description": "One validation the owner started, also one that was deleted from the list (#605). The\nnames are all that it holds of what the partner typed."
+      },
+      "AttemptsView": {
+        "properties": {
+          "attempts": {
+            "items": {
+              "$ref": "#/components/schemas/AttemptView"
+            },
+            "type": "array",
+            "title": "Attempts",
+            "description": "Every validation the owner started, deleted ones too. Newest first, then by id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "attempts"
+        ],
+        "title": "AttemptsView"
       },
       "BuiltinSkills": {
         "properties": {
@@ -15207,6 +15462,18 @@
             "title": "Stops",
             "description": "Only with cannot_send: everything that keeps can_send false. No checklist item, answer or score ever does",
             "default": []
+          },
+          "outbox_leftover": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outbox Leftover",
+            "description": "Only with package_left_in_outbox (#605): the path of the package that a send that did not finish left in the outbox, and that the app was not allowed to remove. It can be deleted by hand"
           }
         },
         "additionalProperties": false,
@@ -15439,6 +15706,18 @@
             "title": "Sent At",
             "description": "When the newest cycle's package was sent"
           },
+          "can_delete": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Can Delete",
+            "description": "Whether the owner may delete it (#605): never once any check of it was sent. Null: this server cannot delete one yet"
+          },
           "open_alerts": {
             "type": "integer",
             "title": "Open Alerts"
@@ -15462,6 +15741,7 @@
           "items_total",
           "cycle_number",
           "sent_at",
+          "can_delete",
           "open_alerts"
         ],
         "title": "ValidationSummaryView",
@@ -15575,6 +15855,18 @@
             ],
             "title": "Sent At",
             "description": "When the newest cycle's package was sent"
+          },
+          "can_delete": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Can Delete",
+            "description": "Whether the owner may delete it (#605): never once any check of it was sent. Null: this server cannot delete one yet"
           },
           "track_confirmed_at": {
             "anyOf": [
@@ -15903,6 +16195,7 @@
           "items_total",
           "cycle_number",
           "sent_at",
+          "can_delete",
           "track_confirmed_at",
           "proposed_track",
           "proposed_track_reason",
