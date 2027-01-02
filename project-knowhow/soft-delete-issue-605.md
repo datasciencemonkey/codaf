@@ -28,8 +28,8 @@ scope test in `tests/test_validation_record_w2.py`.
   `get_validation` and `get_manifest`: the full snapshot and the approved manifest of an approved
   one, and the newest `sent_at` over its checks (the list's is the newest check's only).
 - The one-per-product index is partial (`WHERE deleted_at IS NULL`) and keeps its name. Two deleted
-  rows with the same names and type can exist. A restore that finds a live one refuses with
-  `validation_exists`.
+  rows with the same names and type can exist. There is no restore yet; one that found a live
+  one with the same names and type would be refused with `validation_exists`.
 
 ## Postgres
 - **`SELECT *` in a view is fixed when the view is made.** A column added to `validations` later is

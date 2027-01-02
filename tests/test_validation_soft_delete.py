@@ -53,15 +53,19 @@ async def _tables(
     return found
 
 
-async def _sent(conn: psycopg.AsyncConnection, vid: str, package_id: str = "sent1") -> str:
-    """Its first check sent, as ``package.send`` leaves it. Returns that check."""
+async def _sent(
+    conn: psycopg.AsyncConnection, vid: str, package_id: str = "sent1", *, marked: bool = True
+) -> str:
+    """Its first check sent, as ``package.send`` leaves it. Returns that check. ``marked``: its
+    check has ``sent_at`` too, as it always has: the send records both in one change."""
     cycle = await record.confirm_track(conn, vid, "connected_isv", owner=OWNER)
     await _insert(
         conn, "validation_packages", package_id=package_id, cycle_id=cycle, state="written",
         manifest='{"items": []}', manifest_sha256=SHA, zip_sha256=SHA, approved_at="2026-12-01",
         written_at="2026-12-01", outbox_path=f"{OUTBOX}/{package_id}.zip",
     )
-    assert await record.mark_sent(conn, cycle, owner=OWNER)
+    if marked:
+        assert await record.mark_sent(conn, cycle, owner=OWNER)
     return cycle
 
 
@@ -190,13 +194,14 @@ async def test_a_lapse_locks_its_validation_through_the_view(
 # --- What a delete does ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "then", ["nothing", "a new check", "the yearly check", "a question from Databricks"])
+@pytest.mark.parametrize("then", [
+    "nothing", "a new check", "the yearly check", "a question from Databricks",
+    "only its package written"])
 async def test_a_sent_validation_cannot_be_deleted(
     db_conn: psycopg.AsyncConnection, then: str
 ) -> None:
     vid = await _new(db_conn)
-    await _sent(db_conn, vid)
+    await _sent(db_conn, vid, marked=then != "only its package written")
     if then == "a new check":
         await record.open_resubmit(db_conn, vid, owner=OWNER)
     elif then == "the yearly check":
@@ -252,6 +257,8 @@ async def test_nothing_is_removed(db_conn: psycopg.AsyncConnection) -> None:
     live = sum(n for state, n in await (await db_conn.execute(states)).fetchall()
                if state in ("waiting", "ready", "running"))
     assert live >= 3  # the readers of the demo and the logs are ready too
+    # One that can be deleted was never sent, so it has no date. Were there one, it goes too
+    await db_conn.execute("UPDATE codaf.validations SET next_check_at = NOW() + INTERVAL '1 day'")
     before = await _tables(db_conn, CHANGED)
     done_before = dict(await (await db_conn.execute(states)).fetchall())
 
