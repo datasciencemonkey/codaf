@@ -386,6 +386,17 @@ async def test_each_turn_keeps_what_the_agent_noted_and_what_the_tool_said(
     assert live.NOTES.pop("talk-m1") == [{"args": args, "reply": reply}]
 
 
+def test_the_doubts_of_a_talk_are_those_of_each_read_that_answered() -> None:
+    """The reader reads once more after answers that came after the second look. A doubt of the
+    first read still counts, and a read once more that failed leaves the first one's answer."""
+    from codaf.validation.interview_reader import Doubts
+
+    live = _live()
+    first, again = Doubts(frozenset({"has_users"}), tip=False), Doubts(frozenset(), tip=False)
+    assert live.doubted([first, again]) == live.doubted([first, None]) == {"has_users"}
+    assert live.doubted([None]) is None and live.doubted([]) is None
+
+
 async def test_the_three_talks_of_one_product_are_each_stored(db_conn: Any) -> None:
     """One product has one validation per type in a team. The three talks of a product are three
     partners in one database, so each is a team of its own: else the second talk is refused when it

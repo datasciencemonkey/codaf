@@ -161,6 +161,13 @@ def watch_the_second_reader() -> None:
     interview_tool.read_again = read_again
 
 
+def doubted(reads: Sequence[Any]) -> frozenset[str] | None:
+    """What the second reader doubted in one talk, over its reads: at most two, the second after
+    answers that came after the second look. None: no read gave an answer."""
+    answered = [read.facts for read in reads if read is not None]
+    return frozenset().union(*answered) if answered else None
+
+
 def watch_the_note_tool() -> None:
     """Keep each call of ``note_product``: its arguments and the tool's answer (what was noted, and
     what was refused and why). The talks are made up, so they may stay in the run's output."""
@@ -301,7 +308,7 @@ async def talk(world: SimpleNamespace, product: Product, run: int) -> Record:
     return Record(
         product=product.id, run=run, turns=tuple(turns), failed=tuple(failed), track=track,
         card=_card(now.summary), stored=stored,
-        doubts=reads[-1].facts if reads and reads[-1] is not None else None,
+        doubts=doubted(reads),
         description=draft.description, tip=draft.tip, user_agent=draft.user_agent, calls=calls,
         seconds=round(time.monotonic() - began, 1), notes=tuple(noted))
 
