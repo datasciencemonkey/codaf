@@ -3887,6 +3887,221 @@
         }
       }
     },
+    "/api/validations/settings/models": {
+      "get": {
+        "tags": [
+          "validations"
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationModelsView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "validations"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ValidationModelsBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationModelsView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/validations/settings/models/check": {
+      "post": {
+        "tags": [
+          "validations"
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationModelsView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/validations": {
       "get": {
         "tags": [
@@ -15497,6 +15712,209 @@
         ],
         "title": "ValidationErrorView",
         "description": "The body of every refusal by a ``/api/validations`` route."
+      },
+      "ValidationModelJobView": {
+        "properties": {
+          "job": {
+            "type": "string",
+            "enum": [
+              "reader",
+              "check",
+              "double_check"
+            ],
+            "title": "Job",
+            "description": "reader: reads the partner's files; check: checks what was found against the checklist; double_check: looks at those findings again, so it is never the check's model"
+          },
+          "chosen_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chosen Model",
+            "description": "The owner's choice. Null: the default"
+          },
+          "default_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Model",
+            "description": "Used while chosen_model is null. Null: this server has no default for it yet"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationModelOptionView"
+            },
+            "type": "array",
+            "title": "Options",
+            "description": "Every model PartyFact recommends for this job, in the order to show them, with those this workspace does not serve. Only the available ones are offered"
+          },
+          "set_by_deploy": {
+            "type": "boolean",
+            "title": "Set By Deploy",
+            "description": "The deployment sets this job's model, so it cannot be changed on the screen"
+          },
+          "ready": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ready",
+            "description": "The model it uses (chosen_model, else default_model) is one of options and was available at the last check. False: the job waits until another is chosen, and never switches to another model by itself. Null: the workspace was not asked yet"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "job",
+          "chosen_model",
+          "default_model",
+          "options",
+          "set_by_deploy",
+          "ready"
+        ],
+        "title": "ValidationModelJobView",
+        "description": "One job that a model does for every validation of this app."
+      },
+      "ValidationModelOptionView": {
+        "properties": {
+          "model": {
+            "type": "string",
+            "title": "Model",
+            "description": "The name the workspace serves it by, such as system.ai.gemini-4-argon. For Technical details only"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label",
+            "description": "Its name on the screen, such as Gemini 4 Argon"
+          },
+          "reads": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "pictures",
+                "pdf",
+                "video"
+              ]
+            },
+            "type": "array",
+            "title": "Reads",
+            "description": "What of a partner's files it can read, as PartyFact measured it"
+          },
+          "available": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Available",
+            "description": "This workspace served it when it was last asked. Only an available one can be chosen. Null: the workspace was not asked yet"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "model",
+          "label",
+          "reads",
+          "available"
+        ],
+        "title": "ValidationModelOptionView",
+        "description": "One model that PartyFact recommends for a job."
+      },
+      "ValidationModelsBody": {
+        "properties": {
+          "reader": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reader",
+            "description": "Left out: unchanged. Null: back to the default"
+          },
+          "check": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Check",
+            "description": "Left out: unchanged. Null: back to the default"
+          },
+          "double_check": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Double Check",
+            "description": "Left out: unchanged. Null: back to the default"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ValidationModelsBody",
+        "description": "The owner's choice for each job (#615): one of its options that is available, and for\ndouble_check never the model that check then uses. Only what is sent changes."
+      },
+      "ValidationModelsView": {
+        "properties": {
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationModelJobView"
+            },
+            "type": "array",
+            "title": "Jobs",
+            "description": "Each job once: reader, check, double_check, in the order to show them"
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked At",
+            "description": "When the workspace was last asked which models it serves. Null: not yet"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "jobs",
+          "checked_at"
+        ],
+        "title": "ValidationModelsView",
+        "description": "The models in settings (#615): what each job uses, and what it could use instead."
       },
       "ValidationSettingsBody": {
         "properties": {

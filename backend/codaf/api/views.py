@@ -1160,6 +1160,67 @@ class ValidationSettingsView(View):
     ready: bool = Field(description="Both volumes are set; until then nothing can be uploaded")
 
 
+# The models that read the partner's files and check what was found (#615). Only models that
+# PartyFact recommends for a job, measured on its own made-up files, can be chosen, and of those
+# only one that this workspace serves. What a model can read is PartyFact's measurement: the
+# workspace's list of models names them and says nothing else.
+ValidationModelJob = Literal["reader", "check", "double_check"]
+ValidationModelReads = Literal["pictures", "pdf", "video"]
+
+
+class ValidationModelOptionView(View):
+    """One model that PartyFact recommends for a job."""
+
+    model: str = Field(
+        description="The name the workspace serves it by, such as system.ai.gemini-4-argon. For"
+        " Technical details only"
+    )
+    label: str = Field(description="Its name on the screen, such as Gemini 4 Argon")
+    reads: list[ValidationModelReads] = Field(
+        description="What of a partner's files it can read, as PartyFact measured it"
+    )
+    available: bool | None = Field(
+        description="This workspace served it when it was last asked. Only an available one can"
+        " be chosen. Null: the workspace was not asked yet"
+    )
+
+
+class ValidationModelJobView(View):
+    """One job that a model does for every validation of this app."""
+
+    job: ValidationModelJob = Field(
+        description="reader: reads the partner's files; check: checks what was found against the"
+        " checklist; double_check: looks at those findings again, so it is never the check's model"
+    )
+    chosen_model: str | None = Field(description="The owner's choice. Null: the default")
+    default_model: str | None = Field(
+        description="Used while chosen_model is null. Null: this server has no default for it yet"
+    )
+    options: list[ValidationModelOptionView] = Field(
+        description="Every model PartyFact recommends for this job, in the order to show them,"
+        " with those this workspace does not serve. Only the available ones are offered"
+    )
+    set_by_deploy: bool = Field(
+        description="The deployment sets this job's model, so it cannot be changed on the screen"
+    )
+    ready: bool | None = Field(
+        description="The model it uses (chosen_model, else default_model) is one of options and"
+        " was available at the last check. False: the job waits until another is chosen, and"
+        " never switches to another model by itself. Null: the workspace was not asked yet"
+    )
+
+
+class ValidationModelsView(View):
+    """The models in settings (#615): what each job uses, and what it could use instead."""
+
+    jobs: list[ValidationModelJobView] = Field(
+        description="Each job once: reader, check, double_check, in the order to show them"
+    )
+    checked_at: str | None = Field(
+        description="When the workspace was last asked which models it serves. Null: not yet"
+    )
+
+
 class RefusedFileView(View):
     """The file that the partner sent for this step, and that could not be used."""
 
