@@ -109,8 +109,10 @@ GET /api/skills
 GET /api/skills/additions/{addition_id}
 GET /api/validations
 POST /api/validations
+GET /api/validations/attempts
 GET /api/validations/settings
 PUT /api/validations/settings
+DELETE /api/validations/{validation_id}
 GET /api/validations/{validation_id}
 POST /api/validations/{validation_id}/alerts/{alert_id}/seen
 POST /api/validations/{validation_id}/check
@@ -415,6 +417,24 @@ def test_each_edition_mounts_exactly_its_pinned_routes(
         settings=_prod_settings(**EDITIONS[edition]), broker=FakeCredentialBroker()
     )
     assert set(_routes(app)) == routes
+
+
+async def test_attempts_is_never_taken_for_a_validation_id(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """#605: ``attempts`` fits the id pattern, so its route is declared before
+    ``/{validation_id}``, as ``/settings`` is. Through the real routes, with no sentinel: taken
+    for an id, it would be ``not_found``. Until the record can list them, it answers
+    ``not_available_yet``."""
+    app = create_main_app(
+        settings=_prod_settings(), broker=FakeCredentialBroker(), jwks_verifier=_fake_jwks
+    )
+    app.state.db_conn = db_conn
+    transport = httpx.ASGITransport(app=app, client=("203.0.113.5", 44444))
+    async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
+        resp = await client.get("/api/validations/attempts", headers=_identity())
+    assert resp.status_code == 503, resp.text
+    assert resp.json()["detail"]["code"] == "not_available_yet"
 
 
 def test_the_middleware_opens_exactly_the_pinned_claim_routes() -> None:
