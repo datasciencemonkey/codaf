@@ -2033,6 +2033,9 @@ class _Readers:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.read, self.compare = threading.Event(), threading.Event()
+        # The logs answer at once, unless a step wants to see their search (#464)
+        self.logs = threading.Event()
+        self.logs.set()
         # The readers take only https, and this app's workspace is a local http server
         make = handlers.make_handlers
         monkeypatch.setattr(
@@ -2062,6 +2065,7 @@ class _Readers:
         return "unusable", {}
 
     async def _no_logs(self, items: Any, **_: Any) -> Any:
+        await asyncio.to_thread(self.logs.wait, 60)
         return {item["id"]: ("not_found", {}) for item in items}
 
 
@@ -2356,11 +2360,13 @@ def _answer_the_question_an_item_depends_on(
 
 
 def _answer_what_databricks_asked(
-    page: Any, pg_dsn: str, files_api: FilesApi, shot: Callable[[str], None]
+    page: Any, pg_dsn: str, files_api: FilesApi, shot: Callable[[str], None], readers: _Readers
 ) -> None:
     """From sent, through a question that the partner copies in, to a second package that names it
     (#451). The files and the answers about them come along, so no reader is asked again.
-    The questions are what the page then shows, and the review says that one has no answer yet."""
+    The questions are what the page then shows, and the review says that one has no answer yet.
+    While the new check searches the logs again, the page says why it is there, where the questions
+    are and what comes next (#464)."""
     outbox = "/Volumes/main/partyfact/partyfact_outbox"
     first = set(files_api.within(outbox))
     panel = page.get_by_role("region", name="Databricks asked for something")
@@ -2373,24 +2379,49 @@ def _answer_what_databricks_asked(
     panel.get_by_role("combobox", name="What it is about").nth(1).select_option(
         label="Not about one item")
     shot("asked")
+    readers.logs.clear()
     panel.get_by_role("button", name="Open a new check on it").click()
     place = page.get_by_role("region", name="Questions you copied in")
     page.wait_for_function(
         "() => document.activeElement.getAttribute('aria-label') === 'Questions you copied in'")
+    page.get_by_role("heading", name=re.compile(
+        r"^Your evidence is being compared with the checklist again before you can approve the"
+        r" package\.")).wait_for()
+    check = page.get_by_role("region", name="Check 2")
+    assert check.locator(".fp-val-note").first.inner_text() == (
+        "This check has the questions you copied in from Databricks. Check 1 was sent and stays as"
+        " it is.")
+    # The full checklist opened on them, so the panel only names them there: they are said once
+    check.get_by_text("They are under “Questions you copied in”, below.").wait_for()
+    assert "You don't need to do anything for it." in page.locator(".fp-val-desk").inner_text()
+    assert check.locator("li[aria-current]").count() == 0
+    # Without it, as the partner reads the page: the questions are in the panel
+    page.get_by_role("button", name="Hide the full checklist").click()
+    assert check.get_by_text("No answer yet.", exact=True).count() == 2
+    assert check.locator("img").count() == 0 and page.evaluate("window.__xss") is None
+    assert "What still stops it" not in check.inner_text()  # the step says that it works
+    shot("round-running")
+    # Answered from here while it runs: the form opens down there, and stays when the step moves on
+    check.get_by_role("button", name="Answer it").first.click()
+    place.get_by_role("textbox", name="Your answer to Databricks").wait_for()
+    readers.logs.set()
     page.get_by_role("heading", name=re.compile("has no answer yet\\.$")).wait_for()
     fold = page.get_by_role("region", name="Questions without an answer")
     fold.get_by_text("2 copied questions have no answer yet.").wait_for()
     page.get_by_role("button", name="Show: Evidence found").click()
     demo = _open_item(page, "found", "A recorded demo")
     assert "Your demo shows this" in demo.inner_text()  # it came along
-    place.get_by_role("button", name="Answer it").first.click()
     assert pasted.splitlines()[1] in place.inner_text()
     assert place.locator("img").count() == 0 and page.evaluate("window.__xss") is None
+    # The step and the line above Approve say that they have no answer, and the panel does not
+    assert not re.search("no answer", check.inner_text(), re.I)
     shot("copied")
     answer = place.get_by_role("textbox", name="Your answer to Databricks")
     answer.fill("With OAuth, at 0:06.")
     place.get_by_role("button", name="Save the answer").click()
     place.get_by_role("button", name="Change the answer").wait_for()
+    # The focus is on the row that says it was saved, not on the page
+    page.wait_for_function("() => document.activeElement.textContent.startsWith('Saved.')")
     place.get_by_role("button", name="Answer it").click()
     answer.fill("All of them.")
     place.get_by_role("button", name="Save the answer").click()
@@ -2412,6 +2443,13 @@ def _answer_what_databricks_asked(
         first_page.get_by_text(text).first.wait_for(state="attached")
     page.locator("[data-part=items] > summary").click()
     shot("asked-package")
+    assert check.locator("li[aria-current=step]").inner_text() == "Read the new package."
+    page.get_by_role("button", name="Hide the full checklist").click()
+    # Answered: the package above has their words, so the panel names their items and says so
+    assert check.get_by_text("Your answer is in.", exact=True).count() == 2
+    assert check.get_by_role("button", name="Change the answer").count() == 2
+    assert "What still stops it" not in check.inner_text()
+    shot("round-answered")
     # The page itself is not drawn as one of the papers in it
     assert page.locator("main").evaluate("e => getComputedStyle(e).borderTopWidth") == "0px"
     approve = page.get_by_role("button", name="Approve this package")
@@ -2437,6 +2475,44 @@ def _answer_what_databricks_asked(
             "SELECT DISTINCT kind FROM codaf.validation_work JOIN codaf.validation_cycles"
             " USING (cycle_id) WHERE number = 2 AND kind IN ('check_file', 'read_demo')"
         ).fetchall() == []
+    _a_question_in_a_check_it_did_not_open(page, shot)
+
+
+def _a_question_in_a_check_it_did_not_open(page: Any, shot: Callable[[str], None]) -> None:
+    """After a send, "Start a new check", and then a question is copied in at the review (#464).
+    The panel says what is in check 3, never that the question opened it. It is sent again, so
+    that the page is after a send for what comes next."""
+    opens = re.compile("^(Check my latest code|Start a new check)$")
+    page.get_by_role("button", name=opens).click()
+    page.get_by_role("group", name="Start a new check").get_by_role(
+        "button", name="Start a new check").click()
+    check = page.get_by_role("region", name="Check 3")
+    check.locator(".fp-val-note").first.get_by_text(
+        "Check 2 was sent and stays as it is.", exact=True).wait_for()
+    page.get_by_role("heading", name="Read exactly what will be sent, then approve it.").wait_for()
+    _open_the_checklist(page)
+    copied = page.get_by_role("region", name="Questions you copied in")
+    copied.get_by_role("button", name="Copy in a question").click()
+    copied.get_by_role("textbox", name="The question, as you got it").fill("Who runs it?")
+    copied.get_by_role("combobox", name="What it is about").select_option(
+        label="Not about one item")
+    copied.get_by_role("button", name="Add this question").click()
+    check.locator(".fp-val-note").first.get_by_text(
+        "This check has the question you copied in from Databricks. Check 2 was sent and stays"
+        " as it is.", exact=True).wait_for()
+    page.get_by_role("button", name="Hide the full checklist").click()
+    check.get_by_text("Not about one item", exact=True).wait_for()
+    assert check.get_by_role("button", name="Answer it").count() == 1
+    assert not re.search("no answer", check.inner_text(), re.I)
+    shot("round-three")
+    _show_the_newest_package(page)
+    page.get_by_role("button", name="Approve this package").click()
+    hold = page.get_by_role("button", name="Hold to send")
+    hold.focus()
+    page.keyboard.press("Enter")
+    page.get_by_role("button", name="Confirm send").click()
+    page.get_by_role("region", name="Databricks asked for something").wait_for()
+    assert page.get_by_role("region", name="Check 3").count() == 0
 
 
 def _the_yearly_check_says_what_it_is(
@@ -3345,7 +3421,7 @@ def _check_validation_screens_379(
             page.get_by_role("button", name="I have not told them yet").click()
             _step(ready)
             other.close()
-            _answer_what_databricks_asked(page, pg_dsn, files_api, _shot)
+            _answer_what_databricks_asked(page, pg_dsn, files_api, _shot, readers)
             files_api.files.clear()
             page.get_by_role("link", name="All validations").click()
             row = page.get_by_role("list", name="Validations").get_by_role("article")

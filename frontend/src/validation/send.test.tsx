@@ -648,7 +648,7 @@ describe("a new check", () => {
     expect(count(api, "POST /api/validations/sent/cycles")).toBe(0);
     await act(async () => fireEvent.click(within(box).getByRole("button", { name: "Start a new check" })));
     await waitFor(() => expect(world(api, "sent")).toMatchObject({ cycle: 2, sentAt: null, commit: null }));
-    await screen.findByRole("heading", { level: 3, name: "Your evidence is being compared with the checklist." });
+    await screen.findByRole("heading", { level: 3, name: "Your evidence is being compared with the checklist again before you can approve the package." });
     await act(async () => api.fake.advance(1000));
     // Nothing changed, so nothing is asked for again; and the words say which check they are from
     await screen.findByRole("heading", { level: 3, name: "Read exactly what will be sent, then approve it." });
@@ -703,7 +703,7 @@ describe("a new check on the page that sent the last one", () => {
     await press(/^(Check my latest code|Start a new check)$/);
     await act(async () => fireEvent.click(within(screen.getByRole("group", { name: "Start a new check" })).getByRole("button", { name: "Start a new check" })));
     // What was compared came along, so there is a package as soon as the code was looked at again
-    await screen.findByRole("heading", { level: 3, name: "Your evidence is being compared with the checklist." });
+    await screen.findByRole("heading", { level: 3, name: "Your evidence is being compared with the checklist again before you can approve the package." });
     await act(async () => api.fake.advance(1000));
     await screen.findByRole("button", { name: "Approve this package" });
     await agrees(api, "review_package");

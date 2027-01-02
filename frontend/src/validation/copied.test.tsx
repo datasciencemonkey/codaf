@@ -1,5 +1,5 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ApiProvider } from "../api/context";
 import { createFakeApi, type FakeApi } from "../api/fake";
 import { FloorShell } from "../floor/FloorShell";
@@ -70,7 +70,7 @@ it("goes from sent, through two questions at once, to a second package that name
   await type("Your answer to Databricks", "The customer.");
   await press("Save the answer", copied);
 
-  await heading("Your evidence is being compared with the checklist."); // the code, once
+  await heading("Your evidence is being compared with the checklist again before you can approve the package."); // the code, once
   await look(api);
   await heading("Read exactly what will be sent, then approve it.");
   expect(document.querySelector(".fp-val-package")!.textContent).toMatch(/^In this check nothing was compared again/);
@@ -89,6 +89,97 @@ it("goes from sent, through two questions at once, to a second package that name
   await waitFor(() => expect(v).toMatchObject({ cycle: 3, questions: [{ words: "One more?", after_check: 2 }] }));
   expect(posts(api)).toBe(2);
 }, 15_000);
+
+describe("a check after a send (#464)", () => {
+  const round = (n = 2) => screen.findByRole("region", { name: `Check ${n}` });
+  const note = (panel: HTMLElement) => panel.querySelector(".fp-val-note")!.textContent;
+  /** What comes next, as it is read: each line, and whether it is the one now. */
+  const next = (panel: HTMLElement) =>
+    within(within(panel).getByRole("list", { name: "What comes next" })).getAllByRole("listitem").map((li) => [li.textContent, li.getAttribute("aria-current")]);
+  const STEPS = ["Read the new package.", "Approve it.", "Send it.", "Tell your Databricks partner contact that it is ready."];
+  const SENT_ONE = "Check 1 was sent and stays as it is.";
+  const HAS = `This check has the question you copied in from Databricks. ${SENT_ONE}`;
+  const WAIT = "Your evidence is being compared with the checklist again before you can approve the package.";
+
+  it("says what is in it, where the question is, what the app does and what comes next, up to the next send", async () => {
+    const { api } = open("sent");
+    await screen.findByRole("region", { name: "Databricks asked for something" });
+    await type("The question, as you got it", "How do people sign in?");
+    await about(0, SIGN_IN);
+    await press("Open a new check on it");
+
+    // While the comparison runs: the check, where its question is, what the app does, and that it needs nothing
+    const panel = await round();
+    expect(note(panel)).toBe(HAS);
+    // The full checklist opened on the question, so here it is only named: it is said once (#512)
+    expect(within(panel).getByText("It is under “Questions you copied in”, below.")).toBeTruthy();
+    await heading(WAIT);
+    expect(document.querySelector(".fp-val-desk")!.textContent).toContain("You don't need to do anything for it.");
+    expect(next(panel)).toEqual(STEPS.map((s) => [s, null]));
+    expect(screen.queryByRole("region", { name: "Before anything is sent" })).toBeNull();
+    expect(panel.textContent).not.toContain("What still stops it");
+    // Without it, the question is here, and it is answered from here while the comparison runs
+    await press("Hide the full checklist");
+    expect(within(panel).getByText("How do people sign in?")).toBeTruthy();
+    expect(within(panel).getByText("No answer yet.")).toBeTruthy();
+    await press("Answer it", panel);
+    const answer = await screen.findByRole("textbox", { name: "Your answer to Databricks" });
+    await waitFor(() => expect(document.activeElement).toBe(answer));
+    await type("Your answer to Databricks", "With OAuth.");
+    await press("Save the answer");
+    // The row of the question has the focus, not the page
+    await waitFor(() => expect(document.activeElement!.textContent).toMatch(/^Saved\./));
+    expect(screen.getByRole("region", { name: "Questions you copied in" }).contains(document.activeElement)).toBe(true);
+    await press("Hide the full checklist");
+    expect(within(panel).getByText("Your answer is in.")).toBeTruthy();
+    expect(within(panel).getByRole("button", { name: "Change the answer" })).toBeTruthy();
+    await heading(WAIT);
+
+    // Done: the package has the question's words now, then it is approved, then sent
+    await look(api);
+    await heading("Read exactly what will be sent, then approve it.");
+    expect(next(await round())).toEqual(STEPS.map((s, i) => [s, i === 0 ? "step" : null]));
+    expect(within(await round()).queryByText("How do people sign in?")).toBeNull();
+    expect(within(await round()).getByText(SIGN_IN)).toBeTruthy();
+    expect(within(await round()).getByText("Your answer is in.")).toBeTruthy();
+    await press("Approve this package");
+    await screen.findByRole("button", { name: "Hold to send" });
+    expect(next(await round())).toEqual(STEPS.map((s, i) => [i < 2 ? `${s} Done.` : s, i === 2 ? "step" : null]));
+    await press("Hold to send");
+    await press("Confirm send");
+    // Sent again: the page is the one after a send, as it was
+    await screen.findByRole("region", { name: "Databricks asked for something" });
+    expect(screen.queryByRole("region", { name: /^Check \d+$/ })).toBeNull();
+  }, 15_000);
+
+  it("says what is in the check and not what opened it, and is not there before a send", async () => {
+    const { api } = open("sent");
+    await screen.findByRole("region", { name: "Databricks asked for something" });
+    await press("Check my latest code");
+    await act(async () => fireEvent.click(within(screen.getByRole("group", { name: "Start a new check" })).getByRole("button", { name: "Start a new check" })));
+    const panel = await round();
+    expect(note(panel)).toBe(SENT_ONE);
+    expect(within(panel).queryByText(/answer/i)).toBeNull();
+    await look(api);
+    await heading("Read exactly what will be sent, then approve it.");
+    expect(next(await round())[0]).toEqual([STEPS[0], "step"]);
+    // A question copied in later is in it, and the step and the line above Approve say that it has no answer
+    await press("See the full checklist");
+    await press("Copy in a question");
+    await type("The question, as you got it", "Which regions?");
+    await about(0, "Not about one item");
+    await press("Add this question");
+    await waitFor(() => expect(note(panel)).toBe(HAS));
+    await press("Hide the full checklist");
+    expect(within(panel).getByText("Not about one item")).toBeTruthy();
+    expect(within(panel).getByRole("button", { name: "Answer it" })).toBeTruthy();
+    expect(within(panel).queryByText(/no answer/i)).toBeNull();
+    cleanup();
+    open("prove");
+    await waitFor(() => expect(document.querySelector(".fp-val-desk-title")).not.toBeNull());
+    expect(screen.queryByRole("region", { name: /^Check \d+$/ })).toBeNull();
+  });
+});
 
 it("keeps what was pasted when it is refused, or the page is left", async () => {
   const { api } = open("sent");

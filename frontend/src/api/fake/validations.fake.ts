@@ -520,6 +520,9 @@ const TEXT: Record<Step, [NextStep["who"], string]> = {
   wait_for_databricks: ["you", "Your package was put in your outbox. Tell your Databricks partner contact that it is ready, if you have not yet."],
 };
 
+/** `next_step._comparing`: a check after the first owes a new look at the code and the logs (`compared.unfinished`). */
+export const AGAIN = " again before you can approve the package.";
+
 /** `_upload`: in place of the step's own words while a refused file is all there is. */
 const REFUSED = {
   upload_demo: "Your recording could not be used. Upload another one that shows the product working with Databricks.",
@@ -560,9 +563,11 @@ export function validationView(v: FakeValidation): ValidationView {
   const code = v.code ?? worked;
   const asked = code === "review_package" && v.questions.some((q) => q.answer === null) ? " A question you copied in from Databricks has no answer yet." : "";
   const done = v.comparison && code === "wait_for_checks" ? ` ${v.comparison.items_compared} of ${v.comparison.items_to_compare} items done.` : "";
+  const owes = code === "wait_for_checks" && v.cycle > 1 && v.work.some((w) => (w.kind === "repo_review" || w.kind === "log_check") && (w.state === "running" || w.state === "ready"));
+  const words = owes ? TEXT[code][1].slice(0, -1) + AGAIN : TEXT[code][1];
   const refused = code === "upload_demo" || code === "upload_diagram" ? v.files.filter((f) => f.kind === code.slice(7) && f.state === "rejected").at(-1) : undefined;
   const look = code === "review_package" && seenIn(v).some((s) => !s.not_real);
-  const [who, text] = v.says ?? (look ? LOOK_FIRST : refused ? ["you", REFUSED[code as keyof typeof REFUSED]] : code === "wait_for_databricks" && v.toldAt ? ["databricks", TOLD] : null) ?? [TEXT[code][0], TEXT[code][1] + done + asked];
+  const [who, text] = v.says ?? (look ? LOOK_FIRST : refused ? ["you", REFUSED[code as keyof typeof REFUSED]] : code === "wait_for_databricks" && v.toldAt ? ["databricks", TOLD] : null) ?? [TEXT[code][0], words + done + asked];
   const facts = factViews(v);
   return {
     validation_id: v.id, partner_name: v.partner, product_name: v.product, created_at: v.createdAt, track: v.track, stage,
