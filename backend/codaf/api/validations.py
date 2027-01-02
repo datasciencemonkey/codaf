@@ -1,9 +1,10 @@
 """Auto-registered owner routes for partner validations (#374), in both editions.
 
 * ``GET``, ``PUT /api/validations/settings``: the private volume, the outbox and the warehouse.
-* ``GET``, ``PUT /api/validations/settings/models``: the model of each job, the default and the
-  models PartyFact recommends for it (#615). ``POST .../models/check`` asks the workspace again
-  which of them it serves. All three answer 503 ``not_available_yet`` until the record can do it.
+* ``GET``, ``PUT /api/validations/settings/models``: the model of each job (the demo clips, the
+  other files, the check and the double check), the default and the models PartyFact recommends
+  for it (#615). ``POST .../models/check`` asks the workspace again which of them it serves. All
+  three answer 503 ``not_available_yet`` until the record can do it.
 * ``GET /api/validations`` lists the owner's validations; ``POST`` starts one.
 * ``GET /api/validations/attempts`` is every validation the owner started, also those deleted
   from the list, and ``DELETE /api/validations/{id}`` takes one off the list and answers with the
@@ -881,7 +882,8 @@ class ValidationModelsBody(_Body):
     """The owner's choice for each job (#615): one of its options that is available, and for
     double_check never the model that check then uses. Only what is sent changes."""
 
-    reader: str | None = Field(default=None, max_length=200, description=_CHOICE)
+    clip_reader: str | None = Field(default=None, max_length=200, description=_CHOICE)
+    file_reader: str | None = Field(default=None, max_length=200, description=_CHOICE)
     check: str | None = Field(default=None, max_length=200, description=_CHOICE)
     double_check: str | None = Field(default=None, max_length=200, description=_CHOICE)
 
@@ -1169,10 +1171,11 @@ async def get_models() -> ValidationModelsView:
 
 @router.put("/settings/models", response_model=ValidationModelsView)
 async def put_models(body: ValidationModelsBody) -> ValidationModelsView:
-    """Refuses a model outside a job's options (``model_not_offered``), one the workspace did
-    not serve at the last check (``model_not_served``), another model for a job the deployment
-    set (``model_set_by_deploy``), and the model that check then uses as the double check
-    (``same_model_twice``), also when either is the default. Nothing is saved then."""
+    """Refuses a model outside a job's options (``model_not_offered``; for clip_reader, one that
+    cannot read video is never an option), one the workspace did not serve at the last check
+    (``model_not_served``), another model for a job the deployment set (``model_set_by_deploy``),
+    and the model that check then uses as the double check (``same_model_twice``), also when
+    either is the default. Nothing is saved then."""
     raise RecordError("not_available_yet")
 
 

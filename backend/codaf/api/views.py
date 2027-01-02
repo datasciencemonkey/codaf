@@ -1164,7 +1164,7 @@ class ValidationSettingsView(View):
 # PartyFact recommends for a job, measured on its own made-up files, can be chosen, and of those
 # only one that this workspace serves. What a model can read is PartyFact's measurement: the
 # workspace's list of models names them and says nothing else.
-ValidationModelJob = Literal["reader", "check", "double_check"]
+ValidationModelJob = Literal["clip_reader", "file_reader", "check", "double_check"]
 ValidationModelReads = Literal["pictures", "pdf", "video"]
 
 
@@ -1189,8 +1189,10 @@ class ValidationModelJobView(View):
     """One job that a model does for every validation of this app."""
 
     job: ValidationModelJob = Field(
-        description="reader: reads the partner's files; check: checks what was found against the"
-        " checklist; double_check: looks at those findings again, so it is never the check's model"
+        description="clip_reader: watches the partner's demo clips, so each of its options reads"
+        " video; file_reader: reads their pictures and pdfs; check: checks what was found against"
+        " the checklist; double_check: looks at those findings again, so it is never the check's"
+        " model"
     )
     chosen_model: str | None = Field(description="The owner's choice. Null: the default")
     default_model: str | None = Field(
@@ -1214,7 +1216,8 @@ class ValidationModelsView(View):
     """The models in settings (#615): what each job uses, and what it could use instead."""
 
     jobs: list[ValidationModelJobView] = Field(
-        description="Each job once: reader, check, double_check, in the order to show them"
+        description="Each job once: clip_reader, file_reader, check, double_check, in the order"
+        " to show them"
     )
     checked_at: str | None = Field(
         description="When the workspace was last asked which models it serves. Null: not yet"

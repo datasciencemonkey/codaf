@@ -15718,12 +15718,13 @@
           "job": {
             "type": "string",
             "enum": [
-              "reader",
+              "clip_reader",
+              "file_reader",
               "check",
               "double_check"
             ],
             "title": "Job",
-            "description": "reader: reads the partner's files; check: checks what was found against the checklist; double_check: looks at those findings again, so it is never the check's model"
+            "description": "clip_reader: watches the partner's demo clips, so each of its options reads video; file_reader: reads their pictures and pdfs; check: checks what was found against the checklist; double_check: looks at those findings again, so it is never the check's model"
           },
           "chosen_model": {
             "anyOf": [
@@ -15839,7 +15840,7 @@
       },
       "ValidationModelsBody": {
         "properties": {
-          "reader": {
+          "clip_reader": {
             "anyOf": [
               {
                 "type": "string",
@@ -15849,7 +15850,20 @@
                 "type": "null"
               }
             ],
-            "title": "Reader",
+            "title": "Clip Reader",
+            "description": "Left out: unchanged. Null: back to the default"
+          },
+          "file_reader": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Reader",
             "description": "Left out: unchanged. Null: back to the default"
           },
           "check": {
@@ -15892,7 +15906,7 @@
             },
             "type": "array",
             "title": "Jobs",
-            "description": "Each job once: reader, check, double_check, in the order to show them"
+            "description": "Each job once: clip_reader, file_reader, check, double_check, in the order to show them"
           },
           "checked_at": {
             "anyOf": [

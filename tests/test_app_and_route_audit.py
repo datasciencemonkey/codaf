@@ -456,10 +456,10 @@ async def test_the_models_in_settings_say_they_are_not_there_yet(
     async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
         answers = [
             await client.get(models, headers=owner),
-            await client.put(models, json={"reader": None, "check": "x"}, headers=owner),
+            await client.put(models, json={"clip_reader": None, "check": "x"}, headers=owner),
             await client.post(f"{models}/check", headers=owner),
         ]
-        unknown = await client.put(models, json={"talk": "x"}, headers=owner)
+        unknown = await client.put(models, json={"reader": "x"}, headers=owner)
     assert [(r.status_code, r.json()["detail"]["code"]) for r in answers] == [
         (503, "not_available_yet")
     ] * 3
