@@ -24,7 +24,16 @@ change is drafted. A validation without a talk starts none.
 - `second_look` says `done` or `not_run`. `with_second_look` cannot tell you: it gives the same for no doubts and no answer.
 - **The reader alone decides what a later message takes back.** `take` opens no no while it is still to come. With no answer
   from it, `taken_back` leaves only direct answers: see "Without the second reader".
-- After it (`late=True`) nobody reads again, so a no opens when the thing is named in another way.
+- **A call that gave no answer gets one more, with 45 s** (`AGAIN_SECONDS`), and never a third. Each call is logged with its
+  turn and seconds, never a word. Three of 42 talks of the live gate's round 3 timed out at 20 s, and were left with bare answers.
+- **Answers after the second look wait for one more read** (`Draft.pending`). An answer that only a reader can settle is judged
+  as before the second look, and is "not clear yet" and never asked while it waits. When nothing is left to ask, the reader reads
+  the talk once more (`with_pending`), at most once a talk (`read_twice`), and those answers count like the ones before it.
+  Without that read they stay not clear yet (`without_pending`), and a press stores none of them. The live gate found it: a
+  partner who names two more things in each message went on after the second look, each full answer was refused, which opened
+  its line, and the picker asked about it (31 refusals in one round). The second look had not run too early: nothing was left.
+- After the last read (`late=True`, and no read to come) nobody reads again, so a no opens when the thing is named in another
+  way, and only a bare answer to its own question stands.
 - **A second call in the same turn takes no answers after the reader ran.** The message is still the newest, so the same old note would
   undo the doubt.
 - What was chosen on the card is never doubted. A card that changed or was accepted while the reader ran stays as it is.
@@ -85,6 +94,11 @@ change is drafted. A validation without a talk starts none.
   reader, whose rules say the same. "I think", "I believe" and "as far as I know" stay "not clear yet".
 - **When only the rest of the message fails the test, it stays "not clear yet"**, and so does a no whose quote leaves out what makes it
   less than plain. The partner would read "We don't use Genie" beside the line and miss the rest.
+- **Except words about today** (`_TODAY`, `about_today` in `interview_noes.py`): a no that is plain once they are taken out waits
+  for the reader, also when they stand in another sentence of the reply. "No, for now none of the answers shown to users come from
+  Genie. Ashgrove Assist doesn't show Genie answers." was refused in the live gate, and "currently" or "not yet" there did the same.
+  A no about today is a no, so the partner misses nothing. Another sentence that says something else ("For now admins can switch
+  it on") still refuses it. Offline none of the 1,430 rows of the fixture and reviewer sets decides differently: none has this shape.
 - With no answer from the reader, the strict test alone decides, as before.
 - **After the second look** (`late`) nobody reads a message again, so it follows the rule for "without the second
   reader": only a bare yes or no to its own one-thing question stands, and all else is not clear yet. A review found a yes

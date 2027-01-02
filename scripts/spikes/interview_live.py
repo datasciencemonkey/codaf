@@ -73,6 +73,8 @@ SETTINGS = SimpleNamespace(
 )
 _TALK: ContextVar[str] = ContextVar("pf_interview_talk", default="")
 READS: dict[str, list[Any]] = {}  # what the second reader gave in each talk
+# Each call of note_product in a turn, by turn_id: what the agent noted, and what the tool said
+NOTES: dict[str, list[dict[str, Any]]] = {}
 
 
 # --- The sign-in ----------------------------------------------------------------------------
@@ -159,6 +161,36 @@ def watch_the_second_reader() -> None:
     interview_tool.read_again = read_again
 
 
+def doubted(reads: Sequence[Any]) -> frozenset[str] | None:
+    """What the second reader doubted in one talk, over its reads: at most two, the second after
+    answers that came after the second look. None: no read gave an answer."""
+    answered = [read.facts for read in reads if read is not None]
+    return frozenset().union(*answered) if answered else None
+
+
+def watch_the_note_tool() -> None:
+    """Keep each call of ``note_product``: its arguments and the tool's answer (what was noted, and
+    what was refused and why). The talks are made up, so they may stay in the run's output."""
+    from codaf.validation import interview_tool
+
+    real = interview_tool.build_note_tool
+
+    def build_note_tool(db: Any, turn: Any, **given: Any) -> Any:
+        tool = real(db, turn, **given)
+        invoke = tool.on_invoke_tool
+
+        async def on_invoke_tool(ctx: Any, raw: str) -> str:
+            reply = await invoke(ctx, raw)
+            NOTES.setdefault(turn.turn_id, []).append(
+                {"args": json.loads(raw or "{}"), "reply": json.loads(reply)})
+            return reply
+
+        tool.on_invoke_tool = on_invoke_tool
+        return tool
+
+    interview_tool.build_note_tool = build_note_tool
+
+
 def build_agent(pool: Any, dsn: str, host: str, model: str) -> Any:
     from codaf.a2ui.engine import A2UIEngine
     from codaf.agentbricks.agent import AgentBricksMainAgent
@@ -200,6 +232,25 @@ def _card(summary: Any) -> Card:
     return Card(lines(summary.does), lines(summary.does_not), lines(summary.not_clear))
 
 
+def owner_of(product: Product, run: int) -> str:
+    return f"partner-{product.id}-{run}@example.com"
+
+
+async def new_talk(db: Any, product: Product, run: int) -> tuple[str, str]:
+    """A new validation with the product's two names, and its talk started, as the page does.
+    The validation and its owner. Each talk is a partner, and a team of its own: a team has one
+    validation of a product per type, and the three talks of a product share this database."""
+    from codaf.validation import interview_store as store
+    from codaf.validation import record
+
+    owner = owner_of(product, run)
+    vid = await record.create_validation(
+        db, partner_name=product.partner_name, product_name=product.product_name,
+        launched_by=owner, team_id=f"talk-{product.id}-{run}")
+    await store.start(db, vid, owner=owner)
+    return vid, owner
+
+
 async def talk(world: SimpleNamespace, product: Product, run: int) -> Record:
     """From an empty validation to the partner's press on the card."""
     from codaf.interfaces.main_agent import MainAgentTurn
@@ -209,14 +260,12 @@ async def talk(world: SimpleNamespace, product: Product, run: int) -> Record:
 
     key = f"{product.id}-{run}"
     _TALK.set(key)
-    owner, began = f"partner-{key}@example.com", time.monotonic()
+    began = time.monotonic()
     pool, calls = world.pool, {"partner": 0}
-    vid = await record.create_validation(
-        pool, partner_name=product.partner_name, product_name=product.product_name,
-        launched_by=owner)
-    await store.start(pool, vid, owner=owner)
+    vid, owner = await new_talk(pool, product, run)
     said = [("agent", partner.OPENING.format(product=product.product_name))]
     turns: list[Turn] = []
+    noted: list[tuple[dict[str, Any], ...]] = []
     failed: list[str] = []
     ending = False
     for n in range(1, MAX_MESSAGES + 1):
@@ -235,6 +284,7 @@ async def talk(world: SimpleNamespace, product: Product, run: int) -> Record:
         now = await store.read(pool, vid, owner=owner)
         asked = next((a.about for a in now.talk.asked if a.turn_id == turn_id), None)
         turns.append(Turn(text, reply, outcome == "ok", now.state, asked))
+        noted.append(tuple(NOTES.pop(turn_id, ())))
         if outcome != "ok":
             failed.append(f"agent: {outcome}")
             break
@@ -258,9 +308,9 @@ async def talk(world: SimpleNamespace, product: Product, run: int) -> Record:
     return Record(
         product=product.id, run=run, turns=tuple(turns), failed=tuple(failed), track=track,
         card=_card(now.summary), stored=stored,
-        doubts=reads[-1].facts if reads and reads[-1] is not None else None,
+        doubts=doubted(reads),
         description=draft.description, tip=draft.tip, user_agent=draft.user_agent, calls=calls,
-        seconds=round(time.monotonic() - began, 1))
+        seconds=round(time.monotonic() - began, 1), notes=tuple(noted))
 
 
 async def press_the_card(db: Any, vid: str, product: Product, *, owner: str) -> None:
@@ -306,6 +356,7 @@ async def run(args: argparse.Namespace) -> int:
     token, host = CliToken(args.profile), host_of(args.profile)
     await token.get()  # a sign-in that fails, fails before anything starts
     watch_the_second_reader()
+    watch_the_note_tool()
     began = time.monotonic()
     with postgres() as dsn:
         pool = AsyncConnectionPool(dsn, min_size=2, max_size=12, open=False,
@@ -334,7 +385,7 @@ async def run(args: argparse.Namespace) -> int:
                 await agent.aclose()
             try:
                 records = [replace(r, calls={**r.calls, **await _model_calls(
-                    pool, f"partner-{r.product}-{r.run}@example.com")}) for r in records]
+                    pool, owner_of(every[r.product], r.run))}) for r in records]
             except Exception as error:  # noqa: BLE001 - the talks are kept all the same
                 print(f"The agent's model calls were not counted ({type(error).__name__}).")
         finally:

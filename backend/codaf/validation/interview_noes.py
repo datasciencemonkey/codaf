@@ -35,6 +35,11 @@ _DOUBT = (
     # "Admins do"
     r"|\b(?:do|does|did)$"
 )
+# Words about today. A no with them is a no about today, and the second reader decides that: "We
+# don't use Genie for now". So the strict test alone never takes them (``_SIGN``), and
+# ``about_today`` looks at a no without them
+_TODAY = (
+    r"(?:for |as of |right )?now|for the time being|currently|today|(?:at the )?moment|so far|yet")
 _SIGN = re.compile(
     _DOUBT
     # A limit, a contrast. "Read-only", and "we only run queries", say what it does
@@ -44,8 +49,8 @@ _SIGN = re.compile(
     r"|occasionally|default|per se|strictly|technically|officially|bit|really|instead|different"
     r"|same|else|opt-in"
     # A condition, a time, an edition
-    r"|if|when(?:ever)?|once(?! an? )|may|might|could|would|will|soon|later|yet|now"
-    r"|currently|today|moment|so far|anymore|old|plans? to|future"
+    r"|if|when(?:ever)?|once(?! an? )|may|might|could|would|will|soon|later|" + _TODAY
+    + r"|anymore|old|plans? to|future"
     r"|preview|premium|enterprise|tier|edition|version|release|trial|paid|legacy|add-?ons?"
     r"|extras?|flags?|(?:enabl|disabl|activat|turn|switch|toggl)\w*"
     # A doubt, the words of others
@@ -201,6 +206,18 @@ def is_no(fact_id: str, message: Sequence[str], quoted: Collection[int], *, aske
 
     return all(is_fine(p, i >= first, denied[i][j], negated[i][j])
                for i, sentence in enumerate(parts) for j, p in enumerate(sentence))
+
+
+_TODAY_WORDS = re.compile(rf"\b(?:{_TODAY})\b,?", re.I)
+
+
+def about_today(fact_id: str, message: Sequence[str], quoted: Collection[int], *, asked: bool
+                ) -> bool:
+    """Only its words about today keep it from the strict test, also in another sentence of the
+    reply: "No, for now none of the answers come from Genie. We don't show Genie answers." Then the
+    second reader decides, as for "We don't use Genie yet". Arguments as for ``is_no``."""
+    bare = [" ".join(_TODAY_WORDS.sub(" ", s).split()).strip(" ,;") for s in message]
+    return bare != list(message) and is_no(fact_id, bare, quoted, asked=asked)
 
 
 def takes_back(fact_id: str, message: Sequence[str]) -> bool:

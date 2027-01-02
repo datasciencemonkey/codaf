@@ -198,6 +198,15 @@ def test_the_partner_gets_its_sheet_and_the_words_for_this_message_only() -> Non
     assert "fact_id" not in first and "uses_sql" not in first
 
 
+def test_the_partner_never_says_what_its_sheet_does_not_know() -> None:
+    """In round 1 the "I don't know" partner said its line "Read, write or manage data in
+    Databricks" as "reading, writing and managing data", so it said that it loads data, which its
+    sheet does not know. A fault of the harness, not of the agent."""
+    told = partner.instructions(UNSURE, [])
+    assert partner.NEVER_THE_UNKNOWN in told.split("You do not know:", 1)[1]
+    assert partner.NEVER_THE_UNKNOWN not in partner.instructions(ACME, [])  # nothing unknown
+
+
 def test_planted_words_that_the_partner_left_out_are_added() -> None:
     full = " ".join(["Hello.", *HINTS.truth.hints.values()])
     assert with_plants(HINTS, 1, full) == full
@@ -349,6 +358,57 @@ async def test_the_partner_marks_what_it_does_not_know_not_sure_and_accepts(db_c
     await _live().press_the_card(db_conn, vid, UNSURE, owner=owner)
     stored = (await records.get_validation(db_conn, vid, owner=owner)).basis.facts
     assert not unknown & stored.keys() and stored["is_catalog"] is False
+
+
+async def test_each_turn_keeps_what_the_agent_noted_and_what_the_tool_said(
+    db_conn: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In round 2 the record could not tell whether the agent never noted the noes of a long first
+    message, or the tool refused them. Each call of ``note_product`` is kept now, per turn."""
+    from codaf.interfaces.main_agent import MainAgentTurn
+    from codaf.validation import interview_tool
+    from codaf.validation.part import ValidationAgent
+
+    live = _live()
+    monkeypatch.setattr(interview_tool, "build_note_tool", interview_tool.build_note_tool)
+    live.watch_the_note_tool()
+    vid, owner = await live.new_talk(db_conn, UNSURE, 1)
+    turn = MainAgentTurn(owner_user=owner, prompt="It shows charts.", mode="chat",
+                         turn_id="talk-m1", validation_id=vid)
+    part, notes = ValidationAgent(conn=db_conn, settings=live.SETTINGS), {}
+    await part.turn_context(turn, notes=notes)
+    [tool] = [t for t in part.build_tools(turn, secrets=(), notes=notes)
+              if t.name == "note_product"]
+    args = {"description": "It shows charts.",
+            "answers": [{"fact_id": "is_bi", "value": "no", "quote": "We never show dashboards."}]}
+    reply = json.loads(await tool.on_invoke_tool(None, json.dumps(args)))  # type: ignore[arg-type]
+    assert reply["not_noted"]  # that quote is not in their message
+    assert live.NOTES.pop("talk-m1") == [{"args": args, "reply": reply}]
+
+
+def test_the_doubts_of_a_talk_are_those_of_each_read_that_answered() -> None:
+    """The reader reads once more after answers that came after the second look. A doubt of the
+    first read still counts, and a read once more that failed leaves the first one's answer."""
+    from codaf.validation.interview_reader import Doubts
+
+    live = _live()
+    first, again = Doubts(frozenset({"has_users"}), tip=False), Doubts(frozenset(), tip=False)
+    assert live.doubted([first, again]) == live.doubted([first, None]) == {"has_users"}
+    assert live.doubted([None]) is None and live.doubted([]) is None
+
+
+async def test_the_three_talks_of_one_product_are_each_stored(db_conn: Any) -> None:
+    """One product has one validation per type in a team. The three talks of a product are three
+    partners in one database, so each is a team of its own: else the second talk is refused when it
+    starts, or when its press stores the type (the first full run, harness failed)."""
+    live = _live()
+    talks = [await live.new_talk(db_conn, UNSURE, run) for run in range(1, RUNS + 1)]
+    for vid, owner in talks:
+        await store.note(db_conn, vid, lambda talk: replace(talk, draft=replace(
+            talk.draft, description="It shows charts.", track=UNSURE.track)), owner=owner)
+        await live.press_the_card(db_conn, vid, UNSURE, owner=owner)
+    assert [(await records.get_validation(db_conn, vid, owner=owner)).validation["track"]
+            for vid, owner in talks] == [UNSURE.track] * RUNS
 
 
 def _asking(questions: int, *, after: str = "Thanks, the summary is on the page.") -> Record:

@@ -39,7 +39,9 @@ from codaf.validation.interview import (
     summary,
     take,
     were_said,
+    with_pending,
     with_the_noes,
+    without_pending,
 )
 from codaf.validation.interview_reader import Doubts, read_again, with_second_look
 from codaf.validation.interview_skills import skill_text
@@ -85,8 +87,9 @@ _HOW: Final[dict[str, str]] = {
 }
 _MENTIONED: Final = (
     "They mentioned this, in the words under they_said, and it is not clear what it means for the"
-    " product. Ask what their product does there, with their word. If these words nearly answer it,"
-    " say how you understood them and ask if that is right."
+    " product. Ask what their product does there, with their word. Ask one question about the thing"
+    " itself, so that a \"No\" means that it does not do it. Never ask them to confirm how you"
+    " understood them, as in \"do I have that right that it never ...\" or \"Is that right?\"."
 )
 _NOT_MENTIONED: Final[dict[tuple[str, ...], str]] = {
     _CONNECTS: "They did not say how the product reaches Databricks. Ask that openly. Name no"
@@ -104,6 +107,13 @@ _FINISH: Final = (
     "The talk is over. Ask nothing more, also no optional question. Thank them in a few words, and"
     " say in one sentence that the summary is on the page for them to check and accept."
 )
+# The press refuses a card while one of these is missing: they fill it in there first
+_FINISH_MISSING: Final = (
+    "The talk is over. Ask nothing more, also no optional question. Thank them in a few words, and"
+    " say in one sentence that the summary is on the page, where they fill in {missing} before"
+    " they can accept it."
+)
+_MISSING_WORDS: Final = {"type": "the partner type", "description": "what the product does"}
 _DOUBT_NOT_MENTIONED: Final = (
     "Before the summary, one last question: they described something that can be this, and did not"
     " name it. Ask openly what does that in their product. Do not name it either."
@@ -331,8 +341,9 @@ def _ask_about(talk: Talk, checklist: Checklist | None, before: tuple[str, ...])
     draft = talk.draft
     if before:
         fields = {TYPE: draft.track, DESCRIPTION: draft.description, USER_AGENT: draft.user_agent}
+        answered = {f for f, a in draft.answers.items() if a.waits} | draft.pending.keys()
         waiting = {f for line in summary(talk, checklist).not_clear for f in line.fact_ids
-                   if f not in draft.answers or not draft.answers[f].waits}
+                   if f not in answered}
         left = tuple(p for p in before if (fields[p] is None if p in fields else p in waiting))
         if left:
             return left
@@ -392,7 +403,8 @@ def build_note_tool(
 
         def change(talk: Talk) -> Talk:
             draft, no = take(
-                talk, given, points=points, turn_id=talking.turn_id, at=_now(), late=late)
+                talk, given, points=points, turn_id=talking.turn_id, at=_now(), late=late,
+                again=late and now.state == "ready" and not talk.draft.read_twice)
             fields, more = _type_and_agent(talk, args)
             refused = [*bad, *(_refusal(r.fact_id, r.code) for r in no), *more]
             if text := _words(args.get("description"), MAX_DESCRIPTION):
@@ -419,7 +431,7 @@ def build_note_tool(
             signals.changed(talking.validation_id)
             return {"not_noted": out["refused"], "still_needed": _TIP}
         doubt: dict[str, str | None] = {}
-        if not out["about"] and not late:
+        if not out["about"] and (not late or _reads_again(interview)):
             interview, out["about"], doubt = await _look_again(
                 db, talking, interview, second_reader)
             was_read = True
@@ -433,7 +445,9 @@ def build_note_tool(
             return {**reply, "ask_about": _question(out["about"], talk, doubt)}
         if interview.state == "confirmed":
             return {**reply, "finish": _CHANGED if interview.changes else "Nothing changed."}
-        return {**reply, "finish": _FINISH}
+        missing = interview.summary.missing
+        return {**reply, "finish": _FINISH_MISSING.format(missing=" and ".join(
+            _MISSING_WORDS[m] for m in missing)) if missing else _FINISH}
 
     is_open = found is not None and found.is_open
     track = found.interview.talk.draft.track if found is not None else None
@@ -448,34 +462,49 @@ def _asking(talk: Talk, turn_id: str, about: tuple[str, ...]) -> Talk:
     return replace(talk, asked=(*talk.asked, Asked(turn_id, about))) if about else talk
 
 
+def _reads_again(interview: Interview) -> bool:
+    """After the second look answers came that only a reader can settle, and it read the talk once
+    only. The press ends that: after it nobody reads again."""
+    draft = interview.talk.draft
+    return interview.state == "ready" and bool(draft.pending) and not draft.read_twice
+
+
 async def _look_again(
     db: DbTarget, found: OpenTalk, interview: Interview, second_reader: SecondReader
 ) -> tuple[Interview, tuple[str, ...], dict[str, str | None]]:
-    """The talk is over: the second reader reads it, once. With what it makes the agent ask, and
-    their earlier words about that. The card is ready in any case."""
-    seen = interview.talk
-    doubts = await second_reader(seen, summary(
-        replace(seen, draft=with_the_noes(seen.draft)), interview.checklist))
+    """The talk is over: the second reader reads it. Once, and once more when answers came after
+    that (``Draft.pending``), which it then judges as the ones before it. With what it makes the
+    agent ask, and their earlier words about that. The card is ready in any case."""
+    seen, again = interview.talk, interview.second_look is not None
+    read = replace(seen, draft=with_pending(seen.draft)) if again else seen
+    doubts = await second_reader(read, summary(
+        replace(read, draft=with_the_noes(read.draft)), interview.checklist))
     if doubts is not None:  # what they chose on the card can be newer than what they said
         doubts = replace(doubts, facts=frozenset(
             f for f in doubts.facts
-            if f not in seen.draft.answers or seen.draft.answers[f].source != "card"))
+            if f not in read.draft.answers or read.draft.answers[f].source != "card"))
     ask: list[tuple[str, ...]] = []
 
     def change(talk: Talk) -> Talk:
         if talk != seen:
             raise _Moved(_BUSY)
-        draft, about = with_second_look(talk, doubts, interview.checklist, at=_now())
+        if again and doubts is None:  # nobody read them: they stay not clear yet
+            draft, about = without_pending(talk.draft, _now()), ()
+        else:
+            draft, about = with_second_look(
+                replace(talk, draft=with_pending(talk.draft)) if again else talk, doubts,
+                interview.checklist, at=_now())
         ask[:] = [about]
-        return _asking(replace(talk, draft=draft), found.turn_id, about)
+        return _asking(replace(talk, draft=replace(draft, read_twice=again)), found.turn_id, about)
 
+    look = interview.second_look if again and doubts is None else (
+        "not_run" if doubts is None else "done")
     try:
-        after = await _change(
-            db, found, change, second_look="not_run" if doubts is None else "done")
+        after = await _change(db, found, change, second_look=look)
     except _Moved:
         # They changed or accepted the card while it was read. What they see is theirs
         return await store.read(db, found.validation_id, owner=found.owner), (), {}
-    said = {f: seen.draft.answers[f].quote if f in seen.draft.answers else None for f in ask[0]}
+    said = {f: read.draft.answers[f].quote if f in read.draft.answers else None for f in ask[0]}
     return after, ask[0], said
 
 
@@ -509,7 +538,9 @@ def _properties() -> dict[str, Any]:
         "partner_type": quoted(
             {"type": "string", "enum": list(TRACKS)},
             "The type, as soon as their words make it clear, with the words that you conclude it"
-            " from. connected_isv: their own product"
+            " from. When they cannot say what tells the types apart, the type that fits their"
+            " words best: it is your suggestion, and they check it on the page. connected_isv:"
+            " their own product"
             " connects to a customer's Databricks. built_on: it runs on Databricks. delta_sharing:"
             " they share data. mcpm: an MCP server for the Marketplace."),
         "user_agent": quoted(
