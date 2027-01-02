@@ -2262,14 +2262,18 @@ def _what_the_app_saw(page: Any, shot: Callable[[str], None], seen: _Seen) -> No
     # The focus moves to Undo once the row shows it, a moment after the text
     page.wait_for_function("() => document.activeElement?.dataset.do === 'undo'")
     shot("left-out")
-    # Going back that does not reach the server leaves it left out, with Undo to try again
+    # Going back that does not reach the server leaves it left out, with Undo to try again. Enter
+    # goes to Undo by name: while Chrome takes a full-page shot the page is 1x1 for a moment, the
+    # agent panel takes that for a phone and covers the Floor, and the focus falls off it (#598)
     page.route(re.compile(r"/points/[^/?]+/back$"), lambda route: route.abort(), times=1)
-    page.keyboard.press("Enter")
+    undo = row.get_by_role("button", name=re.compile("^Undo"))
+    undo.press("Enter")
     row.get_by_role("alert").wait_for()
     told = row.inner_text()
     assert "You left this out." in told and "You confirmed this." not in told, told
+    assert "Couldn't reach PartyFact." in told, told
     shot("undo-failed")
-    row.get_by_role("button", name=re.compile("^Undo")).click()
+    undo.click()
     row.get_by_text("You left this out.").wait_for(state="detached")
     assert "You confirmed this." not in row.inner_text()  # no answer again, never a yes
     seen.console[:] = [c for c in seen.console if c != "Failed to load resource: net::ERR_FAILED"]
