@@ -342,17 +342,26 @@ async def test_the_wait_of_a_new_check_says_why_it_compares_again(
     db_conn: psycopg.AsyncConnection,
 ) -> None:
     """A question opens a check after a send, and the partner waits before anything else (#464).
-    The step says why: every new check compares again what it owes (``compared.unfinished``). What
-    a press on Check compares after that is said as in the first check."""
+    The step says why: what it owes is compared again (``compared.unfinished``), and until then
+    nothing can be approved. The yearly date in that open check owes the same, so the same words
+    hold there, and they do not say that a new check began. What a press on Check compares after
+    that is said as in the first check."""
+    again = re.compile(
+        r"Your evidence is being compared with the checklist again before you can approve the"
+        r" package\. 0 of \d+ items done\.")
     vid = await _ready(db_conn)
     await _send(db_conn, vid)
     now = await _ask(db_conn, vid, ("How do people sign in?", DOCS))
     assert compared.unfinished(now)
     step = stage_and_next_step(now)[1]
     assert (step.code, step.who) == ("wait_for_checks", "app")
-    assert re.fullmatch(
-        r"Your evidence is being compared with the checklist again, as in every new check\."
-        r" 0 of \d+ items done\.", step.text), step.text
+    assert again.fullmatch(step.text), step.text
+    await _looked_at(db_conn)
+    await db_conn.execute("UPDATE codaf.validations SET next_check_at = NOW()")
+    assert await record.open_renewal(db_conn, vid) is None  # the open check is the yearly one
+    now = await _snap(db_conn, vid)
+    assert now.cycle["number"] == 2 and compared.unfinished(now)
+    assert again.fullmatch(stage_and_next_step(now)[1].text)
 
     await _looked_at(db_conn)
     assert await record.request_check(db_conn, vid, owner=OWNER)

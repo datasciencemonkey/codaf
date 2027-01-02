@@ -1,5 +1,5 @@
 ---
-description: The check after a send (#464) - what starts a comparison in it and what does not, why its wait says "again, as in every new check", and which words a step may not have
+description: The check after a send (#464) - what starts a comparison in it and what does not, why its wait says "again before you can approve the package", and which words a step may not have
 ---
 # The check after a send, and its wait (#464)
 
@@ -16,8 +16,11 @@ Tests: `test_the_wait_of_a_new_check_says_why_it_compares_again` in `tests/test_
 - **What does:** a new check (`cycle_copied`), a press on Check (`check`), a file, a changed answer to a yes/no question
   (`items_count_again`), the type, the User-Agent and the repository. The work rows do not keep which event made them.
 - **So the wait says why only where the record knows it:** while `compared.unfinished` owes a look, the words are
-  "Your evidence is being compared with the checklist again, as in every new check." (`next_step._comparing`). After that
-  look, a comparison from Check or a change has the first check's words.
+  "Your evidence is being compared with the checklist again before you can approve the package." (`next_step._comparing`).
+  After that look, a comparison from Check or a change has the first check's words.
+- **Never what opened a check.** The yearly date in an open check after a send owes the same look (`open_renewal` asks
+  everything again there), so "as in every new check" was false in it. Every check after the first has origin `resubmit`,
+  whether a question or "Start a new check" opened it.
 
 ## Words a step may not have
 - **Never "code", "repository", "logs", "warehouse" or "prove" in a step** (#567): `World.offered` in
