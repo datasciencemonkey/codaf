@@ -13,7 +13,7 @@ from typing import Any
 import psycopg
 import pytest
 from tests.agentbricks_support import MODEL, FakeGateway, text, tool_call
-from tests.test_interview_store import GONE, TOKEN, _dump, _filled, _press
+from tests.test_interview_store import GONE, TOKEN, _dump, _facts, _filled, _press
 from tests.test_validation_agent_w12 import HOST, SETTINGS
 from tests.test_validation_record_w2 import OWNER, _new, _upload
 
@@ -567,6 +567,71 @@ async def test_the_press_stores_nothing_that_waits_for_the_read_once_more(rig: R
     await _press(rig.db, rig.vid)
     stored = (await record.get_validation(rig.db, rig.vid, owner=OWNER)).basis.facts
     assert "is_catalog" not in stored
+
+
+# After the second look they take back their no without its name, so only the agent's note finds
+# it, and they name something new. The tool asks about that, and the read once more waits
+BOX = "the question box in the app answers from a space they set up"
+TAKEN_BACK = f"Sorry, I was wrong: {BOX}. It also has an assistant."
+
+
+async def _taken_back(rig: Rig) -> None:
+    assert "finish" in await rig.says(ALL, ALL_KNOWN) and GENIE in await rig.listed()
+    reply = await rig.says(TAKEN_BACK, _answer(GENIE, "yes", BOX))
+    assert _about(reply) == ["is_agent"] and len(rig.read_with) == 1
+    assert GENIE in (await rig.now()).talk.draft.pending
+
+
+async def _stored(rig: Rig) -> dict[str, bool]:
+    return {f: value for f, (value, _) in (await _facts(rig.db, rig.vid)).items()}
+
+
+async def test_a_press_before_the_read_once_more_stores_no_no_they_took_back(rig: Rig) -> None:
+    """#610: the old no stayed on the card until that read, and a press in between stored it."""
+    await _taken_back(rig)
+    card = (await rig.now()).summary
+    assert await _press(rig.db, rig.vid) and GENIE not in await _stored(rig)
+    assert GENIE in {f for line in card.not_clear for f in line.fact_ids}
+
+
+@pytest.mark.parametrize("reads", [True, False])
+async def test_the_read_once_more_settles_a_no_they_took_back(rig: Rig, reads: bool) -> None:
+    """It reads their words, and the yes stands. With no answer from it, it stays not clear yet."""
+    await _taken_back(rig)
+    if not reads:
+        rig.reads = lambda talk, card: None
+    assert "finish" in await rig.says("No.", _answer("is_agent", "no", "No."))
+    assert len(rig.read_with) == 2 and rig.read_with[1].draft.answers[GENIE].value == "yes"
+    assert await _press(rig.db, rig.vid)
+    assert (await _stored(rig)).get(GENIE) is (True if reads else None)
+
+
+async def test_a_press_while_it_is_read_once_more_stores_no_no_they_took_back(rig: Rig) -> None:
+    """What they accepted stands, and what the reader finds after it changes nothing."""
+    await _taken_back(rig)
+    pressed = []
+
+    async def slow(talk: Any, card: Any, **_: Any) -> Doubts:
+        pressed.append(await _press(rig.db, rig.vid))
+        return Doubts(frozenset(), tip=False)
+
+    interview_tool.read_again = slow  # the fixture puts it back
+    assert "finish" in await rig.says("No.", _answer("is_agent", "no", "No."))
+    assert pressed == [True] and (await rig.now()).state == "confirmed"
+    assert GENIE not in await _stored(rig)
+
+
+async def test_a_choice_on_the_card_stands_and_the_waiting_answer_is_dropped(rig: Rig) -> None:
+    """#610: what they choose on the card is newer than what waits for the read once more. So that
+    read does not run for it, and cannot bring the waiting yes back."""
+    await _taken_back(rig)
+    seen = await rig.now()
+    await store.edit(rig.db, rig.vid, seen.digest, Card(choices={GENIE: "no"}), owner=OWNER)
+    draft = (await rig.now()).talk.draft
+    assert GENIE not in draft.pending and draft.answers[GENIE].value == "no"
+    assert "finish" in await rig.says("No.", _answer("is_agent", "no", "No."))
+    assert len(rig.read_with) == 1
+    assert await _press(rig.db, rig.vid) and (await _stored(rig))[GENIE] is False
 
 
 async def test_after_the_second_look_a_no_opens_when_they_speak_of_it_again(rig: Rig) -> None:

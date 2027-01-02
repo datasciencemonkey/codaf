@@ -427,6 +427,50 @@ def test_a_no_does_not_stand_when_they_speak_of_it_again_after_the_second_look(
     assert take(same, [], points=(), turn_id="t1", at="later", late=True)[0] == same.draft
 
 
+# Late words that take a no back without its name: only the agent's note finds them, and they wait
+# for the read once more (``Draft.pending``). In passing, and in words of a hint
+BOX = "the question box in the app answers from a space they set up"
+POSTGRES = "the app keeps its state in a Postgres database"
+TAKE_BACKS = [("uses_genie", f"Sorry, I was wrong: {BOX}.", BOX),
+              ("uses_lakebase", f"Sorry, {POSTGRES}.", POSTGRES)]
+
+
+def _late(fact: str, kept: str | None, message: str, given: Given) -> tuple[Draft, Draft]:
+    """After the second look, with one more read to come: the draft before and after."""
+    before = Draft(track="connected_isv", description="Acme",
+                   answers=_said(**{fact: kept}) if kept else {})
+    talk = Talk(before, (Heard("t0", "Hello."), Heard("t1", message)))
+    after, refused = take(talk, [given], points=(), turn_id="t1", at="later", late=True,
+                          again=True)
+    assert not refused and fact in after.pending
+    return before, after
+
+
+@pytest.mark.parametrize(("fact", "message", "quote"), TAKE_BACKS, ids=["in_passing", "hint"])
+def test_a_no_that_a_waiting_answer_takes_back_is_not_clear_at_once(
+    fact: str, message: str, quote: str
+) -> None:
+    """#610: the read once more comes only when nothing is left to ask, and a press before it
+    stored the old no. The answer still waits for that read, which can make it a yes."""
+    _, after = _late(fact, "no", message, Given(fact, "yes", quote))
+    assert (after.answers[fact].value, after.pending[fact].value) == ("unclear", "yes")
+    card = summary(Talk(after, (Heard("t0", "Hello."), Heard("t1", message))), CONNECTED)
+    assert fact in {f for line in card.not_clear for f in line.fact_ids}
+
+
+@pytest.mark.parametrize(("kept", "given"), [
+    ("yes", Given("uses_genie", "yes", BOX)),
+    (None, Given("uses_genie", "yes", BOX)),
+    ("no", Given("uses_genie", "no", "nothing in the app uses Genie")),
+], ids=["yes_again", "none", "no_again"])
+def test_a_waiting_answer_that_takes_back_no_no_changes_no_answer(
+    kept: str | None, given: Given
+) -> None:
+    message = TAKE_BACKS[0][1] if given.value == "yes" else f"To be clear, {given.quote}."
+    before, after = _late("uses_genie", kept, message, given)
+    assert after.answers == before.answers
+
+
 @pytest.mark.parametrize("later", [
     (), ("Fine.",), ("Sorry, that was wrong.",), ("It loads data every hour.",), ("Nope.",),
 ])
