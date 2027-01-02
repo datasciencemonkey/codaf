@@ -18,6 +18,24 @@ The goal is a delightful, intuitive experience that feels like playing a game or
 - the Databricks partner team validates it;
 - one owner can go from an ask to a pull request with no dead ends.
 
+## The core tenet of partner validation (owner, 2027-01-02)
+
+**A humane, elegant way of approaching partner validation, while removing the effort on the Databricks side as much as possible.**
+This is the goal of the whole validation app. Judge every feature, screen, word and plan against both halves.
+
+- **For the partner:** they bring what they have, say what their product does, talk with what feels like a person
+  (`AGENTS.md` §5 rule 20), and then confirm or correct what the app found. The app carries most of the checking, not the
+  partner.
+- **For Databricks:** the package arrives checked, with cited evidence and the open gaps first, so the partner engineer's
+  review is short.
+
+**The direction set the same day, not built yet:** one upload box for every type ("upload anything useful", with a demo and
+a diagram recommended where they fit the type, and a file added later is read too). The app reads every file against the type's PWAF items, decides with a
+partner engineer's eye what this product really needs, checks its own findings again, and only then asks the partner a short
+list of questions to confirm. A yes or a "not needed" from the app is only a proposal that the partner confirms. The demo
+script is optional guidance, built from what the partner says the product does. What this changes in the section below is
+decided with its plan.
+
 ## What we ask of a partner (owner, 2026-12-29)
 
 **This is the direction for what we build next. What the app does today is below.**
