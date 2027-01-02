@@ -3,17 +3,17 @@ import { useApi } from "../api/context";
 import type { ValidationFile } from "../api/validations";
 import { clock, nameText } from "./words";
 
-/** Go to this moment. A new object goes there again. */
+/** Play from this moment. A new object goes there again. */
 export interface Cue {
   at: number;
-  play: boolean;
 }
 
 export interface RulerMark {
   key: string;
   at: number;
   label: string;
-  state: "seen" | "asked" | "now";
+  /** `asked`: the partner has not said anything about it. */
+  state: "seen" | "asked";
 }
 
 /** As wide as a mark takes a press. */
@@ -47,13 +47,8 @@ export function groupMarks(marks: readonly RulerMark[], total: number, width: nu
   return groups;
 }
 
-/** Where a press on several goes: the next one that is asked about, or the first. */
-const nextOf = (marks: readonly RulerMark[]) => {
-  const now = marks.findIndex((m) => m.state === "now");
-  const asked = [...marks.slice(now + 1), ...marks.slice(0, now + 1)].find((m) => m.state === "asked");
-  return asked ?? marks[Math.max(now, 0)];
-};
-const stateOf = (marks: readonly RulerMark[]) => (["now", "asked", "seen"] as const).find((s) => marks.some((m) => m.state === s))!;
+/** Where a press on several goes: the first one without an answer, or the first. It stands for them all. */
+const firstOf = (marks: readonly RulerMark[]) => marks.find((m) => m.state === "asked") ?? marks[0];
 
 /**
  * The partner's own demo, and under it a ruler of its length with a mark at every moment that
@@ -80,7 +75,6 @@ export function DemoPlayer({
   const [failed, setFailed] = useState(false);
   const [length, setLength] = useState(file.duration_s);
   const [now, setNow] = useState(0);
-  const [playing, setPlaying] = useState(false);
   const line = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   const ruled = !failed && (length ?? 0) > 0 && marks.length > 0;
@@ -99,11 +93,7 @@ export function DemoPlayer({
     const el = video.current;
     if (!el || !to || el.readyState < 1) return; // not loaded: `onLoadedMetadata` comes back here
     el.currentTime = to.at;
-    if (!to.play) {
-      el.pause();
-      setPlaying(false);
-    }
-    if (to.play) void el.play()?.catch(() => {}); // the browser may want a press on the video first
+    void el.play()?.catch(() => {}); // the browser may want a press on the video first
   }, []);
   useEffect(() => goTo(cue), [cue, goTo]);
 
@@ -120,18 +110,13 @@ export function DemoPlayer({
     );
   }
   const total = length ?? 0;
-  // Shown as a still, the frame is what matters: the controls would cover it on a phone
-  const still = cue !== null && !cue.play && !playing;
   return (
     <figure className="fp-val-player">
       <video
         ref={video}
         className="fp-val-video"
         src={validations.fileUrl(id, file.file_id)}
-        controls={!still}
-        data-still={still || undefined}
-        onClick={still ? () => void video.current?.play()?.catch(() => {}) : undefined}
-        onPlay={() => setPlaying(true)}
+        controls
         playsInline
         preload="metadata"
         aria-label={`Your demo, ${nameText(file.name)}`}
@@ -156,11 +141,11 @@ export function DemoPlayer({
                 type="button"
                 tabIndex={-1}
                 className="fp-val-ruler-mark"
-                data-state={stateOf(here)}
+                data-state={firstOf(here).state}
                 data-n={here.length > 1 ? here.length : undefined}
                 style={{ left: `${left}%` }}
                 title={here.length > 1 ? `${here.length} moments, ${clock(here[0].at)} to ${clock(here[here.length - 1].at)}` : `${clock(here[0].at)} ${here[0].label}`}
-                onClick={() => onMark?.(nextOf(here).key)}
+                onClick={() => onMark?.(firstOf(here).key)}
               />
             ))}
           </div>

@@ -283,7 +283,7 @@ describe("reading and sending the package", () => {
 
     // The app knows a new kind of token, and hides it in its own words (#510)
     review.approved = null;
-    review.ended = { app_version: "0.0.9", outbox_changed: false, changes: [{ field: "points", by_update: true, hides_secret: true }] };
+    review.ended = { app_version: "0.0.9", outbox_changed: false, changes: [{ field: "points", by_update: true, hides_secret: true }, { field: "points_not_answered", by_update: true, hides_secret: true }] };
     open(api, "review");
     expect(await said()).toContain("The app now hides what looks like a password or a token in the words it had written itself, under What your demo shows. You changed nothing there.");
     expect(await said()).not.toMatch(/An update of the app changed|Not as you approved/);
@@ -648,7 +648,7 @@ describe("a new check", () => {
     expect(count(api, "POST /api/validations/sent/cycles")).toBe(0);
     await act(async () => fireEvent.click(within(box).getByRole("button", { name: "Start a new check" })));
     await waitFor(() => expect(world(api, "sent")).toMatchObject({ cycle: 2, sentAt: null, commit: null }));
-    await screen.findByRole("heading", { level: 3, name: "Your evidence is being compared with the checklist." });
+    await screen.findByRole("heading", { level: 3, name: "Your evidence is being compared with the checklist again before you can approve the package." });
     await act(async () => api.fake.advance(1000));
     // Nothing changed, so nothing is asked for again; and the words say which check they are from
     await screen.findByRole("heading", { level: 3, name: "Read exactly what will be sent, then approve it." });
@@ -703,7 +703,7 @@ describe("a new check on the page that sent the last one", () => {
     await press(/^(Check my latest code|Start a new check)$/);
     await act(async () => fireEvent.click(within(screen.getByRole("group", { name: "Start a new check" })).getByRole("button", { name: "Start a new check" })));
     // What was compared came along, so there is a package as soon as the code was looked at again
-    await screen.findByRole("heading", { level: 3, name: "Your evidence is being compared with the checklist." });
+    await screen.findByRole("heading", { level: 3, name: "Your evidence is being compared with the checklist again before you can approve the package." });
     await act(async () => api.fake.advance(1000));
     await screen.findByRole("button", { name: "Approve this package" });
     await agrees(api, "review_package");

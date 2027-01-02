@@ -143,8 +143,9 @@ STAGES: dict[str, tuple[dict[str, Any], tuple[str, str]]] = {
     # The rest does not need its moments
     "demo not read": ({"track": False, "work": (("read_demo", "failed", DEMO),)},
                       ("show", "confirm_track")),
-    "points to confirm": ({"track": False, "points": ("confirmed", "proposed")},
-                          ("show", "confirm_points")),
+    "moments without an answer": ({"track": False, "points": ("confirmed", "proposed")},
+                                  ("show", "confirm_track")),
+    "the same with a type": ({"points": ("proposed",)}, REVIEWED),
     "no track": ({"track": False, "points": ("confirmed",)}, ("show", "confirm_track")),
     "being compared": ({"work": (("match_evidence", "ready", MATCH),)}, WAITS),
     "code being read": ({"work": (("repo_review", "running", REVIEW),)}, WAITS),
@@ -306,13 +307,13 @@ def test_a_demo_that_never_names_the_product_is_asked_about_and_never_failed(
             points=[*({**p, **changed} for p in read), *more]))[1]
 
     assert ("If a recording shows another product, remove it" in step().text) is asks
-    assert step().code == "confirm_points" and product not in step().text
+    assert step().code == "confirm_track" and product not in step().text
     # To confirm them is the answer: a product with two names goes on as any other
     assert step(state="confirmed").code == "confirm_track"
     # What was read in a clip that was removed says nothing about the one that is there
     left = {**read[0], "file_id": "gone", "title": product}
     assert ("another product" in step(left).text) is asks
-    # Asked once: neither for the next moment, nor for a clip that comes later
+    # Any answer ends it: neither for the next moment, nor for a clip that comes later
     for state in ("confirmed", "dismissed"):
         assert "another product" not in step({**read[0], "state": state}).text
     assert ("another product" in step({**left, "state": "confirmed", "title": ""}).text) is asks
@@ -404,6 +405,7 @@ OF_ONE: list[tuple[str, str, Any]] = [
     ("GET", "/files/{file_id}/content", None),
     ("POST", "/points", {"title": "Reads a table"}),
     ("PUT", "/points/{point_id}", {"state": "confirmed"}),
+    ("POST", "/points/{point_id}/back", None),
     ("PUT", "/points", {"state": "confirmed", "point_ids": ["p1"]}),
     ("PUT", "/source", {"repo": "acme/sync"}),
     ("POST", "/items/{item_id}/claim", {"words": "We do"}),
@@ -986,6 +988,8 @@ async def test_an_open_page_gets_a_frame_after_every_write_and_no_other(
                 body = {**body, "check": cycle["number"]}
             elif body and "point_ids" in body:
                 body = {**body, "point_ids": [proposed]}
+            elif path == "/points/{point_id}/back":  # only what is left out is put back
+                await record.update_point(db_conn, vid, point, state="dismissed", owner=OWNER)
             reply = await client.request(method, f"{ROOT}/{vid}{path.format(**ids)}", json=body)
             assert reply.is_success, reply.text
             assert await page.frame() == changed, path

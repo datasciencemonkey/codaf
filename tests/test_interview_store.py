@@ -653,7 +653,7 @@ async def test_a_no_against_the_video_is_shown_to_both_and_stands(db_conn: Conn)
     async def said() -> list[str]:
         now = await record.get_validation(db_conn, vid, owner=OWNER)
         manifest, _ = package.build_manifest(now)
-        assert manifest["pages"]["layout"] == 4
+        assert manifest["pages"]["layout"] == 5
         lines = _go_through(manifest)
         page = (package.pages_of(manifest) or {})[readable.EVIDENCE_PAGE]
         assert (NO_AND_DEMO in page) is bool(lines)

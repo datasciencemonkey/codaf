@@ -9,11 +9,12 @@ import { Copy, Outcome, Panel, StageTrack } from "./parts";
 import { SentPanel } from "./PackageDesk";
 import { RecordMore, scriptInStep } from "./PlanView";
 import { Stops } from "./PackageContents";
-import { DemoPanel, TakeBack } from "./Points";
+import { DemoPanel } from "./Points";
 import { ReviewedAgainst } from "./ReviewedAgainst";
 import { focusIsFree, goToStep, mayMove, useStepCard } from "./StepCard";
+import { ThisCheck } from "./ThisCheck";
 import { ChecksPanel } from "./Waits";
-import { forgetChoices, GoingTo, useHolds, useLeft, type Left } from "./unsaved";
+import { forgetChoices, GoingTo, placeKey, useHolds, useLeft, type Left, type Place } from "./unsaved";
 import { UnsavedLine } from "./UnsavedLine";
 import { usePlan } from "./usePlan";
 import { useDoing, useSettings, useValidation } from "./useValidation";
@@ -149,10 +150,17 @@ function Body() {
   const goTo = (l: Left) => {
     const { place } = l;
     if (place?.kind === "describe") show("describe");
+    else if (place?.kind === "moment") show("show");
     else if (place?.kind === "pasted" && view.sent_at !== null) show("send"); // its form is open there
     else setFull(true);
     setTo(l);
     setBack(l.key);
+  };
+  // A question's answer, opened as the line opens it, with what was typed there before. Its row has the focus after the save
+  const answer = (question: string) => {
+    const place: Place = { kind: "answer", question };
+    setFull(true);
+    setTo({ key: placeKey(place), place, forget() {} });
   };
   const done = back !== null && !to && !unsaved && !left.some((l) => l.key === back);
   useEffect(() => {
@@ -188,6 +196,7 @@ function Body() {
   // Below a package, or it would push Approve down
   const packing = step === "review_package" || step === "send_package";
   const late = shown === "review" || shown === "send";
+  const round = view.cycle.is_open && view.last_sent_check !== null;
   return (
     <GoingTo value={going}>
       <header className="fp-val-top">
@@ -198,21 +207,20 @@ function Body() {
       <Alerts />
       <StageTrack stage={stage} shown={shown} sent={view.sent_at !== null} onShow={(stage) => show(stage)} />
       <UnsavedLine left={left} onGo={goTo} />
-      {!packing && <TakeBack />}
       <NextStepDesk full={full} onFull={toFull} onShowMore={showMore} onCard={toCard} />
-      {packing && <TakeBack />}
       {shown === "describe" && step !== "describe_expectations" && step !== "confirm_track" && <DescribePanel opened={opened} onAccepted={accepted} />}
       {shown === "show" && (
         <>
-          {/* While points are confirmed, the demo plays in the step above */}
-          <DemoPanel player={step !== "confirm_points"} />
+          <DemoPanel />
           <ChecksPanel part="show" />
           {step !== "upload_demo" && <RecordMore full={full} onFull={toFull} onCard={toCard} />}
           <FilesPanel />
           {view.files.every((f) => f.state === "removed") && step !== "upload_demo" && <Panel title="Your demo" note="Your demo and your diagram go here, once you have described what they show." />}
         </>
       )}
-      {late && view.sent_at === null && !packing && (
+      {/* A check after a send says why it is there and what comes next, and takes the place of the panel below (#464) */}
+      {late && round && <ThisCheck full={full} onGoTo={showMore} onAnswer={answer} />}
+      {late && !round && view.sent_at === null && !packing && (
         <Panel title="Before anything is sent" note="You read the package first, and nothing is sent until you approve it.">
           <Stops stops={view.stops} />
         </Panel>

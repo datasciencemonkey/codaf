@@ -11,7 +11,7 @@ export interface Page {
   write: Write;
   /** Reads the validation again: a package write answers with the package, not with this. */
   read(): void;
-  /** The points of the last "Confirm the rest" (#532). They go with the page. */
+  /** The points of the last "Confirm all" (#532). They go with the page. */
   atOnce: readonly string[];
   setAtOnce(ids: readonly string[]): void;
   /** What the step says while its card is open (#568): the server knows only which step it is. Null: the server's own words. */

@@ -127,7 +127,7 @@ async def test_the_manifest_holds_what_the_design_lists_and_nothing_private(
         db_conn, vid, title="Writes a table", file_id="demo1", start_s=2.0, owner=OWNER
     )
     await record.propose_points(
-        db_conn, "demo1", [{"start_s": 1, "what": "LEAK proposed", "evidence": "LEAK text"}]
+        db_conn, "demo1", [{"start_s": 1, "what": "Opens a menu", "evidence": "LEAK text"}]
     )
     for words in ("Older words", "We use OAuth"):
         await record.add_claim(db_conn, vid, "connected.docs", words, owner=OWNER)
@@ -657,7 +657,7 @@ async def test_rewording_a_long_point_replaces_all_of_it_and_back_is_no_edit(
     assert await _told(db_conn, vid) == ([(title, text, False, None)], [])
     await _answer(db_conn, vid, point, title="Writes")
     # Also what the demo is compared with: not still the words that the partner replaced
-    assert compared.confirmed_moments(await _snap(db_conn, vid))[0]["what"] == "Writes"
+    assert compared.moments_that_count(await _snap(db_conn, vid))[0]["what"] == "Writes"
     assert await _told(db_conn, vid) == ([("Writes", None, True, text)], [])
     await _answer(db_conn, vid, point, title="Writes twice")
     assert await _told(db_conn, vid) == ([("Writes twice", None, True, text)], [])
@@ -845,7 +845,7 @@ async def test_it_is_not_known_who_took_a_point_of_a_withdrawn_clip_out_before_t
     assert await _clips(db_conn, vid) == ([("a", False, True)], [(None, False, True, None)])
 
 
-async def test_an_unanswered_point_is_asked_again_in_a_new_check(
+async def test_an_unanswered_point_goes_along_to_a_new_check(
     pool: AsyncConnectionPool,
 ) -> None:
     vid = await _ready(pool)
@@ -854,11 +854,10 @@ async def test_an_unanswered_point_is_asked_again_in_a_new_check(
         {"start_s": n, "what": f"{n}", "evidence": "seen"} for n in range(MAX_POINTS)])
     await _looked_at(pool)
     now = await _snap(pool, vid)
-    # It is the next step, and holds no send (#567)
-    assert now.can_send and stage_and_next_step(now)[1].code == "confirm_points"
-    # Whoever approves without it has a package that says the clip was not compared
-    not_compared = (await _manifest(pool, vid))[0]["not_compared"]
-    assert "demo2" in {n["file_id"] for n in not_compared}
+    assert now.can_send and stage_and_next_step(now)[1].code == "review_package"
+    assert "demo2" in {w["input"].get("file_id") for w in now.work if w["kind"] == "match_evidence"}
+    manifest = (await _manifest(pool, vid))[0]
+    assert {p["file_id"] for p in manifest["points_not_answered"]} == {"demo2"}
 
     await record.open_resubmit(pool, vid, owner=OWNER)
     now = await _snap(pool, vid)
@@ -866,14 +865,11 @@ async def test_an_unanswered_point_is_asked_again_in_a_new_check(
     assert len(waiting) == MAX_POINTS and waiting[0]["evidence_text"] == "seen"
     (clip,) = {p["file_id"] for p in waiting}
     assert clip in {f["file_id"] for f in now.files}
-    assert stage_and_next_step(now)[1].code == "confirm_points"
-    # The clip is compared once, after its points are answered; the others at once
-    assert clip not in {w["input"].get("file_id") for w in now.work}
-    assert "match_evidence" in {w["kind"] for w in now.work}
+    # What the last check did not compare is compared, and the answers change none of that (#567)
+    assert clip in {w["input"].get("file_id") for w in now.work}
     for point in waiting:
         await _answer(pool, vid, point["point_id"])
-    now = await _snap(pool, vid)
-    assert clip in {w["input"].get("file_id") for w in now.work}
+    assert (await _snap(pool, vid)).work == now.work
 
 
 # --- approve and send -------------------------------------------------------------------------

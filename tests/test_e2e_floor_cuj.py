@@ -2033,6 +2033,9 @@ class _Readers:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.read, self.compare = threading.Event(), threading.Event()
+        # The logs answer at once, unless a step wants to see their search (#464)
+        self.logs = threading.Event()
+        self.logs.set()
         # The readers take only https, and this app's workspace is a local http server
         make = handlers.make_handlers
         monkeypatch.setattr(
@@ -2062,6 +2065,7 @@ class _Readers:
         return "unusable", {}
 
     async def _no_logs(self, items: Any, **_: Any) -> Any:
+        await asyncio.to_thread(self.logs.wait, 60)
         return {item["id"]: ("not_found", {}) for item in items}
 
 
@@ -2238,6 +2242,73 @@ def _a_refused_file_is_named_in_the_step(
     why.wait_for()
 
 
+def _what_the_app_saw(page: Any, shot: Callable[[str], None], seen: _Seen) -> None:
+    """Three moments: a yes to all and back, by keyboard (#532), one left out and back, also after
+    a failed try, one left out, and one in other words. The first is left without an answer
+    (#567)."""
+    demo = page.get_by_role("region", name="Your demo", exact=True)
+    demo.get_by_text("You do not have to do anything here.").wait_for()
+    shot("seen")
+    demo.get_by_role("button", name=re.compile("^Play the demo at 0:06")).click()
+    page.wait_for_function(
+        "() => { const v = document.querySelector('video');"
+        " return v && v.readyState >= 2 && v.duration === 60 && v.currentTime >= 6 }"
+    )
+    demo.get_by_role("button", name="Confirm all 3 points").press("Enter")
+    demo.get_by_text("You confirmed 3 points at once.").wait_for()
+    shot("confirmed-at-once")
+    demo.get_by_role("button", name="Take that back").press("Enter")
+    demo.get_by_role("button", name="Confirm all 3 points").wait_for()
+    row = demo.get_by_role("listitem").filter(
+        has=page.get_by_role("button", name=re.compile("0:44")))
+    row.get_by_role("button", name=re.compile("^That's not right")).press("Enter")
+    row.get_by_text("You left this out.").wait_for()
+    # The focus moves to Undo once the row shows it, a moment after the text
+    page.wait_for_function("() => document.activeElement?.dataset.do === 'undo'")
+    shot("left-out")
+    # Going back that does not reach the server leaves it left out, with Undo to try again. Enter
+    # goes to Undo by name: while Chrome takes a full-page shot the page is 1x1 for a moment, the
+    # agent panel takes that for a phone and covers the Floor, and the focus falls off it (#598)
+    page.route(re.compile(r"/points/[^/?]+/back$"), lambda route: route.abort(), times=1)
+    undo = row.get_by_role("button", name=re.compile("^Undo"))
+    undo.press("Enter")
+    row.get_by_role("alert").wait_for()
+    told = row.inner_text()
+    assert "You left this out." in told and "You confirmed this." not in told, told
+    assert "Couldn't reach PartyFact." in told, told
+    shot("undo-failed")
+    undo.click()
+    row.get_by_text("You left this out.").wait_for(state="detached")
+    assert "You confirmed this." not in row.inner_text()  # no answer again, never a yes
+    seen.console[:] = [c for c in seen.console if c != "Failed to load resource: net::ERR_FAILED"]
+    row.get_by_role("button", name=re.compile("^That's not right")).click()
+    demo.get_by_role("button", name=re.compile("^Change the words: Lists all tables")).click()
+    demo.get_by_role("textbox", name="What it really does here").fill("Lists my tables")
+    shot("other-words")
+    demo.get_by_role("button", name="Save", exact=True).click()
+    demo.get_by_role("button", name="Confirm this point").wait_for()
+    # Left out and back, the partner's own words come back as theirs (#567)
+    words = demo.get_by_role("listitem").filter(
+        has=page.get_by_role("button", name=re.compile("0:21")))
+    words.get_by_role("button", name=re.compile("^That's not right")).click()
+    words.get_by_role("button", name=re.compile("^Undo")).click()
+    words.get_by_role("button", name=re.compile("^That's not right")).wait_for()
+    told = words.inner_text()
+    assert "Lists my tables" in told and "without an answer" not in told, told
+    # A plain yes cannot come back as one: the row says so and offers it, and it stays unanswered
+    first = demo.get_by_role("listitem").filter(
+        has=page.get_by_role("button", name=re.compile("0:06")))
+    demo.get_by_role("button", name="Confirm this point").click()
+    # Once the page shows the yes. Pressed before, the page cannot know there was one, and the row
+    # says so in other words (frontend/src/validation/demoPoints.test.tsx)
+    demo.get_by_text("You confirmed 1 point at once.").wait_for()
+    first.get_by_role("button", name=re.compile("^That's not right")).click()
+    first.get_by_role("button", name=re.compile("^Undo")).click()
+    first.get_by_text("Your yes did not come back with it.", exact=False).wait_for()
+    first.get_by_role("button", name=re.compile("^That is right")).wait_for()
+    shot("yes-not-back")
+
+
 def _one_clip_too_many(page: Any, shot: Callable[[str], None]) -> None:
     """The first clip took one minute of fifteen (#447), so one of 14:01 is refused and says why."""
     page.get_by_role("button", name="Add a clip").click()
@@ -2289,11 +2360,13 @@ def _answer_the_question_an_item_depends_on(
 
 
 def _answer_what_databricks_asked(
-    page: Any, pg_dsn: str, files_api: FilesApi, shot: Callable[[str], None]
+    page: Any, pg_dsn: str, files_api: FilesApi, shot: Callable[[str], None], readers: _Readers
 ) -> None:
     """From sent, through a question that the partner copies in, to a second package that names it
     (#451). The files and the answers about them come along, so no reader is asked again.
-    The questions are what the page then shows, and the review says that one has no answer yet."""
+    The questions are what the page then shows, and the review says that one has no answer yet.
+    While the new check searches the logs again, the page says why it is there, where the questions
+    are and what comes next (#464)."""
     outbox = "/Volumes/main/partyfact/partyfact_outbox"
     first = set(files_api.within(outbox))
     panel = page.get_by_role("region", name="Databricks asked for something")
@@ -2306,24 +2379,49 @@ def _answer_what_databricks_asked(
     panel.get_by_role("combobox", name="What it is about").nth(1).select_option(
         label="Not about one item")
     shot("asked")
+    readers.logs.clear()
     panel.get_by_role("button", name="Open a new check on it").click()
     place = page.get_by_role("region", name="Questions you copied in")
     page.wait_for_function(
         "() => document.activeElement.getAttribute('aria-label') === 'Questions you copied in'")
+    page.get_by_role("heading", name=re.compile(
+        r"^Your evidence is being compared with the checklist again before you can approve the"
+        r" package\.")).wait_for()
+    check = page.get_by_role("region", name="Check 2")
+    assert check.locator(".fp-val-note").first.inner_text() == (
+        "This check has the questions you copied in from Databricks. Check 1 was sent and stays as"
+        " it is.")
+    # The full checklist opened on them, so the panel only names them there: they are said once
+    check.get_by_text("They are under “Questions you copied in”, below.").wait_for()
+    assert "You don't need to do anything for it." in page.locator(".fp-val-desk").inner_text()
+    assert check.locator("li[aria-current]").count() == 0
+    # Without it, as the partner reads the page: the questions are in the panel
+    page.get_by_role("button", name="Hide the full checklist").click()
+    assert check.get_by_text("No answer yet.", exact=True).count() == 2
+    assert check.locator("img").count() == 0 and page.evaluate("window.__xss") is None
+    assert "What still stops it" not in check.inner_text()  # the step says that it works
+    shot("round-running")
+    # Answered from here while it runs: the form opens down there, and stays when the step moves on
+    check.get_by_role("button", name="Answer it").first.click()
+    place.get_by_role("textbox", name="Your answer to Databricks").wait_for()
+    readers.logs.set()
     page.get_by_role("heading", name=re.compile("has no answer yet\\.$")).wait_for()
     fold = page.get_by_role("region", name="Questions without an answer")
     fold.get_by_text("2 copied questions have no answer yet.").wait_for()
     page.get_by_role("button", name="Show: Evidence found").click()
     demo = _open_item(page, "found", "A recorded demo")
     assert "Your demo shows this" in demo.inner_text()  # it came along
-    place.get_by_role("button", name="Answer it").first.click()
     assert pasted.splitlines()[1] in place.inner_text()
     assert place.locator("img").count() == 0 and page.evaluate("window.__xss") is None
+    # The step and the line above Approve say that they have no answer, and the panel does not
+    assert not re.search("no answer", check.inner_text(), re.I)
     shot("copied")
     answer = place.get_by_role("textbox", name="Your answer to Databricks")
     answer.fill("With OAuth, at 0:06.")
     place.get_by_role("button", name="Save the answer").click()
     place.get_by_role("button", name="Change the answer").wait_for()
+    # The focus is on the row that says it was saved, not on the page
+    page.wait_for_function("() => document.activeElement.textContent.startsWith('Saved.')")
     place.get_by_role("button", name="Answer it").click()
     answer.fill("All of them.")
     place.get_by_role("button", name="Save the answer").click()
@@ -2345,6 +2443,13 @@ def _answer_what_databricks_asked(
         first_page.get_by_text(text).first.wait_for(state="attached")
     page.locator("[data-part=items] > summary").click()
     shot("asked-package")
+    assert check.locator("li[aria-current=step]").inner_text() == "Read the new package."
+    page.get_by_role("button", name="Hide the full checklist").click()
+    # Answered: the package above has their words, so the panel names their items and says so
+    assert check.get_by_text("Your answer is in.", exact=True).count() == 2
+    assert check.get_by_role("button", name="Change the answer").count() == 2
+    assert "What still stops it" not in check.inner_text()
+    shot("round-answered")
     # The page itself is not drawn as one of the papers in it
     assert page.locator("main").evaluate("e => getComputedStyle(e).borderTopWidth") == "0px"
     approve = page.get_by_role("button", name="Approve this package")
@@ -2370,6 +2475,44 @@ def _answer_what_databricks_asked(
             "SELECT DISTINCT kind FROM codaf.validation_work JOIN codaf.validation_cycles"
             " USING (cycle_id) WHERE number = 2 AND kind IN ('check_file', 'read_demo')"
         ).fetchall() == []
+    _a_question_in_a_check_it_did_not_open(page, shot)
+
+
+def _a_question_in_a_check_it_did_not_open(page: Any, shot: Callable[[str], None]) -> None:
+    """After a send, "Start a new check", and then a question is copied in at the review (#464).
+    The panel says what is in check 3, never that the question opened it. It is sent again, so
+    that the page is after a send for what comes next."""
+    opens = re.compile("^(Check my latest code|Start a new check)$")
+    page.get_by_role("button", name=opens).click()
+    page.get_by_role("group", name="Start a new check").get_by_role(
+        "button", name="Start a new check").click()
+    check = page.get_by_role("region", name="Check 3")
+    check.locator(".fp-val-note").first.get_by_text(
+        "Check 2 was sent and stays as it is.", exact=True).wait_for()
+    page.get_by_role("heading", name="Read exactly what will be sent, then approve it.").wait_for()
+    _open_the_checklist(page)
+    copied = page.get_by_role("region", name="Questions you copied in")
+    copied.get_by_role("button", name="Copy in a question").click()
+    copied.get_by_role("textbox", name="The question, as you got it").fill("Who runs it?")
+    copied.get_by_role("combobox", name="What it is about").select_option(
+        label="Not about one item")
+    copied.get_by_role("button", name="Add this question").click()
+    check.locator(".fp-val-note").first.get_by_text(
+        "This check has the question you copied in from Databricks. Check 2 was sent and stays"
+        " as it is.", exact=True).wait_for()
+    page.get_by_role("button", name="Hide the full checklist").click()
+    check.get_by_text("Not about one item", exact=True).wait_for()
+    assert check.get_by_role("button", name="Answer it").count() == 1
+    assert not re.search("no answer", check.inner_text(), re.I)
+    shot("round-three")
+    _show_the_newest_package(page)
+    page.get_by_role("button", name="Approve this package").click()
+    hold = page.get_by_role("button", name="Hold to send")
+    hold.focus()
+    page.keyboard.press("Enter")
+    page.get_by_role("button", name="Confirm send").click()
+    page.get_by_role("region", name="Databricks asked for something").wait_for()
+    assert page.get_by_role("region", name="Check 3").count() == 0
 
 
 def _the_yearly_check_says_what_it_is(
@@ -2917,45 +3060,10 @@ def _check_validation_screens_379(
             )
             _step("Your demo is being read.")  # both files passed their real check
             readers.read.set()
-            asks = page.get_by_role("heading", name="Confirm what the demo shows, or correct it.")
-            of_type = "Confirm the partner type. It decides which checklist applies."
-            asks.or_(page.get_by_role("heading", name=of_type, level=3)).wait_for()
-            if asks.count():
-                _step("Confirm what the demo shows, or correct it.")
-                # The page plays the uploaded clip back, at the moment it asks about
-                page.wait_for_function(
-                    "() => { const v = document.querySelector('video');"
-                    " return v && v.readyState >= 2 && v.duration === 60 && v.currentTime === 6 }"
-                )
-                _shot("points")
-                _one_clip_too_many(page, _shot)
-                # All at once and back, by keyboard: none of them is answered after that (#532)
-                page.get_by_role("button", name="Confirm the rest: 3 points").press("Enter")
-                _step("Confirm the partner type. It decides which checklist applies.")
-                page.get_by_text("You confirmed 3 points at once.").wait_for()
-                _shot("confirmed-at-once")
-                page.get_by_role("button", name="Take that back").press("Enter")
-                _step("Confirm what the demo shows, or correct it.")
-                page.get_by_text("1 of 3, at 0:06").wait_for()
-                page.get_by_role("button", name="Yes, that is right").click()
-                page.get_by_text("2 of 3, at 0:21").wait_for()
-                page.get_by_role("button", name="Change the words").click()
-                page.get_by_role("textbox", name="What it really does here").fill("Lists my tables")
-                page.get_by_role("button", name="Save and confirm").click()
-                page.get_by_text("3 of 3, at 0:44").wait_for()
-                page.get_by_role("button", name="No, leave it out").click()
-            else:
-                # The server compares at once and asks nothing (#567). Until the page has a place
-                # for the moments again, their answers go in as the page would send them
-                _one_clip_too_many(page, _shot)
-                with psycopg.connect(pg_dsn) as db:
-                    ids = [i for i, in db.execute(
-                        "SELECT point_id FROM codaf.validation_points ORDER BY start_s")]
-                for point, answer in zip(ids, (
-                    {"state": "confirmed"}, {"state": "confirmed", "title": "Lists my tables"},
-                    {"state": "dismissed"}), strict=True):
-                    _send(page, f"/points/{point}", answer)
-            _step(of_type)
+            # It is compared at once, and what the app saw is listed and asks for nothing (#567)
+            _step("Confirm the partner type. It decides which checklist applies.")
+            _what_the_app_saw(page, _shot, seen)
+            _one_clip_too_many(page, _shot)
             page.get_by_role("textbox", name=_IN_OWN_WORDS).wait_for()
             _shot("card-type")
             _send(page, "/track", {"track": "connected_isv"})
@@ -3011,7 +3119,7 @@ def _check_validation_screens_379(
                 ]
                 assert db.execute(
                     "SELECT state FROM codaf.validation_points ORDER BY start_s"
-                ).fetchall() == [("confirmed",), ("confirmed",), ("dismissed",)]
+                ).fetchall() == [("proposed",), ("confirmed",), ("dismissed",)]
                 facts = db.execute("SELECT value, reason FROM codaf.validation_facts").fetchall()
                 assert facts == [(False, "Our product does not do this.")]
             _clear_what_speaks_against_an_item(page, pg_dsn, _shot)
@@ -3076,10 +3184,11 @@ def _check_validation_screens_379(
             assert "An architecture diagram" in before.inner_text()
             # Each point as what it is: kept, reworded with both texts, or left out (#442)
             points = page.locator("[data-part=points]")
-            assert "1 reworded, 1 left out" in points.locator("summary").inner_text()
+            assert "1 left out, 1 not answered" in points.locator("summary").inner_text()
             points.locator("summary").click()
             told = points.inner_text()
-            assert "2 points, 1 reworded, 1 left out" in told
+            assert "1 point, 1 reworded, 1 left out, 1 not answered" in told
+            assert "The partner did not say anything about it." in told
             for text in ("Lists my tables", "Lists all tables", "Runs a SQL query <img", "At 0:44"):
                 assert text in told
             # An item that applies only because its question was not answered says so (#455)
@@ -3186,6 +3295,34 @@ def _check_validation_screens_379(
             page.locator("main iframe").wait_for(state="detached")
             hold.scroll_into_view_if_needed()
             _shot("approved")
+            # What an answer about the demo would do to that approval is said before it (#567)
+            page.get_by_role("button", name=re.compile("^Show")).click()
+            page.get_by_text("Any change here ends your approval").wait_for()
+            _shot("seen-approved")
+            # A moment left out now ends the approval and the page goes to the step. Put back, it
+            # has no answer again, never a yes that the partner did not give, and the package is
+            # the approved one again (#567)
+            demo = page.get_by_role("region", name="Your demo", exact=True)
+            at_6 = page.get_by_role("button", name=re.compile("^Play the demo at 0:06"))
+            demo.get_by_role("listitem").filter(has=at_6).get_by_role(
+                "button", name=re.compile("^That's not right")).click()
+            _step("Read exactly what will be sent, then approve it.")
+            page.wait_for_function("() => document.activeElement?.id === 'val-next'")
+            _shot("approval-ended")
+            stage = r"\s*(done|in progress|to come)$"
+            page.get_by_role("button", name=re.compile("^Show" + stage)).click()
+            fold = demo.locator("details", has=page.locator("summary", has_text="left out"))
+            fold.locator("summary").click()
+            fold.get_by_role("listitem").filter(has=at_6).get_by_role(
+                "button", name=re.compile("^Put back")).click()
+            _step("Send the package you approved.")
+            page.wait_for_function("() => document.activeElement?.id === 'val-next'")
+            _shot("approved-again")
+            with psycopg.connect(pg_dsn) as db:
+                assert db.execute(
+                    "SELECT state FROM codaf.validation_points ORDER BY start_s"
+                ).fetchall() == [("proposed",), ("confirmed",), ("dismissed",)]
+            page.get_by_role("button", name="Send in progress").click()
             assert files_api.within("/Volumes/main/partyfact/partyfact_outbox") == {}
             hold.hover()
             page.mouse.down()
@@ -3255,8 +3392,11 @@ def _check_validation_screens_379(
                 (no,) = [f for f in manifest["facts"] if f["id"] == "has_users"]
                 assert (no["value"], no["reason"]) == (False, "Only a service signs in.")
                 assert [(p["edited"], p["read_as"]) for p in manifest["points"]] == [
-                    (False, None), (True, "Lists all tables"),
+                    (True, "Lists all tables"),
                 ]
+                # Nobody answered the first moment: seen by the app, never the partner's word (#567)
+                (silent,) = manifest["points_not_answered"]
+                assert silent["start_s"] == 6
                 (left_out,) = manifest["left_out_points"]
                 assert (left_out["read_as"][:16], left_out["start_s"]) == ("Runs a SQL query", 44)
                 assert [
@@ -3281,7 +3421,7 @@ def _check_validation_screens_379(
             page.get_by_role("button", name="I have not told them yet").click()
             _step(ready)
             other.close()
-            _answer_what_databricks_asked(page, pg_dsn, files_api, _shot)
+            _answer_what_databricks_asked(page, pg_dsn, files_api, _shot, readers)
             files_api.files.clear()
             page.get_by_role("link", name="All validations").click()
             row = page.get_by_role("list", name="Validations").get_by_role("article")

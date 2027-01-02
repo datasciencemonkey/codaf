@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from datetime import timedelta
 from typing import Any
 
@@ -188,7 +189,9 @@ async def test_a_new_check_asks_no_model_about_what_did_not_change(
     await record.remove_file(case.db, case.vid, clip["file_id"], owner=OWNER)
     left = [e for e in build_manifest(await case.now())[0]["earlier_contradictions"]
             if e["name"] == clip["name"]]
-    assert left and all((e["check"], e["why"]) == (1, "The file was removed.") for e in left)
+    # Its moments got other words after they were compared as the reader wrote them (#567)
+    assert {(e["check"], e["why"]) for e in left} == {
+        (1, "The file was removed."), (1, compared._REWORDED)}
     # Newer code is read
     monkeypatch.setattr("test_validation_order_w9._commit", lambda source: "e" * 40)
     await record.open_resubmit(case.db, case.vid, owner=OWNER)
@@ -333,6 +336,42 @@ async def _row(db: Any, kind: str, state: str, error: str | None = None, waits: 
         " due_at = CASE WHEN %s = 'time' THEN NOW() + INTERVAL '1 hour' END WHERE work_id ="
         " (SELECT work_id FROM codaf.validation_work WHERE kind = %s"
         " ORDER BY created_at DESC, work_id LIMIT 1)", (state, error, waits, waits, kind))
+
+
+async def test_the_wait_of_a_new_check_says_why_it_compares_again(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """A question opens a check after a send, and the partner waits before anything else (#464).
+    The step says why: what it owes is compared again (``compared.unfinished``), and until then
+    nothing can be approved. The yearly date in that open check owes the same, so the same words
+    hold there, and they do not say that a new check began. What a press on Check compares after
+    that is said as in the first check."""
+    again = re.compile(
+        r"Your evidence is being compared with the checklist again before you can approve the"
+        r" package\. 0 of \d+ items done\.")
+    vid = await _ready(db_conn)
+    await _send(db_conn, vid)
+    now = await _ask(db_conn, vid, ("How do people sign in?", DOCS))
+    assert compared.unfinished(now)
+    step = stage_and_next_step(now)[1]
+    assert (step.code, step.who) == ("wait_for_checks", "app")
+    assert again.fullmatch(step.text), step.text
+    await _looked_at(db_conn)
+    await db_conn.execute("UPDATE codaf.validations SET next_check_at = NOW()")
+    assert await record.open_renewal(db_conn, vid) is None  # the open check is the yearly one
+    now = await _snap(db_conn, vid)
+    assert now.cycle["number"] == 2 and compared.unfinished(now)
+    assert again.fullmatch(stage_and_next_step(now)[1].text)
+
+    await _looked_at(db_conn)
+    assert await record.request_check(db_conn, vid, owner=OWNER)
+    await db_conn.execute(  # this fake demo was never read
+        "UPDATE codaf.validation_work SET state = 'done' WHERE kind = 'read_demo'")
+    now = await _snap(db_conn, vid)
+    assert not compared.unfinished(now)
+    step = stage_and_next_step(now)[1]
+    assert step.code == "wait_for_checks"
+    assert step.text.startswith("Your evidence is being compared with the checklist. ")
 
 
 @pytest.mark.parametrize("source", ["log", "repo"])

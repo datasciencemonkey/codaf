@@ -43,7 +43,7 @@ afterEach(() => {
 });
 
 describe("from nothing to a demo", () => {
-  it("starts one, describes it, sets up the volumes once, uploads, and confirms what was seen", async () => {
+  it("starts one, describes it, sets up the volumes once, uploads, and corrects what was seen", async () => {
     const api = createFakeApi("firstRun");
     api.fake.world.me.developer_mode = false;
     app(api);
@@ -96,29 +96,21 @@ describe("from nothing to a demo", () => {
     await act(async () => api.fake.advance(1000));
     await next("Your demo is being read.");
     await act(async () => api.fake.advance(1000));
-    await next("Confirm what the demo shows, or correct it.");
-
-    // One at a time: yes, other words, no
-    expect(screen.getByText("1 of 4, at 0:06")).toBeTruthy();
-    await press("Yes, that is right");
-    await screen.findByText("2 of 4, at 0:21");
-    await press("Change the words");
-    type("What it really does here", "Lists only the tables it was given");
-    await press("Save and confirm");
-    await screen.findByText("3 of 4, at 0:44");
-    await press("No, leave it out");
-    await screen.findByText("4 of 4, at 1:11");
-    await press("Yes, that is right");
-    // Three things are enough: what comes next is the package
+    // Three things are enough: what comes next is the package. What was seen is listed, and asks for nothing
     await next(/^Read exactly what will be sent/);
+    await press(/^Show/);
+    await press(/^Change the words: Lists the catalogs/);
+    type("What it really does here", "Lists only the tables it was given");
+    await press("Save");
+    await press(/^That's not right: Runs a SQL/);
     expect(world(api, id).points.map((p) => [p.state, p.title.slice(0, 10)])).toEqual([
-      ["confirmed", "Signs in t"], ["confirmed", "Lists only"], ["dismissed", "Runs a SQL"], ["confirmed", "Writes the"],
+      ["proposed", "Signs in t"], ["confirmed", "Lists only"], ["dismissed", "Runs a SQL"], ["proposed", "Writes the"],
     ]);
     // A reworded one is the partner's, over what we had written (#442)
-    await press(/^Show/);
     const reworded = within(screen.getByRole("region", { name: "Your demo" })).getByText("Lists only the tables it was given").closest("li")!;
     expect(reworded.textContent).toMatch(/givenYour wordsLists the catalogs.*Agent-written text/);
     await press(/^Review/);
+    await press("Show what changed"); // the package was on screen before the answers
     await waitFor(() => expect(lava().length).toBe(1));
     expect(((await screen.findByRole("button", { name: "Approve this package" })) as HTMLButtonElement).disabled).toBe(false);
   });

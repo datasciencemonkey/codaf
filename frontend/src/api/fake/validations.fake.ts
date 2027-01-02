@@ -119,7 +119,8 @@ const POINTS: readonly [number, string, string][] = [
 const points = (state: Point["state"], from = 0): StoredPoint[] =>
   POINTS.map(([start_s, title, seen], i) => ({
     point_id: `p${i + 1}`, title, detail: null, source: "demo", state: i < from ? "confirmed" : state,
-    file_id: "demo1", start_s, evidence_text: seen, edited: false, read_as: null,
+    // As on the server: what an answered moment was read as is kept with it
+    file_id: "demo1", start_s, evidence_text: seen, edited: false, read_as: i < from || state !== "proposed" ? title : null,
   }));
 
 const EXPECTATIONS =
@@ -365,6 +366,7 @@ function manifestOf(v: FakeValidation, view: ValidationView): Manifest {
   const files = (state: ValidationFile["state"]) =>
     v.files.filter((f) => f.kind !== "repo_bundle" && f.state === state)
       .map((f) => ({ file_id: f.file_id, kind: f.kind, name: f.name, size_bytes: f.size_bytes, sha256: hex(f.file_id) }));
+  const silent = v.points.filter((p) => p.state === "proposed" && !gone(p.file_id));
   const manifest: Manifest = {
     partner_name: v.partner, product_name: v.product, track: v.track ?? "connected_isv", cycle_number: v.cycle, checklist: `${v.track}@1`,
     checklist_sha256: hex("checklist"), score: view.score, expectations: v.expectations ?? "", files: files("checked").map((f) => ({ ...f, contradicted: null, entry: `files/${f.file_id}-${f.name}` })),
@@ -376,6 +378,7 @@ function manifestOf(v: FakeValidation, view: ValidationView): Manifest {
       .map(({ title, read_as, file_id, start_s, neverAnswered }) => ({
         title: read_as === null ? title : null, read_as, answered: !neverAnswered, file_id: gone(file_id) ? null : file_id, clip_withdrawn: gone(file_id), start_s,
       })),
+    points_not_answered: silent.length ? silent.map(({ title, detail, file_id, start_s }) => ({ read_as: detail || title, file_id: file_id!, start_s })) : null,
     questions: v.questions.length ? v.questions.map(({ question_id: _, ...q }) => q) : null,
     not_real: seenIn(v).some((s) => s.not_real) ? seenIn(v).filter((s) => s.not_real).map(({ file_id, start_s, page, kinds }) => ({ file_id, start_s, page, kinds })) : null,
     facts: Object.entries(v.facts).map(([fact_id, f]) => ({ fact_id, value: f.value, reason: f.value ? null : f.reason })),
@@ -501,15 +504,14 @@ function unseenOf(v: FakeValidation, items: readonly ChecklistItem[], reading: b
 /** `record.digest_of`: the lines as they are read. */
 const digestOf = (lines: NonNullable<ValidationView["unseen"]>) => hex(JSON.stringify(lines.map((l) => [l.item_id, l.words]))).slice(0, 16);
 
-/** Not the steps about single items: the contract still names them, and no server has them (#567). */
-type Step = Exclude<NextStep["code"], "fix_item" | "prove_item" | "answer_question" | "answer_databricks" | "review_facts">;
+/** Not the steps about single items or moments: the contract still names them, and no server has them (#567). */
+type Step = Exclude<NextStep["code"], "fix_item" | "prove_item" | "answer_question" | "answer_databricks" | "review_facts" | "confirm_points">;
 const TEXT: Record<Step, [NextStep["who"], string]> = {
   describe_expectations: ["you", "Say in your own words what the integration should do."],
   upload_demo: ["you", "Upload a recording that shows the product working with Databricks."],
   upload_diagram: ["you", "Upload an architecture diagram of the integration."],
   wait_for_files: ["app", "Your files are being checked."],
   wait_for_demo: ["app", "Your demo is being read."],
-  confirm_points: ["you", "Confirm what the demo shows, or correct it."],
   confirm_track: ["you", "Confirm the partner type. It decides which checklist applies."],
   wait_for_checks: ["app", "Your evidence is being compared with the checklist."],
   check_again: ["you", "Your file could not be checked. Check again. If that does not help, upload it again."],
@@ -517,6 +519,9 @@ const TEXT: Record<Step, [NextStep["who"], string]> = {
   send_package: ["you", "Send the package you approved."],
   wait_for_databricks: ["you", "Your package was put in your outbox. Tell your Databricks partner contact that it is ready, if you have not yet."],
 };
+
+/** `next_step._comparing`: a check after the first owes a new look at the code and the logs (`compared.unfinished`). */
+export const AGAIN = " again before you can approve the package.";
 
 /** `_upload`: in place of the step's own words while a refused file is all there is. */
 const REFUSED = {
@@ -549,7 +554,6 @@ export function validationView(v: FakeValidation): ValidationView {
     : !has("diagram", "received", "checked") ? ["show", "upload_diagram"]
     : !has("demo", "checked") || !has("diagram", "checked") ? ["show", "wait_for_files"]
     : v.work.some((w) => w.kind === "read_demo" && w.state === "running") ? ["show", "wait_for_demo"]
-    : v.points.some((p) => p.state === "proposed") ? ["show", "confirm_points"]
     : !v.track ? ["show", "confirm_track"]
     : stops.length ? ["review", "wait_for_checks"]
     : seenIn(v).some((s) => !s.not_real) ? ["review", "review_package"]
@@ -559,9 +563,11 @@ export function validationView(v: FakeValidation): ValidationView {
   const code = v.code ?? worked;
   const asked = code === "review_package" && v.questions.some((q) => q.answer === null) ? " A question you copied in from Databricks has no answer yet." : "";
   const done = v.comparison && code === "wait_for_checks" ? ` ${v.comparison.items_compared} of ${v.comparison.items_to_compare} items done.` : "";
+  const owes = code === "wait_for_checks" && v.cycle > 1 && v.work.some((w) => (w.kind === "repo_review" || w.kind === "log_check") && (w.state === "running" || w.state === "ready"));
+  const words = owes ? TEXT[code][1].slice(0, -1) + AGAIN : TEXT[code][1];
   const refused = code === "upload_demo" || code === "upload_diagram" ? v.files.filter((f) => f.kind === code.slice(7) && f.state === "rejected").at(-1) : undefined;
   const look = code === "review_package" && seenIn(v).some((s) => !s.not_real);
-  const [who, text] = v.says ?? (look ? LOOK_FIRST : refused ? ["you", REFUSED[code as keyof typeof REFUSED]] : code === "wait_for_databricks" && v.toldAt ? ["databricks", TOLD] : null) ?? [TEXT[code][0], TEXT[code][1] + done + asked];
+  const [who, text] = v.says ?? (look ? LOOK_FIRST : refused ? ["you", REFUSED[code as keyof typeof REFUSED]] : code === "wait_for_databricks" && v.toldAt ? ["databricks", TOLD] : null) ?? [TEXT[code][0], words + done + asked];
   const facts = factViews(v);
   return {
     validation_id: v.id, partner_name: v.partner, product_name: v.product, created_at: v.createdAt, track: v.track, stage,
@@ -708,6 +714,15 @@ export function validationRoutes(world: ValidationsWorld, changed: (id: string) 
       if (!back && stand.some((p) => p.ownLook))
         return refuse(409, "point_needs_look", "One of these moments shows what looks like a password or a token, so nothing was saved. Answer that one by itself.");
       for (const p of stand) Object.assign(p, back ? { state: "proposed", read_as: null } : { state: "confirmed", read_as: p.detail || p.title });
+    })],
+    // As the server does it (#567): the partner's own words or point come back as theirs, the reader's words with no answer
+    ["POST", on("/points/([^/]+)/back"), write((v, m) => {
+      const point = v.points.find((p) => p.point_id === m[2]);
+      if (!point) return GONE;
+      if (point.state !== "dismissed" || (point.source === "demo" && point.edited === null))
+        return refuse(409, "points_changed", "This moment changed since you saw it, so nothing was saved. Look at the list again.");
+      if (point.source === "partner" || point.edited) point.state = "confirmed";
+      else Object.assign(point, { state: "proposed", title: point.read_as ?? point.title, read_as: null, edited: false });
     })],
     ["PUT", on("/points/([^/]+)"), write((v, m, body) => {
       const point = v.points.find((p) => p.point_id === m[2]);

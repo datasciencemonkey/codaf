@@ -53,16 +53,19 @@ async def test_forty_points_are_confirmed_as_one_change_and_taken_back(
     await owner.pool_run("UPDATE codaf.validation_work SET state = 'done'")
     ids = await _read(owner, *(f"Point {n}" for n in range(40)))
     single, left_out, reworded, *rest = ids
+    assert await _compared(owner) == ["ready"]  # at once, whatever is answered (#567)
+    await owner.pool_run("UPDATE codaf.validation_work SET state = 'done'")
     await owner.ok("PUT", f"/points/{single}", {"state": "confirmed"})
-    await owner.ok("PUT", f"/points/{left_out}", {"state": "dismissed"})
     assert "ready" not in await _compared(owner)
+    await owner.ok("PUT", f"/points/{left_out}", {"state": "dismissed"})
+    assert (await _compared(owner)).count("ready") == 1
+    await owner.pool_run("UPDATE codaf.validation_work SET state = 'done'")
     view = await owner.ok("PUT", "/points", _all("confirmed", [reworded, *rest, rest[0]]))
     by_id = {p["point_id"]: p for p in view["points"]}
     assert [by_id[i]["state"] for i in ids] == ["confirmed", "dismissed"] + ["confirmed"] * 38
     assert {(by_id[i]["edited"], by_id[i]["read_as"]) for i in rest} == {
         (False, f"Point {n}") for n in range(3, 40)}
-    assert (await _compared(owner)).count("ready") == 1  # its clip, once
-    assert "points_not_confirmed" not in view["stops"]
+    assert "ready" not in await _compared(owner)
 
     # What was answered by itself since then is no part of what is taken back
     await owner.ok("PUT", f"/points/{reworded}", {"state": "confirmed", "title": "Mine"})
@@ -72,12 +75,12 @@ async def test_forty_points_are_confirmed_as_one_change_and_taken_back(
     assert [by_id[i]["state"] for i in ids] == [
         "confirmed", "dismissed", "confirmed", "dismissed"] + ["proposed"] * 36
     assert by_id[rest[1]]["read_as"] is None and by_id[rest[1]]["answered"] is False
-    assert view["next_step"]["code"] == "confirm_points"
-    assert "ready" not in await _compared(owner)  # it is compared once all is answered
+    row = await _compared(owner)  # for the two that are other ones now, and not for the rest
+    assert row.count("ready") == 1
     assert await owner.refused("PUT", "/points", json=_all("proposed", rest)) == CHANGED
 
     await owner.ok("PUT", "/points", _all("confirmed", rest[1:]))
-    assert (await _compared(owner)).count("ready") == 1
+    assert await _compared(owner) == row
 
 
 async def test_one_that_was_answered_or_is_gone_stops_them_all(
@@ -126,7 +129,6 @@ async def test_a_point_where_a_token_was_seen_needs_its_own_look(
     assert [p["state"] for p in view["points"] if p["own_look"]] == ["proposed"] * len(flagged)
     for p in flagged:  # its own look
         view = await owner.ok("PUT", f"/points/{p['point_id']}", {"state": "confirmed"})
-    assert view["next_step"]["code"] != "confirm_points"
     assert not any(p["own_look"] for p in view["points"])
 
 

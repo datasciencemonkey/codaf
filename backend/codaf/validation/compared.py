@@ -5,7 +5,8 @@ or speak against it. That another file already proves an item is no reason to le
 
 Each answer of a model keeps what it was asked with (``asked_with``), in three parts:
 
-1. The clip's own confirmed moments. They are evidence: an answer about others is out of date.
+1. The clip's own moments, but for the ones that the partner left out. They are evidence: an
+   answer about others is out of date. To confirm one as it stands changes nothing (#567).
 2. The partner's words that say where to look: the expectations, and moments of no clip. They prove
    nothing, so the answer still counts. But it could be another one now, so the owner is asked once
    to check again.
@@ -108,12 +109,13 @@ def source_of(file: Mapping[str, Any]) -> str | None:
     return FILE_SOURCE.get(file["kind"])
 
 
-def confirmed_moments(now: Snapshot, file_id: str | None = None) -> list[Row]:
-    """The confirmed moments; with ``file_id``, not those of another file."""
+def moments_that_count(now: Snapshot, file_id: str | None = None) -> list[Row]:
+    """Every moment that the partner did not leave out, answered or not (#567); with ``file_id``,
+    not those of another file."""
     return [
         {"start_s": p["start_s"], "what": p["detail"] or p["title"]}
         for p in now.points
-        if p["state"] == "confirmed" and (file_id is None or p["file_id"] in (None, file_id))
+        if p["state"] != "dismissed" and (file_id is None or p["file_id"] in (None, file_id))
     ]
 
 
@@ -150,12 +152,12 @@ def verdicts_given(verdicts: Mapping[str, str]) -> int:
 
 
 def _moments(now: Snapshot, source: str, subject: str | None) -> tuple[list[Any], list[Any]]:
-    """The confirmed moments of the clip itself, and those of no clip."""
+    """The moments that count of the clip itself, and those of no clip."""
     own: list[Any] = []
     by_hand: list[Any] = []
     if source == "demo":
         for p in now.points:
-            if p["state"] == "confirmed" and p.get("file_id") in (None, subject):
+            if p["state"] != "dismissed" and p.get("file_id") in (None, subject):
                 words = [p.get("start_s"), p.get("detail") or p.get("title")]
                 (by_hand if p.get("file_id") is None else own).append(words)
     return own, by_hand
@@ -174,6 +176,21 @@ def asked_with(now: Snapshot, source: str, subject: str | None) -> str:
     model = review_model() if source == "repo" else EVIDENCE_MODEL
     reader = [READER_VERSION, model, now.checklist_sha256]
     return ":".join(_sha(part) for part in (own, words, reader))
+
+
+def track_asked_with(now: Snapshot) -> str:
+    """The same for the suggestion of a partner type."""
+    return _sha([moments_that_count(now), _plain(now.validation.get("expectations"))])
+
+
+def moments_are_asked_about(now: Snapshot, file_id: str) -> bool:
+    """Whether the newest comparison of a clip, over or not, is about its moments as they are. Then
+    an answer that changed no word of them is no reason for another one."""
+    own = asked_with(now, "demo", file_id).partition(":")[0]
+    return any(
+        w["kind"] == "match_evidence" and w["input"].get("file_id") == file_id
+        and (w["input"].get("asked_with") or "").partition(":")[0] == own
+        for w in newest_rows(now))
 
 
 def with_known_words(now: Snapshot) -> Snapshot:
@@ -407,7 +424,7 @@ def _taken_over(
 
     If the moments it was given with came back too, it stays about those: another set of them is a
     new question, as without the upload. If they are read again, or it was given with none because
-    the clip was no demo, the first ones that are confirmed are no new question."""
+    the clip was no demo, the first ones that the reader saw are no new question."""
     evidence = {**answer["evidence"], "from_file": answer["subject"]}
     waited, given_with = evidence.pop("moments_to_come", None), evidence.pop("moments_of", None)
     if answer["file_kind"] == "demo" and not waited:
@@ -437,9 +454,8 @@ def _taken_over(
 
 
 def moments_settled(now: Snapshot, file_id: str) -> bool:
-    """The reader's moments of a demo are there, and the partner answered them all."""
-    states = {p["state"] for p in now.points if p["file_id"] == file_id and p["source"] == "demo"}
-    return bool(states) and "proposed" not in states
+    """The reader's moments of a demo are there."""
+    return any(p["file_id"] == file_id and p["source"] == "demo" for p in now.points)
 
 
 def goes_on(now: Snapshot, given: Mapping[str, Any]) -> bool:

@@ -3,7 +3,7 @@
  * Do not make direct changes to the file.
  */
 
-// shared/openapi.json sha256:a895d1a169ebdb989c524c4ddd79c07bd6cd2801d2bee063f5e8f0597e87874f
+// shared/openapi.json sha256:4740dc52ad3c6f6a76640748711a043df1c772e30f3836fb67f114d79ac910e4
 
 export interface paths {
     "/api/a2ui/conversations": {
@@ -6246,6 +6246,89 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/validations/{validation_id}/points/{point_id}/back": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    validation_id: string;
+                    point_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Successful Response */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationView"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Unprocessable Entity */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+                /** @description Service Unavailable */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ValidationErrorView"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/validations/{validation_id}/source": {
         parameters: {
             query?: never;
@@ -8751,6 +8834,11 @@ export interface components {
              */
             left_out_points: components["schemas"]["PackageLeftOutPointView"][] | null;
             /**
+             * Points Not Answered
+             * @description Seen by the app, and the partner did not say anything about them. Null: there are none, or a package from before it said so
+             */
+            points_not_answered: components["schemas"]["PackageNotAnsweredPointView"][] | null;
+            /**
              * Questions
              * @description Questions from Databricks, as the partner copied them in. Null: there are none
              */
@@ -8780,6 +8868,22 @@ export interface components {
             start_s: number;
             /** End S */
             end_s: number | null;
+        };
+        /**
+         * PackageNotAnsweredPointView
+         * @description What the reader saw in a demo of this package, and the partner said nothing about. It stops
+         *     nothing, and is never the partner's word.
+         */
+        PackageNotAnsweredPointView: {
+            /**
+             * Read As
+             * @description Untrusted: what the reader wrote
+             */
+            read_as: string;
+            /** File Id */
+            file_id: string;
+            /** Start S */
+            start_s: number | null;
         };
         /**
          * PackageNotRealView

@@ -12,7 +12,9 @@ import { usePage } from "./page";
 /** Where a text can be written on, once its form is gone. */
 export type Place =
   | { kind: "item"; item: string; way: Way }
-  | { kind: "describe" | "moment" | "pasted" }
+  | { kind: "describe" | "pasted" }
+  /** One that was kept before #567 names no point. */
+  | { kind: "moment"; point?: string }
   | { kind: "share"; way: "repo" | "log" }
   | { kind: "answer"; question: string };
 
@@ -168,7 +170,8 @@ export interface Left {
   forget(): void;
 }
 
-const placeKey = (p: Place) => [p.kind, "item" in p ? p.item : "", "way" in p ? p.way : "", "question" in p ? p.question : ""].join(":");
+/** One key for each place, whatever leads to it. */
+export const placeKey = (p: Place) => [p.kind, "item" in p ? p.item : "", "way" in p ? p.way : "", "question" in p ? p.question : "", "point" in p ? p.point : ""].join(":");
 
 /** Everything unsaved that has no form on screen. */
 export function useLeft(id: string, view: ValidationView): Left[] {

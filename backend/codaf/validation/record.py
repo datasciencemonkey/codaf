@@ -1637,11 +1637,8 @@ async def answer_points(
             (state, [p["point_id"] for p in named]),
         )
         for file_id in dict.fromkeys(p["file_id"] for p in named):
-            if state == "confirmed":
-                await create_work_for(
-                    conn, "points_confirmed", cycle_id=cycle["cycle_id"], file_id=file_id)
-            else:  # it is compared once all of the clip is answered
-                await _cancel(conn, cycle["cycle_id"], kinds=["match_evidence"], file_id=file_id)
+            await create_work_for(
+                conn, "points_confirmed", cycle_id=cycle["cycle_id"], file_id=file_id)
 
 
 async def update_point(
@@ -1695,6 +1692,48 @@ async def update_point(
         await create_work_for(
             conn, "points_confirmed", cycle_id=cycle["cycle_id"], file_id=point["file_id"]
         )
+
+
+async def put_back_point(db: DbTarget, validation_id: str, point_id: str, *, owner: str) -> None:
+    """Take back a "left out" (#567): what there was before, as far as the record tells it.
+
+    The partner's own words come back as their answer, and a point they added is theirs again. A
+    moment in the reader's words has no answer again, also when it was a plain yes before: the
+    record cannot tell the two apart, and it is never a yes that nobody gave. ``points_changed``:
+    it is not left out, its clip is gone (also for a point the partner added to it), or it was left
+    out before the reader's words were kept (#213), so nobody can tell whose words it has.
+    """
+    async with _tx(db) as conn:
+        _, cycle = await _lock_open(conn, validation_id, owner)
+        point = await _one(
+            conn,
+            "SELECT * FROM codaf.validation_points WHERE point_id = %s AND cycle_id = %s",
+            point_id, cycle["cycle_id"],
+        )
+        if point is None:
+            raise RecordError("not_found")
+        files = await _all(
+            conn, "SELECT file_id, state FROM codaf.validation_files WHERE cycle_id = %s",
+            cycle["cycle_id"])
+        theirs = point["source"] == "partner" or was_edited(point)
+        gone = clip_withdrawn(point, files)
+        if point["state"] != "dismissed" or point["never_answered"] or gone or (
+            point["source"] == "demo" and (gone is None or was_edited(point) is None)
+        ):
+            raise RecordError("points_changed")
+        if theirs:
+            await conn.execute(
+                "UPDATE codaf.validation_points SET state = 'confirmed' WHERE point_id = %s",
+                (point_id,))
+        else:
+            await conn.execute(
+                "UPDATE codaf.validation_points SET state = 'proposed', title = reader_title,"
+                " detail = reader_detail, reader_title = NULL, reader_detail = NULL"
+                " WHERE point_id = %s",
+                (point_id,),
+            )
+        await create_work_for(
+            conn, "points_confirmed", cycle_id=cycle["cycle_id"], file_id=point["file_id"])
 
 
 # --- Alerts -----------------------------------------------------------------------------------
@@ -2451,26 +2490,50 @@ def _plan(
                  "item_ids": items}
         return [("log_check", given)] if items else []
 
-    def propose() -> list[tuple[str, dict[str, Any]]]:
-        """Once the expectations and one demo's points are confirmed, and no track is."""
-        states: dict[str | None, set[str]] = {}
-        for p in now.points:
-            states.setdefault(p["file_id"], set()).add(p["state"])
-        settled = any("confirmed" in s and "proposed" not in s for s in states.values())
+    def propose(*, again: bool = True) -> list[tuple[str, dict[str, Any]]]:
+        """Once the expectations are confirmed and a demo was read, and no track is there. Without
+        ``again`` not if the newest suggestion was asked for with the same moments and words."""
         said = now.validation["expectations_confirmed_at"] is not None
-        return [("propose_track", {"target": ""})] if ref is None and said and settled else []
+        if ref is not None or not said or not compared.moments_that_count(now):
+            return []
+        asked = compared.track_asked_with(now)
+        newest = [w["input"].get("asked_with") for w in now.work if w["kind"] == "propose_track"]
+        return [] if not again and newest[-1:] == [asked] else [
+            ("propose_track", {"target": "", "asked_with": asked})]
+
+    def compare_moments(fid: str) -> list[tuple[str, dict[str, Any]]]:
+        """What a change of a clip's moments calls for: only the answers that were about others, or
+        that nobody asked for yet. Nothing, if no moment changed (#567)."""
+        # One that has not ended and is about other moments: its answers will be the newest, and
+        # older ones about the moments as they are would not count any more. So it takes on these
+        # moments, and a running one runs once more (``create_work_for``)
+        asked = compared.asked_with(now, "demo", fid)
+        ending = [
+            w for w in now.work
+            if w["kind"] == "match_evidence" and w["input"].get("file_id") == fid
+            and w["state"] in ("ready", "running", "waiting")
+            and (w["input"].get("asked_with") or "").partition(":")[0] != asked.partition(":")[0]]
+        if ending:
+            items = sorted({i for w in ending for i in w["input"].get("item_ids") or []})
+            return [("match_evidence", {"file_id": fid, "checklist": ref, "target": f"{ref}|{fid}",
+                                        "item_ids": items, "asked_with": asked})]
+        if compared.moments_are_asked_about(now, fid):
+            return []
+        known = compared.compared(now, "demo", fid)
+        return [
+            (kind, {**given, "item_ids": items}) for kind, given in read_file(fid, True)
+            if (items := [i for i in given["item_ids"] if i not in known])
+        ]
 
     if event == "file_received" and file_id is not None:
         return [one_file("check_file", file_id), *(first_review() if len(now.files) == 1 else [])]
     if event == "file_checked" and file_id in checked:
         kind = checked[file_id]["kind"]
         if kind == "demo":
-            mine = {p["state"] for p in now.points
-                    if p["file_id"] == file_id and p["source"] == "demo"}
-            if not mine:
+            if not compared.moments_settled(now, file_id):
                 return [one_file("read_demo", file_id)]
             # It was here before, and has its moments again (``_take_moments``)
-            return [] if "proposed" in mine else propose() + read_file(file_id, True)
+            return propose(again=False) + read_file(file_id, True)
         if kind == "repo_bundle":
             return review(True) if cycle["source_file_id"] == file_id else []
         return read_file(file_id, True)
@@ -2481,17 +2544,13 @@ def _plan(
     if event == "expectations_confirmed":
         return propose()
     if event == "points_confirmed":
-        # Dismissing them all counts as well: the clip can still speak against an item
-        if any(p["state"] == "proposed" for p in now.points if p["file_id"] == file_id):
-            return []
-        return propose() + (read_file(file_id, True) if file_id in checked else [])
+        # Also once they are read, whatever the partner says to them (#567). Dismissing them all
+        # counts as well: the clip can still speak against an item
+        return propose(again=False) + (compare_moments(file_id) if file_id in checked else [])
     if event not in ("track_confirmed", "cycle_copied", "check", "items_count_again"):
         return []
 
-    # A new check asks again what was not answered yet, and that clip is compared after it
-    waiting = {p["file_id"] for p in now.points if p["state"] == "proposed"} \
-        if event == "cycle_copied" else set()
-    plan = [row for fid in checked if fid not in waiting for row in read_file(fid, False)]
+    plan = [row for fid in checked for row in read_file(fid, False)]
     # Before the first file of a yearly check, only a press on Check starts it (``first_review``)
     if event == "check" or cycle["origin"] != "renewal" or now.files:
         plan += review(False)
@@ -2638,7 +2697,8 @@ async def mark_file_rejected(db: DbTarget, file_id: str, reject_code: str) -> bo
 
 
 async def propose_points(db: DbTarget, file_id: str, points: Sequence[Mapping[str, Any]]) -> bool:
-    """Store what a demo shows (``start_s``, ``what``, ``evidence``) for the partner to confirm.
+    """Store what a demo shows (``start_s``, ``what``, ``evidence``), and have the demo compared.
+    The partner may answer these moments, and need not (#567).
 
     Reading the same demo again replaces only what the partner has not answered. A token that was
     seen there is not forgotten with it: its second and its kinds stay with the row that read the
@@ -2683,7 +2743,6 @@ async def propose_points(db: DbTarget, file_id: str, points: Sequence[Mapping[st
             await conn.execute(
                 "UPDATE codaf.validation_observations SET evidence = evidence - 'moments_to_come'"
                 " WHERE subject = %s", (file_id,))
-        # With nothing to confirm in it, the clip is compared at once
         await create_work_for(
             conn, "points_confirmed", cycle_id=file["cycle_id"], file_id=file_id
         )

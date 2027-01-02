@@ -19,11 +19,10 @@ Code: `update_point`, `read_as` and `was_edited` in `backend/codaf/validation/re
   the partner added and then left out is not listed: the reader never said it.
 - **Withdrawing a clip dismisses its unanswered points**, and that is not leaving them out: `never_answered` in the
   record, `answered: false` in the package. For one dismissed before migration 213 it is null, not known.
-- **A new check copies the points with their clip**, because the clip is not read again: also what is still `proposed`,
-  which is then asked again, and the clip is compared after that. A clip that was withdrawn is not copied, so its points
+- **A new check copies the points with their clip**, because the clip is not read again: also what is still `proposed`.
+  A clip that was withdrawn is not copied, so its points
   keep its id in `withdrawn_file_id`; `clip_of` reads both.
-- **A point still to be answered stops the approval** (`points_not_confirmed`). The way on is to answer it or to
-  withdraw its clip.
+- **A point without an answer holds nothing** since #567: see [`compare-at-once-issue-567.md`](compare-at-once-issue-567.md).
 - **A token in the reader's text is replaced when the package is built** (`without_secrets`, with the patterns of #444),
   in all words of the reader's. The partner can change none of those, so `refuse_secrets` would leave no way out.
   But the token is still in the file, so the file is refused (#510), whatever the partner makes of the point. A new

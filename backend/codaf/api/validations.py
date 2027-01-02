@@ -77,6 +77,7 @@ from codaf.api.views import (
     PackageItemView,
     PackageLeftOutPointView,
     PackageManifestView,
+    PackageNotAnsweredPointView,
     PackageNotRealView,
     PackagePagesView,
     PackagePageView,
@@ -449,6 +450,9 @@ def _manifest_view(manifest: dict[str, Any]) -> PackageManifestView:
         ],
         left_out_points=[PackageLeftOutPointView(**p) for p in manifest["left_out_points"]]
         if "left_out_points" in manifest else None,
+        points_not_answered=[
+            PackageNotAnsweredPointView(**p) for p in manifest["points_not_answered"]
+        ] if "points_not_answered" in manifest else None,
         questions=[
             PackageQuestionView(**q) for q in manifest["questions_copied_by_partner"]
         ] if "questions_copied_by_partner" in manifest else None,
@@ -1421,6 +1425,13 @@ async def answer_point(
     return await _write(
         request, record.update_point, validation_id, point_id, **body.model_dump()
     )
+
+
+@router.post("/{validation_id}/points/{point_id}/back", response_model=ValidationView)
+async def put_back_point(validation_id: Id, point_id: Id, request: Request) -> ValidationView:
+    """Take back a "left out": the partner's own words or point come back as theirs, the reader's
+    words with no answer (#567). ``points_changed``: nothing was saved."""
+    return await _write(request, record.put_back_point, validation_id, point_id)
 
 
 @router.put("/{validation_id}/source", response_model=ValidationView)

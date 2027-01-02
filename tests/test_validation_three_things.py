@@ -340,7 +340,7 @@ async def test_to_go_through_with_the_partner(db_conn: psycopg.AsyncConnection) 
     await record.add_claim(db_conn, vid, word, "People use OAuth", owner=OWNER)
     await _observe(db_conn, vid, word, "demo", "demo1", "not_found")
     manifest, _ = await _manifest(db_conn, vid)
-    assert manifest["pages"]["layout"] == 4
+    assert manifest["pages"]["layout"] == 5
     title = {i["id"]: i["title"] for i in manifest["items"]}
     summary = package.summary_of(manifest)
     assert summary is not None
