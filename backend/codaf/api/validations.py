@@ -1,6 +1,10 @@
 """Auto-registered owner routes for partner validations (#374), in both editions.
 
 * ``GET``, ``PUT /api/validations/settings``: the private volume, the outbox and the warehouse.
+* ``GET``, ``PUT /api/validations/settings/models``: the model of each job (the demo clips, the
+  other files, the check and the double check), the default and the models PartyFact recommends
+  for it (#615). ``POST .../models/check`` asks the workspace again which of them it serves. All
+  three answer 503 ``not_available_yet`` until the record can do it.
 * ``GET /api/validations`` lists the owner's validations; ``POST`` starts one.
 * ``GET /api/validations/attempts`` is every validation the owner started, also those deleted
   from the list, and ``DELETE /api/validations/{id}`` takes one off the list and answers with the
@@ -96,6 +100,7 @@ from codaf.api.views import (
     ValidationCycleView,
     ValidationErrorView,
     ValidationFileKind,
+    ValidationModelsView,
     ValidationSettingsView,
     ValidationStage,
     ValidationSummaryView,
@@ -728,6 +733,27 @@ ANSWERS: Final[dict[str, tuple[int, str]]] = {
     "set_by_deploy": (
         409, "The deployment sets this volume, so it cannot be changed here."
     ),
+    # The models in settings (#615). The owner reads these, in the voice of AGENTS.md rule 20
+    "model_not_offered": (
+        422, "We only offer models we've tested for this job, and that one isn't one of them."
+        " Please pick one from the list."
+    ),
+    "same_model_twice": (
+        422, "The double check needs its own model, not the one that checks the findings, so a"
+        " second pair of eyes looks at them. Please pick another one for it."
+    ),
+    "model_not_served": (
+        409, "Your workspace doesn't offer that model right now, so it can't be used. Please pick"
+        " another one, or ask a workspace admin for access to it."
+    ),
+    "model_set_by_deploy": (
+        409, "Whoever set up this app chose the model for this job, so it can't be changed here."
+        " Ask them if you need a different one."
+    ),
+    "models_not_listed": (
+        503, "We couldn't ask your workspace which models it offers just now. Please try again in"
+        " a minute."
+    ),
     "upload_timeout": (
         422, "The upload took too long. Use a faster connection, or upload a smaller file."
     ),
@@ -847,6 +873,19 @@ class ValidationSettingsBody(_Body):
     private_volume: str
     outbox_volume: str
     warehouse_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+
+
+_CHOICE = "Left out: unchanged. Null: back to the default"
+
+
+class ValidationModelsBody(_Body):
+    """The owner's choice for each job (#615): one of its options that is available, and for
+    double_check never the model that check then uses. Only what is sent changes."""
+
+    clip_reader: str | None = Field(default=None, max_length=200, description=_CHOICE)
+    file_reader: str | None = Field(default=None, max_length=200, description=_CHOICE)
+    check: str | None = Field(default=None, max_length=200, description=_CHOICE)
+    double_check: str | None = Field(default=None, max_length=200, description=_CHOICE)
 
 
 class NewValidationBody(_Body):
@@ -1120,6 +1159,31 @@ async def put_settings(body: ValidationSettingsBody, request: Request) -> Valida
         saved = await record.put_settings(conn, **body.model_dump(), updated_by=owner)
     emit_security_audit("validation_settings_changed", actor=owner)
     return _settings_view(saved, deploy)
+
+
+# The models have their own routes (#615): the volumes' PUT replaces every volume and looks at
+# them first. Before ``/{validation_id}``, like ``/settings``.
+@router.get("/settings/models", response_model=ValidationModelsView)
+async def get_models() -> ValidationModelsView:
+    """What each job uses and could use. It never asks the workspace: the check below does."""
+    raise RecordError("not_available_yet")
+
+
+@router.put("/settings/models", response_model=ValidationModelsView)
+async def put_models(body: ValidationModelsBody) -> ValidationModelsView:
+    """Refuses a model outside a job's options (``model_not_offered``; for clip_reader, one that
+    cannot read video is never an option), one the workspace did not serve at the last check
+    (``model_not_served``), another model for a job the deployment set (``model_set_by_deploy``),
+    and the model that check then uses as the double check (``same_model_twice``), also when
+    either is the default. Nothing is saved then."""
+    raise RecordError("not_available_yet")
+
+
+@router.post("/settings/models/check", response_model=ValidationModelsView)
+async def check_models() -> ValidationModelsView:
+    """Asks the workspace again which models it serves, and answers the same view. Its refusal
+    when the workspace does not say: ``models_not_listed``."""
+    raise RecordError("not_available_yet")
 
 
 @router.get("", response_model=ValidationsView)
