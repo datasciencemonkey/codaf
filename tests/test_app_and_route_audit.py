@@ -112,6 +112,9 @@ POST /api/validations
 GET /api/validations/attempts
 GET /api/validations/settings
 PUT /api/validations/settings
+GET /api/validations/settings/models
+PUT /api/validations/settings/models
+POST /api/validations/settings/models/check
 DELETE /api/validations/{validation_id}
 GET /api/validations/{validation_id}
 POST /api/validations/{validation_id}/alerts/{alert_id}/seen
@@ -435,6 +438,32 @@ async def test_attempts_is_never_taken_for_a_validation_id(
         resp = await client.get("/api/validations/attempts", headers=_identity())
     assert resp.status_code == 503, resp.text
     assert resp.json()["detail"]["code"] == "not_available_yet"
+
+
+async def test_the_models_in_settings_say_they_are_not_there_yet(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """#615: until the record keeps a model for each job, its three routes say so, through the
+    real routes and middleware. Each is declared before ``/{validation_id}``, as ``/settings``
+    is. The PUT reads its body first: a job it does not know is refused."""
+    app = create_main_app(
+        settings=_prod_settings(), broker=FakeCredentialBroker(), jwks_verifier=_fake_jwks
+    )
+    app.state.db_conn = db_conn
+    owner = _identity(csrf=issue_csrf_token(CSRF_SECRET, OWNER))
+    models = "/api/validations/settings/models"
+    transport = httpx.ASGITransport(app=app, client=("203.0.113.5", 44444))
+    async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
+        answers = [
+            await client.get(models, headers=owner),
+            await client.put(models, json={"clip_reader": None, "check": "x"}, headers=owner),
+            await client.post(f"{models}/check", headers=owner),
+        ]
+        unknown = await client.put(models, json={"reader": "x"}, headers=owner)
+    assert [(r.status_code, r.json()["detail"]["code"]) for r in answers] == [
+        (503, "not_available_yet")
+    ] * 3
+    assert (unknown.status_code, unknown.json()["detail"]["code"]) == (422, "invalid_request")
 
 
 def test_the_middleware_opens_exactly_the_pinned_claim_routes() -> None:

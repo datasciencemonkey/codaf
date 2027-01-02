@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 from collections.abc import Awaitable
+from datetime import UTC, datetime
 from typing import Any
 
 import psycopg
@@ -97,6 +98,8 @@ BAD: list[tuple[str, dict[str, Any], type[Exception]]] = [
     ("validations", {"user_agent_product": "Acme/1.0"}, CHECK),
     ("validations", {"user_agent_product": "Acme\n"}, CHECK),
     ("validations", {"product_name": "Sync"}, UNIQUE),  # both tracks NULL
+    ("validations", {"deleted_at": "2026-12-01"}, CHECK),  # deleted by nobody
+    ("validations", {"deleted_by": BY["launched_by"]}, CHECK),  # by somebody, but when
     ("validation_cycles", {"origin": "other"}, CHECK),
     ("validation_questions", {"words": ""}, CHECK),
     ("validation_questions", {"words": "x" * 4001}, CHECK),
@@ -876,6 +879,30 @@ async def test_bad_input_is_refused_with_a_code(db_conn: psycopg.AsyncConnection
     ))
 
 
+async def _deleted_with_everything(conn: psycopg.AsyncConnection) -> dict[str, Any]:
+    """A validation of the owner that has one of each thing a request names, deleted (#605)."""
+    vid = await _new(conn, "Gone")
+    cycle_id = await record.confirm_track(conn, vid, "connected_isv", owner=OWNER)
+    await _upload(conn, vid, "demo2")
+    pid = await record.add_point(conn, vid, title="t", owner=OWNER)
+    await record.raise_alert(conn, cycle_id, "lapsed")
+    await _insert(conn, "validation_questions", question_id="q2", cycle_id=cycle_id,
+                  checklist="connected_isv@1", words="Why?", after_check=1)
+    began = datetime(2026, 12, 1, tzinfo=UTC)  # a write that never reached the outbox
+    now = await record.get_validation(conn, vid, owner=OWNER)
+    await record._insert(
+        conn, "validation_packages", now.validation, package_id="p2", cycle_id=cycle_id,
+        manifest=Jsonb({"score": 1}), manifest_sha256=SHA, state="approved", approved_at=began,
+        written_at=began,
+    )
+    await record.delete_validation(conn, vid, owner=OWNER)
+    return {
+        "validation_id": vid, "cycle_id": cycle_id, "file_id": "demo2", "point_id": pid,
+        "point_ids": [pid], "alert_id": now.alerts[0]["alert_id"], "question_id": "q2",
+        "package_id": "p2", "began": began,
+    }
+
+
 async def test_every_request_is_scoped_to_its_owner(db_conn: psycopg.AsyncConnection) -> None:
     vid = await _new(db_conn)
     cycle_id = await record.confirm_track(db_conn, vid, "connected_isv", owner=OWNER)
@@ -901,6 +928,8 @@ async def test_every_request_is_scoped_to_its_owner(db_conn: psycopg.AsyncConnec
         db_conn, "validation_packages", now.validation, package_id="p1", cycle_id=cycle_id,
         manifest=Jsonb({"score": 60}), manifest_sha256=SHA,
     )
+    # One the owner deleted is nobody's, with its own ids: without them this would prove nothing
+    gone = await _deleted_with_everything(db_conn)
     scoped = set()
     for name, function in inspect.getmembers(record, inspect.iscoroutinefunction):
         parameters = inspect.signature(function).parameters
@@ -918,7 +947,13 @@ async def test_every_request_is_scoped_to_its_owner(db_conn: psycopg.AsyncConnec
         # A caller that lost its owner is refused too, never let through unscoped
         for stranger in ("other@example.com", None):
             await _refused("not_found", function(db_conn, **given, owner=stranger))
-    assert len(scoped) == 32
+        given = {k: v for k, v in {**arguments, **gone}.items() if k in parameters}
+        if name == "set_source":
+            del given["file_id"]
+        await _refused("not_found", function(db_conn, **given, owner=OWNER))
+    assert len(scoped) == 33
+    await _refused("not_found", record.snapshot_in(
+        db_conn, gone["validation_id"], owner=OWNER, lock=False))
     assert await record.get_manifest(db_conn, "p1", owner=OWNER) == {"score": 60}
     assert len(await record.request_check(db_conn, vid, owner=OWNER)) == 1
     assert set(await _live(db_conn, vid)) == {("read_demo", "demo1"), ("match_evidence", "demo1")}

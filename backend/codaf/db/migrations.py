@@ -1429,6 +1429,37 @@ MIGRATION_V219_SQL: tuple[str, ...] = (
     """,
 )
 
+# 220 is the +0 slot of its block, which is never used
+MIGRATION_V221_SQL: tuple[str, ...] = (
+    # #605: a validation deleted from the list. It keeps every row and file; `deleted_by` is the
+    # owner who deleted it. Only `record.list_attempts` still shows it.
+    """
+    ALTER TABLE codaf.validations
+        ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS deleted_by TEXT
+    """,
+    """
+    ALTER TABLE codaf.validations
+        DROP CONSTRAINT IF EXISTS validations_deleted_check,
+        ADD CONSTRAINT validations_deleted_check
+            CHECK ((deleted_at IS NULL) = (deleted_by IS NULL))
+    """,
+    # One on the list for each product and type. A deleted one no longer holds its place, so the
+    # partner can start it again at once. The same name, so that what names the index still holds
+    "DROP INDEX IF EXISTS codaf.validations_one_per_product",
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS validations_one_per_product ON codaf.validations
+    (team_id, partner_name, product_name, track) NULLS NOT DISTINCT WHERE deleted_at IS NULL
+    """,
+    # Every read, lock and change of a validation goes through this view. `SELECT *` is fixed when
+    # the view is made: a migration that adds, drops or changes a column of `validations` drops the
+    # view and makes it again (tests/test_validation_soft_delete.py)
+    """
+    CREATE OR REPLACE VIEW codaf.live_validations AS
+    SELECT * FROM codaf.validations WHERE deleted_at IS NULL
+    """,
+)
+
 # --- Migration numbering (PartyFact spec §18, #137) -------------------------------------------
 # Versions 1..LEGACY_MAX_VERSION predate PartyFact and are frozen: never add another one there.
 # PartyFact build-plan issue N (the §18 build-plan number, NOT the GitHub issue number) appends
@@ -1521,6 +1552,7 @@ VERSIONED_MIGRATIONS: tuple[Migration, ...] = (
     (216, "validation_told_databricks", MIGRATION_V216_SQL),
     (217, "validation_wordings", MIGRATION_V217_SQL),
     (219, "validation_interviews", MIGRATION_V219_SQL),
+    (221, "validation_soft_delete", MIGRATION_V221_SQL),
 )
 
 
