@@ -611,6 +611,32 @@ select.fp-val-input {
   gap: var(--space-3);
 }
 
+/* What comes next in a check after a send (#464): in order, the one now in ink, what is done quiet */
+.fp-val-round {
+  display: grid;
+  gap: var(--space-1);
+  margin: var(--space-2) 0 0;
+  padding: 0 0 0 var(--space-5);
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--ink-secondary);
+}
+
+.fp-val-round > li[aria-current="step"] {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.fp-val-round > li[data-done] {
+  color: var(--ink-muted);
+}
+
+.fp-val-round > li > .fp-val-mark {
+  margin-right: var(--space-1);
+  vertical-align: -2px;
+  color: inherit;
+}
+
 .fp-val-places > li {
   display: grid;
   gap: var(--space-1);

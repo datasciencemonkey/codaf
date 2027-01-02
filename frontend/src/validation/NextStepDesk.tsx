@@ -98,7 +98,8 @@ function Waiting() {
     <>
       {comparison && <ComparisonBar comparison={comparison} paused={paused} />}
       {at && <p className="fp-val-lede">The next try is {atAbout(at)}.{comparison && !COUNT.test(view.next_step.text) && ` ${comparison.items_compared} of ${comparison.items_to_compare} items are done.`}</p>}
-      <p className="fp-val-lede">{comparison && !paused && "This is the longest step. "}This page updates by itself. You can leave it and come back.</p>
+      {/* Paused, the server's words say it already */}
+      <p className="fp-val-lede">{!paused && `${comparison ? "This is the longest step. " : ""}You don't need to do anything for it. `}This page updates by itself. You can leave it and come back.</p>
     </>
   );
 }
