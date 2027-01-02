@@ -29,20 +29,26 @@ Tests: `test_the_wait_of_a_new_check_says_why_it_compares_again` in `tests/test_
   on the constants. The look that a new check owes is at the logs and the code, so the step calls it "your evidence".
 
 ## On the page
-- **`ThisCheck` is there while a check after a send is open** (`last_sent_check` set, `cycle.is_open`), on Review and Send. It says why
-  ("A new check, to answer the question you copied in from Databricks. Check 1 was sent and stays as it is."), each question with
-  "No answer yet." or "Your answer is in." and its button, and what comes next in order: read, approve, send, tell the partner
-  contact. Those are the words of the step after a send, so the list never names someone else.
+- **`ThisCheck` is there while a check after a send is open** (`last_sent_check` set, `cycle.is_open`), on Review and Send. It says
+  what is in the check, never what opened it: "This check has the question you copied in from Databricks. Check 1 was sent and
+  stays as it is." (without a question only the second sentence). A question can be copied into a check that "Start a new check"
+  opened, and the record cannot tell the two apart. Then each question, and what comes next in order: read, approve, send, tell the
+  partner contact. Those are the words of the step after a send, so the list never names someone else.
 - **It takes the place of "Before anything is sent"** and keeps its stops while nothing is to approve, but not "still being looked
   at" during a wait: the step says that, and the owner read it as a problem. While the package is on screen it sits below it, so
   Approve stays near on a phone (#512).
-- **A question is said once** (`lighter.test.tsx`; the Chrome journey's package opens its changed part): while the full checklist
-  or the package is on screen, the panel says only whether the answers are in, and where. Its words are in the panel only during a
-  wait with the checklist closed. A copied-in question opens that checklist, so the panel starts without them.
-- **"Answer it" goes to the answer the way the unsaved line does** (`goTo` with `placeKey`), so a text typed there before is kept and
-  the page goes back to the step once it is saved.
-- **The wait says that nothing is needed**, "You don't need to do anything for it.", unless it is paused: then the server's words
-  say it already.
-- **The fake says the server's words for a new check**, `AGAIN` in `validations.fake.ts`; `serverWords.test.ts` finds them in
-  `next_step.py`. Tests that wait for the plain words in a check after the first wait for these.
-- **Pictures of the wait:** the Chrome journey holds the search of the logs with `_Readers.logs` (set by default).
+- **Each fact is said once, whatever the words** (#512, #443). "Has no answer" is said at the review by the step and by the line
+  above Approve, so there a row of the panel has only its "Answer it". Its words are in the package then, so the row names its
+  item. While the full checklist is open, the panel only says where the questions are. `lighter.test.tsx` counts the fact in all
+  of its phrasings ("no answer", "not answered", "without an answer", "did not answer") in the wait, at the review and once
+  approved. A check by one sentence missed it: the panel said it in other words. A button is for one question: never "Answer them"
+  for one.
+- **"Answer it" opens the answer the way the unsaved line does** (`placeKey`, so a text typed there before is back), but without
+  the line's way back to the step. After the save the question's row has the focus on its "Saved." line: before, the form took
+  the focus with it to the page's body.
+- **Every wait says that nothing is needed**, "You don't need to do anything for it.", unless it is paused: then the server's
+  words say it already.
+- **The fake says the server's words for a check after the first**, `AGAIN` in `validations.fake.ts`; `serverWords.test.ts` finds
+  them in `next_step.py`. Tests that wait for the plain words in such a check wait for these.
+- **Pictures:** the Chrome journey holds the search of the logs with `_Readers.logs` (set by default) for `379-round-running-*`;
+  `379-round-answered-*` and `379-round-three-*` follow.

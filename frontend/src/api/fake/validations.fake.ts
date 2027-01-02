@@ -521,7 +521,7 @@ const TEXT: Record<Step, [NextStep["who"], string]> = {
 };
 
 /** `next_step._comparing`: a check after the first owes a new look at the code and the logs (`compared.unfinished`). */
-export const AGAIN = " again, as in every new check.";
+export const AGAIN = " again before you can approve the package.";
 
 /** `_upload`: in place of the step's own words while a refused file is all there is. */
 const REFUSED = {

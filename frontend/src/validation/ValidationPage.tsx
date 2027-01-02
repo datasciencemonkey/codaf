@@ -156,10 +156,11 @@ function Body() {
     setTo(l);
     setBack(l.key);
   };
-  // A question's answer, opened as the line opens it: with what was typed there before, if anything
+  // A question's answer, opened as the line opens it, with what was typed there before. Its row has the focus after the save
   const answer = (question: string) => {
     const place: Place = { kind: "answer", question };
-    goTo({ key: placeKey(place), place, forget() {} });
+    setFull(true);
+    setTo({ key: placeKey(place), place, forget() {} });
   };
   const done = back !== null && !to && !unsaved && !left.some((l) => l.key === back);
   useEffect(() => {
@@ -218,7 +219,7 @@ function Body() {
         </>
       )}
       {/* A check after a send says why it is there and what comes next, and takes the place of the panel below (#464) */}
-      {late && round && <ThisCheck packing={packing} full={full} onGoTo={showMore} onAnswer={answer} />}
+      {late && round && <ThisCheck full={full} onGoTo={showMore} onAnswer={answer} />}
       {late && !round && view.sent_at === null && !packing && (
         <Panel title="Before anything is sent" note="You read the package first, and nothing is sent until you approve it.">
           <Stops stops={view.stops} />

@@ -1,10 +1,10 @@
-import { useId, useRef, useState, type Ref } from "react";
+import { useEffect, useId, useRef, useState, type Ref } from "react";
 import type { CopiedQuestion } from "../api/validations";
 import { ConfirmButton } from "../floor/ConfirmButton";
 import { OlderPackage } from "./OlderPackage";
 import { usePage } from "./page";
 import { Go, Outcome, Panel, Said } from "./parts";
-import { goToStep } from "./StepCard";
+import { focusIsFree, goToStep } from "./StepCard";
 import { focusField, useArrive } from "./unsaved";
 import { useDoing, useDraft } from "./useValidation";
 import { nameText } from "./words";
@@ -161,6 +161,11 @@ function Row({ question }: { question: CopiedQuestion }) {
   const [changing, setChanging] = useState(false);
   const [saved, setSaved] = useState(false);
   const row = useRef<HTMLLIElement>(null);
+  // The form had the focus, and it is gone after the save: the row says what happened, and has it (#464)
+  const took = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (saved && !changing && focusIsFree()) took.current?.focus();
+  }, [saved, changing]);
   useArrive((l) => l.place?.kind === "answer" && l.place.question === question.question_id, (going) => {
     setChanging(true);
     going.done();
@@ -173,7 +178,7 @@ function Row({ question }: { question: CopiedQuestion }) {
       {question.answer !== null && !changing && <Said by="partner">{question.answer}</Said>}
       {question.answer === null && <p className="fp-val-note">Not answered yet.</p>}
       {changing && <AnswerForm question={question} onDone={(ok) => { setChanging(false); setSaved(ok); }} />}
-      {saved && !changing && <p className="fp-val-took" role="status">Saved. <OlderPackage /></p>}
+      {saved && !changing && <p className="fp-val-took" role="status" tabIndex={-1} ref={took}>Saved. <OlderPackage /></p>}
       {editable && !changing && (
         <div className="fp-val-row">
           <button type="button" className="fp-val-quiet" onClick={() => setChanging(true)}>{question.answer === null ? "Answer it" : "Change the answer"}</button>

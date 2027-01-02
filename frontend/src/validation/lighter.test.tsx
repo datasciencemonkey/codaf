@@ -139,3 +139,25 @@ it("shows a copied question once, and what stays in a new check only where one s
   await click(screen.getByRole("button", { name: "See the full checklist" }));
   expect(main().match(/Which regions\?/g)).toHaveLength(1);
 });
+
+it("says that a copied question has no answer in one place besides the step, in each state of a check after a send (#464)", async () => {
+  const api = open("sent");
+  await screen.findByText("Show it");
+  await act(async () => void (await api.validations.addQuestions("sent", [{ words: "Which regions?", item_id: null }, { words: "Who runs it?", item_id: null }])));
+  const [first] = (await api.validations.get("sent")).questions!;
+  await act(async () => void (await api.validations.answerQuestion("sent", first.question_id, "All of them.")));
+  // The fact, in any of the words the page has for it
+  const said = () => main().split("\n").filter((line) => /\b(?:no answer|not answered|without an answer|did not answer)\b/i.test(line));
+  // While the app works, only the panel says it
+  await screen.findByRole("heading", { level: 3, name: /^Your evidence is being compared/ });
+  expect(said()).toEqual(["No answer yet."]);
+  // At the review the step says it, and the line above Approve with its one button (#443)
+  await act(async () => api.fake.advance(1000));
+  await screen.findByRole("button", { name: "Approve this package" });
+  expect(said()).toEqual(["Read exactly what will be sent, then approve it. A question you copied in from Databricks has no answer yet.", "1 copied question has no answer yet."]);
+  expect(screen.queryAllByText(/^Answer them$/)).toEqual([]);
+  // Approved, the line above Approve is gone, and the panel says it again
+  await click(screen.getByRole("button", { name: "Approve this package" }));
+  await screen.findByRole("button", { name: "Hold to send" });
+  expect(said()).toEqual(["No answer yet."]);
+});

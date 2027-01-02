@@ -96,7 +96,7 @@ it("clears a contradicting commit with Check my latest code, and keeps the row o
   expect(row().getByText("Start a new check of the newest commit in acme/vault?")).toBeTruthy();
   await press("Start a new check");
   // It stands until the newest commit was read, and that one is not known yet
-  await screen.findByRole("heading", { level: 3, name: /^Your evidence is being compared with the checklist again, as in every new check\.$/ });
+  await screen.findByRole("heading", { level: 3, name: /^Your evidence is being compared with the checklist again before you can approve the package\.$/ });
   expect(row().getByText(/^This is about the last code that was read/).textContent).toContain("commit 4f1c2a90b7de.");
   expect(await contradictions(api, "fixCode")).toEqual([]);
   await act(async () => api.fake.advance(1000));
