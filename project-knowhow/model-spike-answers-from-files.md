@@ -53,12 +53,12 @@ The question asked when the words "SQL warehouse" first appear and how many scre
 
 - **Every time was right**: 1:30 in the 3-minute clips and 9:00 in the 14-minute one.
 - **The clip's length hardly changed the time. Its size did**: the 32 MB request took 18.5 s, against 4.5 to 7.6 s for the small 3-minute clip. That was measured from the spike machine, not from an app. Clips with motion or sound were not timed.
-- **73 tokens a second held for the full 14 minutes.** So the estimate in #615 of about 88k tokens for 14 minutes with sound is 61,320 for the picture plus about 32 a second for the sound (#372). The sound part was not measured here.
+- **73 tokens a second held for the full 14 minutes.** So an estimate of about 88k tokens for 14 minutes with sound is 61,320 for the picture plus about 32 a second for the sound (#372). The sound part was not measured here.
 - **A 24 MB demo fits.** The largest demo, `file_checks.MAX_BYTES["demo"]` (24,000,000 bytes), is 32,000,000 bytes in base64. That leaves 1,554,432 bytes of `MAX_REQUEST_BYTES` (32 MiB) for the JSON, the rules and the prompt. The whole request for the 23.96 MB clip was 31,947,160 bytes, and the gateway answered 200.
 
 ## 4. 26 questions in one reply
 
-- The prompt (2.6 KB) held the 26 Connected facts of `connected_isv.v1.json`. It went with the 1280x800 png and asked for the reply shape planned in #615: `{"what_it_is", "answers": {"<fact id>": {"seen": "yes" | "against" | "not_found", "labels": [...], "page": n | null}}}`.
+- The prompt (2.6 KB) held the 26 Connected facts of `connected_isv.v1.json`. It went with the 1280x800 png and asked for this reply shape: `{"what_it_is", "answers": {"<fact id>": {"seen": "yes" | "against" | "not_found", "labels": [...], "page": n | null}}}`.
 - **All 9 replies had the right shape**, 3 each from gemini-4-argon, claude-sonnet-5-5 and claude-opus-5-5. Each was valid JSON and had exactly the 26 ids. `seen` was always one of the three values and `labels` a list of strings. `page` was always there, as null or a number, and there were no extra keys. No `max_tokens` was sent.
 - **Cost of one reply:**
   - Gemini: 1833 tokens in, about 800 out, 12.7 to 22.3 s.
