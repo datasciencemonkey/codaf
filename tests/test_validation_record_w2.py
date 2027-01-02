@@ -97,6 +97,8 @@ BAD: list[tuple[str, dict[str, Any], type[Exception]]] = [
     ("validations", {"user_agent_product": "Acme/1.0"}, CHECK),
     ("validations", {"user_agent_product": "Acme\n"}, CHECK),
     ("validations", {"product_name": "Sync"}, UNIQUE),  # both tracks NULL
+    ("validations", {"deleted_at": "2026-12-01"}, CHECK),  # deleted by nobody
+    ("validations", {"deleted_by": BY["launched_by"]}, CHECK),  # by somebody, but when
     ("validation_cycles", {"origin": "other"}, CHECK),
     ("validation_questions", {"words": ""}, CHECK),
     ("validation_questions", {"words": "x" * 4001}, CHECK),

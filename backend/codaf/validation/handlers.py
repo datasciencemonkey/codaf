@@ -158,7 +158,8 @@ async def _propose_track(
     """A suggestion made while the owner chose is out of date, and is dropped."""
     chosen = await (
         await tx.execute(
-            "SELECT track FROM codaf.validations WHERE validation_id = %s", (work.validation_id,)
+            "SELECT track FROM codaf.live_validations WHERE validation_id = %s",
+            (work.validation_id,),
         )
     ).fetchone()
     if chosen is not None and chosen[0] is None:
