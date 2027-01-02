@@ -179,16 +179,17 @@ HIDDEN = [
 
 
 @pytest.mark.parametrize(("fact", "message", "quote"), HIDDEN)
-@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize(("late", "again"), [(False, False), (True, False), (True, True)])
 def test_a_yes_after_a_list_of_noes_is_no_no(
-    fact: str, message: str, quote: str, late: bool
+    fact: str, message: str, quote: str, late: bool, again: bool
 ) -> None:
+    """``again``: after the second look, with one more read to come. Before it nothing stands."""
     talk = Talk(Draft(track="connected_isv", description="A tool."),
                 (Heard("t0", "A tool."), Heard("t1", message)))
     draft, _ = take(talk, [Given(fact, "no", quote)], points=(), turn_id="t1", at="now",
-                    late=late)
-    answer = draft.answers.get(fact)
-    assert answer is None or answer.value != "no" or answer.waits
+                    late=late, again=again)
+    for answer in (draft.answers.get(fact), draft.pending.get(fact)):
+        assert answer is None or answer.value != "no" or answer.waits
 
 
 @pytest.mark.parametrize(("fact", "message", "quote"), [

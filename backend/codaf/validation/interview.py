@@ -82,6 +82,10 @@ class Draft:
     suggested: tuple[str, ...] = ()
     # Asked, or "not clear yet", but never on the list. The words, or "" when there are none
     hints: Mapping[str, str] = field(default_factory=dict)
+    # Noted after the second look, with what only the reader can settle: "not clear yet" and not
+    # asked, until it reads the talk once more (``with_pending``). Without that read they stay open
+    pending: Mapping[str, Answer] = field(default_factory=dict)
+    read_twice: bool = False  # it did: nobody reads the talk again
 
 
 @dataclass(frozen=True, slots=True)
@@ -335,7 +339,7 @@ def _opened(answer: Answer, at: str) -> Answer:
 
 def take(
     talk: Talk, given: Sequence[Given], *, points: Sequence[Row], turn_id: str, at: str,
-    late: bool = False,
+    late: bool = False, again: bool = False,
 ) -> tuple[Draft, tuple[Refused, ...]]:
     """The draft with the answers that hold, and why each of the others does not.
 
@@ -349,7 +353,9 @@ def take(
     Whether a later message takes a no back is for the second reader, or for ``taken_back`` when it
     did not run. ``late``: it has read the talk already, so nobody reads this message again. Then a
     no does not stand when the partner now speaks of the thing in another way. Call this in every
-    late turn, also without notes.
+    late turn, also without notes. ``again``: late, but the reader reads the talk once more at the
+    end. An answer that holds only for a reader then waits for it in ``Draft.pending``, judged as
+    before the second look.
     """
     answers, hints = dict(talk.draft.answers), dict(talk.draft.hints)
     places = _places(talk, turn_id)
@@ -369,9 +375,21 @@ def take(
         judged.append((one, found, _why_not(
             one, found, places, chosen=one.fact_id in chosen, late=late)))
     judged = _one_thing_each(judged, answers)
+    pending = dict(talk.draft.pending)
+    if late and again:
+        early = _one_thing_each([(one, found, _why_not(
+            one, found, places, chosen=one.fact_id in chosen, late=False))
+            for one, found, _ in judged], answers)
+        waits = [(one, found, code) for (one, found, late_code), (_, _, code) in zip(
+            judged, early, strict=True) if late_code and code in (None, "waits")]
+        for one, found, code in sorted(waits, key=_weight):
+            _merge(pending, {}, one, found, code, at)
+        judged = [j for j in judged if all(j[0] is not w[0] for w in waits)]
     for one, found, code in sorted(judged, key=_weight):
         _merge(answers, hints, one, found, code, at)
-    return replace(talk.draft, answers=answers, hints=hints), tuple(
+        if code is None:
+            pending.pop(one.fact_id, None)  # newer words that stand
+    return replace(talk.draft, answers=answers, hints=hints, pending=pending), tuple(
         Refused(one.fact_id, code) for one, _, code in judged if code and code != "waits")
 
 
@@ -399,6 +417,27 @@ def _one_thing_each(
         and _judged(_readable(one.quote)).strip(_EDGES) in many
         and loose(one.fact_id, one.quote, _asked(one.fact_id, found)) else (one, found, code)
         for one, found, code in judged]
+
+
+def with_pending(draft: Draft) -> Draft:
+    """What the reader reads once more: the answers since the second look in the draft."""
+    answers = {**draft.answers, **draft.pending}
+    return replace(draft, answers=answers, pending={}, hints={
+        f: words for f, words in draft.hints.items() if f not in draft.pending})
+
+
+def without_pending(draft: Draft, at: str) -> Draft:
+    """Nobody read them: as when nobody reads a message after the second look, a no does not stand,
+    and neither does a yes beside half a no (``_merge``). The rest is not clear yet."""
+    answers, hints = dict(draft.answers), dict(draft.hints)
+    for fact, then in draft.pending.items():
+        kept, no = answers.get(fact), then.value == "no" or then.waits
+        if kept is None:
+            hints[fact] = then.quote or ""
+        elif kept.source != "demo" and (kept.value == "no" or kept.waits or (
+                kept.value == "yes" and no)):
+            answers[fact] = _opened(kept, at)
+    return replace(draft, answers=answers, hints=hints, pending={})
 
 
 def with_the_noes(draft: Draft) -> Draft:
@@ -530,7 +569,7 @@ def _books(talk: Talk, checklist: Checklist | None) -> _Books:
     texts = [*(h.text for h in talk.heard), talk.described or "", draft.description or ""]
     waiting = {
         f for f in facts if f not in answers and (
-            f in draft.hints or any(f in group for group in undecided)
+            f in draft.hints or f in draft.pending or any(f in group for group in undecided)
             or any(hint_in(f, text) for text in texts))
     }
     # While it is open whether they use JDBC, nobody can say that there is no SQL
@@ -616,9 +655,11 @@ def next_question(talk: Talk, checklist: Checklist | None) -> tuple[str, ...]:
     books = _books(talk, checklist)
     grouped = {f for group in books.undecided for f in group}
     points = [*books.undecided, *((f,) for f in books.facts if f not in grouped)]
+    # What waits for the reader's one more read is answered
+    answered = asked | talk.draft.pending.keys()
     left = [
         about for point in points
-        if (about := tuple(f for f in point if f in books.open and f not in asked))]
+        if (about := tuple(f for f in point if f in books.open and f not in answered))]
     if left:
         return min(left, key=lambda about: _rank(about, checklist, books.facts))
     if talk.draft.user_agent or USER_AGENT in asked or not _searches_for_it(checklist):
