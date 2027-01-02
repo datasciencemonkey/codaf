@@ -83,7 +83,8 @@ class Draft:
     # Asked, or "not clear yet", but never on the list. The words, or "" when there are none
     hints: Mapping[str, str] = field(default_factory=dict)
     # Noted after the second look, with what only the reader can settle: "not clear yet" and not
-    # asked, until it reads the talk once more (``with_pending``). Without that read they stay open
+    # asked, until it reads the talk once more (``with_pending``). Without that read they stay open.
+    # A no in ``answers`` that one of them takes back is not clear yet meanwhile (``take``)
     pending: Mapping[str, Answer] = field(default_factory=dict)
     read_twice: bool = False  # it did: nobody reads the talk again
 
@@ -355,7 +356,8 @@ def take(
     no does not stand when the partner now speaks of the thing in another way. Call this in every
     late turn, also without notes. ``again``: late, but the reader reads the talk once more at the
     end. An answer that holds only for a reader then waits for it in ``Draft.pending``, judged as
-    before the second look.
+    before the second look. A no that it takes back is not clear yet until then, so that a press
+    in between does not store it.
     """
     answers, hints = dict(talk.draft.answers), dict(talk.draft.hints)
     places = _places(talk, turn_id)
@@ -384,6 +386,13 @@ def take(
             judged, early, strict=True) if late_code and code in (None, "waits")]
         for one, found, code in sorted(waits, key=_weight):
             _merge(pending, {}, one, found, code, at)
+        # That read comes only when nothing is left to ask. Until then a press must not store a no
+        # that these words take back, so it is not clear yet at once (#610)
+        for fact in {one.fact_id for one, _, _ in waits}:
+            kept, then = answers.get(fact), pending.get(fact)
+            if kept and kept.value == "no" and kept.source != "demo" and then and not (
+                    then.value == "no" or then.waits):
+                answers[fact] = _opened(kept, at)
         judged = [j for j in judged if all(j[0] is not w[0] for w in waits)]
     for one, found, code in sorted(judged, key=_weight):
         _merge(answers, hints, one, found, code, at)

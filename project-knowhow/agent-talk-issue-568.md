@@ -32,6 +32,16 @@ change is drafted. A validation without a talk starts none.
   Without that read they stay not clear yet (`without_pending`), and a press stores none of them. The live gate found it: a
   partner who names two more things in each message went on after the second look, each full answer was refused, which opened
   its line, and the picker asked about it (31 refusals in one round). The second look had not run too early: nothing was left.
+- **A no that a waiting answer takes back is "not clear yet" at once** (#610). That read comes only when nothing is left to ask,
+  so a late "the question box answers from a space they set up", noted as a yes, waited while the old no stayed on the card,
+  and a press in between stored it. Now `take` opens that no (`_opened`, as the late rule did before the answers waited), and the
+  answer still waits: the read once more can make it a yes, and without that read it stays not clear yet. A waiting no, or a
+  waiting yes beside no no, changes no answer. Refusing the press instead would need a refusal that the page explains and a
+  button that ends it. Offline, 3,840 late replays of the fixture sets (each no, then every later message noted as nothing, yes,
+  no and unsure) gave the same card as before after the read once more, with and without its answer; only the card in the
+  window changed, in the 235 with a waiting yes on a no on the card, each from "does not" to "not clear yet".
+- **A choice on the card while an answer waits** stands, and the waiting answer for it is dropped (`_edited`), so the read once
+  more does not run for it and cannot bring it back.
 - After the last read (`late=True`, and no read to come) nobody reads again, so a no opens when the thing is named in another
   way, and only a bare answer to its own question stands.
 - **A second call in the same turn takes no answers after the reader ran.** The message is still the newest, so the same old note would
