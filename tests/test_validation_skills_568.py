@@ -26,7 +26,9 @@ OTHER_PAGES = {
         "mcp: says that an agent which uses Databricks is a connected product, not an MCP server",
 }
 OWN_ADVICE = "## Our own advice (not from a Databricks page)"
-MOST_WORDS = 900
+# One file each type, read by the agent and by the checks of the files: room for the know-how of
+# every item and question (#614), still short enough to read in one go
+MOST_WORDS = 4000
 CODE = re.compile(r"`([^`\n]+)`")
 LINK = re.compile(r"\]\(([^)\s]+)\)")
 # Only the checklist and fixed code say what counts
