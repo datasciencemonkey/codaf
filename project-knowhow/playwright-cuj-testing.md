@@ -29,3 +29,9 @@ Since S9 (#249) the Floor is the only UI and `tests/test_e2e_floor_cuj.py` is th
    - **Real end-to-end persistence:** click real UI buttons (sign in, send a turn, approve a proposal, hold to allow, answer, deny, turn on skills, pause new runs) and query **real PostgreSQL 16.2** afterward to confirm durable DB state.
    - **Capture visual screenshots:** pass `CODAF_CUJ_SCREENSHOT_DIR` pointing into git-ignored `.factory/code-a-f/cuj-screenshots/` and visually inspect PNGs before opening the PR.
 4. **Iterate until green:** if Playwright surfaces any layout, 404, CSP, WebSocket, or persistence issue, fix it with a regression test, commit atomically, and re-run the full CUJ cycle.
+
+## A full-page screenshot can take the focus (#598)
+- While Chrome takes `page.screenshot(full_page=True)`, the page is laid out at 1x1 for a moment, and the page's own code can run then: on a plain page under CPU load, the `change` event of `matchMedia("(max-width: 640px)")` came with `matches` true in 5 of 30 shots, and code that ran then saw `innerWidth` 1 (Chrome 156).
+- In the app the agent panel then counts as on a phone. It covers the Floor with `inert`, and the control that had the focus there loses it. After the shot the Floor is back, but the focus stays on `body`. At one point of the validation journey, 12 of 50 shots under CPU load took the focus off Undo, and 0 of 40 with no load. That is why CI saw it and a laptop did not.
+- So after a shot, never send a key to whatever has the focus (`page.keyboard.press`). Check where the page put the focus before the shot, then press the control by name (`locator.press` focuses it first). The `inert` was gone every time the screenshot call returned (50 of 50).
+- To see it every time: `page.set_viewport_size({"width": 1, "height": 1})` and back, in place of the shot.
