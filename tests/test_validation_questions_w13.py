@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from datetime import timedelta
 from typing import Any
 
@@ -335,6 +336,33 @@ async def _row(db: Any, kind: str, state: str, error: str | None = None, waits: 
         " due_at = CASE WHEN %s = 'time' THEN NOW() + INTERVAL '1 hour' END WHERE work_id ="
         " (SELECT work_id FROM codaf.validation_work WHERE kind = %s"
         " ORDER BY created_at DESC, work_id LIMIT 1)", (state, error, waits, waits, kind))
+
+
+async def test_the_wait_of_a_new_check_says_why_it_compares_again(
+    db_conn: psycopg.AsyncConnection,
+) -> None:
+    """A question opens a check after a send, and the partner waits before anything else (#464).
+    The step says why: every new check compares again what it owes (``compared.unfinished``). What
+    a press on Check compares after that is said as in the first check."""
+    vid = await _ready(db_conn)
+    await _send(db_conn, vid)
+    now = await _ask(db_conn, vid, ("How do people sign in?", DOCS))
+    assert compared.unfinished(now)
+    step = stage_and_next_step(now)[1]
+    assert (step.code, step.who) == ("wait_for_checks", "app")
+    assert re.fullmatch(
+        r"Your evidence is being compared with the checklist again, as in every new check\."
+        r" 0 of \d+ items done\.", step.text), step.text
+
+    await _looked_at(db_conn)
+    assert await record.request_check(db_conn, vid, owner=OWNER)
+    await db_conn.execute(  # this fake demo was never read
+        "UPDATE codaf.validation_work SET state = 'done' WHERE kind = 'read_demo'")
+    now = await _snap(db_conn, vid)
+    assert not compared.unfinished(now)
+    step = stage_and_next_step(now)[1]
+    assert step.code == "wait_for_checks"
+    assert step.text.startswith("Your evidence is being compared with the checklist. ")
 
 
 @pytest.mark.parametrize("source", ["log", "repo"])

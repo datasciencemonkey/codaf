@@ -158,12 +158,16 @@ def _check_again(failed: list[Row]) -> NextStepView:
     return _step("check_again", words=_NEEDS_GRANT if needs_grant else None)
 
 
-def _comparing(now: Snapshot) -> tuple[Any, str] | None:
-    if now.comparison is None:
-        return None
-    done, total = now.comparison
+def _comparing(now: Snapshot) -> tuple[Any, str]:
+    """What the app does, and why in a check after the first (#464): that one owes a new look
+    (``compared.unfinished``), whatever opened it. Then the count, while there is one."""
     who, text = _STEPS["wait_for_checks"]
-    return who, f"{text} {done} of {total} item{'s' if total != 1 else ''} done."
+    if compared.unfinished(now):
+        text = text.removesuffix(".") + " again, as in every new check."
+    if now.comparison is not None:
+        done, total = now.comparison
+        text += f" {done} of {total} item{'s' if total != 1 else ''} done."
+    return who, text
 
 
 _READERS = ("read_demo", *record.EVIDENCE_KINDS)
